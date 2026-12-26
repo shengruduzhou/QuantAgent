@@ -279,7 +279,7 @@ def _filled(root):
 
 def _read(root, one, two, third=None):
     paths = [root / f"{name}.csv" for name in ("one", "two", "third")]
-    for frame, path in zip((one, two, third), paths):
+    for frame, path in zip((one, two if two is None else two[two.columns[::-1]], third), paths):     # two files of the same answers
         if frame is not None:
             frame.to_csv(path, index=False)
     code = build.cmd_read(_args(root, answers=paths[:2], arbiter=paths[2] if third is not None else None))
@@ -290,7 +290,7 @@ def _open_again(root):
     """Takes the verdict out of the checks, which no command does."""
     path = root / "top_holders_v1" / "checks.json"
     checks = json.loads(path.read_text())
-    checks["gates"]["G5_blind_reading"]["status"] = "NOT_RUN"
+    checks["gates"]["G5_blind_reading"] = {"status": "NOT_RUN"}
     path.write_text(json.dumps(checks))
 
 
@@ -308,6 +308,39 @@ def test_what_two_readers_agree_on_is_the_reading(root):
     _open_again(root)
     code, gate = _read(root, bad, bad)
     assert (code, gate["status"], gate["wrong"]["numbers"]) == (4, "FAIL", good["row_id"].nunique())
+    with pytest.raises(SystemExit, match="has its verdict: FAIL"):      # a second pair of readers does not make it better
+        _read(root, good, good)
+    assert json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]["G5_blind_reading"] == gate
+
+
+def test_one_file_is_not_two_readers_and_the_first_two_stay(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    good, checks = _filled(root), root / "top_holders_v1" / "checks.json"
+    good.to_csv(root / "one.csv", index=False)
+    (root / "copy.csv").write_bytes((root / "one.csv").read_bytes())
+    for one, two, third in (("one", "one", None), ("one", "copy", None), ("one", "other", "copy")):
+        good.assign(note="read").to_csv(root / "other.csv", index=False)
+        with pytest.raises(SystemExit, match="the same answers"):
+            build.cmd_read(_args(root, answers=[root / f"{one}.csv", root / f"{two}.csv"], arbiter=third and root / f"{third}.csv"))
+    careless = good.assign(percent=good["percent"].mask(good["rank"].eq(1), 99.0))
+    _, gate = _read(root, good, careless)
+    assert gate["status"] == "NOT_RUN" and gate["waits_for"]
+    third = good[good["rank"].eq(1)]
+    for one, two, last in ((good, good, None), (careless, careless, third), (good, careless.assign(note="again"), third)):
+        with pytest.raises(SystemExit, match="two other readers"):
+            _read(root, one, two, last)
+        assert json.loads(checks.read_text())["gates"]["G5_blind_reading"] == gate
+    assert _read(root, good, careless, third)[1]["status"] == "PASS"
+
+
+def test_both_manifests_say_that_the_table_is_not_for_research(root):
+    build.cmd_build(_args(root))
+    for name in ("holders", "summary"):
+        body = json.loads((root / "top_holders_v1" / f"{name}.manifest.json").read_text())
+        assert build.NOT_FOR_RESEARCH in body["warnings"] and body["quality_status"] != "passed"
+    for module in (build, build.top_holders):
+        assert build.NOT_FOR_RESEARCH in " ".join(module.__doc__.split()).replace("Version", "version")
 
 
 def test_one_careless_reader_is_settled_by_the_third(root):
@@ -436,8 +469,8 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
     good = _filled(root)
     build.cmd_build(_args(root, tag="v2"))
     paths = [root / "one.csv", root / "two.csv"]
-    for path in paths:
-        good.to_csv(path, index=False)
+    for path, note in zip(paths, ("", "read")):
+        good.assign(note=note).to_csv(path, index=False)
     assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None, sheet_of="v1")) == 0
     gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
     check = gates["development_check_sheet_of_v1"]
@@ -459,8 +492,8 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
     filled = pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv", dtype=str)[["row_id", "rank"]].astype({"rank": int}).merge(
         key[["row_id", "rank", "name", "shares", "percent", "state", "pledged_shares"]], how="left", on=["row_id", "rank"]).rename(columns={"pledged_shares": "pledged"})
     filled = filled.assign(note="").astype({"shares": "Int64"})
-    for path in paths:
-        filled.to_csv(path, index=False)
+    for path, note in zip(paths, ("", "read")):
+        filled.assign(note=note).to_csv(path, index=False)
     assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None)) == 0
     gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
     assert gates["G5_blind_reading_of_chosen_lists"]["status"] == "PASS" and gates["G5_blind_reading"]["wrong_rows_allowed"]["numbers"] == 2

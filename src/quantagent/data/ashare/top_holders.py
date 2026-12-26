@@ -27,6 +27,9 @@ A row whose shares and percentage do not fit the total of its table gives no num
 where the misprint is the company's. Nothing is taken from any other document. What is joined: numbers broken
 over lines, when the joined number fits the total; two lines of one holder for two classes of shares; the rest
 of a name behind a page end (``name_sure`` is false where the place of the cut is not certain).
+
+Version six failed its last permitted blind reading, version seven has not been read blind: no table of this program
+is for research before a registration of its own.
 """
 from __future__ import annotations
 

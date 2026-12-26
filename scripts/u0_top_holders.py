@@ -11,6 +11,9 @@
 ``holders.parquet`` has one row per report, list (``all``: the ten largest holders, ``free``: the ten largest holders of
 freely tradable shares) and rank; ``summary.parquet`` one row per first report. Nothing is overwritten, and no price
 or return is read anywhere. ``build --rehearse N`` reads N random reports into ``--out`` and proves nothing.
+
+Version six failed its last permitted blind reading, version seven has not been read blind: no table of this program
+is for research before a registration of its own. Every build writes this into its two manifests.
 """
 from __future__ import annotations
 
@@ -41,6 +44,9 @@ from quantagent.data.manifest import hash_file
 #: at most this many processes read texts, so that a study on the same machine is not disturbed
 WORKERS = 3
 KINDS = tuple(CLASSES)
+#: a warning in both manifests; it goes when a version has passed a blind reading under a registration of its own
+NOT_FOR_RESEARCH = ("version six failed its last permitted blind reading, version seven has not been read blind: "
+                    "no table of this program is for research before a registration of its own")
 
 # ---- gates and their limits: written after two random samples of 10,000 reports and before the first full build; they
 # are never lowered afterwards
@@ -654,7 +660,7 @@ def cmd_build(args) -> int:
                         "page_store": {str(pages_store): base.pages_digest(pages_store)} if pages_store.exists() else None}}
     late = int((summary["available_at"] <= summary["ann_date"]).sum())
     for name, frame, quality in (("holders", rows, "row_quality"), ("summary", summary, "all_quality")):
-        base.save(frame, partial / f"{name}.parquet", vendor="cninfo", pit_violations=late, raw=tuple(reports),
+        base.save(frame, partial / f"{name}.parquet", vendor="cninfo", pit_violations=late, raw=tuple(reports), warnings=(NOT_FOR_RESEARCH,),
                   extra={**extra, "quality": frame[quality].value_counts().to_dict()})
         manifest = partial / f"{name}.manifest.json"
         base.record_gates(manifest, gates)
@@ -1019,6 +1025,9 @@ def cmd_read(args) -> int:
     (folder, key_folder), third = sheet_folders(drawn_from), out.with_name(f"{out.name}_for_arbiter")
     if len(args.answers or []) != 2:
         raise SystemExit("read needs --answers with the files of two readers")
+    given = [hash_file(path) for path in [*args.answers, *([args.arbiter] if args.arbiter else [])]]
+    if len(given) != len(set(given)):
+        raise SystemExit("the same answers are given for two readers")
     drawn = json.loads((key_folder / "key.json").read_text(encoding="utf-8"))
     if hash_file(key_folder / "key.csv") != drawn["key_sha256"] or drawn["table_sha256"] != hash_file(drawn_from / "holders.parquet"):
         raise SystemExit("the key is not the one that was drawn from this table")
@@ -1027,7 +1036,9 @@ def cmd_read(args) -> int:
         key = key[["row_id", "announcement_id"]].drop_duplicates().merge(rows[rows["list"].eq("all")], on="announcement_id")
     chosen = "drawn" in drawn and "random" not in drawn["drawn"]
     name = f"development_check_sheet_of_{args.sheet_of}" if args.sheet_of else "G5_blind_reading_of_chosen_lists" if chosen else "G5_blind_reading"
-    checks_without_a_verdict(out, name)
+    waiting = checks_without_a_verdict(out, name)["gates"].get(name, {})
+    if waiting.get("status") == "NOT_RUN" and "readers" in waiting and {r["sha256"] for r in waiting["readers"]} != set(given[:2]):
+        raise SystemExit(f"{name} was begun with the answers of two other readers, which stay")
     sheet = pd.read_csv(folder / "answers.csv", dtype=str)[["row_id", "rank"]]
     one, two = (load_answers(path, sheet) for path in args.answers)
     first, second = ({place: reading_of(row) for place, row in answers.items()} for answers in (one, two))
