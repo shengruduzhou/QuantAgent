@@ -6,14 +6,15 @@
   check  rebuild the table, the checks and the manifest from what is stored.
 
 An answer that is empty altogether is followed at once by a request for the
-nearest day already read; without that, it never counts. The checks use no
+nearest day already read; without that, it never counts as a reading. The checks use no
 trading of the closing captures: only ``reconcile`` does, and only where
 TickFlow shows the trading too.
 
 ``u0/pit/halts_cninfo/``: ``raw/`` (answers, never overwritten) with its index,
 ``base/`` (report 1798 of 2026-04 to 06, copied once), ``halts.parquet`` and
 ``manifest.json``. At most one request a second; a 403, a 429 or five failures in
-a row (an answer that is not the list's, a block page, is one) write the shared
+a row (also an answer that is not the list's, such as a block page, and an empty
+one whose second request brings no list or cannot be made) write the shared
 ``HOST_REFUSED.json`` and stop.
 
 Exit codes: 0 done; 2 network not allowed; 4 read, but a session is still
