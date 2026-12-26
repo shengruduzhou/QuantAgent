@@ -957,28 +957,32 @@ def sheet_folders(out: Path) -> tuple[Path, Path]:
 #: two forms that the first sheet did not mention and that the second one is drawn for
 READERS_MORE = """Where the same holder is printed again on another line only because of another state (one line for 质押, one for 冻结), it is one
 holder: write it in one row, once, with both states joined by "+", and go on with the next holder in the next row.
-Where 无 or 不适用 stands with a number that is neither 0 nor the whole holding, the state is contradictory and pledged stays empty.
+Where 无 or 不适用 stands with a number that is neither 0 nor the whole holding, write contradictory as the state and leave pledged
+empty; with 0 or with the whole holding once more it says none.
+Only the number of a pledge goes into pledged, never that of a freeze or a mark; and none where a number stands without a word.
 A pledged number larger than the holding is written as it is printed.
 Names: the characters as printed (traditional ones stay), Chinese and English parts both, a leading # may stay or go. A single
 digit or mark of a note glued to the end or the start of a name (财政部2, 1深圳市…) is no part of it, nor are words of the cells
-beside it (境内自然人, 国有法人, a half such as 有法人). A name that goes on behind a page end is written whole.
-States: 司法冻结, 轮候冻结 and 司法再冻结 are frozen, 司法标记 is marked. One number behind two words (质押、冻结 17,000,000) says both
-states, and pledged stays empty. A word with a dash or nothing behind it (质押 -) says the state, and pledged stays empty; a
+beside it (境内自然人, 国有法人, a half such as 有法人) or the class of the shares (A股, H股). Leave out a former name that the report
+adds: （曾用名：…）, （原名…）, （更名前…）. A name that goes on behind a page end is written whole.
+States: where the table has no column for them the state is blank. 司法冻结, 轮候冻结 and 司法再冻结 are frozen, 司法标记 is marked. One
+number behind two words (质押、冻结 17,000,000) says both states, and pledged stays empty. A word with a dash or nothing behind it (质押 -) says the state, and pledged stays empty; a
 word with a printed 0 (冻结 0) says none, and beside another state nothing. A number that stands alone in a column called only
 质押股份数量 is a pledge; in a column 质押或冻结的股份数量 it is blank, for nobody can say which of the two it is.
 无, 未知, 增 or 减 in the column of the change (报告期内增减) says nothing about the state.
-Numbers: a blank or a line break inside a number does not divide it (质押 1 14,452,900 is 114,452,900). In a table in 万股 the
+Numbers: a holder's H shares on a line of their own below the A shares are added to them (958,940,400 A 股 and 2,038,000 H 股:
+960,978,400). A blank or a line break inside a number does not divide it (质押 1 14,452,900 is 114,452,900). In a table in 万股 the
 pledge may be printed in shares all the same: the reading that is not larger than the holding is the right one.
 The table asked for is the company's own at the end of the period: not that of a subsidiary, of the year before, or the one of
 holders who lend shares (参与转融通). Of more than ten rows take the first ten.
 """
-_NOT_TO_BE_SEEN = ("nature", "class of the holder", "whether the name is sure")
+_NOT_TO_BE_SEEN = r"nature$|class|whether the name is sure"
 
 
 def second_sheet(out: Path, rows: pd.DataFrame, pool: pd.DataFrame, against: str) -> pd.DataFrame:
     """Reports whose first list this version reads otherwise, and others with a pledge or freeze on one of the first three holders."""
     changes = pd.read_csv(out / f"changes_against_{against}.csv", dtype={"announcement_id": str}, usecols=["announcement_id", "list", "cause"])
-    changed = set(changes.loc[changes["list"].eq("all") & ~changes["cause"].isin(_NOT_TO_BE_SEEN), "announcement_id"])
+    changed = set(changes.loc[changes["list"].eq("all") & ~changes["cause"].str.match(_NOT_TO_BE_SEEN), "announcement_id"])
     near = rows[rows["list"].eq("all") & rows["rank"].le(3) & rows["state"].fillna("").str.contains("pledged|frozen")]
     seen = {aid for key in out.parent.glob("top_holders_*_reader_key/key.csv") for aid in pd.read_csv(key, dtype={"announcement_id": str})["announcement_id"]}
     pool = pool[~pool["announcement_id"].isin(seen)]        # no report is read twice

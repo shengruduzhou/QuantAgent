@@ -550,3 +550,13 @@ def test_the_auditor_of_the_largest_changes(root, monkeypatch):
     monkeypatch.setattr(build, "MAX_FAULTS", 0)
     asked.assign(fault_of_the_table="yes").to_csv(filled, index=False)
     assert build.cmd_largest(_args(root, answers=[filled])) == 4 and status() == "FAIL"
+
+
+def test_a_report_that_differs_only_in_the_class_of_a_holder_is_not_drawn_as_changed(tmp_path):
+    out = tmp_path / "top_holders_v9"
+    out.mkdir()
+    pd.DataFrame({"announcement_id": ["1", "2", "3"], "list": "all", "cause": ["class: as in the report before", "another name", "nature"]}).to_csv(
+        out / "changes_against_v8.csv", index=False)
+    rows = pd.DataFrame({"announcement_id": ["1", "2", "3"], "list": "all", "rank": 1, "state": ["none", "none", "none"]})
+    drawn = build.second_sheet(out, rows, pd.DataFrame({"announcement_id": ["1", "2", "3"]}), "v8")
+    assert drawn[["announcement_id", "group"]].to_numpy().tolist() == [["2", "changed"]]

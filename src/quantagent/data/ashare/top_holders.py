@@ -394,6 +394,10 @@ def _fits(pair: _Pair, total: float, unit: float) -> bool:
     return off <= unit * 1.0005 or (own > unit and own <= 0.1 * pair.percent and off <= own * 0.5005)
 
 
+def _near(pair: _Pair, total: float) -> bool:
+    return abs(pair.shares / total * 100 / pair.percent - 1) < 0.005
+
+
 def _total(pairs: list[_Pair], unit: float) -> tuple[float | None, float]:
     """(the total of shares that most pairs imply, how much of what they print fits it).
 
@@ -459,6 +463,12 @@ def _choose_pairs(table: Table) -> tuple[list[_Pair], float | None, float]:
             if wide.order == order and _fits(wide, total, unit) and not any(
                     p.start < wide.end and wide.start < p.end for p in fitting):
                 fitting.append(wide)
+            elif wide.order == order and _near(wide, total) and not any(p.start < wide.end and wide.start < p.end for p in fitting):
+                # small holders leave the total open; one that they and this large one agree on is the better one
+                other = _total([*fitting, wide], unit)[0]
+                if other and all(_fits(p, other, unit) for p in (*fitting, wide)):
+                    total = other
+                    fitting.append(wide)
         broken = [p for p in fitting if p.broken]
         mine = sorted([p for p in mine if not any(p.start < w.end and w.start < p.end for w in broken)] + broken,
                       key=lambda p: p.start)
@@ -716,6 +726,8 @@ def _assign(holder: Holder, tail: _Tail, columns: tuple[str, ...], lead: list) -
     elif lead and ("change" not in columns or columns.index("change") < pair_at):
         holder.change = lead[-1]
     numbers = tail.numbers
+    if after_pair[:2] == ["restricted", "unrestricted"] and numbers and numbers[0] == -(holder.shares or 0):
+        numbers = [None, holder.shares, *numbers[1:]]       # "-  3,095,205": none restricted, all free
     got, rest = {}, []                              # fewer numbers than columns: which cell is blank is not known
     if len(numbers) >= len(after_pair):
         got, rest = dict(zip(after_pair, numbers)), numbers[len(after_pair):]
@@ -1155,6 +1167,10 @@ _NATURE_AND_CLASS = re.compile(r"(?<=[公司合伙金）)])(?P<n>国有法人|�
 
 
 _SHORT_NAME = re.compile(r"[(（](?P<said>(?:以?下)?(?:简称|称)[:：]?)?[“”\"‘’']*(?P<n>[^()（）“”\"‘’']{2,40})[“”\"‘’']*[)）]\d?$")
+#: a former name, or a short one with brackets inside, up to the end: "（曾用名：某某企业（有限合伙））", "【以下简称“某某”】"
+_FORMER_NAME = re.compile(r"(?<=\S{2})[(（【\[]\s*(?:以下简称|简称|曾用名|原名称?为?|原称|前身为|更名前)")
+#: the class of the shares behind a name, and the mark of a note
+_CLASS_LAST = re.compile(r"(?<=[a-zA-Z\u4e00-\u9fff\d)）])(?<!中国)(?<!神州)\s*[0-9]?\s*(?:(?:国家|国有)\s*-?\s*)?(?:A\s*股\s*[、,+和]?\s*)?(?<![A-Z])[ABH]\s*股$|(?<=.{2})\s*[(（【\[]?\s*[*＊]?\s*附?注\s*\d{1,2}\s*[)）】\]]?$")
 _NO_SHORT_NAME = re.compile(r"合伙|有限(?:公司|伙)|险$|型$|[户期]$|融资融券|LOF|QDII|FOF|\d$")
 
 
@@ -1164,6 +1180,14 @@ def without_short_name(name: str) -> str:
     It is one where the report says so (以下简称), or where its characters stand in the name in the same order. A bracket that belongs
     to the name stays: （有限合伙）, （集团）, （香港）, （LOF）.
     """
+    if bracket := _FORMER_NAME.search(name):
+        end, depth = len(name), 0
+        for place in range(bracket.start(), len(name)):
+            depth += (name[place] in "(（【[") - (name[place] in ")）】]")
+            if depth == 0:
+                end = place + 1
+                break
+        name = name[:bracket.start()].rstrip() + (name[end:] if name[end:end + 1] in ("-", "－", "—") else "")
     found = _SHORT_NAME.search(name)
     if not found or not name[:found.start()]:
         return name
@@ -1178,6 +1202,7 @@ _DIGITS_OF_A_CELL = re.compile(r"(?<=[\u4e00-\u9fff)）]),\d{1,3}\.?(?=[\u4e00-\
 #: the end of a name at the start of the next one, with the end of the nature that stood beside it: "股有限公司 人" + "汕头市…"
 _END_FIRST = re.compile(r"(?P<end>[\u4e00-\u9fff]{0,4}?有\s*限\s*(?:责\s*任\s*)?公\s*司|限\s*公\s*司|合\s*伙\s*企\s*业\s*[(（]\s*有\s*限\s*合\s*伙\s*[)）])\s*"
                         r"(?P<nature>境内|境外|非?国有法人|有?法人|人(?!民币))?\s*\d?\s*(?:(?:冻结|质押)\s*)?(?=[\u4e00-\u9fff#*]{2}|[A-Z]{2})(?!约定购回|客户|转融通|回购|未确认|未明确|破产|第[一二三四五]|员工)")
+_BRACKET_FIRST = re.compile(r"(?P<end>[(（](?:有限合伙|LOF|QDII)[)）])\s*\d{0,2}\s*(?=[\u4e00-\u9fff#*]{2}|[A-Z]{2})")
 #: the start of a name in Latin letters behind the end of a Chinese one: "某某集团有限公司HKSCC NOMINEES" + "LIMITED"
 _LATIN_AFTER = re.compile(r"(?:公司|基金|计划|银行|[(（](?:有限合伙|LOF|集团)[)）])(?P<latin>\s*[A-Z][A-Za-z.,&\s-]{2,})$")
 
@@ -1198,6 +1223,8 @@ def move_ends(rows: list[Holder]) -> None:
                 a += "股"                            # the 股 of 控股 went with the cell of the class of shares
             above.name, row.name = a + m["end"], rest
             above.name_sure = row.name_sure = True          # name_doubt looks at both once more
+        elif (m := _BRACKET_FIRST.match(b)) and re.search(r"(?:企业|中心|基金|计划|投资|合伙)$", a):
+            above.name, row.name, row.name_sure = a + m["end"], b[m.end():], True
         elif (m := _LATIN_AFTER.search(a)) and re.match(r"[A-Z]", b):
             above.name, row.name = a[:m.start("latin")], f"{m['latin'].strip()} {b}"
             above.name_sure = row.name_sure = True
@@ -1228,6 +1255,7 @@ def clean_name(row: Holder) -> None:
         if (m := _NATURE_AND_CLASS.search(row.name) or _BACK.search(row.name)) and m.start() >= 2:
             row.nature = row.nature or m["n"] or next((m.groupdict().get(k) for k in "opq" if m.groupdict().get(k)), None)
             row.name = row.name[:m.start()]
+        row.name = _CLASS_LAST.sub("", row.name).rstrip()
         row.name = _TWICE.sub(r"\1", without_short_name(row.name))
 
 
@@ -1517,6 +1545,24 @@ def _grade_free(reading: Reading, rows: list[Holder], listed: Reading | None = N
 _RANKING = {q: i for i, q in enumerate(("complete", "fewer_than_ten", "partly", "unreadable", "not_in_text", "no_text"))}
 
 
+_TWO_CLASSES = re.compile(rf"(?P<front>(?<![\d.,])\d{{1,2}}\.\d{{1,2}}\s*%?\s+)(?P<a>{_GROUPED})(?P<between>\s*A\s*股[^%]{{0,80}}?(?<![\d.,]))(?P<b>{_GROUPED})"
+                          r"(?P<behind>\s*(?:注\s*\d\s*)?H\s*股(?:\s*-(?!\d))*(?:\s*(?:无|未知|不适用)(?=\s))?(?:\s*-(?!\d))*)(?=\s*(?:\d{1,2}\s*[、.]|[\u4e00-\u9fff]{2}))")
+
+
+def classes_as_one(table: Table) -> Table | None:
+    """The table with the H shares of a holder, on a line of their own without a percentage, added to its A shares.
+
+    The percentage is that of both: "20.09% 958,940,400 A 股 - 无 / 2,038,000 注1 H 股".
+    """
+    raw, text = table.raw, table.text
+    for m in _TWO_CLASSES.finditer(table.text):
+        both = f"{_int(m['a']) + _int(m['b']):,}"
+        if len(both) == len(m["a"]) and len(raw) == len(text):      # every place stays where it was
+            low, high = m.start("b"), m.end("behind")
+            raw, text = (t[:m.start("a")] + both + t[m.end("a"):low] + " " * (high - low) + t[high:] for t in (raw, text))
+    return replace(table, raw=raw, text=text) if text != table.text else None
+
+
 def _better(a: Reading, b: Reading) -> Reading:
     key = lambda r: (_RANKING[r.quality], -sum(x.shares is not None for x in r.rows))
     return b if key(b) < key(a) else a
@@ -1526,7 +1572,7 @@ def read_top_holders(text: str | None) -> dict[str, Reading]:
     """Both lists as the text of one report prints them."""
     if not text or not text.strip():
         return {kind: Reading(kind, "no_text") for kind in LISTS}
-    body = without_running_lines(re.sub(r"(?<=\d)[①-⑳⑴-⒇]", " ", text))    # the numbers of notes behind a number
+    body = without_running_lines(re.sub(r"(?<=\d)[①-⑳⑴-⒇]|(?<=\d\.\d\d)\.(?=%)", " ", text))  # the number of a note behind a number, "23.36.%"
     result = {kind: Reading(kind) for kind in LISTS}
     tables = find_tables(body)
     for kind in LISTS:
@@ -1539,7 +1585,7 @@ def read_top_holders(text: str | None) -> dict[str, Reading]:
                 apart = in_ten_thousands(table) if kind == "all" or result["all"].scale > 1 else None
                 if kind == "free" and apart:
                     table = apart                   # the first list is one of 万股, and this one has the same fractions
-                for one in (table, apart, change_left_out(table) if kind == "all" else None):
+                for one in (table, apart, *((change_left_out(table), classes_as_one(table)) if kind == "all" else ())):
                     if one is not None and result[kind].quality != "complete":
                         read = read_all(one) if kind == "all" else read_free(one, result["all"])
                         if kind == "free" and one.scale == 1:       # 万股, and nothing says so

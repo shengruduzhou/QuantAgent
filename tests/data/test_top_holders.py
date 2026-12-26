@@ -809,6 +809,8 @@ def test_a_digit_between_a_number_and_its_class_makes_no_second_row() -> None:
     ("中央汇金资产管理未", "有限责任公司知谢某", ("中央汇金资产管理有限责任公司", "谢某")),
     ("中国一拖集团有限公司HKSCC NOMINEES", "LIMITED", ("中国一拖集团有限公司", "HKSCC NOMINEES LIMITED")),                                  # 601038 2018H1
     ("上海某某投资", "合伙企业（有限合伙）深圳市某某投资有限公司", ("上海某某投资合伙企业（有限合伙）", "深圳市某某投资有限公司")),
+    ("湖南某某投资基金合伙企业", "（有限合伙）10江某某", ("湖南某某投资基金合伙企业（有限合伙）", "江某某")),
+    ("上海某某管理合伙企业", "（有限合伙）－某某精选基金", ("上海某某管理合伙企业", "（有限合伙）－某某精选基金")),
     ("北京某某有限公司", "有限公司上海某某有限公司", ("北京某某有限公司", "有限公司上海某某有限公司")),
     ("鑫芯（香港）投资有限公司（Xinxin（Hongkong）Capital Co., Limited）", "UBS AG", ("鑫芯（香港）投资有限公司（Xinxin（Hongkong）Capital Co., Limited）", "UBS AG")),
 ])
@@ -834,3 +836,35 @@ def test_cells_beside_a_name_are_taken_off(read, name, nature) -> None:
     row = Holder(1, read)
     clean_name(row)
     assert (row.name, row.nature) == (name, nature) and not name_doubt(row.name)
+
+
+@pytest.mark.parametrize("read, name", [
+    ("安徽某某集团有限责任公司（以下简称“某某集团（附注1）”）", "安徽某某集团有限责任公司"), ("SAP SE（原名称为“SAP AG”）", "SAP SE"),
+    ("奇某（北京）基金管理有限公司（曾用名：奇某（北京）投资管理有限公司）－北京奇某投资合伙企业（有限合伙）", "奇某（北京）基金管理有限公司－北京奇某投资合伙企业（有限合伙）"),
+    ("上海某某中心（有限合伙）【曾用名：宁波某某合伙企业（有限合伙）】", "上海某某中心（有限合伙）"), ("UBS AG A股", "UBS AG"), ("某某证券股份有限公司3 A股", "某某证券股份有限公司"),
+    ("中国人寿保险股份有限公司－传统－普通保险产品－005L－CT001沪A股", "中国人寿保险股份有限公司－传统－普通保险产品－005L－CT001沪"), ("朱某注2", "朱某"),
+    ("瑞银环球资产管理（新加坡）－瑞银卢森堡机构中国A股", "瑞银环球资产管理（新加坡）－瑞银卢森堡机构中国A股"), ("上海某某（集团）有限公司（*注2）", "上海某某（集团）有限公司"),
+])
+def test_former_names_classes_and_notes_are_no_part_of_a_name(read, name) -> None:
+    from quantagent.data.ashare.top_holders import clean_name
+    row = Holder(1, read)
+    clean_name(row)
+    assert row.name == name
+
+
+def test_h_shares_on_a_line_of_their_own_belong_to_the_holder_above() -> None:
+    """000063: the percentage is that of both classes."""
+    rows = "".join(f"{n}、某某基金{'一二三四五六七八九十'[n - 1]}号 其他 {p}% {round(p * 47_835_000):,} A 股 - 无 \n" for n, p in zip(range(3, 11), (1.61, 1.15, 0.88, 0.87, 0.83, 0.81, 0.62, 0.53)))
+    text = ("前10名股东持股情况\n股东名称 股东性质 持股比例 报告期末持股数量（股） 股份类别 持有有限售条件股份数量（股） 质押、标记或冻结的股份数量（股） \n"
+            "1、中兴某某有限公司 境内一般法人 20.09% 958,940,400 A 股 - 无 \n2,038,000\n注 1 H 股 \n2、香港中央结算代理人有限公司 外资股东 15.73% 752,355,332 H 股 - 未知 \n" + rows)
+    found = read_top_holders(text)["all"]
+    assert [(r.name, r.shares, r.state) for r in found.rows[:2]] == [("中兴某某有限公司", 960_978_400, "none"), ("香港中央结算代理人有限公司", 752_355_332, "unknown")]
+    assert found.quality == "complete"
+
+
+def test_a_dash_before_the_free_shares_is_no_minus() -> None:
+    """920924 2023: 境内 "-  3,095,205 - -": none restricted, all free, and no pledge."""
+    from quantagent.data.ashare.top_holders import _assign, _Tail
+    row = Holder(1, "浙江某某有限公司", shares=3_095_205)
+    _assign(row, _Tail(numbers=[-3_095_205, None, None]), ("nature", "start", "shares", "change", "percent", "restricted", "unrestricted", "state"), [3_095_205, None])
+    assert (row.state, row.restricted) == ("none", None)
