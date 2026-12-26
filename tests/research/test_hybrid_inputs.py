@@ -94,16 +94,17 @@ def test_a_small_group_is_in_the_middle():
 def test_the_value_per_holder_is_compared_within_quarter_and_tenth(tmp_path):
     store = world.store(tmp_path / "store", stocks=500)
     day, first = len(store.sessions) - 1 - 185, int(store.sessions.searchsorted(pd.Timestamp("2016-01-04")))          # the middle of April
-    sources = inputs.Sources(pd.Series(pd.Timestamp("2005-01-04"), index=store.symbols), world.reports(store.symbols, store.sessions))
+    sources = inputs.Sources(pd.Series(pd.Timestamp("2005-01-04"), index=store.symbols), world.reports(store.symbols[60:], store.sessions))      # the first 60 have none
     off = {name: name in inputs.HOLDERS for name in inputs.GATED}
     x, group = next((x, group) for column, x, group in inputs.own_values(store, sources, off, day, day) if column.name == "value_per_holder")
     universe, cap = np.asarray(store["universe"][:, day]), np.asarray(store["market_cap"][:, day], dtype=float)
     tenth = np.full(len(cap), -1)
     tenth[np.flatnonzero(universe)[np.argsort(cap[universe])]] = (np.arange(universe.sum()) + 0.5) * 10 // universe.sum()         # of the whole universe, whatever the quarter
     quarter = inputs.quarters(sources.holders, store.symbols, store.sessions[day:day + 1])[:, 0]
-    assert day > first and len(np.unique(quarter)) == 2
+    assert day > first and len(np.unique(quarter[60:])) == 2
     got, sizes = inputs.places(x, universe[:, None], group)[:, 0], []
-    for stock in np.flatnonzero(universe):
+    assert np.isnan(got[:60]).all()
+    for stock in np.flatnonzero(universe & np.isfinite(quarter)):
         beside = universe & (quarter == quarter[stock]) & (tenth == tenth[stock])
         sizes.append(beside.sum())
         want = 0 if beside.sum() < 30 else ((x[beside, 0] < x[stock, 0]).sum() + 0.5) / beside.sum() - 0.5
