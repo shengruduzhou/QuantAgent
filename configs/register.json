@@ -205,7 +205,7 @@
       "kind": "edge",
       "question": "新闻联播突然多讲某个行业，这个行业之后 20 个交易日会不会涨得更多？",
       "status": "preparing",
-      "result": "登记草案等待独立审计，还没有接触任何收益。即使有效，每年大约也只能多赚不到 1 个百分点，所以只作为其他因子的补充。",
+      "result": "登记草案已经过一次独立审计，还没有把新闻和收益放在一起算过。即使有效，每年大约也只能多赚不到 1 个百分点，所以只作为其他因子的补充。",
       "registration": null,
       "source": "docs/research/preregistrations/POLICY_C33_preregistration.md"
     },
