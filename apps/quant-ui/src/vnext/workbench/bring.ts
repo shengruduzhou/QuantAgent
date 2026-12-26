@@ -28,6 +28,9 @@ function shows(block: HTMLElement, box: HTMLElement): boolean {
   return Math.min(place.bottom, frame.bottom) - Math.max(place.top, frame.top) >= Math.min(place.height, NOTICED);
 }
 
+/** How much of a box its own fixed header covers: the second pane has one. */
+const covered = (box: HTMLElement): number => box.querySelector(":scope > .vnext-split-header")?.getBoundingClientRect().height ?? 0;
+
 /**
  * Brings a block of the page into view and gives it the focus. A page loads bit by bit, so `find` is asked again and the block kept in place
  * until the page has settled or the reader acts. Returns what ends it.
@@ -42,7 +45,7 @@ export function bring(page: HTMLElement, find: () => HTMLElement | null, { press
     if (!block || !boxes.length || (pressed && boxes.every((box) => shows(block, box)))) return;
     const seen = pressed && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Only the last one can move for all to see: where the block stands in it is known once the inner ones have moved.
-    boxes.forEach((box, index) => box.scrollTo({ top: box.scrollTop + below(block, box) - (at[index] ?? GAP), behavior: seen && index === boxes.length - 1 ? "smooth" : "auto" }));
+    boxes.forEach((box, index) => box.scrollTo({ top: box.scrollTop + below(block, box) - (at[index] ?? GAP + covered(box)), behavior: seen && index === boxes.length - 1 ? "smooth" : "auto" }));
     if (block === focused) return;
     focused = block;
     if (block.tabIndex < 0) block.tabIndex = -1; // a link or a button keeps its place among the others
