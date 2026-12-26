@@ -717,8 +717,8 @@ class PaperOrderService:
             never = self._never_possible(request)
             bar = self.market.as_if(symbol, session)
             answer: dict[str, Any] = {
-                "symbol": symbol, "side": request.normalised_side, "quantity": int(quantity), "limitPrice": limit_price,
-                "session": session, "refusals": [reason_of(never[0])] if never else [],
+                "symbol": symbol, "name": self.market.name(symbol), "side": request.normalised_side, "quantity": int(quantity),
+                "limitPrice": limit_price, "session": session, "sendable": never is None, "refusals": [reason_of(never[0])] if never else [],
                 "last": None, "estimate": None, "industry": None}
             if bar is None or (never and never[0] == "not_in_panel"):
                 return answer

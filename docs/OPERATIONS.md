@@ -244,9 +244,14 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
   只减仓锁，人工解除：
   `quantagent paper-clear-kill-switch --confirm --author <名字> --reason "<≥8 字理由>"`
   （解除时把回撤峰值重新锚定到当前权益，见 HISTORY Round 31）。
-- 未提供行业图（`--sector-map` / `QUANTAGENT_PAPER_SECTOR_MAP`）时一切 BUY 被拒绝
-  `industry_unmeasured`。
-- 分红送转在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）。
+  `--ledger` 指账户自己的账本：网页账户是 `runtime/paper_orders/` 下的 `operational.jsonl`，先停网页服务再运行。
+- 连续循环未提供行业图（`--sector-map`）时一切 BUY 被拒绝 `industry_unmeasured`；网页账户默认读带日期的
+  `u0/pit/industry_sw/`，`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先，`run_quant_ui.sh` 不再代为指定。
+- 分红送转：连续循环在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）；网页账户按同一规则（`credit_of_step`）自己判断。
+- **网页账户持有股票时，每个交易日收盘后、当天之内要运行** `scripts/u0_eod_snapshot.py capture --allow-network`（见 §1，尚无 cron 行，是否排程待所有者决定）。
+  它的 `prev_close` 说明那天有没有除权除息；缺了它，又没有在那天之后取得的复权因子，账户就停在前一天，等待中的委托也不成交。
+  错过的快照不能补采，只能在之后的日子重取全市场复权因子：写入新的 `u0/pit_<日期>/`（`adjust_factors` 与 `corporate_actions` 两张表连同 manifest，`failed` 为 0 才算数），
+  不得覆盖 `pit/`；`u0_pit_intervals.py factors` 现在只写 `pit/`，限制同上文“分红送转”一段。账户下一分钟自动接着处理。
 
 ## 4. Web 工作站 / Workstation runbook
 
