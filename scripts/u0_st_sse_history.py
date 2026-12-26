@@ -3,8 +3,8 @@
 
   check    the limits of both registrations -> <second_source>/st35/check.json, and the reader's list when it is drawn
   build    the evidence table, only if every limit holds (A3 read included); --candidate writes a refused one under its name
-  notices  a company's notices in a window (short names as printed, titles about warnings, halts, names): for the reader
-  notice   the text of one of them
+  notices  --allow-network: a company's notices in a window (short names as printed, titles about warnings, halts, names): for the reader
+  notice   --allow-network: the text of one of them
 
 Inputs: the tables extracted from the pinned Baostock collection (<second_source>/zsm), Tushare's ST intervals, cninfo's
 notices, the exchange's list of unusual trading. The live panel is changed by u0_second_source.py panel, by the owner only.
@@ -219,12 +219,18 @@ def _quiet_hours() -> None:
         raise SystemExit("cninfo is left to the daily job between 05:45 and 08:00 JST; try later")
 
 
+def _may_ask_cninfo(args: argparse.Namespace) -> None:
+    if not args.allow_network:
+        raise SystemExit(f"{args.command} is not in the cache: asking cninfo needs --allow-network")
+    _quiet_hours()
+
+
 def cmd_notices(args: argparse.Namespace) -> int:
     import u0_st_announcements as st30
 
     cache = args.root / FOLDER / "reader/cache" / f"{args.symbol}_{args.first}_{args.last}.json"
     if not cache.exists():
-        _quiet_hours()
+        _may_ask_cninfo(args)
         lists = (base.PIT / "_st_forward/cninfo_stock_lists").glob("*")
         orgs = {r["code"]: r["orgId"] for p in lists for r in json.loads(p.read_text(encoding="utf-8")).get("stockList", [])}
         rows, page, total = [], 1, None
@@ -262,7 +268,7 @@ def cmd_notice(args: argparse.Namespace) -> int:
         raise SystemExit("not the address of a notice as `notices` prints it")
     cache = args.root / FOLDER / "reader/cache" / (args.url.replace("/", "_") + ".txt")
     if not cache.exists():
-        _quiet_hours()
+        _may_ask_cninfo(args)
         time.sleep(0.4)
         answer = requests.get(st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
         answer.raise_for_status()
@@ -291,6 +297,8 @@ def main() -> int:
     notice.add_argument("url")
     notice.add_argument("--chars", type=int, default=2500)
     notice.set_defaults(func=cmd_notice)
+    for command in (notices, notice):
+        command.add_argument("--allow-network", action="store_true", help="ask cninfo for what is not in the cache")
     args = parser.parse_args()
     return args.func(args)
 

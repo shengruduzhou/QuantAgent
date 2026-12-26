@@ -354,6 +354,29 @@ def test_the_second_sample_leaves_out_what_was_read_and_repeats_what_was_missed(
     assert not set(new["symbol"]) & set(places["symbol"])
 
 
+@pytest.mark.parametrize("command", [("notices", "600001.SH", "2020-01-01", "2020-02-01"), ("notice", "finalpage/2020-01-02/1.PDF")])
+def test_the_reader_asks_cninfo_only_with_the_flag(command, monkeypatch, tmp_path) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import requests
+    import u0_st_announcements as st30
+    import u0_st_sse_history as history
+
+    def asked(*args, **kwargs):
+        raise ConnectionError("asked")
+
+    monkeypatch.setattr(requests, "get", asked)
+    monkeypatch.setattr(st30, "_post", asked)
+    monkeypatch.setattr(history, "_quiet_hours", lambda: None)
+    monkeypatch.setattr(history.base, "PIT", tmp_path)
+    lists = tmp_path / "_st_forward/cninfo_stock_lists/one.json"
+    lists.parent.mkdir(parents=True)
+    lists.write_text('{"stockList": [{"code": "600001", "orgId": "x"}]}')
+    for flag, stops in (((), SystemExit), (("--allow-network",), ConnectionError)):
+        monkeypatch.setattr("sys.argv", ["x", "--root", str(tmp_path), *command, *flag])
+        with pytest.raises(stops, match="--allow-network" if stops is SystemExit else "asked"):
+            history.main()
+    assert not (tmp_path / "st35").exists()
+
 def test_a_date_inside_a_halt_counts_as_the_first_session_with_trade() -> None:
     rows, _, key, read = _reading()
     perfect = ss.score_readings(key, read, rows)
