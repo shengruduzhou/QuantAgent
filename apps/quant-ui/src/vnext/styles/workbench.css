@@ -305,7 +305,7 @@
 .vnext-shell .source-list .period { white-space: nowrap; }
 .vnext-shell .source-list table :is(th:first-child, td:nth-child(2)) { width: 1%; }
 .vnext-shell .source-list .data-table tbody th:not(.short) { min-width: 14em; }
-.vnext-shell:lang(en) .source-list .data-table tbody th:not(.short) { min-width: 15em; }
+.vnext-shell:lang(en) .source-list .data-table tbody th:not(.short) { min-width: 13.6em; }
 .vnext-shell .source-list td:last-child { padding-right: var(--vnx-space-1); font-size: var(--vnx-text-small); }
 .vnext-shell .version { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; }
 
