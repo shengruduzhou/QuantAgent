@@ -5,6 +5,7 @@ import gzip
 import json
 import zlib
 from argparse import Namespace
+from datetime import time
 
 import pandas as pd
 import pytest
@@ -169,3 +170,74 @@ def test_an_excerpt_is_short_and_shows_the_table_of_the_period_end_first():
     # many places over page breaks: the separators and page marks count towards the limit
     many = ("股东总数\f" + "无" * 600) * 9
     assert len(build.holder_excerpt(many, "600001")) <= build.HOLDER_EXCERPT
+
+
+def test_holders_pages_asks_nothing_without_the_flag_or_after_a_refusal(root, monkeypatch):
+    build.cmd_holders(_args(root))
+    monkeypatch.setattr(holder_pages, "fetch_pages", lambda *a, **k: pytest.fail("a request"))
+    with pytest.raises(SystemExit, match="--allow-network"):
+        build.cmd_holders_pages(_args(root, stop_at=time(5, 45)))
+    build.record_refusal(root / "_raw" / "HOST_REFUSED.json", "HTTP 403")
+    with pytest.raises(SystemExit, match="removed by hand"):
+        build.cmd_holders_pages(_args(root, stop_at=time(5, 45), allow_network=True))
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_a_refusal_leaves_the_marker_and_exit_code_5(root, monkeypatch, status):
+    build.cmd_holders(_args(root))
+    asked = []
+
+    class Session:
+        headers: dict = {}
+
+        def get(self, url, **kwargs):
+            asked.append(url)
+            return type("Answer", (), {"status_code": status, "__enter__": lambda s: s, "__exit__": lambda *a: False})()
+
+    monkeypatch.setattr(build.requests, "Session", Session)
+    monkeypatch.setattr(build, "paused_reason", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as stopped:
+        build.cmd_holders_pages(_args(root, stop_at=time(5, 45), allow_network=True))
+    assert stopped.value.code == 5 and len(asked) == 1
+    assert str(status) in build.refusal(root / "_raw" / "HOST_REFUSED.json")["reason"]
+
+
+def test_another_jobs_refusal_stops_a_running_fetch_and_keeps_its_record(root, monkeypatch):
+    build.cmd_holders(_args(root))
+    marker = root / "_raw" / "HOST_REFUSED.json"
+
+    class Session:
+        headers: dict = {}
+
+        def get(self, url, **kwargs):
+            pytest.fail("a request after another job was refused")
+
+    real, asked = build.refusal, []
+
+    def seen_at_the_start_only_then(path):      # the other job is refused while this one is already running
+        if not asked:
+            asked.append(path)
+            build.record_refusal(marker, "fetch-notices: HTTP 429")
+            return None
+        return real(path)
+
+    monkeypatch.setattr(build.requests, "Session", Session)
+    monkeypatch.setattr(build, "refusal", seen_at_the_start_only_then)
+    monkeypatch.setattr(build, "paused_reason", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as stopped:
+        build.cmd_holders_pages(_args(root, stop_at=time(5, 45), allow_network=True))
+    assert stopped.value.code == 5
+    assert real(marker)["reason"] == "fetch-notices: HTTP 429"
+
+
+def test_the_vendor_is_not_asked_again_after_a_refusal(tmp_path, monkeypatch):
+    asked = []
+
+    def refuse(client, report, columns, where, key, **kwargs):
+        asked.append(where)
+        raise build.DatacenterError("HTTP 456")
+
+    monkeypatch.setattr(build, "fetch_rows", refuse)
+    with pytest.raises(SystemExit, match="will not retry"):
+        build.fetch_holder_counts(tmp_path, pd.date_range("2014-03-31", periods=4, freq="QE"))
+    assert len(asked) == 1

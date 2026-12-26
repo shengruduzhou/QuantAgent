@@ -39,6 +39,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from time import sleep
 
@@ -1483,17 +1484,10 @@ def cmd_holders_pages(args) -> None:
             raise HostRefused(f"another job was refused: {known['reason']}")
         return paused_reason(datetime.now(JST), stop_at=args.stop_at)
 
-    def download(url: str) -> bytes:
-        response = session.get(holder_pages.URL_ROOT + url.strip().lstrip("/"), timeout=90)
-        if response.status_code in (403, 429):
-            raise HostRefused(f"HTTP {response.status_code}")
-        response.raise_for_status()
-        return response.content
-
     session = requests.Session()           # one connection
     session.headers["User-Agent"] = "Mozilla/5.0 (X11; Linux x86_64) research-crawler"
     try:
-        counts = holder_pages.fetch_pages(jobs, args.root / "_raw" / HOLDERS_PAGES, download,
+        counts = holder_pages.fetch_pages(jobs, args.root / "_raw" / HOLDERS_PAGES, partial(holder_pages.download, session),
                                           workers=min(args.workers, HOLDER_WORKERS - 1), paused=paused,
                                           log=lambda line: print(line, flush=True))
     except HostRefused as exc:

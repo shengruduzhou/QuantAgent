@@ -5,7 +5,9 @@ them. For the reports whose holder count could not be read there, this module as
 for the same PDF once more and keeps, beside that store and never in it, every page
 with the words and the page after it, as running text and in pypdf's layout mode
 (where the columns of a table stay beside their labels). A file whose sha256 is not
-the one of the first download is another document: it is recorded and not read.
+the one of the first download is another document: it is recorded and not read. If it is
+not even a PDF it is a page the host put in the file's place: that is a refusal,
+like a redirect, a 403 or a 429, and nothing is recorded for the document.
 """
 
 from __future__ import annotations
@@ -18,19 +20,20 @@ import time
 import unicodedata
 import zlib
 from concurrent.futures import ProcessPoolExecutor
-from importlib.metadata import version
 from pathlib import Path
 from typing import Callable, Iterable
 
 from quantagent.data.ashare.fetch_window import HostRefused
+from quantagent.data.ashare.filing_store import PYPDF_VERSION
 from quantagent.data.ashare.holder_counts import WORDS
 from quantagent.data.ashare.http import utc_now
 
-PYPDF_VERSION = version("pypdf")
 URL_ROOT = "http://static.cninfo.com.cn/"
 #: one request at a time, and at least this long between the starts of two
 SECONDS_PER_REQUEST = 1.0
 MAX_FAILURES = 5
+#: no report is larger (the largest of the first download has 41 million bytes)
+MAX_BYTES = 128 * 1024 * 1024
 
 #: the parser's words, and the heading over the table: a table printed column by column may split its own labels
 _PAGE_WORDS = re.compile(WORDS.pattern + "|股东数量")
@@ -63,6 +66,26 @@ def open_store(path: str | Path) -> sqlite3.Connection:
     for statement in _SCHEMA:
         db.execute(statement)
     return db
+
+
+def is_pdf(content: bytes) -> bool:
+    return content[:5].lstrip()[:4] == b"%PDF"
+
+
+def download(session, url: str, *, max_bytes: int = MAX_BYTES) -> bytes:
+    """One GET of one file: no redirect is followed and no body larger than ``max_bytes`` is taken."""
+    response = session.get(URL_ROOT + url.strip().lstrip("/"), timeout=90, allow_redirects=False, stream=True)
+    with response:
+        status = response.status_code
+        if status in (403, 429) or 300 <= status < 400:
+            raise HostRefused(f"HTTP {status}")
+        response.raise_for_status()
+        body = bytearray()
+        for block in response.iter_content(1 << 16):
+            body += block
+            if len(body) > max_bytes:
+                raise ValueError(f"more than {max_bytes} bytes")
+    return bytes(body)
 
 
 def read_pages(content: bytes) -> tuple[int, list[tuple[int, int, str, str]]]:
@@ -121,9 +144,10 @@ def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, downloa
                 seconds_per_request: float = SECONDS_PER_REQUEST) -> dict[str, int]:
     """Fetch (announcement_id, url, expected sha256) one after another and keep the pages with the words.
 
-    Waits while ``paused`` names a reason. ``HostRefused`` (a 403/429 from
-    ``download``, or MAX_FAILURES failed downloads in a row) ends the run after
-    what is already downloaded has been stored.
+    Waits while ``paused`` names a reason. ``HostRefused`` (from ``download``, a
+    file that is neither the one asked for nor a PDF, or MAX_FAILURES failed
+    downloads in a row) ends the run after what is already downloaded has been
+    stored.
     """
     db = open_store(store)
     done = {r[0] for r in db.execute(f"SELECT announcement_id FROM documents WHERE status IN ({','.join('?' * len(SETTLED))})",
@@ -161,8 +185,11 @@ def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, downloa
                     refused = f"{in_a_row} failures in a row, last: {str(exc)[:160]}"
                     break
                 continue
-            in_a_row = 0
             sha = hashlib.sha256(content).hexdigest()
+            if sha != expected and not is_pdf(content):
+                refused = f"neither the file asked for nor a PDF ({len(content)} bytes): {url}"
+                break
+            in_a_row = 0
             if sha != expected:
                 status = _store(db, str(aid), url, expected, sha, len(content), None, None, utc_now())
                 counts[status] = counts.get(status, 0) + 1
