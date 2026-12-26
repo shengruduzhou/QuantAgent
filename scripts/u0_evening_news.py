@@ -48,6 +48,7 @@ LINK = re.compile(r'href="https?://(tv\.cctv\.com/\d{4}/\d\d/\d\d/VIDE\w+\.shtml
 CHANGED = re.compile(r"var fdate\s*=\s*'(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d)'")
 LEAD = re.compile(r"^央视网消息\s*[(（]\s*新闻联播\s*[)）]\s*[:：]?\s*")
 PROGRAMME = re.compile(r"《新闻联播》\s*\d{8}")
+TAG = re.compile(r"</?[A-Za-z!][^<>]*>")          # 《实施<促进科技成果转化法>若干规定》 names a law, not a tag
 COLUMNS = ["date", "position", "title", "text", "published_at", "available_at", "quality_status", "confidence", "source", "source_endpoint",
            "retrieved_at", "raw_hash", "listed_title"]
 
@@ -60,7 +61,7 @@ def between(text: str, start: str, end: str) -> str:
 
 
 def plain(body: str) -> str:
-    text = html.unescape(re.sub(r"<[^<>]*>", "", re.sub(r"</p>|<br[^<>]*>", "\n", body)))
+    text = html.unescape(TAG.sub("", re.sub(r"</p>|<br[^<>]*>", "\n", body)))
     return LEAD.sub("", "\n".join(filter(None, (line.strip() for line in text.split("\n")))))
 
 
@@ -77,10 +78,10 @@ def listed(page: str) -> dict[str, str]:
     """Address and title of every item in the list of a day, in its order; the list has had three forms since 2016."""
     found: dict[str, str] = {}
     for anchor in page.split("<a ")[1:]:
-        tag, _, inside = anchor.partition(">")
-        inside = inside.partition("</a>")[0]
-        if link := LINK.search(tag):
-            found[link[1]] = found.get(link[1]) or title_of(between(tag, 'title="', '"') or between(inside, '<div class="title">', "</div>") or inside)
+        anchor = anchor.partition("</a>")[0]
+        if link := LINK.search(anchor):
+            title = between(anchor, ' title="', '"') or between(anchor, '<div class="title">', "</div>") or anchor.partition(">")[2]
+            found[link[1]] = found.get(link[1]) or title_of(title)
     return found
 
 
@@ -95,7 +96,8 @@ def item(page: str) -> dict:
     for old in ("content_area", "cnt_bd"):
         body = body or between(between(page, f'<div class="{old}"', "</div>") + "</div>", ">", "</div>")
     changed = CHANGED.search(page)
-    return {"title": title_of(between(page, "<title>", "</title>")), "text": plain(body), "published_at": pd.Timestamp(changed[1]) if changed else pd.NaT}
+    return {"title": title_of(between(page, "<title>", "</title>")), "text": plain(body),
+            "published_at": pd.to_datetime(changed[1] if changed else None, format="%Y/%m/%d %H:%M:%S", errors="coerce")}
 
 
 def ask(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None]:
@@ -107,8 +109,8 @@ def ask(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None]:
     items = []
     for link in links:
         page = client.get(f"https://{link}", encoding="utf-8")
-        lost = gone(page.status_code, page.text)
-        if not lost and not (page.ok and page.text.rstrip().endswith("</html>") and item(page.text)["title"] and CHANGED.search(page.text)):
+        whole = item(page.text) if page.ok and page.text.rstrip().endswith("</html>") else {"title": ""}
+        if not gone(page.status_code, page.text) and not (whole["title"] and pd.notna(whole["published_at"])):
             return {}, f"{link}: {page.error or 'neither an item nor a page that is gone'}"
         items.append({"url": f"https://{link}", "status": page.status_code, "retrieved_at": page.retrieved_at, "html": page.text})
     if all(gone(one["status"], one["html"]) for one in items):
@@ -120,7 +122,14 @@ def file_of(raw: Path, day: pd.Timestamp) -> Path:
     return raw / f"{day:%Y}/{day:%Y%m%d}.json.gz"
 
 
+def tried(raw: Path, day: pd.Timestamp) -> float:
+    """When the day failed last; 0 for a day that never did."""
+    mark = file_of(raw, day).with_suffix(".failed")
+    return mark.stat().st_mtime if mark.exists() else 0.0
+
+
 def fetch(raw: Path, days: pd.DatetimeIndex, client: HttpClient) -> int:
+    """Days that failed before wait behind all others, the one tried longest ago first: they cannot stop the rest again and again."""
     lock, enough, in_a_row, failed = Lock(), Event(), 0, 0
 
     def one(day: pd.Timestamp) -> None:
@@ -128,12 +137,15 @@ def fetch(raw: Path, days: pd.DatetimeIndex, client: HttpClient) -> int:
         if enough.is_set():
             return
         found, error = ask(client, day)
-        if not error:
-            path = file_of(raw, day)
-            path.parent.mkdir(parents=True, exist_ok=True)
+        path = file_of(raw, day)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if error:
+            path.with_suffix(".failed").touch()
+        else:
             part = path.with_suffix(".part")
             part.write_bytes(gzip.compress(json.dumps(found, ensure_ascii=False).encode(), mtime=0))
             part.replace(path)
+            path.with_suffix(".failed").unlink(missing_ok=True)
         with lock:
             failed, in_a_row = failed + bool(error), in_a_row + 1 if error else 0
             if error:
@@ -142,7 +154,7 @@ def fetch(raw: Path, days: pd.DatetimeIndex, client: HttpClient) -> int:
                 enough.set()
 
     with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-        list(pool.map(one, [day for day in days if not file_of(raw, day).exists()]))
+        list(pool.map(one, sorted((day for day in days if not file_of(raw, day).exists()), key=lambda day: (tried(raw, day), day))))
     left = sum(not file_of(raw, day).exists() for day in days)
     print(f"{failed} days failed, {left} of {len(days)} are missing" + (": stopped, the host no longer answers" if enough.is_set() else ""))
     return 1 if left else 0
@@ -215,13 +227,18 @@ def build(raw: Path, out: Path, days: pd.DatetimeIndex, collections: list[Path])
     path = out / "items.parquet"
     out.mkdir(parents=True, exist_ok=True)
     rows.to_parquet(path, index=False)
+    verdicts = {year: (found["titles"], found["texts"]) for year, found in report["years"].items()}
     early = int((rows["available_at"] < rows[["published_at"]].assign(least=rows["date"] + KNOWN_FROM).max(axis=1)).sum())
-    build_manifest_for_frame(dataset_name="evening_news", vendor="tv.cctv.com", frame=rows, output_paths=[path], raw_paths=[raw],
-                             start_date=f"{days[0]:%Y-%m-%d}", end_date=f"{days[-1]:%Y-%m-%d}", required_columns=COLUMNS,
-                             pit_violation_count=early, extra=report).write(out / "items.manifest.json")
+    manifest = build_manifest_for_frame(
+        dataset_name="evening_news", vendor="tv.cctv.com", frame=rows, output_paths=[path], raw_paths=[raw], start_date=f"{days[0]:%Y-%m-%d}",
+        end_date=f"{days[-1]:%Y-%m-%d}", required_columns=COLUMNS, pit_violation_count=early, extra=report,
+        warnings=[f"{year}: titles {titles}, texts {texts}" for year, (titles, texts) in verdicts.items() if (titles, texts) != ("PASS", "PASS")])
+    failed = bool(early) or any("FAIL" in both for both in verdicts.values())
+    manifest.quality_status = "failed" if failed else manifest.quality_status
+    manifest.write(out / "items.manifest.json")
     (out / "checks.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     print(json.dumps(report, indent=1, ensure_ascii=False))
-    return 4 if early or any("FAIL" in (year["titles"], year["texts"]) for year in report["years"].values()) else 0
+    return 4 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

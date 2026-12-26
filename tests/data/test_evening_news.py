@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -75,7 +76,8 @@ def test_a_day_is_kept_with_all_its_pages_and_not_asked_for_again(tmp_path):
 
 
 @pytest.mark.parametrize("answer", [SILENT, refused(418), refused(302), served("<html><title>请输入验证码</title></html>"), served(""),
-                                    served(OLD.format(AT_SEVEN)[:-20]), served(OLD.replace("fdate", "other"))])
+                                    served(OLD.format(AT_SEVEN)[:-20]), served(OLD.replace("fdate", "other")), served(OLD.format("2016/02/31 19:09:13")),
+                                    served(OLD.format(AT_SEVEN).replace("[视频]国务院公布《决定》", "[视频]"))])
 def test_a_day_is_not_kept_when_a_page_is_neither_an_item_nor_gone(tmp_path, answer):
     assert news.fetch(tmp_path, DAYS, archive(c=answer)) == 1
     assert not list(tmp_path.rglob("*.gz"))
@@ -86,6 +88,11 @@ def test_of_a_page_that_is_gone_the_title_stays_and_it_is_never_known(tmp_path, 
     lost = rows_of(tmp_path, archive(c=answer)).loc[2]
     assert (lost["quality_status"], lost["title"], lost["text"], lost["raw_hash"], lost["confidence"]) == ("TITLE_ONLY", "国务院公布《决定》", "", "", 0.0)
     assert pd.isna(lost["published_at"]) and pd.isna(lost["available_at"])
+
+
+def test_an_item_that_speaks_of_the_error_page_is_not_gone(tmp_path):
+    page = OLD.format(AT_SEVEN).replace("<div>其他</div>", "<!-- http://www.cntv.cn/error.html -->" + " " * 1000)
+    assert rows_of(tmp_path, archive(b=served(page))).loc[1, "quality_status"] == "OK"
 
 
 def test_a_day_of_which_every_page_is_gone_is_not_kept(tmp_path):
@@ -117,6 +124,34 @@ def test_single_days_that_fail_do_not_stop_it(tmp_path, monkeypatch):
         source.pages |= archive(day).pages
     assert news.fetch(tmp_path, days, source) == 1
     assert all(news.INDEX.format(day) in source.asked for day in days)
+
+
+def test_days_that_always_fail_do_not_keep_the_others_from_being_asked_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(news, "SIDE_BY_SIDE", 1)
+    days = pd.date_range("2016-03-01", periods=4 * news.MAX_FAILURES)
+    source = Archive({news.INDEX.format(day): SILENT for day in days})
+    for day in days[1::2]:
+        source.pages |= archive(day).pages
+    monkeypatch.setattr(news, "MAX_FAILURES", 1)                                                        # each start gets as far as the first day that fails
+    for _ in range(len(days[::2]) + 1):
+        assert news.fetch(tmp_path, days, source) == 1
+    assert [day for day in days if news.file_of(tmp_path, day).exists()] == list(days[1::2])
+    marks = {day: news.file_of(tmp_path, day).with_suffix(".failed") for day in days[::2]}
+    for age, mark in enumerate(marks.values()):
+        os.utime(mark, (1000 - age, 1000 - age))
+    source.asked.clear()
+    news.fetch(tmp_path, days, source)
+    assert source.asked == [news.INDEX.format(days[-2])]                                                # the one that was tried longest ago
+    news.fetch(tmp_path, days[:1], archive(days[0]))
+    assert news.file_of(tmp_path, days[0]).exists() and not marks[days[0]].exists()
+
+
+@pytest.mark.parametrize("form", LISTED)
+def test_a_name_in_angle_brackets_is_no_tag(form):
+    title = "国务院印发《实施<中华人民共和国促进科技成果转化法>若干规定》"
+    assert news.listed(form.format(link("a"), title) + form.format(link("b"), "下一条")) == {link("a"): title, link("b"): "下一条"}
+    page = OLD.format(AT_SEVEN).replace("国务院公布《决定》", title).replace("&ldquo;决定&rdquo;", "《实施<b><促进科技成果转化法></b>若干规定》")
+    assert news.item(page)["title"] == title and news.item(page)["text"].startswith("国务院公布《实施<促进科技成果转化法>若干规定》。")
 
 
 @pytest.mark.parametrize("page", [OLD, NEW])
@@ -166,7 +201,7 @@ def test_the_texts_are_compared_with_every_collection(tmp_path):
     for nothing in ([], [tmp_path / "empty"], [collection(tmp_path / "later", day=pd.Timestamp("2017-03-01"))]):
         assert news.build(raw, out, DAYS, nothing) == 0 and verdicts(out) == {"2016": ("PASS", "NOT COMPARED")}
     manifest = json.loads((out / "items.manifest.json").read_text())
-    assert manifest["row_count"] == 6 and manifest["pit_violation_count"] == 0 and list(manifest["content_hashes"].values()) == [sha256((out / "items.parquet").read_bytes()).hexdigest()]
+    assert (manifest["row_count"], manifest["pit_violation_count"], manifest["quality_status"]) == (6, 0, "warning") and list(manifest["content_hashes"].values()) == [sha256((out / "items.parquet").read_bytes()).hexdigest()]
 
 
 def test_every_day_needs_its_items_and_every_year_its_texts(tmp_path):
@@ -177,6 +212,15 @@ def test_every_day_needs_its_items_and_every_year_its_texts(tmp_path):
     assert verdicts(out) == {"2016": ("PASS", "FAIL"), "2017": ("PASS", "NOT COMPARED")}                 # five texts of six items
     assert news.build(raw, out, pd.date_range(later, periods=2), []) == 4 and verdicts(out) == {"2017": ("FAIL", "FAIL")}        # a day is missing
     assert news.build(tmp_path / "none", out, DAYS, []) == 4 and verdicts(out) == {"2016": ("FAIL", "FAIL")}
+    assert json.loads((out / "items.manifest.json").read_text())["quality_status"] == "failed"
+
+
+def test_one_day_without_its_texts_fails_the_year_however_many_the_others_have(tmp_path):
+    raw, next_day = tmp_path / "raw", DAY + pd.Timedelta(days=1)
+    news.fetch(raw, DAYS, archive(b=served(LOST), c=served(LOST)))
+    news.fetch(raw, pd.DatetimeIndex([next_day]), archive(next_day, names=[f"x{i}" for i in range(300)]))
+    assert news.build(raw, tmp_path / "out", pd.DatetimeIndex([DAY, next_day]), []) == 4
+    assert json.loads((tmp_path / "out/checks.json").read_text())["years"]["2016"]["items with a text"] > news.MIN_SHARE
 
 
 def test_a_day_with_few_items_or_the_items_of_another_day_does_not_pass(tmp_path):
