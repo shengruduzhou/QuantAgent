@@ -10,11 +10,15 @@ import sys
 import time
 
 import httpx
+import pandas as pd
 import polars as pl
 import pytest
 
+from quantagent.data.ashare.session_gaps import load_suspension_evidence, panel_integrity
 from services.quant_api.app import create_app
+from services.quant_api.services.governance import BLIND_START
 from services.quant_api.services.jobs import JobManager, JobRecord, _parse_event_line
+from services.quant_api.services.market_day import PANEL
 
 
 def request(app, method: str, url: str, **kwargs):
@@ -62,6 +66,35 @@ def test_coverage_finds_duplicates_gaps_and_days_the_exchange_was_closed(quant_u
     # Two rows on the last day; one and two on the days before it.
     assert (data["lastDayRows"], data["typicalDayRows"]) == (2, 2)
     assert data["calendarIssue"] is None
+
+
+def test_the_missing_days_have_names_and_add_up_to_what_the_healthcheck_counts(quant_ui_settings) -> None:
+    """"5 stocks miss 240 days, 1 stock stopped", and nowhere which ones."""
+    ask = lambda: request(create_app(quant_ui_settings), "GET", "/api/data/unexplained-gaps")
+    assert ask().status_code == 422  # no calendar: not "none is missing"
+    days = ["2026-05-15", "2026-05-18", BLIND_START, "2026-05-20", "2026-05-21", "2026-05-22"]
+    write_calendar(quant_ui_settings, days)
+    traded = {"600001.SH": days, "600002.SH": days[:2] + days[4:], "600003.SH": days[:3], "600004.SH": days[:3], "600005.SH": days[:1] + days[2:]}
+    bars = pd.DataFrame([(symbol, pd.Timestamp(day)) for symbol, seen in traded.items() for day in seen], columns=["symbol", "trade_date"])
+    panel, pit = quant_ui_settings.runtime_root / PANEL, quant_ui_settings.runtime_root / "data/u0/pit"
+    panel.parent.mkdir(parents=True, exist_ok=True)
+    bars.to_parquet(panel)
+    halt = pd.DataFrame({"symbol": ["600004.SH"], "effective_start": [pd.Timestamp(days[3])], "effective_end": [pd.Timestamp(days[5])],
+                         "suspension_reason": "重大事项", "evidence": "dated"})
+    halt.to_parquet(pit / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.to_datetime(days)}).to_parquet(pit / "covered_sessions.parquet")
+    pd.DataFrame({"symbol": pd.Series(dtype=str), "effective_start": pd.Series(dtype="datetime64[ns]")}).to_parquet(pit / "delisting_intervals.parquet")
+
+    said = ask().json()["data"]
+    assert (said["since"], said["through"], said["sourcePath"]) == (BLIND_START, days[-1], f"runtime/{PANEL}")
+    assert [(row["symbol"], row["stopped"], row["days"], row["first"], row["last"]) for row in said["stocks"]] == [
+        ("600002.SH", False, 2, BLIND_START, "2026-05-20"),  # goes on afterwards
+        ("600003.SH", True, 3, "2026-05-20", days[-1])]      # the halted one has a reason, and 05-18 lies before the window
+    halts, covered = load_suspension_evidence([pit])
+    counted = panel_integrity(bars, sessions=pd.to_datetime(days), suspension_intervals=halts, snapshot_dates=covered,
+                              delisting_dates=None, start=BLIND_START, expected_universe=None)
+    assert counted["interior_unexplained"] == sum(row["days"] for row in said["stocks"] if not row["stopped"])
+    assert counted["trailing_unexplained_symbols"] == sum(row["stopped"] for row in said["stocks"])
 
 
 def test_coverage_reads_the_shanghai_day_of_a_zoned_timestamp(quant_ui_settings) -> None:

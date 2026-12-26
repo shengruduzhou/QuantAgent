@@ -22,6 +22,7 @@ from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
 from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
 from services.quant_api.services.paper_reasons import REASONS
+from quantagent.data.ashare.session_gaps import SessionGapError
 from quantagent.execution.order_manager import IdempotencyConflict
 from quantagent.safety.operating_mode import LiveTradingRejected
 
@@ -100,6 +101,15 @@ def data_coverage(
         return response(services(request).data_manager.coverage(path, date_column=date_column, symbol_column=symbol_column))
     except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/data/unexplained-gaps")
+def unexplained_gaps(request: Request) -> dict:
+    """The stocks the daily healthcheck counts as missing days without a reason, by name."""
+    try:
+        return response(services(request).data_manager.unexplained_gaps())
+    except (OSError, ValueError, KeyError, SessionGapError) as exc:
+        raise HTTPException(422, f"算不出是哪些股票：{exc}")
 
 
 @router.get("/governance/status")

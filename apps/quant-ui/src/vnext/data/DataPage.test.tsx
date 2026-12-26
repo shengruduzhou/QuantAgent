@@ -130,11 +130,33 @@ describe("datasets", () => {
     expect(inspector).not.toHaveTextContent("出现过的全部股票"); // every stock has a row on the last day
   });
 
+  test("the stocks behind the missing days have names; an answer that did not come is no empty list", async () => {
+    const GAPS = { since: "2026-05-19", through: "2026-12-24", sourcePath: "runtime/panel.parquet", stocks: [
+      { symbol: "600037.SH", name: "歌华有线", stopped: false, days: 48, first: "2026-05-19", last: "2026-07-24" }, { symbol: "600636.SH", name: null, stopped: true, days: 19, first: "2026-06-01", last: "2026-06-26" }] };
+    open("/runtime?dataset=market_panel", { "/data/unexplained-gaps": GAPS });
+    const rows = within(await screen.findByRole("table", { name: "缺日线的股票" })).getAllByRole("row").slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual(["歌华有线 600037.SH48 天2026-05-192026-07-24又有行情", "600636.SH 600636.SH19 天2026-06-012026-06-26不再有行情"]);
+    expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/stock-replay?symbol=600037.SH");
+    const block = document.getElementById("missing-stocks") as HTMLElement;
+    expect(block).toHaveTextContent("是现在算出来的：对照日行情面板、交易日历和停牌、退市的记录，规则和每日健康检查相同，从 2026-05-19 数到 2026-12-24。");
+    expect(screen.getByRole("link", { name: "看是哪几只股票、缺哪几天" })).toHaveAttribute("href", "/runtime?view=data&dataset=market_panel#missing-stocks");
+    cleanup();
+
+    open("/runtime?dataset=market_panel", { "/data/unexplained-gaps": new Response(JSON.stringify({ detail: "算不出是哪些股票：交易日历不可读" }), { status: 422 }) });
+    await waitFor(() => expect(document.getElementById("missing-stocks")).toHaveTextContent("算不出是哪些股票：交易日历不可读"));
+    expect(document.getElementById("missing-stocks")).not.toHaveTextContent("一只也没有");
+    cleanup();
+
+    open("/runtime?dataset=security_master", { "/data/unexplained-gaps": GAPS });
+    await detail("选中的数据集");
+    expect(document.getElementById("missing-stocks")).toBeNull();
+  });
+
   test("an up-to-date dataset says what the healthcheck still holds against it, and where all of it stands", async () => {
     open("/runtime?view=data&dataset=market_panel", {});
     const inspector = await detail("选中的数据集");
     expect(inspector).toHaveTextContent("日行情面板最新1 项检查失败");
-    expect(inspector).toHaveTextContent("健康检查里没有通过的行情完整性 从 2026-12-18 起有记录，共 3 个交易日6 只股票停止更新你不用做什么：选股照常进行。");
+    expect(inspector).toHaveTextContent("健康检查里没有通过的行情完整性 从 2026-12-18 起有记录，共 3 个交易日6 只股票停止更新看是哪几只股票、缺哪几天你不用做什么：选股照常进行。");
     expect(within(inspector).getByRole("link", { name: "在今日总览看全部检查" })).toHaveAttribute("href", "/");
     const list = screen.getByRole("table", { name: "数据新鲜度" });
     expect(within(list).getByRole("row", { name: /日行情面板/ })).toHaveTextContent("最新1 项检查失败");

@@ -7,7 +7,7 @@ import type { Healthcheck, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
 import { chinaTime, chinaToday } from "../../utils/format";
-import { Findings, Todo, sinceLine } from "../operations/Finding";
+import { Findings, NamesLink, Todo, countsStocks, sinceLine } from "../operations/Finding";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { BY_HAND, evidenceDue, evidenceLine } from "../paper/accountState";
@@ -89,6 +89,7 @@ export function PipelineHealthPanel({ view, show }: { view: OperationsHealthView
               {failed.flatMap((finding) => finding.details.map((detail) => <li key={`${finding.id} ${detail.text}`} title={detail.raw}>{failed.length > 1 ? t("{0}：{1}", finding.label, detail.text) : detail.text}</li>))}
             </ul>
           ) : null}
+          {!cause && failed.some(countsStocks) ? <p><NamesLink /></p> : null}
           {view.status === "loading" ? <p role="status">{t("正在读取运行记录。")}</p> : null}
           {view.error ? <p role="alert">{t("读不到运行状态（{0}）。不要当作正常处理：先确认 API 在运行，再查看 runtime/paper/fresh_blind/health.json。", view.error)}</p> : null}
         </div>

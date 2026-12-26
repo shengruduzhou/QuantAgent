@@ -66,6 +66,15 @@ export interface DataCoverage {
   calendarIssue: string | null;
 }
 
+/** `GET /api/data/unexplained-gaps`: the stocks behind the numbers of the check of completeness. */
+export interface UnexplainedGaps {
+  since: string;
+  through: string;
+  /** ``stopped``: no price came after the gap; the others go on. */
+  stocks: Array<{ symbol: string; name: string | null; stopped: boolean; days: number; first: string; last: string }>;
+  sourcePath: string;
+}
+
 export interface QuarantineFile {
   path: string;
   sizeBytes: number;

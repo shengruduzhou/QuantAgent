@@ -895,6 +895,7 @@
  "等到登记的日期。": "Wait for the registered date.",
  "等它结束：它最后会自动重新打分和下单。如果它已经不在运行，重新运行 scripts/catchup_supervisor.sh。": "Wait for it to end: at the end it scores and places orders again automatically. If it is no longer running, run scripts/catchup_supervisor.sh again.",
  "算上以前所有的试验，证据还不够强": "The evidence is not strong enough once every earlier trial is counted",
+ "算不出是哪些股票：{0}": "The stocks cannot be worked out: {0}",
  "算不出来": "Cannot be computed",
  "算不出来：{0}": "Cannot be computed: {0}",
  "算这个读数用的成交均价没有复权，其他价格都复权了，所以它不代表这个因子的定义，要重新评估。": "The average price behind this reading was not adjusted while all other prices were, so the reading does not describe the factor as it is defined and has to be redone.",

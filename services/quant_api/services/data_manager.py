@@ -4,12 +4,23 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, Callable
 
+import pandas as pd
 import polars as pl
 
+from quantagent.data.ashare.session_gaps import (
+    GAP_KIND_TRAILING,
+    GAP_UNEXPLAINED,
+    classified_gaps,
+    load_delisting_evidence,
+    load_suspension_evidence,
+)
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.config import ApiSettings, input_path, project_relative
+from services.quant_api.services.governance import BLIND_START
+from services.quant_api.services.market_day import PANEL
+from services.quant_api.services.paper_market import DELISTINGS
 
 #: The check holds one key per row; 16 million rows need about 1.7 GB.
 MAX_ROWS = 40_000_000
@@ -18,11 +29,15 @@ _SUFFIXES = (".parquet", ".csv")
 _TEXT_DATES = ("%Y-%m-%d", "%Y%m%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d")
 _LISTED_DAYS = 12
 _TYPICAL_DAYS = 20
+#: Where the dated halts are, the strongest source first (`scripts/fresh_blind_daily.py::SUSPENSION_DIRS`).
+_HALTS = ("data/u0/pit/suspension_exchange", "data/u0/pit", "data/u0/pit/suspension_fresh")
+#: What a stock has to look back on before the window, as in the healthcheck.
+_LOOK_BACK = pd.Timedelta(days=60)
 
 
 class DataManagerService:
-    def __init__(self, settings: ApiSettings) -> None:
-        self.settings = settings
+    def __init__(self, settings: ApiSettings, name: Callable[[str], str | None] = lambda symbol: None) -> None:
+        self.settings, self.name = settings, name
 
     def quarantine_files(self) -> list[dict[str, Any]]:
         """Files an operator put on the server, not yet part of any dataset."""
@@ -79,6 +94,26 @@ class DataManagerService:
             "closedDays": _days(closed) if known else None,
             "calendarIssue": None if known else calendar_issue or f"交易日历只到 {sessions[-1]}，不覆盖这份数据",
         }
+
+    def unexplained_gaps(self) -> dict[str, Any]:
+        """The stocks behind "240 missing days that nothing explains": which ones, how many sessions, from when to when.
+        The healthcheck records only the numbers, so the names are worked out here, by its own rule: from the panel, the
+        calendar, and the dated halts and delistings."""
+        root, start = self.settings.runtime_root, pd.Timestamp(BLIND_START)
+        sessions, issue = read_sessions(root)
+        if issue:
+            raise ValueError(issue)
+        bars = pd.read_parquet(root / PANEL, columns=["symbol", "trade_date"], filters=[("trade_date", ">=", start - _LOOK_BACK)])
+        halts, read_for = load_suspension_evidence(root / folder for folder in _HALTS)
+        left = load_delisting_evidence([root / path for path in DELISTINGS]).set_index("symbol")["effective_start"]
+        gaps = classified_gaps(bars, pd.DatetimeIndex(sessions), halts, read_for, left if len(left) else None, start)
+        gaps = gaps[gaps["classification"] == GAP_UNEXPLAINED]
+        stocks = [{
+            "symbol": symbol, "name": self.name(symbol), "stopped": kind == GAP_KIND_TRAILING, "days": len(days),
+            "first": days.min().date().isoformat(), "last": days.max().date().isoformat(),
+        } for (kind, symbol), days in gaps.groupby(["gap_kind", "symbol"])["trade_date"]]
+        return {"since": BLIND_START, "through": bars["trade_date"].max().date().isoformat(),
+                "stocks": sorted(stocks, key=lambda row: (row["stopped"], row["symbol"])), "sourcePath": f"runtime/{PANEL.as_posix()}"}
 
 
 def _days(values: list[date]) -> dict[str, Any]:

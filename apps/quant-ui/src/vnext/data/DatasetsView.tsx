@@ -3,9 +3,10 @@ import { StateView } from "../../components/StateView";
 import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import type { DatasetHealth, HealthFinding } from "../../api/operations";
 import { DatasetFreshness, DatasetState, openFindings, worstFirst } from "../dashboard/DataTimeliness";
-import { Findings } from "../operations/Finding";
+import { Findings, countsStocks } from "../operations/Finding";
 import { Command, Fact, Path } from "../workbench/parts";
 import { Coverage } from "./Coverage";
+import { MissingStocks } from "./MissingStocks";
 import { t } from "../../i18n";
 
 function DatasetDetail({ dataset, findings }: { dataset: DatasetHealth; findings: HealthFinding[] }): JSX.Element {
@@ -21,6 +22,7 @@ function DatasetDetail({ dataset, findings }: { dataset: DatasetHealth; findings
             <Link className="ops-link" to="/">{t("在今日总览看全部检查")}</Link>
           </>
         ) : null}
+        {findings.some(countsStocks) ? <MissingStocks /> : null}
         <dl className="atlas-facts">
           <Fact label={t("用于")}>{dataset.feeds}</Fact>
           <Fact label={dataset.cadence === "reference" ? t("刷新于") : t("覆盖到")}>{dataset.coveredThrough ?? t("未知")}{detail ? <small>{detail}</small> : null}</Fact>
