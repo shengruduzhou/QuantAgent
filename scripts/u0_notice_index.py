@@ -11,6 +11,11 @@ the site stated; otherwise the difference is recorded. A Shanghai or Shenzhen mo
 none stated is asked once more at the end. Raw files that are replaced are kept in
 raw/superseded/.
 
+``--tab relation`` fetches the site's second tab (records of meetings with investors) into
+raw_relation/. On that tab the plate values "sh" and "sz" return nothing (measured
+2026-12-26), so it is asked for all exchanges at once, one window a month ("all_YYYYMM").
+The stamp is the time of publication; the day of a meeting in a title is not.
+
 One process, one connection, at most 2 requests a second. No requests on weekdays
 05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
 failures in a row, writes the shared HOST_REFUSED.json and stops.
@@ -47,6 +52,9 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler",
            "Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
 PLATES = ("sh", "sz", "bj")
 PREFIXES = {"sh": ("60", "68", "90"), "sz": ("0", "2", "3"), "bj": ("4", "8", "92")}
+PREFIXES["all"] = PREFIXES["sh"] + PREFIXES["sz"] + PREFIXES["bj"]
+#: tab of the site -> (raw folder, exchanges asked one by one)
+TABS = {"fulltext": ("raw", PLATES), "relation": ("raw_relation", ("all",))}
 PAGE_SIZE = 30
 MAX_PAGES = 100
 REACHABLE = PAGE_SIZE * MAX_PAGES
@@ -145,15 +153,16 @@ def pair_of(code, org) -> tuple[str, str] | None:
 class Window:
     """One exchange and one span of days, with everything the site answered."""
 
-    def __init__(self, site: Site, plate: str, lo: dt.date, hi: dt.date, companies: set, out):
+    def __init__(self, site: Site, plate: str, lo: dt.date, hi: dt.date, companies: set, out, tab: str = "fulltext"):
         self.site, self.plate, self.lo, self.hi, self.companies, self.out = site, plate, lo, hi, companies, out
+        self.tab = tab
         self.ids: set[str] = set()
         self.pairs: set[tuple[str, str]] = set()
         self.rows = 0
 
     def ask(self, span: str, page: int, seen: set, *, sort: str = "", stocks=()) -> dict:
-        data = {"pageNum": str(page), "pageSize": str(PAGE_SIZE), "column": "szse", "tabName": "fulltext",
-                "plate": self.plate, "stock": ";".join(f"{c},{o}" for c, o in stocks), "searchkey": "",
+        data = {"pageNum": str(page), "pageSize": str(PAGE_SIZE), "column": "szse", "tabName": self.tab,
+                "plate": "" if self.plate == "all" else self.plate, "stock": ";".join(f"{c},{o}" for c, o in stocks), "searchkey": "",
                 "secid": "", "category": "", "trade": "", "seDate": span,
                 "sortName": "code" if sort else "", "sortType": sort, "isHLtitle": "false"}
         body = self.site.call("POST", QUERY_URL, "totalAnnouncement", data)
@@ -246,14 +255,14 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def windows(start: dt.date, end: dt.date) -> list[tuple[str, dt.date, dt.date]]:
+def windows(start: dt.date, end: dt.date, plates: tuple = PLATES) -> list[tuple[str, dt.date, dt.date]]:
     """(exchange, first day, last day) in the order of download."""
     out = []
     for first, last in ORDER:
         lo, stop = max(start, dt.date.fromisoformat(first)), min(end, dt.date.fromisoformat(last))
         while lo <= stop:
             month_end = lo.replace(day=calendar.monthrange(lo.year, lo.month)[1])
-            out += [(plate, lo, min(month_end, stop)) for plate in PLATES]
+            out += [(plate, lo, min(month_end, stop)) for plate in plates]
             lo = month_end + dt.timedelta(days=1)
     return out
 
@@ -325,12 +334,13 @@ def keep_old(raw: Path, name: str) -> None:
             os.replace(path, raw / "superseded" / f"{stamp}_{path.name}")
 
 
-def download(site: Site, raw: Path, job: tuple, companies: set, logged: set, number: str) -> None:
+def download(site: Site, raw: Path, job: tuple, companies: set, logged: set, number: str,
+             tab: str = "fulltext") -> None:
     plate, lo, hi = job
     name, before, began, started = f"{plate}_{lo:%Y%m}", site.requests, time.monotonic(), utc_now()
     part = raw / f"{name}.jsonl.gz.part"
     with gzip.open(part, "wt", encoding="utf-8", compresslevel=6) as out:
-        record = Window(site, plate, lo, hi, companies, out).run()
+        record = Window(site, plate, lo, hi, companies, out, tab).run()
     digest = hashlib.sha256(part.read_bytes()).hexdigest()
     keep_old(raw, name)
     os.replace(part, raw / f"{name}.jsonl.gz")
@@ -338,7 +348,7 @@ def download(site: Site, raw: Path, job: tuple, companies: set, logged: set, num
     add_to_log(raw / "companies.jsonl", new)
     logged.update(new)
     record.update(requests=site.requests - before, started_at=started, retrieved_at=utc_now(),
-                  endpoint=QUERY_URL, raw_sha256=digest)
+                  endpoint=QUERY_URL, tab=tab, raw_sha256=digest)
     write_beside(raw / f"{name}.json", json.dumps(record).encode())
     took = max(time.monotonic() - began, 1e-9)
     say(f"WINDOW {number} {name} by={record['by']} stated={record['stated']} "
@@ -359,15 +369,15 @@ def unconfirmed_zeros(raw: Path, jobs: list) -> list:
     return out
 
 
-def ask_again(site: Site, raw: Path, job: tuple, companies: set, logged: set) -> None:
+def ask_again(site: Site, raw: Path, job: tuple, companies: set, logged: set, tab: str = "fulltext") -> None:
     """A second 0 is accepted and noted in the record; anything else fetches the window again."""
     plate, lo, hi = job
     name = f"{plate}_{lo:%Y%m}"
-    stated = int(Window(site, plate, lo, hi, set(), io.StringIO()).ask(f"{lo}~{hi}", 1, set())
+    stated = int(Window(site, plate, lo, hi, set(), io.StringIO(), tab).ask(f"{lo}~{hi}", 1, set())
                  .get("totalAnnouncement") or 0)
     if stated:
         say(f"ZERO {name} now states {stated}; fetching it again")
-        download(site, raw, job, companies, logged, "again")
+        download(site, raw, job, companies, logged, "again", tab)
         return
     path = raw / f"{name}.json"
     write_beside(path, json.dumps({**json.loads(path.read_text()), "zero_asked_again": utc_now()}).encode())
@@ -375,24 +385,25 @@ def ask_again(site: Site, raw: Path, job: tuple, companies: set, logged: set) ->
 
 
 def fetch(site: Site, root: Path, start: dt.date, end: dt.date, *, seed: Path | None,
-          retry_short: bool = False) -> None:
-    raw = root / "raw"
+          retry_short: bool = False, tab: str = "fulltext") -> None:
+    folder, plates = TABS[tab]
+    raw = root / folder
     raw.mkdir(parents=True, exist_ok=True)
     with open(raw / ".fetch.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)       # one process
-        jobs = windows(start, end)
+        jobs = windows(start, end, plates)
         todo = [(p, lo, hi) for p, lo, hi in jobs
                 if not finished(raw / f"{p}_{lo:%Y%m}.json", lo, hi, retry_short=retry_short)]
-        say(f"START windows={len(jobs)} to_do={len(todo)}")
+        say(f"START tab={tab} windows={len(jobs)} to_do={len(todo)}")
         if not todo and not unconfirmed_zeros(raw, jobs):
             return
         companies = known_companies(site, raw, seed)
         logged = set(companies)
         say(f"companies known={len(companies)}")
         for number, job in enumerate(todo, 1):
-            download(site, raw, job, companies, logged, f"{number}/{len(todo)}")
+            download(site, raw, job, companies, logged, f"{number}/{len(todo)}", tab)
         for job in unconfirmed_zeros(raw, jobs):
-            ask_again(site, raw, job, companies, logged)
+            ask_again(site, raw, job, companies, logged, tab)
         say(f"DONE requests={site.requests}")
 
 
@@ -407,6 +418,7 @@ def main(argv=None) -> int:
     p.add_argument("--root", type=Path, default=ROOT)
     p.add_argument("--refusal-marker", type=Path, default=MARKER)
     p.add_argument("--seed-companies", type=Path, default=SEED)
+    p.add_argument("--tab", choices=sorted(TABS), default="fulltext")
     p.add_argument("--retry-short", action="store_true", help="ask again for windows with a listed difference")
     args = parser.parse_args(argv)
     if not args.allow_network:
@@ -415,7 +427,7 @@ def main(argv=None) -> int:
     try:
         if known := refusal(site.marker):
             raise Refused(f"{site.marker}: {known.get('reason')} at {known.get('at')}")
-        fetch(site, args.root, args.start, args.end, retry_short=args.retry_short,
+        fetch(site, args.root, args.start, args.end, retry_short=args.retry_short, tab=args.tab,
               seed=args.seed_companies if args.seed_companies.exists() else None)
     except Refused as exc:
         say(f"HOST_REFUSED {exc}; stopped, will not retry")

@@ -84,11 +84,11 @@ SCHEMA = pa.schema([
     ("raw_file", pa.string()), ("raw_sha256", pa.string()), ("quality_status", pa.string())])
 
 
-def expected_windows(start: dt.date = SPAN[0], end: dt.date = SPAN[1]) -> list[str]:
+def expected_windows(start: dt.date = SPAN[0], end: dt.date = SPAN[1], plates: tuple = PLATES) -> list[str]:
     """Window names ``<plate>_<YYYYMM>``, by month."""
     names, day = [], start.replace(day=1)
     while day <= end:
-        names += [f"{plate}_{day:%Y%m}" for plate in PLATES]
+        names += [f"{plate}_{day:%Y%m}" for plate in plates]
         day += dt.timedelta(days=calendar.monthrange(day.year, day.month)[1])
     return names
 
@@ -162,9 +162,15 @@ def symbol_maps(master: pd.DataFrame, companies: list[tuple[str, str]]) -> tuple
 
 
 def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_code: dict, by_org: dict,
-             rules: Rules) -> pd.DataFrame:
-    """The rows of one window in the table's columns. Row by row: no row depends on another."""
+             rules: Rules, folder: str = "raw") -> pd.DataFrame:
+    """The rows of one window in the table's columns. Row by row: no row depends on another.
+
+    A window of all exchanges ("all_YYYYMM") takes each row's exchange from its code.
+    """
     plate = name.split("_")[0]
+    if plate == "all":
+        plate = plate_of(rows["sec_code"])
+    suffix = plate.str.upper() if isinstance(plate, pd.Series) else plate.upper()
     published = (pd.to_datetime(rows["ms"].astype("int64"), unit="ms", utc=True)
                  .dt.tz_convert("Asia/Shanghai").dt.tz_localize(None))
     known = time_known(published)
@@ -172,7 +178,7 @@ def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_cod
     titles = rows["title"].map(clean_title)
     read = [rules.read(t) for t in titles]
     table = pd.DataFrame({
-        "announcement_id": rows["announcement_id"], "symbol": rows["sec_code"] + "." + plate.upper(),
+        "announcement_id": rows["announcement_id"], "symbol": rows["sec_code"] + "." + suffix,
         "master_symbol": master, "sec_code": rows["sec_code"], "name": rows["name"], "org_id": rows["org_id"],
         "title": titles, "kind": [r[0] for r in read], "classes": [r[1] for r in read],
         "stage": [r[2] for r in read], "about_subsidiary": [r[3] for r in read],
@@ -183,7 +189,7 @@ def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_cod
         "url": [STATIC_URL + str(a) if isinstance(a, str) and a else None for a in rows["adjunct"]],
         "size_kb": pd.to_numeric(rows["size_kb"], errors="coerce").astype("Int64"), "plate": plate,
         "retrieved_at": rows["retrieved_at"], "source": "cninfo", "source_endpoint": ENDPOINT,
-        "raw_file": f"raw/{name}.jsonl.gz", "raw_sha256": digest,
+        "raw_file": f"{folder}/{name}.jsonl.gz", "raw_sha256": digest,
         "quality_status": np.where(not record["complete"], "WINDOW_SHORT",
                                    np.where(master.isna(), "NOT_IN_MASTER", "OK"))}, index=rows.index)
     return table.sort_values(["published_at", "announcement_id", "sec_code"], kind="stable").reset_index(drop=True)
@@ -212,7 +218,7 @@ def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dic
             if not len(rows):
                 continue
             table = table_of(rows, name=name, record=records[name], digest=digest, by_code=maps[0], by_org=maps[1],
-                             rules=rules)
+                             rules=rules, folder=raw.name)
             stats["uploaded_before_session"].update(upload_order(table))
             writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
     os.replace(part, path)
@@ -431,6 +437,23 @@ def number_order(index: pd.DataFrame) -> dict:
     year = timed["published_at"].dt.year.iloc[1:]
     return {int(y): {"pairs": int(len(g)), "inversions": int((g < 0).sum()),
                      "in_order_share": float(1 - (g < 0).mean())} for y, g in step.groupby(year)}
+
+
+def gate_relation(table: pd.DataFrame, notice_ids: pd.Series, records: dict, expected: list[str], stats: dict) -> dict:
+    """The second tab's own table, counted apart: windows, ids, times; rows by exchange and year."""
+    missing = [n for n in expected if n not in records]
+    short = {n: r["short_by"] for n, r in records.items() if r["short_by"]}
+    duplicates = int(table.duplicated(["announcement_id", "sec_code"]).sum())
+    later = int((table["time_known"] & (table["published_at"].dt.normalize() > table["dated"])).sum())
+    year, exchange = table["dated"].dt.year, table["symbol"].str[-2:]
+    by_exchange = {f"{y} {x}": {"rows": int(len(g)), "with_time_of_day": float(g["time_known"].mean())}
+                   for (y, x), g in table.groupby([year, exchange])}
+    bad = short or duplicates or later or stats["hash_mismatch"] or stats["rows_outside_filter_day"]
+    return gate(FAIL if bad else NOT_RUN if missing else PASS, windows_expected=len(expected),
+                windows_missing=len(missing), short=short, rows=int(len(table)), duplicates=duplicates,
+                known_time_after_own_date=later, rows_outside_filter_day=stats["rows_outside_filter_day"],
+                hash_mismatch=stats["hash_mismatch"], ids_also_in_notices=int(table["announcement_id"].isin(notice_ids).sum()),
+                by_year_and_exchange=by_exchange)
 
 
 def gate_duplicates(index: pd.DataFrame) -> dict:

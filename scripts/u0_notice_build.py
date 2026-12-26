@@ -102,6 +102,22 @@ def names_of(path: Path) -> dict:
     return json.loads(path.read_text())["codes"] if path.exists() else {}
 
 
+def build_relation(root: Path, out: Path, notices: Path, maps: tuple[dict, dict], rules: Rules) -> tuple[dict, dict]:
+    """The second tab as its own table ``relation.parquet`` with its own counts: (gate, manifest entry)."""
+    raw = root / "raw_relation"
+    records = ni.finished_windows(raw) if raw.exists() else {}
+    if not records:
+        return ni.gate(ni.NOT_RUN, note="the relation tab is not downloaded"), {}
+    table = out / "relation.parquet"
+    stats = ni.write_table(raw, records, table, maps, rules)
+    frame = pd.read_parquet(table, columns=["announcement_id", "sec_code", "symbol", "published_at", "dated",
+                                            "time_known"])
+    ids = pd.read_parquet(notices, columns=["announcement_id"])["announcement_id"]
+    gate = ni.gate_relation(frame, ids, records, ni.expected_windows(plates=("all",)), stats)
+    return gate, {"rows": len(frame), "content_sha256": ni.file_sha256(table), "windows": sorted(records),
+                  "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())}}
+
+
 def cmd_build(args) -> None:
     code = code_state()
     out, raw = args.root / args.tag, args.root / "raw"
@@ -118,6 +134,7 @@ def cmd_build(args) -> None:
     table, rules = out / "notices.parquet", Rules(args.classes)
     stats = ni.write_table(raw, records, table, maps, rules)
     gates = ni.run_gates(raw, table, records, stats, refs, maps, rules, names_of(args.names), expected)
+    gates["9_relation_tab"], relation = build_relation(args.root, out, table, maps, rules)
     status = {name: g["status"] for name, g in gates.items()}
     verdict = "PASS" if set(status.values()) == {ni.PASS} else "BLOCKED"
     (out / "gates.json").write_text(json.dumps({"verdict": verdict, "status": status, "gates": gates},
@@ -130,7 +147,7 @@ def cmd_build(args) -> None:
                 "reference_sha256": hashes, "classes_sha256": ni.file_sha256(args.classes),
                 "replaced_limits": ni.REPLACED,
                 "names_sha256": ni.file_sha256(args.names) if args.names.exists() else None,
-                "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())},
+                "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())}, "relation_tab": relation,
                 "warnings": ["index of notices only, no documents",
                              "time_known is false for 00:00, 06:00-07:00 and 23:59:59 stamps"]}
     (out / "notices.manifest.json").write_text(json.dumps(manifest, indent=1))

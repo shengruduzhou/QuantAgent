@@ -171,13 +171,37 @@ def test_catalogue_keeps_the_names_and_measures_the_rest():
     assert out["010112"]["lowest_year_similarity"] == 0.0 and out["012327"]["name"] is None
 
 
-def test_the_verdict_takes_gate_2c_from_the_comparison(tmp_path):
+def builder():
     spec = importlib.util.spec_from_file_location("u0_notice_build", REPO / "scripts/u0_notice_build.py")
     build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(build)
+    return build
+
+
+def test_the_verdict_takes_gate_2c_from_the_comparison(tmp_path):
+    build = builder()
     (tmp_path / "gates.json").write_text(json.dumps({"gates": {"1_windows": {"status": "PASS"},
                                                                "2c_vendor": {"status": "NOT_RUN"}}}))
     (tmp_path / "vendor_check.json").write_text("{}")
     assert build.write_verdict(tmp_path, "FAIL") == "BLOCKED"
     assert build.write_verdict(tmp_path, "PASS") == "PASS"
     assert json.loads((tmp_path / "gates.json").read_text())["gates"]["2c_vendor"]["status"] == "NOT_RUN"
+
+
+def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):
+    build = builder()
+    raw = tmp_path / "raw_relation"
+    raw.mkdir()
+    window(raw, "all_201901", [row(9001, "000001", "2019-01-09 17:00:00", "投资者关系活动记录表"),
+                               row(9002, "430047", "2019-01-10 00:00:00", "投资者关系活动记录表")],
+           "2019-01-01", "2019-01-31")
+    out = tmp_path / "v"
+    out.mkdir()
+    pd.DataFrame({"announcement_id": ["1"]}).to_parquet(out / "notices.parquet")
+    got, entry = build.build_relation(tmp_path, out, out / "notices.parquet", ({}, {}), RULES)
+    assert got["status"] == "NOT_RUN" and got["rows"] == 2 and got["ids_also_in_notices"] == 0
+    assert got["by_year_and_exchange"] == {"2019 BJ": {"rows": 1, "with_time_of_day": 0.0},
+                                           "2019 SZ": {"rows": 1, "with_time_of_day": 1.0}}
+    table = pd.read_parquet(out / "relation.parquet")
+    assert set(table["raw_file"]) == {"raw_relation/all_201901.jsonl.gz"} and entry["rows"] == 2
+    assert set(table["classes"]) == {"investor_meeting_record"}
