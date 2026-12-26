@@ -489,6 +489,9 @@
 .vnext-shell .atlas-command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); }
 .vnext-shell .atlas-command > code { flex: 1 1 12em; min-width: 0; color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
 .vnext-shell .atlas-command > small:empty { display: none; }
+/* Where a link has led, among other rows: it stands out for a moment. */
+.vnext-shell :is(tr:has([data-arrived]) > *, li:has([data-arrived])) { animation: arrived 2.4s var(--vnx-ease); }
+@keyframes arrived { from, 60% { background-color: color-mix(in srgb, var(--vnx-primary) 26%, transparent); } }
 
 /* Under a finger: 44px to press, and letters of 16px in a field, below which iOS zooms in. */
 @media (pointer: coarse) {

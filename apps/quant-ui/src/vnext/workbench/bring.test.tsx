@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
-import { useOpened } from "./bring";
+import { backTo, bring, useOpened } from "./bring";
 
 const scrolled = vi.fn();
 beforeEach(() => {
@@ -134,6 +134,28 @@ test.each([[false, "smooth"], [true, "auto"]])("the way there can be seen, unles
   render(<List />);
   press("b");
   expect(scrolled.mock.calls).toEqual([[behavior]]);
+});
+
+test("a row in a table that scrolls sideways takes the page along", () => {
+  // The browser calls the box of a wide table a scroller in both directions. It was moved instead of the page, and nothing happened.
+  render(<main className="pane vnext-workspace-pane" style={{ overflowY: "auto" }}><div data-testid="table" style={{ overflowY: "auto" }}><p id="row">row</p></div></main>);
+  screen.getByTestId("table").scrollTo = () => undefined; // it has nothing to scroll
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return { top: this === pane() ? 0 : (this.id === "row" ? 2_000 : 1_900) - pane().scrollTop } as DOMRect;
+  });
+  bring(pane(), () => document.getElementById("row"))();
+  expect(pane().scrollTop).toBe(1_992);
+  expect(screen.getByText("row")).toHaveFocus();
+});
+
+test("the way back to a control leaves a third of the page above it, and the control where Tab finds it", () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(900);
+  farBelow(["there"]);
+  render(<main className="pane vnext-workspace-pane" style={{ overflowY: "auto" }}><a id="there" href="/there">there</a><button type="button" onClick={(event) => backTo(event.currentTarget, "#there")}>back</button></main>);
+  press("back");
+  expect(pane().scrollTop).toBe(1_700);
+  expect(screen.getByRole("link", { name: "there" })).toHaveFocus();
+  expect(screen.getByRole("link", { name: "there" })).not.toHaveAttribute("tabindex");
 });
 
 test("in a low window the shell scrolls, not the pane", () => {
