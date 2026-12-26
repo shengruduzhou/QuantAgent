@@ -353,8 +353,8 @@ def test_the_state_from_before_the_second_source(s4, tmp_path, monkeypatch) -> N
         with pytest.raises(ValueError, match="as the second source left it"):
             source.put_back(frame, cells)
 
-    now = new[["symbol", "trade_date"]].assign(score_short_5d=1.0, inputs="id")
-    kept = now[now["trade_date"] <= days[5]].copy()
+    now = new[["symbol", "trade_date"]].assign(score_short_5d=1.0, inputs="id", scored_to=days[6])
+    kept = now[now["trade_date"] <= days[5]].assign(scored_to=days[5])                        # the last segment has grown since
     kept.loc[kept["trade_date"].isin(days[3:5]), "score_short_5d"] = 2.0
     kept = kept[~((kept["symbol"] == NAMES[0]) & kept["trade_date"].isin(days[3:5]))]         # an ST name was not scored
     monkeypatch.setattr(s4, "OLD_STATE", state)
@@ -402,7 +402,7 @@ def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, m
 
     days = pd.bdate_range("2026-05-14", "2026-05-22")
     new = pd.MultiIndex.from_product([days, NAMES[:3]], names=["trade_date", "symbol"]).to_frame(index=False)
-    new = new.assign(is_st=False, is_limit_up=0.0, is_limit_down=0.0, source=["vendor"] * 19 + [source.ADDED, "vendor"])
+    new = new.assign(is_st=False, close=1.0, is_limit_up=0.0, is_limit_down=0.0, source=["vendor"] * 19 + [source.ADDED, "vendor"])
     new = pd.concat([new, new.tail(1).assign(trade_date=days[-1] + pd.Timedelta(days=3))], ignore_index=True)     # since the repair
     old = new[:-1].drop(index=19).assign(is_st=(new["symbol"] == NAMES[0]) & (new["trade_date"] == days[4]))
     scores, out, scored = tmp_path / "scores", tmp_path / "out", []
@@ -420,6 +420,10 @@ def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, m
         new[["symbol", "trade_date"]].assign(value=1.0).to_parquet(scores / name)
     monkeypatch.setattr("sys.argv", ["x", "--old", str(tmp_path / "old.parquet"), "--new", str(tmp_path / "new.parquet"),
                                      "--scores", str(scores), "--out", str(out)])
+    with pytest.raises(SystemExit, match="were not made by segments on this panel"):       # in one piece
+        source.main()
+    for name in source.FILES[2:]:
+        new[["symbol", "trade_date"]].assign(value=1.0, scored_to=new["trade_date"].max()).to_parquet(scores / name)
     monkeypatch.setattr(source, "score", lambda panel, folder: score(panel, folder, wrong=1.0))
     with pytest.raises(ValueError, match="rescore the live window first"):
         source.main()
@@ -453,7 +457,7 @@ def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, m
         source.main()
     (tmp_path / "out.partial").rename(tmp_path / "aside3")
     for name in source.FILES[2:]:
-        longer[["symbol", "trade_date"]].assign(value=1.0).to_parquet(scores / name)
+        longer[["symbol", "trade_date"]].assign(value=1.0, scored_to=longer["trade_date"].max()).to_parquet(scores / name)
     assert source.main() == 0 and scored[-1]["is_st"].sum() == 1 and len(scored[-1]) == 23
     assert str(first / "cells.csv") in json.loads((out / "manifest.json").read_text())["made_from"]
     assert [(out / name).read_bytes() for name in source.FILES[:2]] == [(first / name).read_bytes() for name in source.FILES[:2]]
@@ -473,14 +477,24 @@ def test_the_scorer_runs_on_the_other_panel_and_leaves_the_live_files_alone(tmp_
     folder.mkdir()
     (live / source.PANEL).write_text("live")
     (live / "scripts/forward_daily_inference.py").write_text("""
-import shutil, sys
-assert "--allow-network" not in sys.argv and "--start" in sys.argv
-shutil.copy("runtime/data/v7/silver/market_panel/market_panel.parquet", sys.argv[sys.argv.index("--output") + 1])
+import sys
+import pandas as pd
+assert "--allow-network" not in sys.argv
+after = lambda name: sys.argv[sys.argv.index(name) + 1]
+rows = pd.read_parquet("runtime/data/v7/silver/market_panel/market_panel.parquet")
+rows = rows[rows["trade_date"].between(after("--start"), after("--end"))].assign(run_to=after("--end"))
+for name in ("--output", "--sleeve-scores-output"):
+    rows.to_parquet(after(name))
 """)
     monkeypatch.setattr(source, "REPO", live)
-    panel = pd.DataFrame({"symbol": NAMES[:2], "is_st": [True, False]})
-    source.score(panel, folder)
-    assert pd.read_parquet(folder / "composite_forward.parquet").equals(panel) and [p.name for p in folder.iterdir()] == ["composite_forward.parquet"]
+    panel = pd.DataFrame({"symbol": [NAMES[0], *NAMES[:2], *NAMES[:2]], "is_st": [True, False, True, False, False], "close": 1.0,
+                          "trade_date": pd.to_datetime(["2026-05-08", "2026-05-11", "2026-04-01", "2026-05-12", "2026-05-12"])})
+    source.score(panel, folder)                                  # the second stock trades again on the 12th
+    assert {p.name for p in folder.iterdir()} == set(source.FILES[2:])
+    for name in source.FILES[2:]:
+        made = pd.read_parquet(folder / name)
+        assert made["is_st"].tolist() == [True, False, False, False]
+        assert made["run_to"].tolist() == made["scored_to"].astype(str).tolist() == ["2026-05-11"] * 2 + ["2026-05-12"] * 2
     assert (live / source.PANEL).read_text() == "live" and (live / "runtime/reports").is_dir()     # the links go, not what they show
     (live / "scripts/forward_daily_inference.py").write_text("raise SystemExit('input missing')")
     with pytest.raises(SystemExit, match="the scorer stopped: input missing"):

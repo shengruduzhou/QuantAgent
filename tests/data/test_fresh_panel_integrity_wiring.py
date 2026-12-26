@@ -173,7 +173,9 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
 @pytest.fixture
 def scoring(tmp_path, monkeypatch):
     """The scoring step with a stand-in for the scorer's process: ``asked`` records what it was started with,
-    ``validation`` and ``score`` are its answers. The step runs on one code file and one frozen model file."""
+    ``validation`` and ``score`` are its answers. The step runs on one code file and one frozen model file. Like the
+    scorer it ranks each session among every stock with a bar in the sessions it is asked for that has one by then
+    (``names``). ``panel`` writes the bars; with the first ones the window is one session and one segment."""
     monkeypatch.syspath_prepend(str(SCRIPTS))
     daily, scorer = _load("fresh_blind_daily"), importlib.import_module("forward_daily_inference")
     code, model, certificate = tmp_path / "code.py", tmp_path / "runtime" / "model.pt", tmp_path / "cert.json"
@@ -181,12 +183,18 @@ def scoring(tmp_path, monkeypatch):
     model.parent.mkdir()
     monkeypatch.chdir(tmp_path)
     for module, name, value in ((scorer, "ROOT", tmp_path), (scorer, "FROZEN", tmp_path / "frozen.json"),
-                                (daily, "ROOT", tmp_path / "fresh"), (daily, "CERT", certificate)):
+                                (daily, "ROOT", tmp_path / "fresh"), (daily, "CERT", certificate),
+                                (daily, "PANEL", tmp_path / "panel.parquet")):
         monkeypatch.setattr(module, name, value)
     outputs = [tmp_path / "fresh" / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
     outputs[0].parent.mkdir(parents=True)
     run = types.SimpleNamespace(daily=daily, code=code, model=model, outputs=outputs, certificate=certificate,
-                                asked=[], validation=0, score=0)
+                                asked=[], ended=[], validation=0, score=0)
+
+    def panel(bars: dict[str, list[str]]) -> None:
+        pd.DataFrame([(symbol, day, 1.0) for symbol, days in bars.items() for day in days],
+                     columns=["symbol", "trade_date", "close"]).astype({"trade_date": "datetime64[ns]"}).to_parquet(daily.PANEL)
+    panel({"A": ["2026-05-07", "2026-05-08"]})
 
     def register(content: str, enabled: bool = True) -> str:
         model.write_text(content)
@@ -199,22 +207,31 @@ def scoring(tmp_path, monkeypatch):
             "code.py": hashlib.sha256(code.read_bytes()).hexdigest(), "frozen inputs": scorer.frozen_inputs()["id"]}}))
 
     def process(argv, **kwargs):
-        assert "--allow-network" in argv and kwargs["timeout"] == daily.SCORE_BUDGET_S
+        assert "--allow-network" in argv and 0 < kwargs["timeout"] <= (
+            daily.RESCORE_BUDGET_S if "--start" in argv else daily.SCORE_BUDGET_S)
         if "--validate" in argv:
             run.asked.append("validate")
             if run.validation in (0, 3):
                 certify(run.validation == 0)
             return types.SimpleNamespace(returncode=run.validation, stdout="", stderr="scoring input missing: no close")
         run.asked.append(argv[argv.index("--start") + 1] if "--start" in argv else "new sessions")
+        bars = pd.read_parquet(daily.PANEL)
+        bars = bars[bars["trade_date"] <= pd.Timestamp(argv[argv.index("--end") + 1] if "--end" in argv else "2030-01-01")]
+        days = sorted(bars["trade_date"].unique())
+        days = [day for day in days if day >= pd.Timestamp("2026-05-08")] if "--start" in argv else days[-1:]
+        run.ended += ["--end" in argv and argv[argv.index("--end") + 1]]
+        bars = bars[bars["symbol"].isin(bars.loc[bars["trade_date"].isin(days), "symbol"])]
         for option in ("--output", "--sleeve-scores-output"):
             path = Path(argv[argv.index(option) + 1])
             before = pd.read_parquet(path) if path.exists() else None
-            pd.concat([before, pd.DataFrame({"n": [len(run.asked)], "inputs": scorer.frozen_inputs()["id"]})]).to_parquet(path)
+            pd.concat([before, pd.DataFrame([{
+                "trade_date": day, "names": bars.loc[bars["trade_date"] <= day, "symbol"].nunique(),
+                "n": len(run.asked), "inputs": scorer.frozen_inputs()["id"]} for day in days])]).to_parquet(path)
             if run.score:                                            # breaks off after the first file
                 break
         return types.SimpleNamespace(returncode=run.score, stdout="", stderr="a warning\nCUDA out of memory")
     monkeypatch.setattr(daily.subprocess, "run", process)
-    run.register, run.certify = register, certify
+    run.register, run.certify, run.panel = register, certify, panel
     run.stored = lambda: [pd.read_parquet(path)["n"].tolist() for path in outputs]
     run.identity = register("1")
     certify(True)
@@ -226,9 +243,9 @@ def test_a_daily_run_adds_to_the_scores_and_a_rescore_replaces_them(scoring) -> 
     assert daily.step_score()["status"] == daily.step_score()["status"] == "OK" and scoring.stored() == [[1, 2], [1, 2]]
     out = daily.step_score(rescore=True)
     assert scoring.asked[2:] == ["2026-05-08"] and scoring.stored() == [[3], [3]]
-    assert out["status"] == "OK" and out["kept_old_scores"] is None and out["inputs"] == scoring.identity
+    assert out["status"] == "OK" and out["inputs"] == scoring.identity
     assert out["certificate"] == hashlib.sha256(scoring.certificate.read_bytes()).hexdigest()
-    assert {p.name for p in scoring.outputs[0].parent.iterdir()} == {p.name for p in scoring.outputs}        # nothing is due
+    assert {p.name for p in scoring.outputs[0].parent.iterdir()} == {*(p.name for p in scoring.outputs), "scores_with_other_inputs"}
 
 
 def test_a_rescore_that_fails_leaves_the_scores_as_they_are(scoring, monkeypatch) -> None:
@@ -244,8 +261,121 @@ def test_a_rescore_that_fails_leaves_the_scores_as_they_are(scoring, monkeypatch
         raise daily.subprocess.TimeoutExpired(argv, kwargs["timeout"])
     monkeypatch.setattr(daily.subprocess, "run", too_slow)
     out = daily.step_score(rescore=True)                            # a record, not a crash
-    assert out["error"] == f"scoring exceeded {daily.SCORE_BUDGET_S}s" and scoring.stored() == [[3], [3]]
-    assert 2 * daily.SCORE_BUDGET_S < 14400                         # check and scoring fit into the morning chain's budget
+    assert out["error"] == f"scoring exceeded {daily.RESCORE_BUDGET_S}s" and scoring.stored() == [[3], [3]]
+    assert daily.SCORE_BUDGET_S + daily.RESCORE_BUDGET_S <= 14400 - 3600        # the morning chain's budget, an hour for the rest
+
+
+#: A trades throughout; B, C and D were halted before the window and trade again in it, B and C on the same day;
+#: E is listed in it and has no bar before
+DAYS = ["2026-05-08", "2026-05-11", "2026-05-12", "2026-05-13", "2026-05-14", "2026-05-15"]
+BARS = {"A": ["2026-05-07", *DAYS], "B": ["2026-03-02", *DAYS[2:]], "C": ["2026-04-01", *DAYS[2:]],
+        "D": ["2025-09-01", *DAYS[4:]], "E": DAYS[1:]}
+
+
+def _names(scoring) -> list[dict]:
+    """The stocks among which each session was ranked, from both files."""
+    return [pd.read_parquet(path).set_index("trade_date")["names"].to_dict() for path in scoring.outputs]
+
+
+def test_a_score_does_not_change_when_everything_after_its_session_is_deleted(scoring) -> None:
+    """EXPERIMENT_LEDGER.md "分数的股票范围": in one run D, trading again on the 14th, changed the scores of the 8th."""
+    scoring.panel(BARS)
+    assert scoring.daily.step_score(rescore=True)["status"] == "OK"
+    assert scoring.asked == ["2026-05-08"] * 3 and scoring.ended == ["2026-05-11", "2026-05-13", "2026-05-15"]
+    full = _names(scoring)
+    assert list(full[0].values()) == [1, 2, 4, 4, 5, 5]
+    for day in DAYS:
+        scoring.panel({symbol: [d for d in days if d <= day] for symbol, days in BARS.items()})
+        assert scoring.daily.step_score(rescore=True)["status"] == "OK"
+        assert _names(scoring) == [{d: n for d, n in own.items() if d <= pd.Timestamp(day)} for own in full], day
+
+
+def test_a_stock_that_trades_again_changes_no_earlier_score(scoring) -> None:
+    scoring.panel({**BARS, "D": ["2025-09-01"]})
+    scoring.daily.step_score(rescore=True)
+    without = _names(scoring)
+    scoring.panel(BARS)
+    scoring.daily.step_score(rescore=True)
+    for before, now in zip(without, _names(scoring), strict=True):
+        assert [day for day in now if now[day] != before[day]] == [pd.Timestamp(day) for day in DAYS[4:]]
+
+
+@pytest.mark.parametrize("cause", ["the scorer fails", "a file is missing", "a session is missing", "the panel changes"])
+def test_when_one_segment_fails_nothing_is_replaced_and_the_rescore_stays_due(scoring, monkeypatch, cause) -> None:
+    daily = scoring.daily
+    scoring.panel(BARS)
+    daily.step_score(rescore=True)
+    before = [path.read_bytes() for path in scoring.outputs]
+    process = daily.subprocess.run
+
+    def breaks_in_the_second(argv, **kwargs):
+        done = process(argv, **kwargs)
+        if len(scoring.asked) % 3 == 2:
+            path = Path(argv[argv.index("--output") + 1])
+            if cause == "the scorer fails":
+                done.returncode = 1
+            elif cause == "a file is missing":
+                path.unlink()
+            elif cause == "a session is missing":
+                pd.read_parquet(path)[:-1].to_parquet(path)
+            else:
+                scoring.panel({**BARS, "F": DAYS})
+        return done
+    monkeypatch.setattr(daily.subprocess, "run", breaks_in_the_second)
+    assert daily.step_score(rescore=True)["status"] == "FAILED"
+    assert [path.read_bytes() for path in scoring.outputs] == before
+    assert {p.name for p in scoring.outputs[0].parent.iterdir()} == {*(p.name for p in scoring.outputs), "rescore_due"}
+    monkeypatch.setattr(daily.subprocess, "run", process)
+    assert daily.step_score()["status"] == "OK" and scoring.ended[-1] == "2026-05-15"                  # still due
+
+
+def test_all_segments_together_have_one_time_limit(scoring, monkeypatch) -> None:
+    daily, clock, given, process = scoring.daily, [0.0], [], scoring.daily.subprocess.run
+    scoring.panel(BARS)
+
+    def slow(argv, **kwargs):
+        given.append(kwargs["timeout"])
+        clock[0] += 3000
+        return process(argv, **kwargs)
+    monkeypatch.setattr(daily.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(daily.subprocess, "run", slow)
+    daily.step_score(rescore=True)
+    assert given == [7200, 4200, 1200]
+
+
+def test_the_files_say_which_sessions_were_scored_by_segments(scoring, tmp_path) -> None:
+    import score_segments as segments
+
+    daily, panel = scoring.daily, scoring.daily.PANEL
+    assert segments.not_by_segments(scoring.outputs, panel) is None                                   # no files
+    scoring.panel(BARS)
+    daily.step_score(rescore=True)
+    assert segments.not_by_segments(scoring.outputs, panel) == 0
+    assert [pd.read_parquet(path)["scored_to"].dt.day.tolist() for path in scoring.outputs] == [[11, 11, 13, 13, 15, 15]] * 2
+    scoring.panel({**BARS, "A": [*BARS["A"], "2026-05-18"]})
+    assert segments.not_by_segments(scoring.outputs, panel) == 0                                      # a new session, no new limit
+    daily.step_score()                                                                               # what a daily run adds
+    assert segments.not_by_segments(scoring.outputs, panel) == 1 and not segments.whole(scoring.outputs[0])
+    assert daily.step_score(rescore=True)["kept_old_scores"] is None and segments.not_by_segments(scoring.outputs, panel) == 0
+    scoring.panel({**BARS, "A": [*BARS["A"], "2026-05-18"], "F": ["2026-04-01", DAYS[3]]})             # a bar added since
+    assert segments.not_by_segments(scoring.outputs, panel) == 1                                      # the 12th knew of it
+    pd.read_parquet(scoring.outputs[1]).drop(columns="scored_to").to_parquet(scoring.outputs[1])      # one file, in one piece
+    assert segments.whole(scoring.outputs[1]) and segments.not_by_segments(scoring.outputs, panel) == 7
+    scoring.outputs[1].write_bytes(b"")
+    assert segments.not_by_segments(scoring.outputs, panel) is None
+    for path in scoring.outputs:
+        pd.DataFrame(columns=["trade_date", "scored_to"]).to_parquet(path)
+    assert segments.not_by_segments(scoring.outputs, panel) is None
+
+
+def test_scores_made_in_one_piece_are_kept_when_only_the_method_changes(scoring) -> None:
+    scoring.daily.step_score()
+    before = [path.read_bytes() for path in scoring.outputs]
+    assert len(scoring.daily.step_score(rescore=True)["kept_old_scores"]) == 2
+    archive = scoring.outputs[0].parent / "scores_with_other_inputs"
+    assert [next(archive.glob(f"*/{path.name}")).read_bytes() for path in scoring.outputs] == before
+    again = scoring.daily.step_score(rescore=True)                              # both by segments now: nothing more is kept
+    assert len(again["kept_old_scores"]) == 2
 
 
 @pytest.mark.parametrize("which", [0, 1])

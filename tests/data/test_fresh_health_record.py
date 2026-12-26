@@ -380,6 +380,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST", "ST_BACKUP"):
         monkeypatch.setattr(status, name, tmp_path / name)
     monkeypatch.setattr(status, "REPO", tmp_path)
+    monkeypatch.setattr(status, "SCORES", [tmp_path / "blend.parquet", tmp_path / "sleeves.parquet"])
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
     complete = _certify_s4(tmp_path, monkeypatch)
     certificate = json.dumps(complete)
@@ -404,7 +405,10 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         status.ACCESS_LOG.write_text(log)
         status.S4_CERT.write_text(s4)
         status.MANIFEST.write_text(json.dumps(frozen))
-        pd.DataFrame({"trade_date": pd.bdate_range("2026-05-18", periods=sessions + 1)}).to_parquet(status.PANEL)
+        days = pd.bdate_range("2026-05-18", periods=sessions + 1)
+        pd.DataFrame({"symbol": "A", "trade_date": days, "close": 1.0}).to_parquet(status.PANEL)
+        for path in status.SCORES:
+            pd.DataFrame({"trade_date": days, "scored_to": days.max()}).to_parquet(path)
         return status.first_read_refusals(today)
 
     assert refusals() == refusals(log="") == []
@@ -440,6 +444,11 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         pd.DataFrame({"quality_status": rows}).to_parquet(status.ST_BACKUP)
         assert refusals() == reason
     status.ST_BACKUP.unlink()
+    scores = pd.read_parquet(status.SCORES[1])
+    for made, count in ((scores.assign(scored_to=scores["scored_to"].where(scores.index < 119)), 2),       # a daily run added two
+                        (scores.drop(columns="scored_to"), 121), ):                                       # in one piece
+        made.to_parquet(status.SCORES[1])
+        assert status.first_read_refusals("2026-12-23") == [f"the scores of {count} sessions were not made by segments"]
     own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ, "argv": ["scripts/s4_batch_replay.py", "--first-read", "x"]}
     assert refusals(log=harmless + json.dumps(own)) == []                                              # a part of the read itself
     for other in ({"argv": ["scripts/baseline_protocol.py", "--allow-quarantined", status.S4_READ]}, {"argv": []}, {"argv": None},
@@ -453,7 +462,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     for path in (status.PANEL, status.LEDGER, status.ACCESS_LOG):
         path.unlink()
     without_files = status.first_read_refusals("2026-12-23")
-    assert len(without_files) == 7 and "logged evaluations that may touch the period: unknown" in without_files
+    assert len(without_files) == 8 and "the scores of unknown sessions were not made by segments" in without_files and "logged evaluations that may touch the period: unknown" in without_files
     monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
     assert status.main() == 2 and "REFUSED" in capsys.readouterr().out
 
