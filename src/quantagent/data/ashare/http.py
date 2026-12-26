@@ -50,6 +50,8 @@ HOST_MIN_INTERVAL: dict[str, float] = {
     # Measured 2026-12-22: ~100 requests at 2 req/s and the host refuses this IP.
     "www.szse.cn": 2.5,
     "tv.cctv.com": 0.5,
+    "www.cffex.com.cn": 1.0,
+    "www.csindex.com.cn": 1.0,
     # Measured 2026-12-22/23 from this host, with no throttling observed: cninfo
     # answered 15 announcement queries/s, Sina's statement endpoint 6 real payloads/s
     # (~2 MB each, ~170 kB gzipped). Paced well below both.
