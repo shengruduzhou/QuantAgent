@@ -1321,7 +1321,7 @@ def compare_holders(table: pd.DataFrame, vendor: pd.DataFrame, delisted: set) ->
     far = (differ["holders"].astype(float) / differ["HOLDER_NUM"].astype(float) - 1).abs()
     differ["difference"] = np.select(
         [differ["HOLDER_NUM"].eq(differ["holders_later"].astype(float)),
-         [h in values for h, values in zip(differ["HOLDER_NUM"], differ["other_values"])],
+         np.array([h in values for h, values in zip(differ["HOLDER_NUM"], differ["other_values"])], dtype=bool),
          differ["quality"].eq("read_sum"), far <= 0.001, far <= 0.05],
         ["vendor_has_the_later_number", "vendor_has_another_printed_value", "our_sum_of_classes",
          "within_0.1_percent", "within_5_percent"], "further_apart")

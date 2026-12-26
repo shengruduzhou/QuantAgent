@@ -241,3 +241,18 @@ def test_the_vendor_is_not_asked_again_after_a_refusal(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="will not retry"):
         build.fetch_holder_counts(tmp_path, pd.date_range("2014-03-31", periods=4, freq="QE"))
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("vendor_counts, status", [((3000, 30000), "PASS"), ((), "NOT_RUN")])
+def test_a_comparison_in_which_nothing_differs_or_nothing_can_be_compared(vendor_counts, status):
+    table = pd.DataFrame({"symbol": ["600001.SH"] * 2, "report_period": pd.to_datetime(["2014-03-31", "2014-06-30"]),
+                          "report_type": ["q1", "semiannual"], "holders": pd.array([3000, 30000], dtype="Int64"),
+                          "holders_a": pd.array([None, None], dtype="Int64"),
+                          "holders_later": pd.array([None, None], dtype="Int64"),
+                          "other_values": [[], []], "quality": ["read", "read"]})
+    vendor = pd.DataFrame({"symbol": ["600001.SH"] * len(vendor_counts),
+                           "report_period": pd.to_datetime(["2014-03-31", "2014-06-30"][:len(vendor_counts)]),
+                           "HOLDER_NUM": pd.Series(vendor_counts, dtype=float),
+                           "HOLD_NOTICE_DATE": ["2014-04-30", "2014-08-30"][:len(vendor_counts)]})
+    found, differ = build.compare_holders(table, vendor, set())
+    assert found["G3_equal_to_the_second_source"]["status"] == status and differ.empty
