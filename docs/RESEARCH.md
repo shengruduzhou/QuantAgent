@@ -72,6 +72,7 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
   演练：加 `--rehearsal SEED --ledger FILE`（人造标签、随机名单，不进真实台账）。
 - [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：**草案，未登记**，写于第一轮的裁决之前；裁决为“有效”或“无法判定”时才运行，设计由裁决决定。
   Runner：`scripts/alpha_c34.py {pin | check | run} --out DIR`。
+- [ALPHA_C37](research/preregistrations/ALPHA_C37_preregistration.md)（混合多因子模型：公开文献的指标、公司财报、资金与持有人、自己的因子）：**草案，未登记**，设计写于第一轮的裁决之前；无论前几轮的裁决如何都运行。还没有程序。它取代 ALPHA_C36。
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（因子风险模型）：**结束**。C1、C2 均 **REJECTED**
   （结果在预注册 §12、§1 与台账）；C3 已撤回、从未运行。再次尝试须新预注册，并用未见过的证据。
 - [ENG_RISK30](research/preregistrations/ENG_RISK30_preregistration.md)：回撤阶梯 +
