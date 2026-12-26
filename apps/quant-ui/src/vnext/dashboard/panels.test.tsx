@@ -307,3 +307,24 @@ test("a comment nobody has dealt with can be taken back, an answered one cannot"
   expect(screen.queryByRole("button", { name: "收回：显示行业分布" })).toBeNull();
   await waitFor(() => expect(String(fetch.mock.calls.find(([, init]) => (init as RequestInit)?.method === "DELETE")?.[0])).toMatch(/\/feedback\/a1$/));
 });
+
+test("the feedback panel says what was done last: saved, taken back, saved again", async () => {
+  // A remark that was gone again still stood under "Saved. The answer will appear below."
+  const note = { id: "a1", createdAt: "2026-12-25T01:00:00+00:00", page: "/paper", kind: "wish", text: "写错了", state: "open", answer: null, answeredAt: null };
+  show(<Feedback page="/paper" />, { "/feedback": [note] });
+  fireEvent.click(screen.getByRole("button", { name: "写反馈" }));
+  const field = screen.getByRole("textbox", { name: "内容" });
+  const save = async (text: string): Promise<void> => {
+    fireEvent.change(field, { target: { value: text } });
+    expect(screen.queryByRole("status")).toBeNull(); // what is being written has not been saved
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/^已保存。处理后在下面答复。$/);
+  };
+  await save("图太小");
+  const back = screen.getByRole("button", { name: "收回：写错了" });
+  back.focus();
+  fireEvent.click(back);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^已收回。$/));
+  expect(field).toHaveFocus();
+  await save("字太小");
+});

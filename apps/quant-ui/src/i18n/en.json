@@ -818,6 +818,7 @@
  "已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。": "Submitted: {0}, order for {1}. It can be canceled under the waiting orders below.",
  "已撤回": "Canceled",
  "已撤回：{0}，委托日期 {1}。": "Canceled: {0}, order for {1}.",
+ "已收回。": "Taken back.",
  "已暂停": "Paused",
  "已有一个搜索在运行。": "A search is already running.",
  "已有一次因子发现在运行。": "A factor discovery is already running.",
