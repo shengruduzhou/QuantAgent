@@ -151,7 +151,7 @@ def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex) -
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--end", type=pd.Timestamp, help="last session, one that is over; default: the newest such")
-    parser.add_argument("--folder", type=Path, help="where to write; default: u0/index_levels/<today in Beijing>")
+    parser.add_argument("--folder", type=Path, help="where to write; default: u0/index_levels/<last session it holds>, with b, c, ... after it for another build of it")
     parser.add_argument("--calendar", type=Path, default=futures.U0 / "pit/trading_calendar.parquet")
     parser.add_argument("--allow-network", action="store_true")
     args = parser.parse_args(argv)
@@ -163,9 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     if end not in over:
         print("--end has to be a session that is over")
         return 2
-    folder = args.folder or ROOT_OF_TABLES / f"{now:%Y-%m-%d}"
+    # named by the last session held, so that a run before the close does not take the evening's place
+    folder = args.folder or next(path for path in (ROOT_OF_TABLES / f"{end:%Y-%m-%d}{suffix}" for suffix in ["", *"bcdefghijklmnopqrstuvwxyz"])
+                                 if not (path / MANIFEST).exists())
     if (folder / MANIFEST).exists():
-        print(f"{folder} is finished: a finished table is never written again (one folder a day; --folder for another)")
+        print(f"{folder} is finished: a finished table is never written again (--folder for another)")
         return 2
     book = folder / "raw/files.json"
     have = json.loads(book.read_text()) if book.exists() else {}

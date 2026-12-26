@@ -1,7 +1,8 @@
 /** Where the panes of the stock chart stand, in pixels. The chart grows with its panes and the page scrolls. */
 
-/** The least height of the price plot, of the volume plot and of a formula's plot; a phone takes the second of each. */
-const LEAST = { main: [300, 220], volume: [80, 80], formula: [130, 110] } as const;
+/** The least height of the price plot, of the volume plot and of a formula's pane; a phone takes the second of each. A
+ *  formula keeps room above and below its lines for the words of its marks (64), so that its lines have 130 (110). */
+const LEAST = { main: [300, 220], volume: [80, 80], formula: [194, 174] } as const;
 /** More formulas than this and the volume do not stand under the candles. */
 export const MOST_PANES = 3;
 const DATES = 22;
@@ -25,7 +26,8 @@ export interface Pane {
 export function chartLayout(room: number, head: number, volume: number | null, formulas: number[], compact: boolean): { height: number; main: Pane; panes: Pane[] } {
   const size = compact ? 1 : 0;
   const below = volume !== null ? volume + LEAST.volume[size] + GAP : formulas.length ? 0 : SLIDER;
-  const main = Math.max(LEAST.main[size], Math.floor(room) - head - DATES - below);
+  // a tall screen does not stretch the price past what is read at a glance
+  const main = Math.min(640, Math.max(LEAST.main[size], Math.floor(room) - head - DATES - below));
   let next = head + main + DATES;
   const pane = (title: number, height: number): Pane => {
     const placed = { title: next, head: title, top: next + title, height };

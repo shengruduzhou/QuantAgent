@@ -99,6 +99,8 @@
  "{0} 的周期超过 {1}": "The period of {0} is larger than {1}",
  "{0} 的宽度、空心和图标号必须是常数": "Width, hollowness and icon number of {0} must be constants",
  "{0} 的收盘快照与清单不符，没有用它": "The closing snapshot of {0} does not match its manifest and was not used",
+ "{0} 的收盘快照把这只股票的记录标为存疑，图上仍用了它": "The closing snapshot of {0} marks this stock's record as doubtful; the chart still uses it",
+ "{0} 的收盘快照里这只股票的价格自相矛盾，没有用它": "The prices of this stock in the closing snapshot of {0} contradict each other; it was not used",
  "{0} 的运行不全": "not all of them at the run of {0}",
  "{0} 的运行有 {1} 步没有完成：{2}": "In the run of {0}, {1} {1:step|steps} did not finish: {2}",
  "{0} 的运行有 {1} 步读不出状态：{2}": "In the run of {0}, the state of {1} {1:step|steps} cannot be read: {2}",

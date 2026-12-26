@@ -91,3 +91,12 @@ def test_a_finished_table_and_its_answers_are_never_written_again(tmp_path, caps
     assert levels.build(folder / "raw", folder, CALENDAR[-1], CALENDAR) == 2
     assert "never written again" in capsys.readouterr().out
     assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
+
+
+def test_a_folder_is_named_by_the_last_session_it_holds_and_a_second_build_gets_a_letter(tmp_path, monkeypatch):
+    monkeypatch.setattr(levels, "ROOT_OF_TABLES", tmp_path / "tables")
+    for name in (DAYS[-1], f"{DAYS[-1]}b"):
+        _raw(tmp_path / "tables" / name / "raw")
+        assert levels.main(_calendar(tmp_path)) == 0
+        assert (tmp_path / "tables" / name / "indexes.manifest.json").exists()
+

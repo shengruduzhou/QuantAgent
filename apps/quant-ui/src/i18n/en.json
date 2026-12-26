@@ -1117,6 +1117,7 @@
  "收盘价": "Close",
  "收盘后、北京时间 24 点（日本时间次日 1 点）之前：": "After the close and before midnight Beijing time (1:00 the next day in Japan):",
  "收盘快照": "Closing snapshot",
+ "收盘快照把这一天的记录标为存疑": "The closing snapshot marks this day's record as doubtful",
  "收盘快照采到 {0}。": "Closing snapshots go up to {0}.",
  "收盘集合竞价已经开始，不能再撤回。": "The closing auction has begun, so it can no longer be canceled.",
  "收盘（前复权）": "Close (forward-adjusted)",

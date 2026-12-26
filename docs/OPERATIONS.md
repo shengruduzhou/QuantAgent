@@ -39,7 +39,7 @@
 
 - 收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network`：交易日 17:20 之后、次日 01:00 之前。**错过不能补。** 网页账户持有股票时接着运行 `dividends --held`（§3）。
 - 大盘指数点位（个股页的公式读）：`scripts/u0_index_levels.py --allow-network`，在收盘快照之后运行，3 次请求，写一个新的
-  `u0/index_levels/<读取日>/`（有清单才算完整；写完的从不改写）。没有定时任务；隔了几天不运行，页面在公式旁写“大盘指数只到 …”。
+  `u0/index_levels/<表里最后一个交易日>/`（有清单才算完整；写完的从不改写，同一天再建一份自动在后面加 b、c……）。没有定时任务；隔了几天不运行，页面在公式旁写“大盘指数只到 …”。
   退出码 4 是有行没过检查（000985 的 2011-08-02 一直如此），表照样写出。
 - 一分钟行情 `scripts/u0_minute_bars.py capture --allow-network`：腾讯只留最近五个交易日，每个周末须运行一次（约 90 分钟）。建议的 cron 行：
   `0 10 * * 6 cd /home/shanhefu/QuantAgent && timeout -k 30 10800 AI_quant_venv/bin/python3 scripts/u0_minute_bars.py capture --allow-network >> runtime/data/u0/minute_1m/capture.log 2>&1`

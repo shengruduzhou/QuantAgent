@@ -46,6 +46,7 @@
 .vnext-shell .kline-step { position: sticky; bottom: var(--vnx-space-2); z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--vnx-space-3); padding: var(--vnx-space-1); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); font-variant-numeric: tabular-nums; }
 .vnext-shell .kline-step button { min-height: 44px; }
 .vnext-shell .kline-estimate { margin-left: var(--vnx-space-1); padding: 0 4px; border: 1px solid var(--vnx-line-strong); border-radius: 4px; font-size: var(--vnx-text-micro); font-style: normal; }
+.vnext-shell .formula-picker .atlas-action:has(.formula-gloss) { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.25; }
 .vnext-shell .formula-gloss { font-size: var(--vnx-text-micro); color: var(--vnx-muted); }
 .vnext-shell .signal-closes { display: inline-flex; flex-direction: column; white-space: nowrap; }
 .vnext-shell .kline-box { position: relative; min-width: 0; }
@@ -74,6 +75,9 @@
 
 @container pane (max-width: 640px) {
   .vnext-shell .formula-gloss { display: none; }
+  .vnext-shell .formula-picker > b { display: none; }
+  .vnext-shell :is(.formula-picker, .kline-range) .atlas-action { padding-inline: var(--vnx-space-2); }
+  .vnext-shell .stock-head :is(small, a) { font-size: var(--vnx-text-small); }
   .vnext-shell .stock-head { flex-basis: 100%; }
   .vnext-shell .stock-find, .vnext-shell .stock-find .atlas-field { width: 100%; max-width: 100%; }
   .vnext-shell .stock-find .market-controls { flex-wrap: nowrap; }

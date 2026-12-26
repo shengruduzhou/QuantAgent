@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from services.quant_api.config import ApiSettings
 from services.quant_api.events.routes import router as events_router
@@ -43,6 +44,8 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(EnglishAnswers)
+    # added last, so it is the outermost: a formula's answer over a long history is several megabytes of numbers
+    app.add_middleware(GZipMiddleware, minimum_size=100_000, compresslevel=5)
     app.include_router(router)
     app.include_router(market_router)
     app.include_router(production_readiness_router)

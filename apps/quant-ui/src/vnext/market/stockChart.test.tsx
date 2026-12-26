@@ -129,13 +129,13 @@ test("each pane's title line gives the values of the day under the pointer", () 
   expect(screen.getByRole("group", { name: `${days(30)[4]} 的成交量` })).toHaveTextContent("成交量（股） 100.00");
 });
 
-test("the price plot is at least 300 px (220 on a phone), the volume 80, a formula 130 (110), and the chart grows with them", () => {
+test("the price plot is at least 300 px (220 on a phone), the volume 80, a formula 130 (110) of lines besides its words, and the chart grows with them", () => {
   for (const [room, formulas, compact] of [[520, 1, false], [520, 2, false], [900, 0, false], [200, 2, true]] as const) {
     const { height, main, panes } = chartLayout(room, 48, 24, Array(formulas).fill(48), compact);
     expect(main.height).toBeGreaterThanOrEqual(compact ? 220 : 300);
     expect(panes).toHaveLength(formulas + 1);
     expect(panes[0].height).toBeGreaterThanOrEqual(80);
-    for (const pane of panes.slice(1)) expect(pane.height).toBeGreaterThanOrEqual(compact ? 110 : 130);
+    for (const pane of panes.slice(1)) expect(pane.height).toBeGreaterThanOrEqual(compact ? 174 : 194);
     // every title stands above its own plot and under the one before it
     let bottom = main.top + main.height;
     for (const pane of panes) {
@@ -145,6 +145,7 @@ test("the price plot is at least 300 px (220 on a phone), the volume 80, a formu
     }
     expect(height).toBeGreaterThan(bottom);
   }
+  expect(chartLayout(2000, 48, 24, [], false).main.height).toBe(640); // a tall screen does not stretch the price
   // in the room of a 1440 x 900 window the price and the volume are whole
   const [volume] = chartLayout(520, 48, 24, [48], false).panes;
   expect(volume.top + volume.height).toBeLessThanOrEqual(520);
@@ -184,6 +185,10 @@ test("left and right move the crosshair a session, pull the window at its edge, 
   key("ArrowLeft");
   expect(crosshair).toBe(99);
   expect(time).toMatchObject({ start: 99, end: 199 });
+  act(() => pointTo(199));
+  key("ArrowRight"); // and at the right edge
+  expect(crosshair).toBe(200);
+  expect(time).toMatchObject({ start: 100, end: 200 });
   expect(screen.getByText(/键盘：←→ 逐根移动十字线，Shift\+←→ 平移/)).toBeInTheDocument();
 });
 
@@ -236,6 +241,9 @@ test("the signals: a run is one row with its days, newest first, filtered by for
   const run = `${dates[12]} → ${dates[14].slice(5)}，3 天卖卖压主力吸筹首日收盘 12.00末日收盘 14.00`;
   expect(rows()).toContain(run);
   expect(rows().map((row) => row?.slice(0, 10))).toEqual([...rows().map((row) => row?.slice(0, 10))].sort().reverse());
+  fireEvent.change(screen.getByLabelText("出自指标"), { target: { value: "一叉定生死" } });
+  expect(rows()).toHaveLength(20); // a filter starts at the first page again
+  fireEvent.change(screen.getByLabelText("出自指标"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("方向"), { target: { value: "sell" } });
   expect(rows()).toEqual([run]);
   fireEvent.change(screen.getByLabelText("出自指标"), { target: { value: "一叉定生死" } });
@@ -265,3 +273,32 @@ test.each([
   expect(strip).not.toHaveTextContent("波动率");
   expect(screen.queryByText(/行业/)).toBeNull();
 });
+
+test("switching a line of one formula off keeps what was chosen for another", () => {
+  const two = ["主图一", "主图二"].map((name) => formula(30, { name, lines: [line(`${name}甲`, 30), line(`${name}乙`, 30)] }));
+  render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" formulas={two} />);
+  fireEvent.click(screen.getByRole("button", { name: /^主图二甲/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^主图一乙/ }));
+  const kept = JSON.parse(localStorage.getItem("quantagent.stock.lines.v1") ?? "{}") as Record<string, string[]>;
+  expect(kept["主图二"]).toEqual(["主图二甲"]);
+  expect(kept["主图一"]).toEqual(["主图一乙"]);
+  expect(series().map((one) => one.name)).not.toContain("主图二甲");
+});
+
+test("stored choices that are not of the expected shape are set aside and the page opens", async () => {
+  for (const key of ["formulas", "lines", "log", "volume"]) localStorage.setItem(`quantagent.stock.${key}.v1`, "{}");
+  const stock = { symbol: "600000.SH", name: "浦发银行", asOf: "2026-09-03", adjustment: "forward", snapshot: { lastPrice: 1 }, valuation: {}, bars: bars(60), factorsThrough: "2026-12-24" };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const data = url.endsWith("/local") ? stock : url.includes("/market/formulas") ? [{ name: "主力吸筹", computable: true, reason: null }] : null;
+    return new Response(JSON.stringify(data ? { status: "available", data, issues: [] } : { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: "没有密钥", recoverable: true }] }), { status: 200 });
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={["/stock-replay?symbol=600000.SH"]}><StockPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole("button", { name: "主力吸筹" })).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByRole("button", { name: "成交量副图" })).toHaveAttribute("aria-pressed", "true");
+});
+

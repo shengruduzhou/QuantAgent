@@ -57,6 +57,8 @@ class History:
     source: str
     #: Days on which the price was restated or a distribution was announced, with the announced amounts where known.
     ex_dates: tuple[dict, ...] = ()
+    #: Days drawn from a snapshot record that the capture itself marked as doubtful.
+    doubtful: tuple[str, ...] = ()
 
 
 class StockHistories:
@@ -100,16 +102,22 @@ class StockHistories:
                 return path, said, (path, _seen(path))
         return None
 
-    def _closing(self, day: str) -> tuple[pd.DataFrame, pd.Series] | None:
-        """One session's snapshot: the stocks that traded, and the exchange's previous close of every stock."""
+    def _closing(self, day: str) -> tuple[pd.DataFrame, pd.Series, frozenset[str], frozenset[str], frozenset[str]] | None:
+        """One session's snapshot: the stocks that traded with prices that hold together, the exchange's previous close
+        of every stock, the stocks its evidence names, those whose traded record contradicts itself, and those marked
+        as doubtful."""
         folder = self.root / SNAPSHOTS / day
 
         def read(manifest: Path):
-            bars = read_published(manifest, folder / "daily_bars.parquet", ["symbol", *COLUMNS[1:]])
+            bars = read_published(manifest, folder / "daily_bars.parquet", ["symbol", *COLUMNS[1:], "quality_status"])
             said = read_published(manifest, folder / "security_evidence.parquet", ["symbol", "prev_close"])
             if bars is None or said is None:
                 return None
-            return bars[(bars["close"] > 0) & (bars["volume"] > 0)].set_index("symbol"), said.set_index("symbol")["prev_close"].dropna()
+            traded = bars[(bars["close"] > 0) & (bars["volume"] > 0)].set_index("symbol")
+            low, high = traded["low"] - HALF_TICK, traded["high"] + HALF_TICK
+            holds = (traded["low"] > 0) & traded["open"].between(low, high) & traded["close"].between(low, high)
+            return (traded[holds], said.set_index("symbol")["prev_close"].dropna(), frozenset(said["symbol"]),
+                    frozenset(traded.index[~holds]), frozenset(traded.index[holds & (traded["quality_status"] != "OK")]))
 
         return self._once(folder / "manifest.json", read)
 
@@ -117,7 +125,7 @@ class StockHistories:
     def _read(self, symbol: str, path: Path, manifest: dict, days: list[str]) -> History | None:
         rows = pq.read_table(path, columns=COLUMNS, filters=[("symbol", "==", symbol)], use_threads=False).to_pandas()
         rows = rows[(rows["close"] > 0) & (rows["volume"] > 0)].sort_values("trade_date").reset_index(drop=True)
-        rows, said, notes = self._extended(symbol, rows, manifest["extension_window"][1], days)
+        rows, said, covered, doubtful, notes = self._extended(symbol, rows, manifest["extension_window"][1], days)
         if rows.empty:
             return None
         rows, corrected = _volume_by_value(rows)
@@ -131,7 +139,7 @@ class StockHistories:
             bars = raw.assign(adjust_factor=1.0)
             through = None
         else:
-            factors, more = self._since(symbol, rows, factors, read, said)
+            factors, more = self._since(symbol, rows, factors, read, said, covered)
             notes += more + self._doubts(symbol, rows, factors)
             bars = one_scale(raw, factors)
             through = (date.fromisoformat(read) - timedelta(days=1)).isoformat()
@@ -140,29 +148,39 @@ class StockHistories:
         if previous is None and len(bars) > 1:
             previous = float(bars["close"].iloc[-2])  # on the scale of the last bar: what an ex-date left of the close before
         return History(symbol, raw, bars.reset_index(drop=True), factors, "none" if factors is None else "forward", through,
-                       tuple(notes), previous, f"runtime/{path.relative_to(self.root).as_posix()}", self._ex_dates(symbol, bars))
+                       tuple(notes), previous, f"runtime/{path.relative_to(self.root).as_posix()}", self._ex_dates(symbol, bars), doubtful)
 
-    def _extended(self, symbol: str, rows: pd.DataFrame, end: str, days: list[str]) -> tuple[pd.DataFrame, dict[str, float], list[str]]:
+    def _extended(self, symbol: str, rows: pd.DataFrame, end: str, days: list[str]) -> tuple[pd.DataFrame, dict[str, float], set[str], tuple[str, ...], list[str]]:
         """The panel's rows and after them a snapshot a session; where both have a day, they must agree to the cent.
-        Also the exchange's previous close of every captured session, and what is to be said."""
-        added, said, differ, one_sided, unreadable = [], {}, [], [], []
+        Also the exchange's previous close of every captured session, the sessions that are accounted for (the evidence
+        names the stock, and it did not trade or its bar is here), the days drawn from a doubtful record, and what is
+        to be said."""
+        added, said, differ, one_sided, unreadable, broken, doubtful, covered = [], {}, [], [], [], [], [], set()
         held = rows.set_index(rows["trade_date"].dt.strftime("%Y-%m-%d"))
         for day in reversed(days):  # the oldest first
             if (closing := self._closing(day)) is None:
                 unreadable.append(day)
                 continue
-            bars, previous = closing
+            bars, previous, named, contradicts, marked = closing
             if symbol in previous.index:
                 said[day] = float(previous[symbol])
             here = bars.loc[symbol] if symbol in bars.index else None
+            if symbol in contradicts:
+                broken.append(day)
             if day > end:
                 if here is not None:
                     added.append({"trade_date": pd.Timestamp(day), **{name: float(here[name]) for name in COLUMNS[1:]}})
-            elif (here is None) != (day not in held.index):
+                    doubtful += [day] if symbol in marked else []
+            elif symbol not in contradicts and (here is None) != (day not in held.index):
                 one_sided.append(day)
             elif here is not None and any(abs(float(here[name]) - float(held.loc[day, name])) >= 0.005 for name in PRICES):
                 differ.append(day)
+            traded = here is not None or symbol in contradicts
+            if symbol in named and (not traded or day in held.index or (day > end and here is not None)):
+                covered.add(day)
         notes = [f"{day} 的收盘快照与清单不符，没有用它" for day in unreadable]
+        notes += [f"{day} 的收盘快照里这只股票的价格自相矛盾，没有用它" for day in broken]
+        notes += [f"{day} 的收盘快照把这只股票的记录标为存疑，图上仍用了它" for day in doubtful]
         if differ:
             notes.append(f"日线面板与收盘快照在 {'、'.join(differ)} 的价格不一致，图上用的是面板")
         if one_sided:
@@ -171,7 +189,7 @@ class StockHistories:
             notes.append(f"{'、'.join(missing)} 没有收盘快照，图里缺这些天")
         if added:
             rows = pd.concat([rows, pd.DataFrame(added)], ignore_index=True)
-        return rows, said, notes
+        return rows, said, covered, tuple(doubtful), notes
 
     def _panel_notes(self, symbol: str, folder: Path, manifest: dict) -> list[str]:
         notes = []
@@ -200,13 +218,15 @@ class StockHistories:
         read = notice_distributions.searched_until(searched[[symbol]]).iloc[0] + timedelta(days=1)
         return pages[["symbol", "effective_date", "hfq_factor"]], read.date().isoformat()
 
-    def _since(self, symbol: str, rows: pd.DataFrame, factors: pd.DataFrame, read: str, said: dict[str, float]) -> tuple[pd.DataFrame, list[str]]:
+    def _since(self, symbol: str, rows: pd.DataFrame, factors: pd.DataFrame, read: str, said: dict[str, float],
+               covered: set[str]) -> tuple[pd.DataFrame, list[str]]:
         """Steps of the sessions the table cannot know of, from the previous close the exchange published for them.
-        Only where the bar before is the session before: across a session that is missing here (not captured, or a record
-        set aside) the difference can be that day's own change, so no step is made and the days are named."""
+        Only where every session since the bar before is accounted for (a halt is): across one that is not (not captured,
+        or a traded record set aside) the difference can be that day's own change, so no step is made and the days are
+        named."""
         notes, unknown, apart, added = [], [], [], []
         sessions = read_sessions(self.root)[0]
-        before_of = dict(zip(sessions[1:], sessions[:-1]))
+        known = set(sessions)
         table = factors.sort_values("effective_date")
 
         def level(day: pd.Timestamp) -> float:
@@ -223,8 +243,8 @@ class StockHistories:
                 continue
             if table["effective_date"].between(previous, day, inclusive="right").any():
                 continue                              # a table read on the ex-date holds this step already
-            if before_of.get(day.date()) != previous.date():
-                gone = [d.isoformat() for d in sessions if previous.date() < d < day.date()]
+            gone = [d.isoformat() for d in sessions if previous.date() < d < day.date() and d.isoformat() not in covered]
+            if gone or day.date() not in known or previous.date() not in known:
                 apart.append((previous.date().isoformat(), name, gone))
                 continue
             added.append((day, before / said[name]))
@@ -287,12 +307,11 @@ class StockHistories:
 
 
 def _volume_by_value(rows: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-    """Volume published 100 times too large, put right for the page where the row itself proves it: value traded over
-    volume / 100 lies within that day's prices, and value over volume does not. The stored tables stay as they are."""
-    def inside(volume: pd.Series) -> pd.Series:
-        return (rows["amount"] / volume).between(rows["low"] - HALF_TICK, rows["high"] + HALF_TICK)
-
-    wrong = (rows["amount"] > 0) & ~inside(rows["volume"]) & inside(rows["volume"] / 100)
+    """Volume published 100 times too large, put right for the page. The two explanations of a row are a hundred times
+    apart, so the room is wide: value over volume / 100 is near the day's prices and value over volume is far under them.
+    The stored tables stay as they are."""
+    average = rows["amount"] / rows["volume"]
+    wrong = (rows["amount"] > 0) & (average < 0.05 * rows["low"]) & (average * 100).between(0.8 * rows["low"], 1.25 * rows["high"])
     return (rows.assign(volume=rows["volume"].where(~wrong, rows["volume"] / 100)) if wrong.any() else rows), int(wrong.sum())
 
 

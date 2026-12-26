@@ -163,6 +163,7 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
       label: {
         show: words && said.some((word) => !before.has(`${at}|${side}|${word}`)), position: above ? "top" as const : "bottom" as const,
         formatter: said.filter((word) => !before.has(`${at}|${side}|${word}`)).join("\n"), color: colors[side], lineHeight: 15,
+        textBorderColor: palette.surface, textBorderWidth: 3, // the word stays readable over lines and fills
       },
     })),
   };

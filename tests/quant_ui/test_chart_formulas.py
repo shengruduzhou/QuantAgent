@@ -13,7 +13,7 @@ from quantagent.factors import chart_formula as cf
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from services.quant_api.services import market_day
-from services.quant_api.services.chart_formulas import INDEX_TABLE
+from services.quant_api.services.chart_formulas import INDEX_ROOT, INDEX_TABLE, ChartFormulas
 from tests.quant_ui.test_stock_history import DAYS, SYMBOL, _factors, _panel, _rows, runtime  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -194,3 +194,13 @@ def _words(call):
         if node.op == "name":
             names.append(node.value)
     return ["·".join(dict.fromkeys(reversed(names)))]
+
+
+def test_the_newest_finished_index_table_is_read_a_later_build_of_a_day_included(tmp_path):
+    for name in ("2026-12-24", "2026-12-25", "2026-12-25b", "2026-12-26.part"):
+        folder = tmp_path / INDEX_ROOT / name
+        folder.mkdir(parents=True)
+        (folder / "indexes.manifest.json").write_text("{}")
+    formulas = ChartFormulas(tmp_path, tmp_path, None, None)
+    assert formulas._index_table().parent.name == "2026-12-25b"
+

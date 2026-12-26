@@ -62,10 +62,10 @@ def _actions(runtime, rows, name="pit_2026-12-25"):
     (folder / "corporate_actions_manifest.json").write_text(json.dumps({"failed": 0, "rows": len(rows), "generated": "2026-12-25T02:00:00+00:00"}))
 
 
-def _snapshot(runtime, day, close, previous, volume=500.0, symbol=SYMBOL):
+def _snapshot(runtime, day, close, previous, volume=500.0, symbol=SYMBOL, quality="OK", **prices):
     folder = runtime / market_day.SNAPSHOTS / day
     folder.mkdir(parents=True, exist_ok=True)
-    _rows([(day, close, volume)], symbol).assign(prev_close=previous).to_parquet(folder / "daily_bars.parquet", index=False)
+    _rows([(day, close, volume)], symbol).assign(prev_close=previous, quality_status=quality, **prices).to_parquet(folder / "daily_bars.parquet", index=False)
     pd.DataFrame([{"symbol": symbol, "prev_close": previous, "limit_up": round(previous * 1.1, 2), "limit_down": round(previous * 0.9, 2),
                    "risk_warning": False, "security_name": "浦发银行"}]).to_parquet(folder / "security_evidence.parquet", index=False)
     (folder / "manifest.json").write_text(json.dumps({"files": {name: {"sha256": _sha(folder / name)} for name in ("daily_bars.parquet", "security_evidence.parquet")}}))
@@ -297,3 +297,42 @@ def test_ex_dates_carry_the_announced_amounts_and_unannounced_steps_stand_alone(
     _actions(runtime, [("2026-12-22", 0.5, 0.0), ("2026-12-23", 0.0, 1.0)])
     assert _of(runtime).ex_dates == ({"date": "2026-12-22", "cash": 0.5, "bonus": 0.0, "transfer": 0.0},
                                      {"date": "2026-12-23", "cash": 0.0, "bonus": 1.0, "transfer": 0.0})
+
+
+def test_a_halt_over_an_ex_date_with_every_evening_captured_is_adjusted(runtime):
+    """Halted on 23 and 24 December, ten for ten meanwhile: the exchange's previous close of the 25th is 6 after 12."""
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS[:2]), end="2026-12-22")
+    _factors(runtime, steps=(("1900-01-01", 1.0),), read="2026-12-23T01:00:00+00:00")
+    for day in ("2026-12-23", "2026-12-24"):
+        _snapshot(runtime, day, 22.0, 22.0, volume=0.0)        # named by the evidence, no trade
+    _snapshot(runtime, "2026-12-25", 11.5, 11.0)
+    history = _of(runtime)
+    assert list(history.bars["close"]) == [10.0, 11.0, 11.5]
+    assert "2026-12-25 除权：按交易所公布的昨收调整（复权因子读到这一天之前）" in history.notes
+    assert not any("之间缺" in note for note in history.notes)
+
+
+def test_a_snapshot_row_whose_prices_contradict_each_other_is_not_drawn_and_a_doubtful_one_is_said(runtime):
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)
+    _snapshot(runtime, "2026-12-25", 13.0, 12.0, high=12.5, low=13.5)
+    _snapshot(runtime, "2026-12-28", 13.1, 13.0, quality="SUSPECT")
+    history = _of(runtime)
+    assert [day.date().isoformat() for day in history.bars["trade_date"]][-2:] == ["2026-12-24", "2026-12-28"]
+    assert history.doubtful == ("2026-12-28",)
+    assert "2026-12-25 的收盘快照里这只股票的价格自相矛盾，没有用它" in history.notes
+    assert "2026-12-28 的收盘快照把这只股票的记录标为存疑，图上仍用了它" in history.notes
+    assert not any("除权：按交易所" in note for note in history.notes)  # the 25th traded: its change is no ex-date
+
+
+def test_a_volume_100_times_too_large_is_put_right_though_the_days_range_cannot_prove_it(runtime):
+    rows = _rows(DAYS)
+    rows.loc[2, ["high", "low"]] = [11.02, 10.98]
+    rows.loc[2, "amount"] = 11.3 * 20.0                      # over volume / 100 = 11.3, outside the narrow range
+    _panel(runtime, rows)
+    _factors(runtime)
+    history = _of(runtime)
+    assert list(history.raw["volume"]) == [1000.0, 1000.0, 20.0, 2000.0]
+

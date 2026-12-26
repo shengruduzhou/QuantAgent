@@ -109,3 +109,13 @@ test("a chart stops calling a page's handlers once the page has others, or is go
   expect(second).toHaveLength(events.length);
   for (const [name, handler] of second) expect(chart.off).toHaveBeenCalledWith(name, handler);
 });
+
+test("the day the keyboard stands on is shown in the box of the chart", () => {
+  shows(0, 9);
+  const time = { start: 0, end: 9, onMove: vi.fn(), onKeyDown: vi.fn() };
+  const { rerender } = render(<EChart option={{ series: [] }} ariaLabel="图" time={time} />);
+  expect(chart.dispatchAction).not.toHaveBeenCalledWith(expect.objectContaining({ type: "showTip" }));
+  rerender(<EChart option={{ series: [] }} ariaLabel="图" time={time} cursor={3} />);
+  expect(chart.dispatchAction).toHaveBeenCalledWith({ type: "showTip", seriesIndex: 0, dataIndex: 3 });
+});
+
