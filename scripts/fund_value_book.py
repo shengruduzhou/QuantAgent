@@ -31,14 +31,18 @@ def blotted(text: str) -> str:
     return re.sub(rf"{keep}|[\w.,+\-%]*\d[\w.,+\-%]*", lambda m: m[0] if re.fullmatch(keep, m[0]) else "#", text)
 
 
-def fingerprint() -> dict:
-    """Every file of this repository that is loaded, and the libraries. The child writes it after the simulation, when all are."""
-    files = {getattr(m, "__file__", None) for m in list(sys.modules.values())}
-    ours = {Path(f).resolve() for f in files if f}
-    names = sorted(str(p.relative_to(REPO)) for p in ours if p.is_relative_to(REPO) and p.suffix == ".py" and "tests" not in p.parts)
-    foreign = [str(p) for p in ours if "/quantagent/" in str(p) and not p.is_relative_to(REPO)]
-    if foreign:
+def own_files(loaded, repo: Path, prefix: Path) -> list[str]:
+    """Files of this repository among the loaded ones. The libraries are named by version, also where their folder lies inside the repository."""
+    paths = {Path(f).resolve() for f in loaded if f}
+    ours = {p for p in paths if not p.is_relative_to(prefix.resolve()) and not {"site-packages", "dist-packages"} & set(p.parts)}
+    if [p for p in ours if "/quantagent/" in str(p) and not p.is_relative_to(repo)]:
         raise RuntimeError("modules from another checkout are loaded")
+    return sorted(str(p.relative_to(repo)) for p in ours if p.is_relative_to(repo) and p.suffix == ".py")
+
+
+def fingerprint() -> dict:
+    """Every file of this repository that is loaded, and the libraries. Written after the simulation, when all are."""
+    names = own_files([getattr(m, "__file__", None) for m in list(sys.modules.values())], REPO, Path(sys.prefix))
     return {"code": {n: hashlib.sha256((REPO / n).read_bytes()).hexdigest() for n in names},
             "versions": {"python": platform.python_version(), **{n: version(n) for n in ("numpy", "pandas", "scipy", "pyarrow")}}}
 

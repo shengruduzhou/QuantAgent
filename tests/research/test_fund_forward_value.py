@@ -311,6 +311,24 @@ def test_a_gap_of_the_acquirer_stops_the_shares_that_became_its(world):
     world.refuses("2024-12", f"strategy: {LEAVER} 2024-12-20 cash_unknown (of {BUYER})")
 
 
+def test_a_gap_of_the_last_acquirer_in_a_chain_stops(world):
+    last = "600999.SH"
+    f = bars((*NAMES, BUYER, last))
+    world.bars = leave(leave(f, LEAVER, day("2024-12-10"), day("2024-12-17")), BUYER, day("2025-01-07"), day("2025-01-14"))
+    world.outcomes = [outcome("absorbed", acquirer=BUYER, ratio=1.0, new_shares_trade_from="2024-12-18"), outcome(
+        "absorbed", BUYER, acquirer=last, ratio=1.0, new_shares_trade_from="2025-01-15", last_trading_day="2025-01-07", delisting_day="2025-01-14")]
+    world.missing = [(last, day("2024-12-20"), "cash_unknown"), (last, day("2025-01-20"), "cash_unknown")]
+    said = world.refuses("2025-01", f"strategy: {LEAVER} 2025-01-20 cash_unknown (of {last})")
+    assert "2024-12-20" not in said
+
+
+def test_a_gap_of_the_acquirer_before_the_freeze_does_not_stop(world):
+    world.bars = leave(world.bars, LEAVER, day("2024-12-10"), day("2024-12-17"))
+    world.outcomes = [outcome("absorbed", acquirer=BUYER, ratio=1.0, new_shares_trade_from="2024-12-18")]
+    world.missing = [(BUYER, day("2024-12-05"), "cash_unknown")]
+    world.value("2024-12")
+
+
 def test_an_undecided_limit_stops_only_on_a_day_with_an_order(world):
     world.missing = [(LEAVER, day("2024-12-12"), "limit_undecided")]
     world.value("2024-12")
@@ -483,6 +501,16 @@ def test_what_keeps_the_program_from_running(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "uncommitted", lambda: " M src/x.py")
     with pytest.raises(app.Refused, match="not committed"):
         app.standing()
+
+
+def test_the_libraries_are_not_part_of_the_code_where_they_lie_inside_the_repository(tmp_path):
+    from scripts.fund_value_book import own_files
+    repo, venv = tmp_path / "repo", tmp_path / "repo/venv"
+    ours = [repo / "scripts/a.py", repo / "src/quantagent/b.py"]
+    theirs = [venv / "lib/python3.12/site-packages/numpy/x.py", venv / "bin/y.py", repo / "other/site-packages/z.py", tmp_path / "usr/json.py"]
+    assert own_files([*ours, *theirs, None], repo, venv) == ["scripts/a.py", "src/quantagent/b.py"]
+    with pytest.raises(RuntimeError, match="another checkout"):
+        own_files([tmp_path / "elsewhere/src/quantagent/b.py"], repo, venv)
 
 
 def test_a_message_keeps_stock_and_day_and_no_figure():

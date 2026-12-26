@@ -228,12 +228,12 @@ def gaps_in_use(evidence: pd.DataFrame, held: pd.DataFrame, wanted: pd.DataFrame
 
     ``held``: every day a book carried the stock into or out of; ``wanted``: signal and execution days of the lists;
     ``ordered``: days with an order. An undecided price limit matters on a day with an order only. A gap of an acquirer
-    counts for the stock that stands for its shares.
+    counts for the stock that stands for its shares; ``treated`` names an acquirer that left before those that depend on it.
     """
     e = evidence[evidence["trade_date"] <= last][[*KEYS, "what"]].assign(of=lambda t: t["symbol"])
     for symbol, how in treated.items():
         if by := how.get("acquirer"):
-            theirs = e[e["of"].eq(by) & (e["trade_date"] >= pd.Timestamp(how["frozen_from"]))]
+            theirs = e[e["symbol"].eq(by) & (e["trade_date"] >= pd.Timestamp(how["frozen_from"]))]
             e = pd.concat([e, theirs.assign(symbol=symbol)], ignore_index=True)
     def touches(days: pd.DataFrame) -> pd.Series:
         return pd.MultiIndex.from_frame(e[KEYS]).isin(pd.MultiIndex.from_frame(days[KEYS]))
