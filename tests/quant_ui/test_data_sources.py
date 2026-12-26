@@ -563,6 +563,9 @@ def test_minutes_older_than_the_source_keeps_are_lost_and_what_can_be_made_up_is
     # On 5 January it still has 29 to 31 December, 4 and 5 January.
     assert lost("live-minutes", "2027-01-05 20:00", "2026-12-24", "2026-12-25") == ["2026-12-28"]
     assert lost("live-minutes", "2027-01-04 20:00", "2026-12-24", "2026-12-25") == []
+    # the source drops the oldest session when the next one opens, not at midnight
+    assert lost("live-minutes", "2027-01-05 09:29", "2026-12-24", "2026-12-25") == []
+    assert lost("live-minutes", "2027-01-05 09:30", "2026-12-24", "2026-12-25") == ["2026-12-28"]
     for source in ("continued-panel", "dividends-factors"):
         assert lost(source, "2027-03-05 20:00", "2026-12-24", "2026-12-25") == []
 

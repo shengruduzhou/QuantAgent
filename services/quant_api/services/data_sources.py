@@ -96,7 +96,7 @@ class DataSourcesService:
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
             #: The sessions since its first day that it does not have and that nobody can save any more.
-            "lost": _lost(source.get("by_hand", {}).get("due"), days, sessions, now.date().isoformat()),
+            "lost": _lost(source.get("by_hand", {}).get("due"), days, sessions, now),
             "result": "unmeasured" if problem else _result(checks, parts),
             "problem": problem or ("otherVersion" if any(file.other for file in read.values()) else None),
             #: The years or days that a check, passed in others, did not pass or could not be made in. One that failed or is missing
@@ -448,7 +448,7 @@ def _result(checks: list[dict[str, Any]], parts: list[dict[str, str]]) -> str:
     return "passed" if states == {"passed"} else "limited" if states & {"passed", "limited"} else "unmeasured"
 
 
-def _lost(rule: str | None, days: set[str], sessions: list[str], today: str) -> list[str]:
+def _lost(rule: str | None, days: set[str], sessions: list[str], now: datetime) -> list[str]:
     """The sessions since the first of these days that are missing among them and cannot be made up."""
-    kept = KEPT_FROM[rule](sessions, today) if rule in KEPT_FROM else None
+    kept = KEPT_FROM[rule](sessions, now) if rule in KEPT_FROM else None
     return [day for day in sessions if min(days) < day < kept and day not in days] if days and kept else []

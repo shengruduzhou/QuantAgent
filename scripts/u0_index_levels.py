@@ -4,7 +4,7 @@
     AI_quant_venv/bin/python3 scripts/u0_index_levels.py --allow-network
 
 One command, three requests: 上证指数 and 中证全指 from China Securities Index, 深证成指 from its publisher cnindex.com.cn,
-2010 to the last session that is over (or --end). It writes u0/index_levels/<day of reading>/: raw/ with what was
+2010 to the last session that is over (or --end). It writes u0/index_levels/<last session held>/: raw/ with what was
 answered, indexes.parquet, checks.json and, last, indexes.manifest.json. A folder is complete only with its manifest,
 and a complete one is never written again, so every table keeps the answers it was built from. The page reads the newest
 complete one. A day that fails a check is marked SUSPECT in its row and nothing reads such a row.

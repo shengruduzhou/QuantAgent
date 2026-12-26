@@ -120,10 +120,16 @@ DUE: dict[str, Callable[[list[str], str | None, str], tuple[str | None, str | No
 }
 
 
-#: What cannot be made up: the first session that a source renewed like this can still get.
-KEPT_FROM: dict[str, Callable[[list[str], str], str | None]] = {
-    "session": lambda sessions, today: today,
-    "week": lambda sessions, today: next(iter(sessions[max(bisect_right(sessions, today) - KEPT, 0):]), None),
+def _minutes_from(sessions: list[str], now: datetime) -> str | None:
+    """The first of the last five sessions; today's counts from its opening on."""
+    opened = (now - timedelta(hours=9, minutes=30)).date().isoformat()
+    return next(iter(sessions[max(bisect_right(sessions, opened) - KEPT, 0):]), None)
+
+
+#: What cannot be made up: the first session that a source renewed like this can still get, at a moment in Beijing time.
+KEPT_FROM: dict[str, Callable[[list[str], datetime], str | None]] = {
+    "session": lambda sessions, now: now.date().isoformat(),
+    "week": _minutes_from,
 }
 
 
