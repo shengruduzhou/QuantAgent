@@ -41,6 +41,10 @@ def test_the_download_has_a_store_of_its_own_and_two_requests_a_second(tmp_path,
     first, announcements = _index()
     (tmp_path / older.FOLDER).mkdir()
     older.wanted(first, announcements).to_parquet(tmp_path / older.FOLDER / "reports.parquet")
+    with pytest.raises(SystemExit, match="not the fixed list"):
+        older.fixed_list(tmp_path)
+    path = tmp_path / older.FOLDER / "reports.parquet"
+    monkeypatch.setattr(older, "LISTED", (4, older.build.hash_file(path)))
     monkeypatch.setitem(HOST_MIN_INTERVAL, "static.cninfo.com.cn", 0.25)
     asked = []
 

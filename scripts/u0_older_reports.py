@@ -20,6 +20,9 @@ from scripts import u0_fundamentals_build as build
 
 FIRST, LAST = pd.Timestamp("2009-12-31"), pd.Timestamp("2013-09-30")
 STORE, FOLDER = "_raw/filings_older.sqlite", "older_v1"
+#: the list, fixed on 2026-12-27 before its texts were asked for: 35,641 first publications and 2,582 corrected versions of every company
+#: with A shares in Shanghai or Shenzhen at the time. All of it is read; it neither grows nor shrinks
+LISTED = 38_223, "83a3de7a233a49086f2fcc3ea3f6e0c45c536da04b2f2d5beea722fd723c88fb"
 PER_SECOND = 2.0                                 # another download asks cninfo twice a second as well; four are allowed
 
 
@@ -47,13 +50,21 @@ def cmd_list(args) -> None:
                extra={"first": int((~found["corrected_version"]).sum()), "corrected_versions": int(found["corrected_version"].sum())})
 
 
+def fixed_list(root: Path) -> pd.DataFrame:
+    path = root / FOLDER / "reports.parquet"
+    f = pd.read_parquet(path)
+    if (len(f), build.hash_file(path)) != LISTED:
+        raise SystemExit(f"{path} is not the fixed list")
+    return f.astype({"announcementId": str})
+
+
 def cmd_fetch(args) -> None:
-    f = pd.read_parquet(args.root / FOLDER / "reports.parquet")
+    f = fixed_list(args.root)
     if args.trial:
         f = f.sample(args.trial, random_state=1)
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1 / PER_SECOND
     args.per_second = PER_SECOND
-    build.guarded_fetch(args, list(zip(f["announcementId"].astype(str), f["document_url"], f["report_type"])), args.root / STORE)
+    build.guarded_fetch(args, list(zip(f["announcementId"], f["document_url"], f["report_type"])), args.root / STORE)
 
 
 def main() -> None:
