@@ -61,7 +61,7 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
   const after = days ? t("之后 {0} 日", days) : t("之后");
   const meaning = [...factor.falls.map((quantity) => t("{0}越低", quantity)), ...factor.rises.map((quantity) => t("{0}越高", quantity))];
   return (
-    <aside className="atlas-surface" aria-label={t("选中的因子")}>
+    <aside id="factor" className="atlas-surface" aria-label={t("选中的因子")}>
       <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">

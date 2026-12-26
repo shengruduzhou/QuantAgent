@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
 import { Feedback } from "../shell/Feedback";
@@ -18,6 +19,7 @@ vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel:
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -37,7 +39,7 @@ const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
   industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
-  tracked: { date: "2026-12-21", stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
+  tracked: { date: "2026-12-21", sessionsBehind: 0, stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
 };
 const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
 
@@ -67,12 +69,16 @@ test("the headline is the whole market's where the day has a snapshot, and each 
   expect(panel).toHaveTextContent("行业按截至 2025-08-29 的申万一级分类");
 });
 
-test("the newest closing snapshot leads, and the tracked stocks say how far they reach", async () => {
-  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
+test.each([
+  [1, "到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。"],
+  [3, "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。"], // no promise for the next noon
+  [null, "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
+])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind", async (sessionsBehind, said) => {
+  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
   const panel = await screen.findByRole("region", { name: "市场" });
   await waitFor(() => expect(within(panel).getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("市场2026-12-22"));
-  expect(panel).toHaveTextContent("到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。");
-  expect(panel).toHaveTextContent("另有 2 只没有行业归属。");
+  expect(within(panel).getByText(said)).toBeInTheDocument();
+  expect(panel).toHaveTextContent("另有 2 只不在这份分类里，行业未知。");
 });
 
 test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
@@ -90,6 +96,28 @@ test("an industry opens its stocks, and closes again", async () => {
   expect(await screen.findByRole("table", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
   fireEvent.click(tile);
   expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
+});
+
+const Paged = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}><div className="page">{children}</div></main>;
+
+test("the stocks of a pressed industry come into view with the focus; closed, the focus is back on the tile", async () => {
+  farBelow(["industry-stocks"]);
+  show(<Paged><MarketToday /></Paged>, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY });
+  fireEvent.click(await screen.findByRole("button", { name: /银行/ }));
+  const stocks = await screen.findByRole("group", { name: "银行的股票，涨幅大的在前" });
+  await waitFor(() => expect(stocks).toHaveFocus());
+  expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
+  fireEvent.click(within(stocks).getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("group", { name: "银行的股票，涨幅大的在前" })).toBeNull();
+  expect(screen.getByRole("button", { name: /银行/ })).toHaveFocus();
+});
+
+test("an industry that the address opens does not move the page", async () => {
+  farBelow(["industry-stocks"]);
+  show(<Paged><MarketToday /></Paged>, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY }, "/?industry=银行");
+  await screen.findByRole("table", { name: "银行的股票" });
+  expect(document.querySelector(".pane")!.scrollTop).toBe(0);
+  expect(document.body).toHaveFocus();
 });
 
 test("a link from a stock opens its industry: the first ten stocks, then all of them", async () => {

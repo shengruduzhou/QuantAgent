@@ -110,7 +110,7 @@
 .vnext-shell .ops-heat button:is(:hover, [aria-expanded="true"]) { outline: 2px solid var(--vnx-primary); outline-offset: -2px; }
 .vnext-shell .ops-heat small { color: var(--vnx-text-soft); font-size: var(--vnx-text-micro); }
 .vnext-shell .ops-market .data-table { margin-top: var(--vnx-space-3); }
-.vnext-shell .ops-panel .ops-market .ops-heat + .ops-whom { padding: var(--vnx-space-3) 0 0; }
+.vnext-shell .ops-panel .ops-market .ops-heat + div > .ops-whom { padding: var(--vnx-space-3) 0 0; }
 /* Four characters need less room than two English words. */
 :lang(zh) .vnext-shell .ops-heat, .vnext-shell:lang(zh) .ops-heat { grid-template-columns: repeat(auto-fill, minmax(6.8em, 1fr)); }
 .vnext-shell .ops-heat button[data-market="up"] { --tint: var(--market-up); }

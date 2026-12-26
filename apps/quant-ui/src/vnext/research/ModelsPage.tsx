@@ -11,7 +11,7 @@ import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { Fact, Path } from "../workbench/parts";
-import { ResultTable, useSubject } from "./ResultTable";
+import { Chosen, ResultTable, useSubject } from "./ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnReasons, WithdrawnToggle, countByStanding } from "./standing";
 import { t, tx } from "../../i18n";
 
@@ -166,8 +166,10 @@ export function ModelsPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("模型列表")}>
                 <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={typeName} note={({ name }) => <Path>{name}</Path>} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <Detail key={subject.id} model={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <Detail key={subject.id} model={subject} />
+              </Chosen>
             </>
           )}
       {models && counts.withdrawn ? <WithdrawnReasons results={models} /> : null}

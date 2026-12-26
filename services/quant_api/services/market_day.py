@@ -56,6 +56,8 @@ class _Day:
     #: The stocks of each industry, the best day first.
     stocks: dict[str, list[dict[str, Any]]]
     most_traded: list[dict[str, Any]]
+    #: Every code of the source, with those that did not trade that day.
+    codes: frozenset[str]
     source: str
     #: A closing snapshot of the whole market, not the panel.
     snapshot: bool
@@ -87,7 +89,8 @@ class MarketDayService:
         return {
             "date": newest.figures["date"],
             "wholeMarket": whole and {**whole.figures, "valueTradedBefore": self._value_before(whole.figures["date"]), "sourcePath": whole.source},
-            "tracked": {"date": panel.figures["date"], "stocks": panel.figures["stocks"], "without": self._left_out(set(panel.rows.index))},
+            "tracked": {"date": panel.figures["date"], "sessionsBehind": self._behind(panel.figures["date"], newest.figures["date"]),
+                        "stocks": panel.figures["stocks"], "without": self._left_out(set(panel.rows.index))},
             "sessions": sessions,
             "industries": newest.industries,
             "mostTraded": newest.most_traded,
@@ -111,13 +114,19 @@ class MarketDayService:
                 self._panel, self._read = self._compute(path), version
             return self._panel
 
+    def _behind(self, held: str, newest: str) -> int | None:
+        """How many sessions the panel lacks of the newest one; None where the calendar does not cover both days."""
+        days = [day.isoformat() for day in read_sessions(self.settings.runtime_root)[0]]
+        return sum(held < day <= newest for day in days) if days and days[0] <= held and newest <= days[-1] else None
+
     def _newest(self) -> _Day | None:
         tracked = self._tracked()
         return self._closing_since(tracked[0].figures["date"] if tracked else "") or (tracked and tracked[0])
 
     def stock(self, symbol: str) -> dict[str, Any] | None:
         """One stock: its bars as the panel stores them, not adjusted, so that an ex-date shows as a gap, and the prices of its
-        newest session, which a closing snapshot holds before the panel does (``barsThrough`` is the last bar then).
+        newest session. A closing snapshot has them before the panel (``barsThrough`` is the last bar then), and after it too:
+        its change is against the exchange's previous close, so it stays the same when the panel gets the day.
         ``flags`` is what the exchange said of that session; null where nothing dated says it.
         One reader at a time, and once per version of the panel: every view of a stock asks for this."""
         path = self.settings.runtime_root / PANEL
@@ -133,9 +142,18 @@ class MarketDayService:
                 return None
             chart = self._charts[symbol]
         newest = self._newest()
-        if newest and newest.snapshot and symbol in newest.rows.index and (chart is None or newest.figures["date"] > chart["asOf"]):
+        if newest and newest.snapshot and symbol in newest.rows.index and (chart is None or newest.figures["date"] >= chart["asOf"]):
             chart = self._after(chart, symbol, newest)
-        return chart and {**chart, "name": self.securities.name(symbol) or chart.get("name"), "industry": self._industry_of(symbol, newest)}
+        return chart and {**chart, "name": self.securities.name(symbol) or chart.get("name"), "industry": self._industry_of(symbol, newest),
+                          "industryAsOf": (newest and newest.industries or {}).get("asOf")}
+
+    def not_found(self, symbol: str) -> str | None:
+        """Where a code was looked for in vain; None when the security list or the newest closing snapshot has it, or without a list."""
+        listed, newest = self.securities.listings(), self._newest()
+        if not listed or symbol in listed or (newest and symbol in newest.codes):
+            return None
+        return (f"证券主表和 {newest.figures['date']} 的收盘快照里都没有 {symbol}。请核对代码，或者用名称查找。" if newest and newest.snapshot
+                else f"证券主表里没有 {symbol}。请核对代码，或者用名称查找。")
 
     def _industry_of(self, symbol: str, newest: _Day | None) -> dict[str, Any] | None:
         """What the industry of a stock did on the newest session, whether the stock traded that day or not."""
@@ -206,14 +224,14 @@ class MarketDayService:
         if len(dates) < 2:
             return None
         rows = rows[rows["trade_date"] >= dates[0]]
-        return (self._day(dates[-1], rows[rows["trade_date"] == dates[-1]], PANEL, snapshot=False),
+        return (self._day(dates[-1], rows[rows["trade_date"] == dates[-1]], PANEL, frozenset(rows["symbol"]), snapshot=False),
                 [self._session(date, day) for date, day in rows.groupby("trade_date", sort=True)])
 
-    def _day(self, day: Any, rows: pd.DataFrame, source: Path, *, snapshot: bool) -> _Day:
+    def _day(self, day: Any, rows: pd.DataFrame, source: Path, codes: frozenset[str], *, snapshot: bool) -> _Day:
         industries, stocks = self._industries(rows)
         most = rows.dropna(subset=["amount"]).nlargest(MOST_TRADED, "amount")
         return _Day(self._session(day, rows), rows.set_index("symbol"), industries, stocks, [self._listed(row) for row in most.itertuples()],
-                    f"runtime/{source.as_posix()}", snapshot)
+                    codes, f"runtime/{source.as_posix()}", snapshot)
 
     def _left_out(self, tracked: set[str]) -> list[str]:
         """What the panel lacks, in words: whole boards, and on its own boards every stock listed after its newest one."""
@@ -229,10 +247,7 @@ class MarketDayService:
 
     def _closing_since(self, day: str) -> _Day | None:
         """The newest session with a closing snapshot, from that day on."""
-        try:
-            found = sorted((folder.name for folder in (self.settings.runtime_root / SNAPSHOTS).iterdir() if folder.name >= day), reverse=True)
-        except OSError:
-            return None
+        found = (each for each in published_days(self.settings.runtime_root) if each >= day)
         return next((closing for each in found if (closing := self._closing(each))), None)
 
     def _value_before(self, day: str) -> float | None:
@@ -261,12 +276,13 @@ class MarketDayService:
         limits = read_published(manifest, evidence, ["symbol", "limit_up", "limit_down", "risk_warning", "security_name"])
         if priced is None or limits is None:
             return None
+        codes = frozenset(limits["symbol"]) | frozenset(priced["symbol"])
         rows = priced.merge(limits, on="symbol", how="left")
         rows = rows[rows["close"] > 0].copy()
         rows["change"] = rows["close"] / rows["prev_close"].where(rows["prev_close"] > 0) - 1
         rows["is_limit_up"] = (rows["close"] > rows["limit_up"] - _HALF_TICK).where(rows["limit_up"].notna())
         rows["is_limit_down"] = (rows["close"] < rows["limit_down"] + _HALF_TICK).where(rows["limit_down"].notna())
-        return self._day(day, rows, SNAPSHOTS / day / bars.name, snapshot=True)
+        return self._day(day, rows, SNAPSHOTS / day / bars.name, codes, snapshot=True)
 
     def _listed(self, row: Any) -> dict[str, Any]:
         return {"symbol": row.symbol, "name": self.securities.name(row.symbol) or _plain(getattr(row, "security_name", None)), "close": float(row.close),
@@ -315,6 +331,20 @@ class MarketDayService:
                  "unclassified": int(classed.isna().sum()),
                  "asOf": (read_json((self.settings.runtime_root / INDUSTRY).with_name("manifest.json")) or {}).get("end_date")},
                 {name: [self._listed(row) for row in group.sort_values("change", ascending=False).itertuples()] for name, group in groups.items()})
+
+
+def published_days(runtime_root: Path) -> list[str]:
+    """The sessions with a folder of closing snapshots, the newest first. A copy put beside them ("2026-12-21.bak") is no session."""
+    def is_day(name: str) -> bool:
+        try:
+            return date.fromisoformat(name).isoformat() == name
+        except ValueError:
+            return False
+
+    try:
+        return sorted(filter(is_day, (folder.name for folder in (runtime_root / SNAPSHOTS).iterdir())), reverse=True)
+    except OSError:
+        return []
 
 
 def read_published(manifest: Path, table: Path, columns: list[str]) -> pd.DataFrame | None:

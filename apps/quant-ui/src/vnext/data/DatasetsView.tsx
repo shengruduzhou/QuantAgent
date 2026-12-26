@@ -11,7 +11,7 @@ function DatasetDetail({ dataset }: { dataset: DatasetHealth }): JSX.Element {
   const { sourcePath: path, status, detail } = dataset;
   const state = DATASET[status];
   return (
-    <aside className="atlas-surface" aria-label={t("选中的数据集")}>
+    <aside id="dataset" className="atlas-surface" aria-label={t("选中的数据集")}>
       <header className="atlas-surface-header"><h2>{dataset.label}</h2><span className="ops-state" data-tone={state.tone}>{state.label}</span></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
@@ -34,7 +34,7 @@ export function DatasetsView({ requested }: { requested: string | null }): JSX.E
   const subject = datasets.find(({ id }) => id === requested) ?? datasets[0];
   return (
     <div className="atlas-split">
-      <DatasetFreshness datasets={datasets} selected={subject.id} />
+      <DatasetFreshness datasets={datasets} selected={subject.id} opens="dataset" />
       <DatasetDetail key={subject.id} dataset={subject} />
     </div>
   );

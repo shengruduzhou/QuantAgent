@@ -22,7 +22,7 @@ afterEach(() => {
 function Page({ loaded }: { loaded: boolean }): JSX.Element {
   const pane = useRef<HTMLElement>(null);
   useAnchor(pane);
-  return <main ref={pane} id="pane"><Link to="/page#block">go</Link>{loaded ? <section id="block">the block</section> : null}<p id="grows" /></main>;
+  return <main ref={pane} id="pane" style={{ overflowY: "auto" }}><Link to="/page#block">go</Link>{loaded ? <section id="block">the block</section> : null}<p id="grows" /></main>;
 }
 const show = (loaded: boolean, at = "/page#block"): ((loaded: boolean) => void) => {
   const page = (now: boolean): JSX.Element => <MemoryRouter initialEntries={[at]}><Page loaded={now} /></MemoryRouter>;

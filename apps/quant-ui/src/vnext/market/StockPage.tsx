@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChartLine } from "@phosphor-icons/react";
+import { ChartLine, MagnifyingGlass } from "@phosphor-icons/react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { IndustryDay } from "../../api/dashboard";
 import type { KlineBar } from "../../api/types";
@@ -26,6 +26,8 @@ interface StockOverview {
   /** The last of its stored bars; the newest price may be a session ahead of it. Null: a stock without stored bars. */
   barsThrough?: string | null;
   industry?: (IndustryDay & { date: string }) | null;
+  /** The last day of the classification; null when it cannot be read. */
+  industryAsOf?: string | null;
 }
 
 const ADJUSTMENT = { forward: t("前复权"), backward: t("后复权"), none: t("不复权") } as const;
@@ -41,14 +43,14 @@ function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Elem
       <span className="atlas-chip" data-tone={st === false ? undefined : "warning"}>{st === null ? t("ST：没有带日期的证据") : st ? t("ST：是") : t("ST：否")}</span>
       <span className="atlas-chip" data-market={limit === "none" ? undefined : limit}>{limit ? LIMIT[limit] : t("涨停或跌停：未知")}</span>
       <small>{t("{0} 收盘", stock.asOf)}</small>
-      <Industry industry={stock.industry} />
+      <Industry stock={stock} />
     </>
   );
 }
 
-/** The stock's industry on the newest session, with the way to its other stocks. */
-function Industry({ industry }: { industry: StockOverview["industry"] }): JSX.Element {
-  if (!industry) return <small>{t("行业：没有归属")}</small>;
+/** The stock's industry on the newest session, with the way to its other stocks. One that nobody has classed is in some industry all the same. */
+function Industry({ stock: { industry, industryAsOf } }: { stock: StockOverview }): JSX.Element {
+  if (!industry) return <small>{industryAsOf ? t("行业：未知，截至 {0} 的申万分类里没有它", industryAsOf) : t("行业：未知，读不到行业分类")}</small>;
   const { name, label, date, median, up, stocks } = industry;
   return <Link className="ops-link" to={`/?industry=${encodeURIComponent(name)}#industries`}>{t("行业：{0}，{1} 涨跌幅中位数 {2}，{4} 只里 {3} 只上涨", label, date.slice(5), median === null ? t("未知") : percentPoints(median * 100), up, stocks)}</Link>;
 }
@@ -73,10 +75,15 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   const query = keyless && !unheld ? local : live;
   const stock = query.data?.data;
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
+  const nowhere = local.data?.issues?.find(({ code }) => code === "unknown_symbol")?.message; // no key would help
+  if (!stock && nowhere && !query.isPending) return <ActionableState icon={MagnifyingGlass} title={t("没有找到这个代码")} detail={nowhere} />;
   if (!stock) return <SourceState query={query} empty={t("{0} 没有返回行情。", symbol)} unheld={unheld} />;
   const { snapshot, valuation } = stock;
   const day = chinaTime(stock.asOf)?.slice(0, 10);
   const change = percentPoints(snapshot.changePercent);
+  // The windows end with the last bar; the price above them can be of the session after it.
+  const through = stock.barsThrough && stock.barsThrough < (stock.asOf ?? "") ? stock.barsThrough.slice(5) : null;
+  const ended = (detail?: string): string | undefined => (!through ? detail : detail ? t("到 {0}。{1}", through, detail) : t("到 {0}", through));
   return (
     <>
       <div className="stock-head"><h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>{local.isPending ? null : <Flags stock={local.data?.data} />}</div>
@@ -85,11 +92,11 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
         <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
         { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaTime(new Date().toISOString())?.slice(0, 10) ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
-        { label: t("近 20 日涨跌"), value: move(history.return20), detail: t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20)) },
-        { label: t("近 60 日涨跌"), value: move(history.return60), detail: t("最大回撤 {0}", formatPercent(history.maxDrawdown60)) },
-        { label: t("近 120 日涨跌"), value: move(history.return120) },
-        { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: t("最低 {0}", formatNumber(history.low250)) },
-        { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20) },
+        { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
+        { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
+        { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },
+        { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: ended(t("最低 {0}", formatNumber(history.low250))) },
+        { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
       ]} />
       <div className="atlas-split">
         <section className="atlas-surface" aria-labelledby="kline-title">

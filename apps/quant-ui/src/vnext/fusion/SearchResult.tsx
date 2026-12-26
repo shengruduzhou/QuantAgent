@@ -111,7 +111,7 @@ function CandidateTable({ candidates, chosen, selected, onSelect }: {
 }): JSX.Element {
   return (
     <DataTable
-      label={t("方案")} rows={candidates} rowKey={({ id }) => id} selected={selected} onSelect={onSelect}
+      label={t("方案")} rows={candidates} rowKey={({ id }) => id} selected={selected} onSelect={onSelect} opens="scheme"
       note={({ id, onFrontier, isControl }) => [
         id === chosen ? <span key="chosen" className="atlas-chip" data-tone="primary">{t("首选")}</span> : null,
         onFrontier ? <span key="frontier" className="atlas-chip">{t("前沿")}</span> : null,
@@ -156,7 +156,7 @@ function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; se
   const parts = candidate.robustnessBreakdown;
   const foldName = (index: number): string => t("第 {0} 折", index + 1);
   return (
-    <section className="atlas-surface" aria-label={t("方案详情")} data-withdrawn={search.standing === "withdrawn"}>
+    <section id="scheme" className="atlas-surface" aria-label={t("方案详情")} data-withdrawn={search.standing === "withdrawn"}>
       <header className="atlas-surface-header"><h2>{candidate.label}</h2><small>{candidate.isControl ? t("对照方案，不读训练段") : t("每一折只用训练段重新拟合")}</small></header>
       <DataTable
         label={t("每一折的结果")} rows={candidate.folds} rowKey={({ foldIndex }) => String(foldIndex)} cards={false}

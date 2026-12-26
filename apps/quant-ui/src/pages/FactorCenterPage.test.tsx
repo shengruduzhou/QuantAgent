@@ -3,11 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Factor, FactorDiscovery, FactorLibrary, FactorReview, JobSummary } from "../api/types";
+import { farBelow } from "../test/farBelow";
 import { JOB } from "../test/run";
 import { FactorCenterPage } from "./FactorCenterPage";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -60,7 +62,7 @@ function open({ library = LIBRARY, discoveries = [], jobs = [], reviews = [], pa
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}><FactorCenterPage /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}><main className="pane" style={{ overflowY: "auto" }}><FactorCenterPage /></main></MemoryRouter>
     </QueryClientProvider>,
   );
   return fetchMock;
@@ -83,6 +85,24 @@ test("measured factors come first, with their sign explained and their file name
   expect(screen.getByRole("region", { name: "读数时注意" })).toHaveTextContent("不是入选");
   fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
   expect(await detail()).toHaveTextContent("要反着用");
+});
+
+test("a pressed factor comes into view with the focus; a page that opens with one stays at its top", async () => {
+  farBelow(["factor"]);
+  open({ path: "/factors?factor=alpha002" });
+  await detail();
+  expect(document.body).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
+  expect(await detail()).toHaveTextContent("Negative volatility rank");
+  expect(await detail()).toHaveFocus();
+  expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
+});
+
+test("a pressed discovery run comes into view with the focus", async () => {
+  farBelow(["chosen"]);
+  open({ discoveries: [DISCOVERY, { ...DISCOVERY, id: "job_2", path: "runtime/reports/factor_discovery/run_2" }] });
+  fireEvent.click(await screen.findByRole("button", { name: "run_2" }));
+  await waitFor(() => expect(screen.getByRole("group", { name: "选中的结果" })).toHaveFocus());
 });
 
 test("a factor says what a high value means, and shows its formula; one nobody explained claims nothing", async () => {

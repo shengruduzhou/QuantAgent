@@ -137,7 +137,10 @@ def market_day(request: Request) -> dict:
 @router.get("/market/stocks/{symbol}/local")
 def local_stock(request: Request, symbol: str) -> dict:
     """One stock's stored daily prices: what a chart can show without a data key."""
-    return response(services(request).market_day.stock(symbol.strip().upper()))
+    market, symbol = services(request).market_day, symbol.strip().upper()
+    stock = market.stock(symbol)
+    nowhere = None if stock else market.not_found(symbol)
+    return response(stock, issues=[{"code": "unknown_symbol", "message": nowhere, "recoverable": True}] if nowhere else None)
 
 
 @router.get("/market/industries/{name}")

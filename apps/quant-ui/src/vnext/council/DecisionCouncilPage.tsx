@@ -5,7 +5,7 @@ import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionS
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime } from "../../utils/format";
-import { ResultTable, useSubject } from "../research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import type { Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
@@ -171,8 +171,10 @@ export function DecisionCouncilPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("审查对象")}>
                 <ResultTable label={t("审查对象")} results={listed} columns={COLUMNS} name={(item) => item.name} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <Review key={subject.id} subject={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <Review key={subject.id} subject={subject} />
+              </Chosen>
             </>
           )}
     </div>

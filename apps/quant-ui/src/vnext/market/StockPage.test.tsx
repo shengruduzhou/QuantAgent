@@ -15,10 +15,11 @@ function Location(): JSX.Element {
   return <><output data-testid="location">{search}</output><output data-testid="page">{pathname}</output><Link to="/stock-replay?symbol=300750.SZ">另一只</Link></>;
 }
 
-function open(search: string, answers: Record<string, unknown>): ReturnType<typeof vi.fn> {
+/** `unheld`: what the server says about a stock that this machine has no prices of. */
+function open(search: string, answers: Record<string, unknown>, unheld: Array<{ code: string; message: string }> = []): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const match = Object.keys(answers).find((key) => String(input).includes(key));
-    const nothing = String(input).endsWith("/local") ? { status: "empty", data: null, issues: [] } : null; // as the server says that it has no such stock
+    const nothing = String(input).endsWith("/local") ? { status: "empty", data: null, issues: unheld } : null;
     return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : nothing ?? { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -81,6 +82,31 @@ test("a stock this machine has no prices of, and no vendor key: the reason, no n
   expect(screen.getByTestId("page")).toHaveTextContent("/settings");
 });
 
+test("without the classification the industry is unknown for that reason", async () => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags: { st: false, limit: "none" }, industry: null, industryAsOf: null } });
+  expect(await screen.findByText("行业：未知，读不到行业分类")).toBeInTheDocument();
+});
+
+test("a code nobody knows is said to be one; a key would not help, so nobody asks for it", async () => {
+  const nowhere = "证券主表和 2026-12-25 的收盘快照里都没有 123456.SH。请核对代码，或者用名称查找。";
+  open("?symbol=123456.SH", {}, [{ code: "unknown_symbol", message: nowhere }]);
+  expect(await screen.findByText(nowhere)).toBeInTheDocument();
+  expect(screen.getByText("没有找到这个代码")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "填写密钥" })).toBeNull();
+  expect(screen.queryByText(new RegExp(REASON))).toBeNull();
+});
+
+test.each([
+  ["2026-11-30", ["到 11-30。波动率", "到 11-30。最大回撤", "到 11-30", "到 11-30。最低 9.00", "到 11-30"]],
+  ["2026-12-25", ["波动率", "最大回撤", "", "最低 9.00", ""]], // the bars end with the price
+])("the windows name the day they end when the price is of a later one: bars through %s", async (barsThrough, details) => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-25", barsThrough, adjustment: "none", valuation: {} } });
+  const strip = await screen.findByLabelText("决策指标");
+  const [latest, ...windows] = [...strip.querySelectorAll(".iw-metric")].map((tile) => tile.querySelector("small")?.textContent ?? "");
+  expect(latest).toBe("12-25 涨跌 −1.25%");
+  windows.forEach((detail, index) => expect(detail).toMatch(new RegExp(`^${details[index]}${/(波动率|最大回撤)$/.test(details[index]) ? "" : "$"}`)));
+});
+
 test("without a vendor key the machine's own daily prices are drawn, and what they lack is said", async () => {
   const bank = { name: "银行", label: "银行", stocks: 42, up: 7, median: -0.0125, valueTraded: 1e9, date: "2026-12-21" };
   open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-21", barsThrough: "2026-12-21", adjustment: "none", valuation: {}, flags: { st: false, limit: "none" }, industry: bank } });
@@ -105,13 +131,13 @@ test.each([
 });
 
 test.each([
-  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘行业：没有归属", null],
-  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘行业：没有归属", "up"],
-  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘行业：没有归属", "down"],
-  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘行业：没有归属", null],
+  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘行业：未知，截至 2025-08-29 的申万分类里没有它", null],
+  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘行业：未知，截至 2025-08-29 的申万分类里没有它", "up"],
+  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘行业：未知，截至 2025-08-29 的申万分类里没有它", "down"],
+  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘行业：未知，截至 2025-08-29 的申万分类里没有它", null],
   [undefined, "本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。", null],
 ])("ST and price limit of the last local bar are said with its date, with or without a key: %#", async (flags, shown, market) => {
-  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags }, "600519.SH/overview": overview });
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags, industry: null, industryAsOf: "2025-08-29" }, "600519.SH/overview": overview });
   const head = (await screen.findByRole("heading", { name: "贵州茅台 600519.SH" })).parentElement!;
   await vi.waitFor(() => expect(head).toHaveTextContent(`贵州茅台 600519.SH${shown}`));
   expect(head.querySelector("[data-market]")?.getAttribute("data-market") ?? null).toBe(market);

@@ -11,7 +11,7 @@ import { beijingTime, chinaTime, formatBytes, formatDuration, formatNumber, form
 import { JobControls } from "../operations/JobControls";
 import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
 import { CheckTable } from "../research/CheckTable";
-import { ResultTable, useSubject } from "../research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
@@ -190,8 +190,10 @@ export function ResearchRunsPage(): JSX.Element {
                 <ResultTable label={t("运行列表")} results={listed} columns={columns} name={(run) => run.strategyName} subjectId={subject.id} onSelect={select} />
               </section>
               {compared.length > 1 ? <RunComparisonTable runIds={compared} onClear={() => setCompared([])} /> : null}
-              <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
-              <Detail key={subject.id} run={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
+                <Detail key={subject.id} run={subject} />
+              </Chosen>
             </>
           )}
     </div>

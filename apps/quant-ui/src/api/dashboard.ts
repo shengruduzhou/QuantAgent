@@ -17,8 +17,9 @@ export interface MarketDay {
   date: string;
   /** Every stock that traded on `date`; null without a closing snapshot of it: the industries then hold the tracked stocks only. */
   wholeMarket: (MarketSession & { /** null when the day before has no snapshot. */ valueTradedBefore: number | null; sourcePath: string }) | null;
-  /** The stocks of the local daily panel, which `sessions` count: its last session, a working day behind, and what it lacks, in words. */
-  tracked: { date: string; stocks: number; without: string[] };
+  /** The stocks of the local daily panel, which `sessions` count: its last session, how many it is behind `date` (null: the calendar does not say),
+   *  and what it lacks, in words. */
+  tracked: { date: string; sessionsBehind: number | null; stocks: number; without: string[] };
   sessions: MarketSession[];
   /** null when the classification cannot be read. */
   industries: { rows: IndustryDay[]; unclassified: number; asOf: string | null } | null;

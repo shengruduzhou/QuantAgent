@@ -1,5 +1,5 @@
 import type { EChartsOption } from "echarts";
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type StockDay } from "../../api/dashboard";
 import { EChart } from "../../components/EChart";
@@ -7,6 +7,7 @@ import { tooltipLines } from "../../components/tooltip";
 import { gap, t } from "../../i18n";
 import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
+import { useOpened } from "../workbench/bring";
 import { DataTable } from "../workbench/DataTable";
 import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
@@ -88,24 +89,46 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
   const open = search.get("industry");
   const setOpen = (name: string | null): void => setSearch((last) => { const next = new URLSearchParams(last); if (name) next.set("industry", name); else next.delete("industry"); return next; }, { replace: true });
   const stocks = useIndustry(open);
+  const pressed = useOpened("industry-stocks", open);
+  const tiles = useRef<HTMLUListElement>(null);
   if (!industries) return <p>{t("读不到行业分类，不显示行业涨跌。")}</p>;
-  const label = industries.rows.find(({ name }) => name === open)?.label;
+  const label = industries.rows.find(({ name }) => name === open)?.label ?? open;
+  const title = t("{0}的股票，涨幅大的在前", label);
+  const press = (name: string, tile: Element): void => {
+    setOpen(open === name ? null : name);
+    if (open !== name) pressed(name, tile);
+  };
+  const close = (): void => {
+    tiles.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus(); // the button that was pressed goes away
+    setOpen(null);
+  };
   return (
     <>
-      <ul className="ops-heat" aria-label={t("各行业涨跌幅中位数")}>
+      <ul className="ops-heat" ref={tiles} aria-label={t("各行业涨跌幅中位数")}>
         {industries.rows.map((row) => (
           <li key={row.name}>
             <button type="button" data-market={direction(row.median)} style={{ "--heat": Math.min(Math.abs(row.median ?? 0) / FULL_HEAT, 1) } as CSSProperties} aria-expanded={open === row.name}
-              title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.label, row.stocks, row.up, formatAmount(row.valueTraded))} onClick={() => setOpen(open === row.name ? null : row.name)}>
+              title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.label, row.stocks, row.up, formatAmount(row.valueTraded))} onClick={(event) => press(row.name, event.currentTarget)}>
               <span>{row.label}</span><strong>{move(row.median)}</strong><small>{t("{0}/{1} 上涨", row.up, row.stocks)}</small>
             </button>
           </li>
         ))}
       </ul>
-      {open ? <p className="ops-whom"><strong>{t("{0}的股票，涨幅大的在前", label ?? open)}</strong> <button type="button" className="atlas-action" onClick={() => setOpen(null)}>{t("收起")}</button></p> : null}
-      {open ? (stocks.data?.data ? <StockTable key={open} label={t("{0}的股票", label)} rows={stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>) : null}
+      {open ? (
+        <div id="industry-stocks" role="group" aria-label={title}>
+          <p className="ops-whom"><strong>{title}</strong> <button type="button" className="atlas-action" onClick={close}>{t("收起")}</button></p>
+          {stocks.data?.data ? <StockTable key={open} label={t("{0}的股票", label)} rows={stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>}
+        </div>
+      ) : null}
     </>
   );
+}
+
+/** How far the tracked stocks reach. They are a session behind every evening; more than that is no habit but a fault. */
+function behindBy({ date, sessionsBehind }: MarketDay["tracked"], newest: string): string {
+  if (sessionsBehind === 1) return t("到 {0}。{1} 的行情在下一个工作日中午补进来。", date, newest);
+  return sessionsBehind === null ? t("到 {0}。本机的交易日历不含 {1}，不知道缺几个交易日。", date, newest)
+    : t("到 {0}，缺最近 {1} 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。", date, sessionsBehind);
 }
 
 /** What the market did on its newest session: the whole market where that has a closing snapshot, else the stocks tracked here;
@@ -122,7 +145,6 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
   }
   const { wholeMarket, tracked, industries } = day;
   const stocks = formatNumber(tracked.stocks, 0);
-  const behind = tracked.date < day.date;
   return (
     <Panel id="market" title={t("市场")} note={day.date} link={link}>
       {wholeMarket ? (
@@ -135,7 +157,7 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
         <div>
           <h3 className="ops-whom">{tracked.without.length ? t("本机跟踪的 {0} 只：没有{1}", stocks, tracked.without.join(t("、"))) : t("本机跟踪的 {0} 只", stocks)}</h3>
           {wholeMarket ? null : <><p className="ops-body">{t("这一天没有可用的全市场收盘快照，下面的数字不代表全市场。")}</p><Figures day={latest} valueBefore={day.sessions.at(-2)?.valueTraded} /></>}
-          {behind ? <p className="ops-body">{t("到 {0}。{1} 的行情在下一个工作日中午补进来。", tracked.date, day.date)}</p> : null}
+          {tracked.date < day.date ? <p className="ops-body">{behindBy(tracked, day.date)}</p> : null}
           <EChart option={option} className="ops-breadth" ariaLabel={t("跟踪的股票最近 {0} 个交易日每天的上涨家数、下跌家数和成交额", day.sessions.length)} />
         </div>
         <div>
@@ -149,7 +171,7 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
       </div>
       <p className="ops-foot">
         {[wholeMarket ? t("全市场的数字来自腾讯收盘快照里当天有成交的股票，涨跌按交易所公布的前收盘价。") : "", t("本机跟踪的股票价格不复权，除权当天算作下跌。"),
-          industries ? t("行业按截至 {0} 的申万一级分类。", industries.asOf ?? "—") : "", industries?.unclassified ? t("另有 {0} 只没有行业归属。", industries.unclassified) : ""].filter(Boolean).join(gap)}
+          industries ? t("行业按截至 {0} 的申万一级分类。", industries.asOf ?? "—") : "", industries?.unclassified ? t("另有 {0} 只不在这份分类里，行业未知。", industries.unclassified) : ""].filter(Boolean).join(gap)}
         {" "}{wholeMarket ? <><Path>{wholeMarket.sourcePath}</Path>{" "}</> : null}<Path>{day.sourcePath}</Path>
       </p>
     </Panel>
