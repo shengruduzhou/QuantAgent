@@ -267,10 +267,10 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
 
 - 连续纸面循环：`quantagent paper-*` 命令（`src/quantagent/cli/paper.py`）；HTTP：
   `/api/paper/*`。实盘路径终态 `LIVE_DISABLED`。
-- 风控：日亏 ≥ 开盘权益 5% ⇒ 当日停止买入、次日恢复；回撤 ≥ 20%（相对历史峰值）⇒
+- 风控：日亏 ≥ 开盘净值 5% ⇒ 当日停止买入、次日恢复；回撤 ≥ 20%（相对历史峰值）⇒
   只减仓锁，人工解除：
   `quantagent paper-clear-kill-switch --confirm --author <名字> --reason "<≥8 字理由>"`
-  （解除时把回撤峰值重新锚定到当前权益，见 HISTORY Round 31）。
+  （解除时把回撤峰值重新锚定到当前净值，见 HISTORY Round 31）。
   `--ledger` 指账户自己的账本：网页账户是 `runtime/paper_orders/` 下的 `operational.jsonl`，先停网页服务再运行。
 - 连续循环未提供行业图（`--sector-map`）时一切 BUY 被拒绝 `industry_unmeasured`；网页账户默认读带日期的
   `u0/pit/industry_sw/`，`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先，`run_quant_ui.sh` 不再代为指定。
