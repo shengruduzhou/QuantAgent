@@ -72,6 +72,22 @@ def test_a_ratio_of_shares_does_not_move_on_a_split():
     assert (out["shorts"] == 0.05).all() and np.isnan(out["shorts_change_20"][:, :20]).all() and (out["shorts_change_20"][:, 20:] == 0).all()
 
 
+def test_the_evening_news_count_from_2018_and_have_no_flag(tmp_path):
+    store = world.store(tmp_path / "store", last="2019-03-29", stocks=40)
+    sources = world.sources(store)
+    only = {name: name == "industry_attention" for name in inputs.GATED}
+    silent = sources.news[(sources.news["industry"] != 2) | (sources.news["trade_date"] < "2019-01-01")]           # an industry without a word
+    said = inputs.build(tmp_path / "a", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=silent), only)
+    column = next(c for c in said["columns"] if c["name"] == "industry_attention")
+    assert set(column["coverage"]) == {2018, 2019} and not any("industry_attention" in c.get("of", ()) for c in said["columns"])
+    got = inputs.Inputs(tmp_path / "a", store)
+    first = int(store.sessions.searchsorted(pd.Timestamp("2018-01-01")))
+    x = got.read(np.array([first - 1, first, len(store.sessions) - 1]), ["industry_attention"])[0]
+    assert (x[:, 0] == 0).all() and x[:, 1].any() and (x[np.asarray(store["industry"][:, -1]) == 2, 2] == 0).all() and x[:, 2].any()
+    few = silent[(silent["industry"] == 1) | (silent["trade_date"] < "2019-01-01")]
+    assert "industry_attention" in inputs.build(tmp_path / "b", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=few), only)["left out"]
+
+
 def test_places_are_those_of_the_text():
     x = np.array([[1.0], [2], [2], [9], [np.nan], [5]])
     got = inputs.places(x, np.array([[True]] * 5 + [[False]]))
@@ -197,7 +213,7 @@ def test_items_of_the_notices():
 
 def test_what_is_kept_and_which_columns_share_a_flag(made):
     store, _, tables, got, said = made
-    assert set(said["left out"]) == {"block_discount_60"}, "a rare event is dropped, the margin list is not"
+    assert set(said["left out"]) == {"block_discount_60", "industry_attention"}, "a rare event is dropped, the margin list is not"      # this world ends before the news begin
     flags = {c["name"]: c["of"] for c in said["columns"] if c["group"] == inputs.FLAGS}
     shared = next(names for names in flags.values() if "ep_ttm" in names)
     assert shared == ["ep_ttm", "bp"]                                                                # the same cells, one flag; sue has its own
@@ -329,7 +345,9 @@ def test_a_table_without_a_column_of_the_catalogue_is_refused(tmp_path, monkeypa
     got = inputs.read_tables(tmp_path, wanted, symbols, days)
     assert got.values[inputs.PUBLISHED]["beta_250"][:, 0].tolist() == [10, 0] and np.isnan(got.quarter[0, 1]) and got.quarter[0, 2] == 2015 * 4 + 3
     for group, name in ((inputs.COMPANY, "bp"), (inputs.PUBLISHED, "beta_60")):
-        with pytest.raises(ValueError, match="lacks columns"):
+        with pytest.raises(ValueError, match="it lacks"):
             inputs.read_tables(tmp_path, {**wanted, group: [*wanted[group], name]}, symbols, days)
+    with pytest.raises(ValueError, match=r"has \['ep_ttm'\] besides"):
+        inputs.read_tables(tmp_path, {**wanted, inputs.COMPANY: [inputs.AGE]}, symbols, days)
     with pytest.raises(ValueError, match="lacks stocks"):
         inputs.read_tables(tmp_path, wanted, pd.Index(["a", "z"]), days)
