@@ -225,7 +225,7 @@ def _check(check: dict[str, Any], record: Any, folders: list[str]) -> dict[str, 
 
 
 def _figure(check: dict[str, Any], record: Any) -> str | None:
-    values = [_fold([value for _, value in _each(record, place)], check.get("take")) for place in check.get("values", [])]
+    values = [_fold([value for _, value in _each(record, place) if value is not None or "where_given" not in check], check.get("take")) for place in check.get("values", [])]
     return check["figure"].format(*values) if "figure" in check and None not in values else None
 
 

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { Fragment, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useRegister } from "../../api/register";
 import { useDataSources, type DataSource, type DataSources, type SourceCheck, type SourceState, type SourceTable } from "../../api/sources";
@@ -51,14 +51,11 @@ function summary({ checks }: DataSource): string {
   return passed ? t("{0} 项检查", passed) : "";
 }
 
-function apart({ state, of }: SourceCheck["except"][number]): string {
-  const names = inYears(of) ? t("{0} 年", of.join(t("、"))) : of.join(t("、"));
-  if (state === "failed") return t("没有通过：{0}", names);
-  return state === "unchecked" ? t("没有检查：{0}", names) : t("没有记录：{0}", names);
+/** The years or days that a check sets apart from the rest. */
+function Apart({ state, of }: SourceCheck["except"][number]): JSX.Element {
+  const names = inYears(of) ? t("{0} 年", of.join(t("、"))) : of.map((day, index) => <Fragment key={day}>{index ? t("、") : null}<time>{day}</time></Fragment>);
+  return <>{state === "failed" ? tx("没有通过：{0}", names) : state === "unchecked" ? tx("没有检查：{0}", names) : tx("没有记录：{0}", names)}</>;
 }
-
-/** What a check found, in one line: its state, the years or days apart from it, its figure. */
-const found = ({ state, except, figure }: SourceCheck): string => [STATE[state].label, ...except.map(apart), ...(figure ? [figure] : [])].join(" · ");
 
 type Pressed = (id: string, from: Element) => void;
 
@@ -125,7 +122,7 @@ function Checks({ source: { checks, otherVersion, checksPath } }: { source: Data
           {[...checks].sort((left, right) => WORST_FIRST.indexOf(left.state) - WORST_FIRST.indexOf(right.state)).map((check) => (
             <li key={check.label}>
               <span className="ops-state" data-tone={STATE[check.state].tone}><StateIcon tone={STATE[check.state].tone} /></span>
-              <div>{check.label}<small>{found(check)}</small></div>
+              <div>{check.label}<small>{STATE[check.state].label}{check.except.map((some) => <Fragment key={some.state}> · <Apart {...some} /></Fragment>)}{check.figure ? <> · {check.figure}</> : null}</small></div>
             </li>
           ))}
         </ul>
@@ -212,8 +209,8 @@ export function SourcesView({ requested }: { requested: string | null }): JSX.El
             columns={[
               { header: t("来源"), cell: (source) => <Name source={source} selected={chosen.id} pressed={pressed} /> },
               { header: t("日期"), cell: (source) => <Period of={source} /> },
-              { header: t("行数"), numeric: true, cell: (source) => <>{source.rows === null ? t("未记录") : count(source.rows)}{counted(source) > 1 ? <small>{t("{0} 张表", counted(source))}</small> : null}</> },
-              { header: t("股票"), numeric: true, cell: ({ stocks }) => (stocks === null ? t("未记录") : stocks ? count(stocks) : t("不按股票")) },
+              { header: t("行数"), numeric: true, minor: true, cell: (source) => <>{source.rows === null ? t("未记录") : count(source.rows)}{counted(source) > 1 ? <small>{t("{0} 张表", counted(source))}</small> : null}</> },
+              { header: t("股票"), numeric: true, minor: true, cell: ({ stocks }) => (stocks === null ? t("未记录") : stocks ? count(stocks) : t("不按股票")) },
               { header: t("检查结果"), short: true, cell: (source) => <><span className="atlas-chip" data-tone={STATE[source.result].tone}>{STATE[source.result].label}</span><small className="short">{summary(source)}</small></> },
             ]}
           />

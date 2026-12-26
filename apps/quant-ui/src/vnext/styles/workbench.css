@@ -270,6 +270,7 @@
 
 /* In the table a period breaks between its two days, and what stands under a name between its parts. */
 .vnext-shell .source-list .period { display: block; min-width: 8em; }
+@container (min-width: 860px) { .vnext-shell .source-list .data-table .period { white-space: nowrap; } }
 .vnext-shell .source-list small > span { display: inline-block; }
 
 /* The checks of a source, and the questions that use it: one entry per line, its state with a word. */

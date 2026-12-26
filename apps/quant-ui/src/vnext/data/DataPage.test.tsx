@@ -371,7 +371,9 @@ describe("sources", () => {
   test("the chosen source: what did not pass first, each check in words, its limits, questions and files", async () => {
     const inspector = await show();
     expect(within(inspector).getByRole("heading", { level: 2 })).toHaveTextContent("研究面板");
-    expect(within(inspector).getByRole("list", { name: "检查结果" })).toHaveTextContent("ST 有证据未通过 · 7 行不知道每天都比对过部分通过 · 没有检查：2026-12-22、2026-12-25没有重复通过 · 重复 0 行");
+    const checks = within(inspector).getByRole("list", { name: "检查结果" });
+    expect(checks).toHaveTextContent("ST 有证据未通过 · 7 行不知道每天都比对过部分通过 · 没有检查：2026-12-22、2026-12-25没有重复通过 · 重复 0 行");
+    expect([...checks.querySelectorAll("time")].map(({ textContent }) => textContent)).toEqual(["2026-12-22", "2026-12-25"]); // a line never breaks inside a day
     expect(inspector).toHaveTextContent("来源交易所只供个人研究，不得再分发");
     expect(inspector).toHaveTextContent("要运行的命令cd /srv/quant && python3 scripts/panel.py");
     expect(inspector).toHaveTextContent("结果读自 runtime/data/panel.checks.json");
@@ -396,6 +398,10 @@ describe("sources", () => {
     expect(lost).toHaveTextContent("没有检查过。");
     expect(lost).toHaveTextContent("规模34 只股票，1,200 行2 张表合计");
     expect(within(lost).getAllByRole("group")[0]).toHaveTextContent("文件runtime/data/margin.parquet没有找到生成时间未记录指纹未记录");
+    cleanup();
+
+    const news = await show("/runtime?view=sources&source=news");
+    expect(within(news).getByRole("list", { name: "检查结果" })).toHaveTextContent("标题齐全部分通过 · 没有通过：2016、2021 年正文齐全部分通过 · 没有通过：2021 年 · 没有检查：2017、2018 年");
   });
 
   test("a pressed source is in the address and comes into view, from the picture and from the table", async () => {

@@ -2,6 +2,7 @@
 
 有哪些表、谁可以读、单位与可用时点、还剩哪些错。怎样发现、怎样复核见 [HISTORY](audits/HISTORY.md) 与预注册文件。
 路径 `u0/`、`pit/`、`gold/`、`panel/` 分别指 `runtime/data/u0/`、`runtime/data/u0/pit/`、`runtime/data/gold/`、`runtime/data/u0/panel/`。
+工作站的“数据来源”（`/runtime?view=sources`）按 `configs/data_sources.json` 显示研究用的表：新增一张表或换了版本，也要改它。
 
 ## 0. 现状一览 / Status（2026-12-26）
 

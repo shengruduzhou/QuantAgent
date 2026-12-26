@@ -124,13 +124,15 @@ def test_one_folder_a_day_counts_together_and_a_day_nobody_compared_is_named(sho
     days = ("2026-12-22", "2026-12-23", "2026-12-24")
     files = {f"data/closes/{day}/{file}": content for day in days for file, content in (
         ("bars.parquet", ""), ("manifest.json", {"session": day, "generated_at": f"{day}T15:31:06+00:00", "files": {"bars.parquet": {"rows": 5000, "sha256": day}}}))}
-    ledger = [{"session": "2026-12-23", "passed": False}, {"session": "2026-12-24", "passed": True}, {"session": "2026-12-23", "passed": True}]
+    ledger = [{"session": "2026-12-23", "passed": False}, {"session": "2026-12-24", "passed": True, "differ": 2}, {"session": "2026-12-23", "passed": True}]
     source = shown({**files, "data/ledger.jsonl": "".join(f"{json.dumps(line)}\n" for line in ledger)}, folder="data/closes/{date}", every_folder=True,
                    tables=[{"table": "bars.parquet", "manifest": "manifest.json"}], check_file="data/ledger.jsonl",
-                   checks=[{"label": "都比对过", "at": ["*", "passed"], "every_folder": True}, {"label": "相同", "at": ["*", "passed"]}])
+                   checks=[{"label": "都比对过", "at": ["*", "passed"], "every_folder": True}, {"label": "相同", "at": ["*", "passed"]},
+                           {"label": "名单相同", "at": ["*", "differ"], "passes": 0, "where_given": True, "figure": "最多 {0:,} 只", "values": [["*", "differ"]], "take": "max"}])
     assert {field: source[field] for field in ("rows", "days", "dateStart", "dateEnd")} == {"rows": 15000, "days": 3, "dateStart": "2026-12-22", "dateEnd": "2026-12-24"}
     assert (source["tables"][0]["fingerprint"], source["tables"][0]["builtAt"]) == ("2026-12-24", "2026-12-24T15:31:06+00:00")
-    assert [(check["state"], check["except"]) for check in source["checks"]] == [("limited", [{"state": "unchecked", "of": ["2026-12-22"]}]), ("passed", [])]
+    assert [(check["state"], check["except"], check["figure"]) for check in source["checks"]] == [
+        ("limited", [{"state": "unchecked", "of": ["2026-12-22"]}], None), ("passed", [], None), ("failed", [], "最多 2 只")]
 
 
 def test_rows_that_stand_in_another_table_too_are_not_counted_twice(shown) -> None:
@@ -184,7 +186,7 @@ def test_every_source_is_in_the_documents_and_every_question_in_the_register() -
 
 
 def test_every_word_has_an_english_version_with_the_same_days_and_codes() -> None:
-    texts = [*(text for text in _strings(CONFIGURED) if "{" not in text), *(check["figure"].format(3, 7) for source in CONFIGURED for check in source["checks"] if "figure" in check)]
+    texts = [*(text for text in _strings(CONFIGURED) if "{" not in text), *(check["figure"].format(3, 7, 9) for source in CONFIGURED for check in source["checks"] if "figure" in check)]
     assert [text for text in texts if HAN.search(translate(text))] == []
     exact = r"\d{4}-\d\d-\d\d|\d{6}\.(?:SH|SZ)|\d{1,2}:\d\d"
     assert [text for text in texts if sorted(re.findall(exact, text)) != sorted(re.findall(exact, translate(text)))] == []
@@ -210,7 +212,11 @@ def test_every_configured_place_exists_in_the_real_files() -> None:
     answer = DataSourcesService(settings).view()
     sources = {source["id"]: source for source in answer["sources"]}
     assert [name for name, source in sources.items() if source["result"] in {"missing", "unknown"} or source["otherVersion"]] == []
-    assert [(name, check["label"]) for name, source in sources.items() for check, words in zip(source["checks"], next(row for row in CONFIGURED if row["id"] == name)["checks"])
-            if check["state"] == "unknown" or (check["figure"] is None) != ("figure" not in words)] == []
+    for name, source in sources.items():
+        for check, words in zip(source["checks"], next(row for row in CONFIGURED if row["id"] == name)["checks"]):
+            assert check["state"] != "unknown", (name, check["label"])
+            # Where nothing went wrong there is no worst day to name.
+            nothing_wrong = check["state"] == "passed" and words.get("take") == "max"
+            assert nothing_wrong or (check["figure"] is not None) == ("figure" in words), (name, check["label"])
     assert answer["returnsUntil"] < answer["blindFrom"]
     assert all(source["dateEnd"] <= answer["returnsUntil"] for source in sources.values() if source["renewal"] == "已经完成，不再改动" and source["dateEnd"] and source["id"] != "research-panel")
