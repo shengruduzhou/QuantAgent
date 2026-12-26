@@ -59,11 +59,16 @@ def first_round(store, year):  # noqa: F811
     return steps.scores(steps.Training(store, year, "cpu"), {"main": ACCEPTED})
 
 
-def test_without_the_items_the_scores_of_the_first_round_come_out_again(store, more) -> None:  # noqa: F811
+def test_without_the_items_the_scores_of_the_first_round_come_out_again(store, more, tmp_path) -> None:  # noqa: F811
     before = first_round(store, 2020)
     got, control = second.year_scores(more, 2020, ACCEPTED, before, A, "cpu")
-    assert control == {m: {"same": 1.0, "largest": 0.0} for m in ("main", "ridge")} and set(got) == {"main"}
+    assert control == {m: {"same": 1.0, "largest": 0.0} for m in ("main", "ridge")} and set(got) == {"main", "flags"}
     assert got["main"].shape == before["main"].shape and np.abs(got["main"] - before["main"]).max() > 0.01        # the items do change them
+    assert np.abs(got["flags"] - before["main"]).max() > 0.001 and np.abs(got["flags"] - got["main"]).max() > 0.01
+    other = second.WithItems(more.folder, shutil.copytree(more.more, tmp_path / "other"))
+    other.add("roe_q", np.where(np.isfinite(more["roe_q"]), -np.asarray(more["roe_q"]), np.nan).astype(np.float32))
+    again, _ = second.year_scores(other, 2020, ACCEPTED, before, A, "cpu")
+    assert np.array_equal(again["flags"], got["flags"]) and not np.array_equal(again["main"], got["main"])         # it sees no value of an item
     for model in before:                                         # one of the two blends is enough to stop
         other = {**before, model: np.roll(before[model], 1, axis=0)}
         with pytest.raises(ValueError, match="not those of the first round"):
@@ -127,7 +132,8 @@ def test_an_item_is_a_place_among_reports_of_the_same_quarter_beside_a_flag(more
         assert len(np.unique(flag[there & ~known, d])) == 1 and flag[there & ~known, d].min() > 0.4 > 0 > flag[there & known, d].max()
 
 
-def test_one_report_alone_is_in_the_middle_and_large_values_count_by_their_order(store, tmp_path) -> None:  # noqa: F811
+def test_too_small_a_group_is_in_the_middle_and_large_values_count_by_their_order(store, tmp_path, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(second, "SMALLEST", 4)
     day, u = store.sessions[-3], store["universe"][:, -3]
     names, (row, column) = store.symbols[u][:6], np.nonzero(store["universe"])
     table = pd.DataFrame({"symbol": store.symbols[row], "trade_date": store.sessions[column], "report_period": pd.NaT, "report_overdue": np.nan, "days_since_report": 1.0, **dict.fromkeys(second.ITEMS, np.nan)})
@@ -136,12 +142,16 @@ def test_one_report_alone_is_in_the_middle_and_large_values_count_by_their_order
     table.loc[known, "report_overdue"] = 0.0
     for n in second.ITEMS:
         table.loc[known, n] = [1.0, 2.0, 5000.0, -9000.0, np.nan, 7.0]
-    out = second.WithItems(store.folder, tmp_path / "few")
+    out, five = second.WithItems(store.folder, tmp_path / "few"), second.WithItems(store.folder, tmp_path / "five")
     add(out, table, table)
     at = store.symbols.get_indexer(names)
     assert out["roe_q"][at, -3].tolist()[:4] == [-0.125, 0.125, 0.375, -0.375] and np.isnan(out["roe_q"][at[4], -3]) and out["roe_q"][at[5], -3] == 0
     assert out["missing_roe_q"][at, -3].tolist() == [0, 0, 0, 0, 1, 0] and np.isnan(out["missing_roe_q"][~u, -3]).all()
     share = second.coverage(out)["roe_q"]
+    monkeypatch.setattr(second, "SMALLEST", 5)                    # four values are too few now: the middle, and not missing
+    said = add(five, table, table)["share of the values in too small a group"]
+    assert five["roe_q"][at, -3].tolist()[:4] == [0, 0, 0, 0] and np.isnan(five["roe_q"][at[4], -3]) and five["missing_roe_q"][at, -3].tolist() == [0, 0, 0, 0, 1, 0]
+    assert said["roe_q"] == 1.0
     assert set(share) == {"year", "years since listing, 3 for more", "industry"} and share["year"][2024] == 0
 
 

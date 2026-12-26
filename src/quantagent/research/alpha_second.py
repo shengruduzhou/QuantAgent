@@ -24,7 +24,10 @@ from quantagent.research.alpha_books import eligible
 from quantagent.research.alpha_steps import EVERY, LAST_DAY, TEST_YEARS, TRAINING_FROM, Store, Training, label_rows, scores
 
 #: what the last stage receives: the place of each item, and whether it is missing
-INPUTS = (*ITEMS, *(f"missing_{name}" for name in ITEMS))
+FLAGS = tuple(f"missing_{name}" for name in ITEMS)
+INPUTS = (*ITEMS, *FLAGS)
+#: a place among fewer than this many stocks says too little (its standard error is up to 0.5 / 30 ** 0.5 = 0.09): then the middle
+SMALLEST = 30
 COMPARED = 0.95                                  # least share of the registered values that must have a counterpart
 #: relative difference allowed there: the daily table has the decimals that the registered panel lost at line ends (at most
 #: 9e-6 of an item) and is kept in float32 (6e-8); a corrected report or another day's price moves an item by far more
@@ -79,8 +82,8 @@ def add_items(store: WithItems, values: Mapping[str, np.ndarray], quarter: np.nd
 
     ``values`` come from ``company_fields_loader.load`` and ``quarter`` from ``quarters``, stocks x sessions. An item enters as its
     place among the stocks of the universe whose newest report is of the same quarter, (rank - 0.5) / n - 0.5: profits of a first
-    and of a fourth quarter are not compared, and one value alone is in the middle. Beside it stands a flag that the value is
-    missing. ``registered`` is the monthly panel of FUND_C33: wherever both name the same report and have a value, the values
+    and of a fourth quarter are not compared, and among fewer than ``SMALLEST`` stocks each is in the middle. Beside it stands a
+    flag that the value is missing. ``registered`` is the monthly panel of FUND_C33: wherever both name the same report and have a value, the values
     must agree to ``DIGITS``, so a table that is a session late or holds restated values does not pass. There may be fewer
     values (an overdue report, total assets that doubled or halved) but none beside an overdue report.
     """
@@ -107,12 +110,14 @@ def add_items(store: WithItems, values: Mapping[str, np.ndarray], quarter: np.nd
     own = pd.DataFrame({name: values[name][row, column] for name in ITEMS})
     groups = own.groupby([column, quarter[row, column]])
     place, size = groups.rank(), groups.transform("count")
+    small = {name: round(float((size[name] < SMALLEST)[own[name].notna()].mean()), 5) for name in ITEMS}
     for name in ITEMS:
         grid = np.full(universe.shape, np.nan, np.float32)
-        grid[row, column] = (place[name] - 0.5) / size[name] - 0.5
+        grid[row, column] = ((place[name] - 0.5) / size[name] - 0.5).where((size[name] >= SMALLEST) | own[name].isna(), 0.0)
         store.add(name, grid)
         store.add(f"missing_{name}", np.where(universe, np.isnan(grid), np.nan).astype(np.float32))
-    return {"values compared with the registered test": compared, "of": there, "largest relative difference": float(moved.max()), "share with a value": coverage(store)}
+    return {"values compared with the registered test": compared, "of": there, "largest relative difference": float(moved.max()), "share of the values in too small a group": small,
+            "share with a value": coverage(store)}
 
 
 def coverage(store: WithItems) -> dict[str, dict]:
@@ -173,21 +178,21 @@ def differences(got: np.ndarray, want: np.ndarray) -> dict[str, float]:
 
 def year_scores(store: WithItems, year: int, accepted: Sequence[str], first: dict[str, np.ndarray], design: Design,
                 device: str = "cuda") -> tuple[dict[str, np.ndarray], dict]:
-    """The scores of one test year with the items, and the control: the same code without them gives the ``first`` round's again.
+    """The scores of one test year with the items (``main``) and with their missing flags alone (``flags``), and the control: the
+    same code without either gives the ``first`` round's again.
 
-    ``accepted`` are the formulas the main model of the first round took for this year.
+    The flags mostly say that a stock was listed less than two years ago; without ``flags`` that would be booked as the
+    contribution of the financial reports. ``accepted`` are the formulas the main model of the first round took for this year.
     """
-    texts, training = {"main": list(accepted)}, Training(store, year, device)
-    if design.horizons == (5, 20):
-        texts["second"] = [*accepted, *INPUTS]
-    out = scores(training, texts)
+    own, training = {"second": [*accepted, *INPUTS], "flags": [*accepted, *FLAGS]}, Training(store, year, device)
+    out = scores(training, {"main": list(accepted)} | (own if design.horizons == (5, 20) else {}))
     control = {model: differences(out[model], first[model]) for model in ("main", "ridge")}
     if any(c["same"] < SAME_SHARE or not c["largest"] <= SAME_AT_MOST for c in control.values()):
         raise ValueError(f"without the items the scores of {year} are not those of the first round: {control}")
     if "second" not in out:
         del training                             # its memory is needed for the other one
-        out |= scores(Training(store, year, device, design.horizons), {"second": [*accepted, *INPUTS]})
-    return {"main": out["second"]}, control
+        out |= scores(Training(store, year, device, design.horizons), own)
+    return {"main": out["second"], "flags": out["flags"]}, control
 
 
 def styles(store: Store, device: str = "cuda") -> dict[str, np.ndarray]:
@@ -207,6 +212,5 @@ def largest_tilts(store: Store, book: Mapping[int, np.ndarray], values: Mapping[
     return out
 
 
-__all__ = ["DESIGNS", "Design", "INPUTS", "ITEMS", "LONG", "STYLES", "STYLE_SLACK", "WithItems", "add_items", "add_long_label", "coverage", "differences", "largest_tilts", "quarters",
-           "long_labels",
-           "styles", "year_scores"]
+__all__ = ["DESIGNS", "Design", "FLAGS", "INPUTS", "ITEMS", "LONG", "SMALLEST", "STYLES", "STYLE_SLACK", "WithItems", "add_items", "add_long_label", "coverage", "differences", "largest_tilts", "long_labels",
+           "quarters", "styles", "year_scores"]

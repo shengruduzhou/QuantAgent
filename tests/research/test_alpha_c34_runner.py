@@ -38,8 +38,10 @@ class Bench:
         monkeypatch.setattr(runner, "PINS", tmp_path / "pins_of_the_study.json")
         self.items, self.reading = tmp_path / "items", tmp_path / "g5_reading.json"
         self.items.write_text("items")
-        runner.keep_json(self.reading, {"status": "PASS", "table_sha256": runner.hash_file(self.items)})
+        self.reading.write_text("read")
         monkeypatch.setattr(runner, "READING", self.reading)
+        monkeypatch.setattr(runner.company, "SHA256", runner.hash_file(self.items))
+        monkeypatch.setattr(runner.company, "READING_SHA256", runner.hash_file(self.reading))
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"first round": study.pins, "company items": self.items})
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner.first, "current_git_hash", lambda: "abc")
@@ -75,6 +77,7 @@ class Bench:
         return self
 
     def nav(self, who, phase, bps, extra):
+        extra -= 6 if who == "flags" else 0
         market, own = np.random.default_rng(1).normal(0.0004, 0.01, len(DAYS)), np.random.default_rng(phase + int(extra))
         gain = 0 if who == runner.EVERYONE else extra / 25_200 + own.normal(0, 0.003, len(DAYS)) - (bps - 8) * 1e-5
         return pd.Series((1e9 if who == runner.EVERYONE else 3e7) * np.exp(np.cumsum(market + gain)), DAYS)
@@ -90,8 +93,8 @@ class Bench:
             return 1
         folder.mkdir(parents=True)
         if name == "lists":
-            for phase in runner.first.PHASES:
-                runner.keep(self.out / f"sealed/lists/main_{phase}.parquet", lambda p, n=phase: pd.DataFrame({"symbol": [str(n)]}).to_parquet(p))
+            for name in (*(f"main_{phase}" for phase in runner.first.PHASES), "flags_0"):
+                runner.keep(self.out / f"sealed/lists/{name}.parquet", lambda p, n=name: pd.DataFrame({"symbol": [n]}).to_parquet(p))
             runner.keep_json(self.out / "sealed/lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
         if what == "book":
             self.nav(*runner.BOOKS[name], extra=self.extra).rename("nav").to_frame().to_parquet(folder / "nav.parquet")
@@ -124,15 +127,17 @@ def test_what_is_run_follows_from_the_verdict_in_the_ledger(bench, verdict, hori
     bench("run")
     assert (bench.study().design.horizons, bench.study().design.styles) == (horizons, styles)
     assert bench.calls[:9] == ["store", *(f"year_{y}" for y in range(2019, 2026)), "lists"] and sorted(bench.calls[9:]) == sorted(runner.BOOKS)
-    assert set(runner.BOOKS) == {"main_0_8", "main_0_15", "main_1_8", "main_2_8", "main_3_8", "main_4_8"}
+    assert set(runner.BOOKS) == {"main_0_8", "main_0_15", "main_1_8", "main_2_8", "main_3_8", "main_4_8", "flags_0_8"}
     said = bench.new()[-1]
-    assert [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.new()] == [("rules", 0), ("start", 1), ("books", 0), ("verdict", 0)]
+    assert [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.new()] == [("rules", 0), ("start", 2), ("books", 0), ("verdict", 0)]
     result = said["metrics"]
-    assert result["trials"] == 318 and result["after the first round's verdict"] == verdict and len(result["gates"]) == 14
+    assert result["trials"] == 319 and result["after the first round's verdict"] == verdict and len(result["gates"]) == 14
     assert abs(result["net excess a year, pp"]["estimate"] - 20) < 6 and said["verdict"] in ("GOAL REACHED IN DEVELOPMENT", "EFFECTIVE")
     gap = np.log(bench.nav("main", 0, 8, 20.0) / bench.nav("main", 0, 8, 10)).diff().mean() * 25_200
     assert result["less the first round's main model, pp (decides nothing)"]["estimate"] == pytest.approx(gap, abs=0.1)
-    assert any("N = 395" in name for name in result["described"])        # and the 77 of the test of the items; its own entry is not in this ledger
+    gap = np.log(bench.nav("main", 0, 8, 20.0) / bench.nav("flags", 0, 8, 20.0)).diff().mean() * 25_200
+    assert result["contribution of the items: less the model with their missing flags alone, pp (decides nothing)"]["estimate"] == pytest.approx(gap, abs=0.1)
+    assert any("N = 396" in name for name in result["described"])        # and the 77 of the test of the items; its own entry is not in this ledger
     with pytest.raises(runner.guard.Refused):
         bench("run")                                             # one verdict
     assert len(bench.new()) == 4
@@ -164,11 +169,12 @@ def test_nothing_runs_before_the_registration_or_with_another_first_round(bench,
         with pytest.raises(runner.guard.Refused):
             bench.study(**wrong)
     bench.write_text()
-    for said in ({"status": "PARTLY READ"}, {"status": "PASS", "table_sha256": "of another table"}):
-        runner.keep_json(bench.reading, said)
+    for file, was in ((bench.items, "items"), (bench.reading, "read")):
+        file.write_text("another")
         with pytest.raises(runner.guard.Refused):
             bench("run")
-        assert "reading gate" in capfd.readouterr().out
+        assert "not what the loader names" in capfd.readouterr().out
+        file.write_text(was)
     entry = TrialLedger(bench.path).read()[-1]
     TrialLedger(bench.path).record_trials([TrialRecord(bench.family, f"{runner.first.RUN_ID}:verdict#2", "c", "g", "h", {}, entry["metrics"], "CANNOT TELL", trials=0)])
     with pytest.raises(runner.guard.Refused):
@@ -202,7 +208,7 @@ def test_a_step_that_fails_leaves_no_price(bench, capfd) -> None:
         with pytest.raises(SystemExit) as stop:
             bench("run")
         assert stop.value.code == 4 and not set(bench.calls) & set(runner.BOOKS)
-    assert [r["trials"] for r in bench.new()] == [0, 1]
+    assert [r["trials"] for r in bench.new()] == [0, 2]
     bench.fails, bench.calls = "", []
     bench("run")
     assert set(bench.calls) == {"lists", *runner.BOOKS}          # what was finished is not done again
@@ -216,7 +222,7 @@ def test_a_rehearsal_shows_no_mean_of_a_real_return(bench) -> None:
     bench("run")
     said = bench.new()[-1]["metrics"]
     assert abs(said["net excess a year, pp"]["estimate"]) < 8 and abs(said["less the first round's main model, pp (decides nothing)"]["estimate"]) < 10
-    assert said["described"]["main"]["tracking_error_pct"] == pytest.approx(0.003 * 252 ** 0.5 * 100, rel=0.1) and said["trials"] == 6
+    assert said["described"]["main"]["tracking_error_pct"] == pytest.approx(0.003 * 252 ** 0.5 * 100, rel=0.1) and said["trials"] == 7
     numbers = json.dumps(said)
     real = np.log(bench.nav(runner.EVERYONE, 0, 8, 0) / 1e9)
     assert f"{float(np.expm1(real.iloc[-1] / ((DAYS[-1] - DAYS[0]).days + 1) * 365.25) * 100):.3f}"[:5] not in numbers
@@ -247,7 +253,7 @@ def test_the_lists_of_the_first_round_come_out_again_or_nothing_goes_on(bench, m
     monkeypatch.setattr(runner.books, "lists", lambda store, scores, beta, on, **how: {t: np.array([scores[:, t].argmax()]) for t in on})
     tilts = {"volatility": 0.04}
     monkeypatch.setattr(runner.second, "largest_tilts", lambda store, book, values: tilts)
-    monkeypatch.setattr(runner.Study, "scores", lambda study, shape: {"first": np.eye(4, 9), "main": np.eye(4, 9)[::-1]})
+    monkeypatch.setattr(runner.Study, "scores", lambda study, shape: {"first": np.eye(4, 9), "main": np.eye(4, 9)[::-1], "flags": np.eye(4, 9)[::-1]})
     write = lambda stock: pd.DataFrame({"trade_date": days[[0]], "stock": [stock]}).to_parquet(bench.first / "sealed/lists/main_0.parquet")  # noqa: E731
 
     def pinned():
@@ -262,8 +268,8 @@ def test_the_lists_of_the_first_round_come_out_again_or_nothing_goes_on(bench, m
     assert not (bench.out / "sealed/lists").exists()
     write(0)
     pinned().make_lists()
-    assert given[-6] == {} and all(how["slack"] == runner.second.STYLE_SLACK and set(how["tilts"]) == {"volatility"} for how in given[-5:])     # the control has no limit
-    assert len(list((bench.out / "sealed/lists").glob("*.parquet"))) == 5
+    assert given[-7] == {} and all(how["slack"] == runner.second.STYLE_SLACK and set(how["tilts"]) == {"volatility"} for how in given[-6:])     # the control has no limit
+    assert len(list((bench.out / "sealed/lists").glob("*.parquet"))) == 6
     tilts["volatility"] = runner.second.STYLE_SLACK + 0.001
     with pytest.raises(ValueError, match="outside the limit"):
         pinned().make_lists()
@@ -274,9 +280,10 @@ def test_real_scores_are_used_and_a_rehearsal_has_random_ones(bench) -> None:
     bench("pin")
     shape = (4, 3 * len(steps.TEST_YEARS))
     for n, year in enumerate(steps.TEST_YEARS):
-        runner.keep(bench.out / f"sealed/scores/{year}.npz", lambda p, v=n: np.savez(p, main=np.full((4, 3), v)))
+        runner.keep(bench.out / f"sealed/scores/{year}.npz", lambda p, v=n: np.savez(p, main=np.full((4, 3), v), flags=np.full((4, 3), -v)))
     got = bench.study().scores(shape)
     assert (got["first"] == 1).all() and got["main"][0].tolist() == np.repeat(range(7), 3).tolist()
+    assert np.array_equal(got["flags"], -got["main"])
     bench.real, bench.path = False, bench.tmp / "another.jsonl"
     (bench.first / "pins.json").write_text(runner.PINS.read_text())
     made_up = bench.study().scores(shape)

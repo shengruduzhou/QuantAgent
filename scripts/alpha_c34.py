@@ -45,14 +45,15 @@ FIRST = first.DATA.parent / "archives/audits/cycle33/alpha_c33_run"
 PINS = REPO / "configs/alpha_c34_first_round.json"
 FUND = first.DATA / "u0/fundamentals"
 ITEMS, REGISTERED = first.DATA / company.FOLDER / "company_fields.parquet", FUND / "v6_20261226a/slow_characteristics.parquet"
-READING = ITEMS.with_name("g5_reading.json")     # extreme values against the reports themselves, by somebody who did not build the table
-MAIN, EVERYONE = "main", first.EVERYONE
-BOOKS = {name: book for name, book in first.BOOKS.items() if book[0] == MAIN}       # five phases, and the main one at 15 bps too
+READING = ITEMS.with_name("g5_reading.json")     # extreme values against the reports themselves, by two readers who did not build the table
+MAIN, FLAGS, EVERYONE = "main", "flags", first.EVERYONE
+#: five phases of the main model, the first at 15 bps too, and the model that has only the missing flags of the items
+BOOKS = {name: book for name, book in first.BOOKS.items() if book[0] == MAIN} | {"flags_0_8": (FLAGS, 0, 8)}
 REUSED = [*(name for name, book in first.BOOKS.items() if book[0] == EVERYONE), "main_0_8"]
 
 
 class Study(first.Study):
-    script, run_id, models, checks = "alpha_c34", "ALPHA_C34:round2", (MAIN,), {}
+    script, run_id, models, checks = "alpha_c34", "ALPHA_C34:round2", (MAIN, FLAGS), {}
     doc, wanted = property(lambda self: DOC), property(lambda self: BOOKS)
 
     def __init__(self, args: argparse.Namespace):
@@ -74,9 +75,8 @@ class Study(first.Study):
         return {**super().code(), "scripts/alpha_c34.py": hash_file(REPO / "scripts/alpha_c34.py")}
 
     def problems(self) -> list[str]:
-        said, digest = read_json(READING) if READING.exists() else {}, self.made_from["inputs"].get("company items")
-        read = said.get("status") == "PASS" and said.get("table_sha256") == digest
-        return super().problems() + ([] if read else [f"the reading gate of the company items has not passed for this table: {said.get('status')}"])
+        found = [self.made_from["inputs"].get("company items"), hash_file(READING) if READING.exists() else None]     # seen now, not after the start
+        return super().problems() + ([] if found == [company.SHA256, company.READING_SHA256] else ["the company items or the record of their reading are not what the loader names"])
 
     def basis(self, step: str) -> str:
         return first.config_hash(self.made_from)                                    # after a correction every step once more
@@ -153,17 +153,17 @@ class Study(first.Study):
         keep(self.kept / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
 
     def scores(self, shape: tuple[int, int]) -> dict[str, np.ndarray]:
-        """The first round's scores and the new ones; in a rehearsal the random numbers its lists were made from, and others."""
-        out = {}
-        for which, path in (("first", lambda y: self.pinned(f"sealed/scores/{y}.npz")), (MAIN, lambda y: self.kept / f"scores/{y}.npz")):
+        """The first round's scores and the two new ones; in a rehearsal the random numbers its lists were made from, and others."""
+        out, new = {}, lambda y: self.kept / f"scores/{y}.npz"
+        for which, model, path in (("first", MAIN, lambda y: self.pinned(f"sealed/scores/{y}.npz")), (MAIN, MAIN, new), (FLAGS, FLAGS, new)):
             parts = []
             for year in TEST_YEARS:
                 with np.load(path(year)) as own:
-                    parts.append(own[MAIN])
+                    parts.append(own[model])
             out[which] = np.concatenate(parts, axis=1)
             if out[which].shape != shape or not np.isfinite(out[which]).all():
                 raise ValueError("a score is missing")
-        return out if self.real else {"first": books.random_scores(shape, self.rehearsal), MAIN: books.random_scores(shape, self.rehearsal + 100)}
+        return out if self.real else {name: books.random_scores(shape, self.rehearsal + 100 * n) for n, name in enumerate(out)}
 
     def make_lists(self) -> None:
         beta, shapes = books.betas(self.store, self.device), {}
@@ -172,20 +172,21 @@ class Study(first.Study):
             limits = {"tilts": second.styles(self.store, self.device), "slack": second.STYLE_SLACK}
         with ProcessPoolExecutor(6 if self.device == "cuda" else 4, mp_context=get_context("spawn")) as pool:
             again = pool.submit(books.lists, self.store, whole["first"], beta, books.signal_days(self.store, 0))
-            jobs = {phase: pool.submit(books.lists, self.store, whole[MAIN], beta, books.signal_days(self.store, phase), **limits) for phase in first.PHASES}
+            jobs = {f"{who}_{phase}": pool.submit(books.lists, self.store, whole[who], beta, books.signal_days(self.store, phase), **limits)
+                    for who, phase in dict.fromkeys((who, phase) for who, phase, _ in BOOKS.values())}
             if not books.as_rows(self.store, again.result()).equals(pd.read_parquet(self.pinned("sealed/lists/main_0.parquet"))):
                 raise ValueError("from its own scores the list of the first round does not come out again")
-            for phase, job in jobs.items():
+            for name, job in jobs.items():
                 try:
                     book = job.result()
                 except NoList as impossible:
-                    keep_json(self.kept / "no_list.json", {"book": f"{MAIN}_{phase}", "why": str(impossible)})
+                    keep_json(self.kept / "no_list.json", {"book": name, "why": str(impossible)})
                     raise
-                keep(self.kept / f"lists/{MAIN}_{phase}.parquet", lambda p, b=book: books.as_rows(self.store, b).to_parquet(p, index=False))
-                shapes[f"{MAIN}_{phase}"] = books.shape(self.store, book)
+                keep(self.kept / f"lists/{name}.parquet", lambda p, b=book: books.as_rows(self.store, b).to_parquet(p, index=False))
+                shapes[name] = books.shape(self.store, book)
                 if limits:
                     tilts = second.largest_tilts(self.store, book, limits["tilts"])
-                    shapes[f"{MAIN}_{phase}"]["largest tilt"] = tilts
+                    shapes[name]["largest tilt"] = tilts
                     if max(tilts.values()) > second.STYLE_SLACK + 1e-6:
                         raise ValueError(f"a list lies outside the limit on the styles: {tilts}")
         keep_json(self.kept / "lists/shapes.json", shapes)
@@ -197,13 +198,14 @@ class Study(first.Study):
 
         before = read_json(self.pins)["folder"]
         r0 = {name: log(self.pinned(f"{before}/{name}/nav.parquet"), EVERYONE) for name in REUSED if name != "main_0_8"}
-        own, earlier = {name: log(folder / name / "nav.parquet", MAIN) for name in BOOKS}, log(self.pinned(f"{before}/main_0_8/nav.parquet"), MAIN)
+        own, earlier = {name: log(folder / name / "nav.parquet", who) for name, (who, _, _) in BOOKS.items()}, log(self.pinned(f"{before}/main_0_8/nav.parquet"), MAIN)
         if not self.real:                        # days turned round at random: the spread is real, the means say nothing
             def turned(daily: pd.Series, seed: int) -> pd.Series:
                 return daily * np.random.default_rng([self.rehearsal, seed]).choice([-1.0, 1.0], len(daily))
 
             real, r0 = r0, {name: turned(daily, 1) for name, daily in r0.items()}
-            own = {name: r0[name.replace(MAIN, EVERYONE)] + turned(daily - real[name.replace(MAIN, EVERYONE)], 2) for name, daily in own.items()}
+            beside = {name: f"{EVERYONE}_{phase}_{bps}" for name, (_, phase, bps) in BOOKS.items()}
+            own = {name: r0[beside[name]] + turned(daily - real[beside[name]], 2) for name, daily in own.items()}
             earlier = r0[f"{EVERYONE}_0_8"] + turned(earlier - real[f"{EVERYONE}_0_8"], 3)
         strategy, everyone, trials = own["main_0_8"], r0[f"{EVERYONE}_0_8"], self.ledger.family_count(self.family)
         excess, also = result.difference(strategy, everyone), self.ledger.family_count(FAMILY_SLOW_FUNDAMENTALS)
@@ -216,7 +218,8 @@ class Study(first.Study):
         return {"after the first round's verdict": read_json(self.pins)["verdict"], "net excess a year, pp": found,
                 "difference of yearly growth, pp": growth_gap, "trials": trials, "gates": gates,
                 "less the first round's main model, pp (decides nothing)": result.interval(result.difference(strategy, earlier)),
-                "described": {"main": result.describe(strategy, everyone), "lists": shapes,
+                "contribution of the items: less the model with their missing flags alone, pp (decides nothing)": result.interval(result.difference(strategy, own["flags_0_8"])),
+                "described": {"main": result.describe(strategy, everyone), "flags": result.describe(own["flags_0_8"], everyone), "lists": shapes,
                               f"deflated Sharpe ratio at N = {trials + also}, with the trials on the company items": result.deflated(excess, trials + also)},
                 "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in BOOKS}}, verdict
 
