@@ -33,9 +33,10 @@ function split(reading: string, shown: string, tabs: object[]): void {
   const found = { query: "", groups: [{ type: "stock", items: [{ id: "600519.SH", type: "stock", label: "贵州茅台 600519.SH" }] }] };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? found : null;
-    const status = data ? "ready" : url.includes("/market/") ? "unavailable" : "empty";
-    return new Response(JSON.stringify({ status, data: data ?? (url.includes("/market/") ? null : []), issues: [] }), { status: 200 });
+    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? found : url.includes("/jobs") ? [] : null;
+    // Anything else stays unanswered: an answer in the wrong shape breaks a page a moment after it is there.
+    if (!data && !url.includes("/market/")) return new Promise<Response>(() => undefined);
+    return new Response(JSON.stringify({ status: data ? "ready" : "unavailable", data, issues: [] }), { status: 200 });
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
