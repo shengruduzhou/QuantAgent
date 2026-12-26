@@ -377,14 +377,17 @@ def step_score(rescore: bool = False) -> dict:
         if rescore:
             for path in targets:
                 path.unlink(missing_ok=True)
-            budget = RESCORE_BUDGET_S
-            until = time.monotonic() + budget
+            for left in (ROOT / "daily").glob(f"{segments.PARTS}*"):         # of a rescore that was killed; this run has the lock
+                shutil.rmtree(left)
+            budget, started = RESCORE_BUDGET_S, time.monotonic()
+            until = started + budget
             r = segments.score(lambda *args: run_scorer(*args, timeout=max(1.0, until - time.monotonic())), targets, PANEL)
         else:
             r = run_scorer("--output", str(targets[0]), "--sleeve-scores-output", str(targets[1]))
         if r.returncode:
             return failed(last_line(r))
         if rescore:
+            out["rescore_s"] = round(time.monotonic() - started)
             other = any(scorer.inputs_of(path) not in (None, frozen["id"]) or (path.exists() and segments.whole(path))
                         for path in outputs)
             out["kept_old_scores"] = replace_scores(outputs, targets, keep=other)
@@ -402,7 +405,8 @@ def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> dict | No
     """Put the ``new`` score files in the place of the ``old``.
 
     The old ones are kept if they were made with other inputs: the final verdict reports the result with them
-    too (D-F7). They are also kept if the whole window was scored at once, and not by segments. Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
+    too (D-F7). They are also kept if the whole window was scored at once, and not by segments.
+    Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
     """
     archive = ROOT / "daily" / "scores_with_other_inputs"
     if keep:
@@ -688,6 +692,7 @@ def main() -> int:
         "fidelity_certificate": steps["scoring"].get("certificate"),
         "certificate_renewed_after": steps["scoring"].get("certificate_renewed_after"),
         "kept_old_scores": steps["scoring"].get("kept_old_scores"),
+        "rescore_s": steps["scoring"].get("rescore_s"),
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
         "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},

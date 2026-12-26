@@ -189,10 +189,10 @@ def scoring(tmp_path, monkeypatch):
     outputs = [tmp_path / "fresh" / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
     outputs[0].parent.mkdir(parents=True)
     run = types.SimpleNamespace(daily=daily, code=code, model=model, outputs=outputs, certificate=certificate,
-                                asked=[], ended=[], validation=0, score=0)
+                                asked=[], ended=[], parts=[], validation=0, score=0)
 
-    def panel(bars: dict[str, list[str]]) -> None:
-        pd.DataFrame([(symbol, day, 1.0) for symbol, days in bars.items() for day in days],
+    def panel(bars: dict[str, list[str]], no_price: tuple = ()) -> None:
+        pd.DataFrame([(symbol, day, None if (symbol, day) in no_price else 1.0) for symbol, days in bars.items() for day in days],
                      columns=["symbol", "trade_date", "close"]).astype({"trade_date": "datetime64[ns]"}).to_parquet(daily.PANEL)
     panel({"A": ["2026-05-07", "2026-05-08"]})
 
@@ -220,7 +220,8 @@ def scoring(tmp_path, monkeypatch):
         days = sorted(bars["trade_date"].unique())
         days = [day for day in days if day >= pd.Timestamp("2026-05-08")] if "--start" in argv else days[-1:]
         run.ended += ["--end" in argv and argv[argv.index("--end") + 1]]
-        bars = bars[bars["symbol"].isin(bars.loc[bars["trade_date"].isin(days), "symbol"])]
+        bars = bars[bars["symbol"].isin(bars.loc[bars["trade_date"].isin(days) & bars["close"].gt(0), "symbol"])]
+        run.parts.append([p.name for p in outputs[0].parent.glob(".segments_*")])
         for option in ("--output", "--sleeve-scores-output"):
             path = Path(argv[argv.index(option) + 1])
             before = pd.read_parquet(path) if path.exists() else None
@@ -327,6 +328,37 @@ def test_when_one_segment_fails_nothing_is_replaced_and_the_rescore_stays_due(sc
     assert {p.name for p in scoring.outputs[0].parent.iterdir()} == {*(p.name for p in scoring.outputs), "rescore_due"}
     monkeypatch.setattr(daily.subprocess, "run", process)
     assert daily.step_score()["status"] == "OK" and scoring.ended[-1] == "2026-05-15"                  # still due
+
+
+def test_a_segment_ends_before_the_first_price_and_not_before_a_row_without_one(scoring) -> None:
+    scoring.panel({**BARS, "B": ["2026-03-02", *DAYS[1:]], "C": ["2026-04-01", *DAYS[1:]]}, (("B", DAYS[1]), ("C", DAYS[1])))
+    scoring.daily.step_score(rescore=True)                           # both have a row on the 11th, but the scorer ranks what has a price
+    assert scoring.ended == ["2026-05-11", "2026-05-13", "2026-05-15"] and list(_names(scoring)[0].values())[:2] == [1, 2]
+
+
+def test_what_a_killed_rescore_left_behind_is_removed_by_the_next(scoring) -> None:
+    folder = scoring.outputs[0].parent
+    for name in (".segments_abc", ".segments_def", "scores_with_other_inputs"):
+        (folder / name).mkdir()
+        (folder / name / "part.parquet").write_text("x")
+    scoring.daily.step_score()                                       # a run that adds a session leaves them alone
+    assert len(list(folder.glob(".segments_*"))) == 2
+    scoring.daily.step_score(rescore=True)
+    assert [len(names) for names in scoring.parts] == [2, 1]         # only its own while it ran
+    assert not list(folder.glob(".segments_*")) and (folder / "scores_with_other_inputs/part.parquet").exists()
+
+
+def test_a_rescore_says_how_long_it_took(scoring, monkeypatch, capsys) -> None:
+    clock, process = [0.0], scoring.daily.subprocess.run
+    scoring.panel(BARS)
+
+    def slow(argv, **kwargs):
+        clock[0] += 200
+        return process(argv, **kwargs)
+    monkeypatch.setattr(scoring.daily.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(scoring.daily.subprocess, "run", slow)
+    assert scoring.daily.step_score(rescore=True)["rescore_s"] == 600 and "rescore_s" not in scoring.daily.step_score()
+    assert "scored to 2026-05-13 (2 of 3) in 200 s" in capsys.readouterr().out
 
 
 def test_all_segments_together_have_one_time_limit(scoring, monkeypatch) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,6 +27,8 @@ FIRST = pd.Timestamp("2026-05-08")
 HISTORY = pd.Timedelta(days=420)
 #: column of the score files: the last session of the run that made the row; a daily run leaves it empty
 SCORED_TO = "scored_to"
+#: how the folder of the unfinished parts begins; one that is killed stays behind
+PARTS = ".segments_"
 
 
 def limits(panel: Path) -> tuple[pd.DatetimeIndex, pd.DatetimeIndex]:
@@ -48,13 +51,15 @@ def score(run: Callable[..., subprocess.CompletedProcess], files: list[Path], pa
     ends = [sessions[sessions < day].max() for day in begins] + [sessions.max()]
     parts: list[list[pd.DataFrame]] = [[] for _ in files]
     done = pd.Timestamp.min
-    with tempfile.TemporaryDirectory(dir=files[0].parent, prefix=".segments_") as folder:
+    with tempfile.TemporaryDirectory(dir=files[0].parent, prefix=PARTS) as folder:
         for end in ends:
+            started = time.monotonic()
             made = [Path(folder) / f"{end:%Y%m%d}_{path.name}" for path in files]
             result = run("--start", f"{FIRST:%Y-%m-%d}", "--end", f"{end:%Y-%m-%d}",
                          "--output", str(made[0]), "--sleeve-scores-output", str(made[1]))
             if result.returncode:
                 return result
+            print(f"scored to {end.date()} ({ends.index(end) + 1} of {len(ends)}) in {time.monotonic() - started:.0f} s", flush=True)
             for part, path in zip(parts, made, strict=True):
                 rows = pd.read_parquet(path)
                 rows = rows[rows["trade_date"] > done].assign(**{SCORED_TO: end})
