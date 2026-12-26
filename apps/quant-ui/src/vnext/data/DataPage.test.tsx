@@ -6,6 +6,7 @@ import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../.
 import type { JobSummary } from "../../api/types";
 import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
+import { REGISTER } from "../../test/register";
 import { JOB } from "../../test/run";
 import { DataPage } from "./DataPage";
 import { keyColumns } from "./Coverage";
@@ -39,7 +40,7 @@ const TABLE = { columns: [{ name: "symbol", dtype: "String" }, { name: "trade_da
 type Answer = unknown | ((url: URL, body: unknown) => unknown);
 
 function open(path: string, routes: Record<string, Answer>): ReturnType<typeof vi.fn> {
-  const known: Record<string, Answer> = { "/jobs": [], "/connections": [], "/operations/health": operationsHealth(), ...routes };
+  const known: Record<string, Answer> = { "/jobs": [], "/connections": [], "/operations/health": operationsHealth(), "/register": REGISTER, ...routes };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const route = Object.keys(known).sort((left, right) => right.length - left.length).find((key) => url.pathname.includes(key));

@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { HealthFinding } from "../../api/operations";
-import { t } from "../../i18n";
+import { useRegister } from "../../api/register";
+import { t, tx } from "../../i18n";
 import { StateIcon } from "./StateIcon";
 
 /** "Since when, how many trading days": the sentence nobody could read before. */
@@ -12,6 +13,12 @@ export function sinceLine({ since, sessions }: { since: string; sessions: number
 export function Todo({ text }: { text: string | null }): JSX.Element | null {
   const [, short, more] = /^(.*?[：:。.])(.*)$/.exec(text ?? "") ?? [null, text, ""];
   return short ? <p><strong>{short}</strong>{more}</p> : null;
+}
+
+/** The question to the owner that would settle a finding, as the register has it: one place says how far its cure has come. */
+export function Asked({ finding: { id }, show }: { finding: HealthFinding; show?: (panel: string) => void }): JSX.Element | null {
+  const asked = useRegister().data?.data.decisions?.open.find(({ settles }) => settles === id);
+  return asked ? <p>{tx("这一项等你答复：{0}", <Link className="ops-link" to={`/#decision-${asked.id}`} onClick={() => show?.("decisions")}>{asked.question}</Link>)}</p> : null;
 }
 
 /** The block of the data page that names the stocks behind "5 stocks miss 240 days". */
@@ -34,6 +41,7 @@ export function Findings({ findings }: { findings: HealthFinding[] }): JSX.Eleme
             <ul>{finding.details.map((detail) => <li key={detail.text} title={detail.raw}>{detail.text}</li>)}</ul>
             {countsStocks(finding) ? <p><NamesLink /></p> : null}
             <Todo text={finding.todo} />
+            <Asked finding={finding} />
           </li>
         );
       })}

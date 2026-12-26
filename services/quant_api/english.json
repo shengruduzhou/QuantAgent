@@ -132,7 +132,7 @@
  "不每日更新": "Not updated daily",
  "不用你处理：每个工作日早上自动重读。": "Nothing for you to do: it is read again automatically every weekday morning.",
  "不用做什么。下一次自动更新会再试。": "Nothing to do. The next automatic update tries again.",
- "不用动手修，选股和模拟成交照常。缺的数据由数据部门找。找到的要不要用到盲测期，找不到的要不要记为例外，由你决定。": "Nothing to repair by hand: stock picking and simulated fills carry on. The data team looks for the missing data. Whether to use what it finds in the blinded period, and whether to record an exception for what it cannot find, is your decision.",
+ "不用动手修，选股和模拟成交照常。": "Nothing to repair by hand: stock picking and simulated fills carry on.",
  "不知道最近几天的全市场收盘快照是否抓到（{0}）": "Unknown whether the market-wide closing snapshots of recent days were captured ({0})",
  "不知道深市 ST 登记和后备的状态（{0}）": "Status of the Shenzhen ST register and backup unknown ({0})",
  "不能判断结论是不是由一个因子撑起来的。": "Cannot tell whether the conclusion rests on one factor.",

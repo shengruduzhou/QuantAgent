@@ -195,6 +195,29 @@ describe("landing page", () => {
     expect(await screen.findByRole("region", { name: "等你决定" })).toHaveAttribute("id", "decisions");
   });
 
+  test("a failed check that waits for the owner asks the question of the register, and leads to it; answered, it asks nothing", async () => {
+    const broken = operationsHealth({ outage: null, cause: null });
+    const [question] = REGISTER.decisions!.open;
+    const asked = { ...REGISTER, decisions: { open: [{ ...question, id: "repair", question: "是否用上核对过的更正？", settles: "panel_integrity" }, question], answered: [] } };
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked });
+    const [link, again] = await screen.findAllByRole("link", { name: "是否用上核对过的更正？" });
+    expect(link.closest("p")).toHaveTextContent("这一项等你答复：是否用上核对过的更正？");
+    expect(link).toHaveAttribute("href", "/#decision-repair");
+    expect(again.closest(".ops-findings")).not.toBeNull(); // the list of all results says it as well
+    fireEvent.click(link);
+    expect((await screen.findByRole("region", { name: "等你决定" })).querySelector("#decision-repair")).toHaveTextContent("是否用上核对过的更正？");
+    cleanup();
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked }, "/#decision-repair"); // from the data page
+    expect(await screen.findByRole("region", { name: "等你决定" })).toBeInTheDocument();
+    cleanup();
+    localStorage.clear();
+    serve({ "/operations/health": broken, "/register": { ...asked, decisions: { open: [question], answered: [{ ...asked.decisions.open[0], answered: "2026-12-27", answer: "同意" }] } } });
+    await screen.findByText(question.question);
+    expect(screen.queryByText(/这一项等你答复/)).toBeNull();
+  });
+
   test("a stock's link to its industry opens the market panel, also when it was hidden", async () => {
     localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["market"] }));
     serve({});

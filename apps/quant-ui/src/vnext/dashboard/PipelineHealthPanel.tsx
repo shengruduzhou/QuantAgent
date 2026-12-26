@@ -7,7 +7,7 @@ import type { Healthcheck, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
 import { chinaTime, chinaToday } from "../../utils/format";
-import { Findings, NamesLink, Todo, countsStocks, sinceLine } from "../operations/Finding";
+import { Asked, Findings, NamesLink, Todo, countsStocks, sinceLine } from "../operations/Finding";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { BY_HAND, evidenceDue, evidenceLine } from "../paper/accountState";
@@ -96,7 +96,7 @@ export function PipelineHealthPanel({ view, show }: { view: OperationsHealthView
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} />{reminders.map(({ id, label, todo }) => <p key={id}>{t("提醒：{0}。{1}", label, todo)}</p>)}{pipeline.status === "healthy" ? null : <OwnersPart show={show} />}<p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
+      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} />{cause ? null : failed.map((finding) => <Asked key={finding.id} finding={finding} show={show} />)}{reminders.map(({ id, label, todo }) => <p key={id}>{t("提醒：{0}。{1}", label, todo)}</p>)}{pipeline.status === "healthy" ? null : <OwnersPart show={show} />}<p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
 
       {latestRun ? (
         <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>

@@ -48,7 +48,7 @@ export function OpenDecisions(): JSX.Element {
           {open.map((item) => {
             const due = item.neededBy ? answerBy(item.neededBy) : null;
             return (
-            <li key={item.id}>
+            <li key={item.id} id={`decision-${item.id}`}>
               <div><strong>{item.question}</strong>{due ? <span className="ops-state" data-tone={due.tone}>{due.words}</span> : null}<small>{t("{0} 提出", item.asked)}</small></div>
               <p>{item.why}</p>
               {item.files ? <details><summary>{t("{0} 个文件", item.files.length)}</summary><ul className="reason-list">{item.files.map((file) => <li key={file}><Path>{file}</Path></li>)}</ul></details> : null}

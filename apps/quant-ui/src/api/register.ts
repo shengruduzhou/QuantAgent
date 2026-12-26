@@ -17,6 +17,8 @@ export interface Decision {
   silence?: string;
   /** What the question is about, by name. */
   files?: string[];
+  /** The finding of the daily healthcheck that an answer would settle. */
+  settles?: string;
   answered: string | null;
   answer: string | null;
   source: string;
