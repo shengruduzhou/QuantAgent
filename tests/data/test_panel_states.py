@@ -56,6 +56,12 @@ def test_shanghais_end_day_is_the_last_day_in_and_a_day_without_a_spell_is_unkno
     assert set(_states("000001.SZ", _spells())) == {"FALSE"}
 
 
+def test_only_shenzhens_stocks_come_from_shenzhens_register():
+    with pytest.raises(gb.GoldBridgeError, match="another exchange.*920001.BJ"):
+        ps.st_spells(pd.DataFrame({"symbol": ["000004.SZ", "920001.BJ"], "effective_start": DAYS[1], "effective_end": DAYS[3]}),
+                     pd.DataFrame(columns=["symbol", "start_date", "end_date", "is_st", "evidence_id"]))
+
+
 def test_overlapping_spells_are_refused():
     twice = pd.concat([_spells(), _spells()], ignore_index=True)
     with pytest.raises(gb.GoldBridgeError, match="overlap"):

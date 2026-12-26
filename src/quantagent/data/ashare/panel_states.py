@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare.gold_bridge import MASK_FALSE, MASK_TRUE, MASK_UNKNOWN
+from quantagent.data.ashare.gold_bridge import MASK_FALSE, MASK_TRUE, MASK_UNKNOWN, GoldBridgeError
 from quantagent.data.ashare.session_gaps import load_delisting_periods
 
 #: No delisting period has been longer than this (30 sessions until 2020, 15 since).
@@ -40,6 +40,8 @@ def st_spells(shenzhen: pd.DataFrame, shanghai: pd.DataFrame) -> pd.DataFrame:
     ``shenzhen``: the short-name register, ST episodes only, ``effective_end`` = first day
     without ST. ``shanghai``: spells of both states, ``end_date`` = last day in the state.
     """
+    if other := sorted(set(shenzhen.loc[~shenzhen["symbol"].str.endswith(".SZ"), "symbol"])):
+        raise GoldBridgeError(f"Shenzhen's register holds stocks of another exchange: {other[:5]}")
     sz = shenzhen[["symbol", "effective_start", "effective_end"]].assign(
         state=MASK_TRUE, source="szse_short_name_register")
     sh = pd.DataFrame({
