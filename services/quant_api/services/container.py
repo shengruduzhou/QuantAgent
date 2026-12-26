@@ -14,6 +14,7 @@ from services.quant_api.runtime_indexer import RuntimeIndexer
 from services.quant_api.services.connections import ConnectionManager
 from services.quant_api.services.council import CouncilService
 from services.quant_api.services.data_manager import DataManagerService
+from services.quant_api.services.data_sources import DataSourcesService
 from services.quant_api.services.feedback import FeedbackService
 from services.quant_api.services.governance import GovernanceService
 from services.quant_api.services.jobs import JobManager
@@ -48,6 +49,7 @@ class ServiceContainer:
     events: EventBroker
     connections: ConnectionManager
     data_manager: DataManagerService
+    data_sources: DataSourcesService
     market: MarketDataService
     strategies: StrategyService
     jobs: JobManager
@@ -96,6 +98,7 @@ class ServiceContainer:
             events=events,
             connections=connections,
             data_manager=DataManagerService(resolved, securities.name),
+            data_sources=DataSourcesService(resolved),
             market=MarketDataService(connections),
             strategies=StrategyService(resolved),
             jobs=JobManager(

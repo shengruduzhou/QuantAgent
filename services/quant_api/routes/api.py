@@ -84,6 +84,13 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
     return response({"query": q, "groups": found}, status="ready" if found else "empty")
 
 
+@router.get("/data/sources")
+def data_sources(request: Request) -> dict:
+    """Where the research data come from, for which years, and what their checks found."""
+    data = services(request).data_sources.view()
+    return response(data, status="ready" if data["sources"] else "partial")
+
+
 @router.get("/data/quarantine")
 def data_quarantine(request: Request) -> dict:
     data = services(request).data_manager.quarantine_files()

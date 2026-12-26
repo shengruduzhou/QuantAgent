@@ -1,0 +1,476 @@
+{
+  "returns_until": {"file": "data/gold/full_universe_r33/manifest.json", "at": ["last_label_exit"]},
+  "sources": [
+    {
+      "id": "research-panel",
+      "subject": "行情",
+      "label": "研究面板 r33",
+      "row": "一只股票的一个交易日",
+      "holds": "每只股票每天的价格、成交、能不能买卖和之后的收益，退市的股票也在里面。",
+      "supplier": "TickFlow 的日线；停牌、退市和 ST 取自交易所、公司公告和第二来源",
+      "terms": "只供个人研究，不得再分发：里面沪市 ST 的证据这样要求",
+      "limits": [
+        "北交所股票哪天是 ST 没有证据，所以不拿来训练，也不买入。",
+        "没有写入任何在 2025-08-29 之后卖出的收益。",
+        "689009.SH 的分红没有入账，688806.SH 在 2026 年 7 月有几天的成交量是错的。",
+        "北交所的涨跌停价取整有误，有些封板的收盘没有标出来。",
+        "各流程默认读的仍是上一版 r29。"
+      ],
+      "used_by": ["ALPHA_C33", "ALPHA_C34", "ALPHA_C35", "POLICY_C33", "ENG_PANEL33"],
+      "renewal": "已经完成，不再改动",
+      "folder": "data/gold/full_universe_r33",
+      "tables": [
+        {"label": "训练用的表", "table": "dataset.parquet", "manifest": "manifest.json", "checked": ["dataset_hash"]},
+        {"label": "评估用的面板", "table": "execution_panel.parquet", "manifest": "execution_panel_manifest.json"}
+      ],
+      "check_file": "quality_certificate.json",
+      "checks": [
+        {"label": "同一只股票同一天只有一行", "at": ["quality", "checks", {"check": "no_duplicate_security_dates"}, "verdict"], "figure": "重复 {0:,} 行", "values": [["quality", "checks", {"check": "no_duplicate_security_dates"}, "evidence", "duplicates"]]},
+        {"label": "上市之前没有行情", "at": ["quality", "checks", {"check": "no_pre_listing_rows"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_pre_listing_rows"}, "evidence", "rows"]]},
+        {"label": "退市之后没有行情", "at": ["quality", "checks", {"check": "no_post_delisting_rows"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_post_delisting_rows"}, "evidence", "rows"]]},
+        {"label": "后来退市的股票也在里面", "at": ["quality", "checks", {"check": "universe_includes_delisted_names"}, "verdict"], "figure": "{0:,} 只股票", "values": [["quality", "checks", {"check": "universe_includes_delisted_names"}, "evidence", "delisted_names_present"]]},
+        {"label": "整张表只用一种复权方式", "at": ["quality", "checks", {"check": "adjustment_mode_declared"}, "verdict"]},
+        {"label": "成交量没有负数", "at": ["quality", "checks", {"check": "volume_non_negative"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "volume_non_negative"}, "evidence", "rows"]]},
+        {"label": "收盘价都大于零", "at": ["quality", "checks", {"check": "close_positive"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "close_positive"}, "evidence", "rows"]]},
+        {"label": "没有成交的日子不算一行", "at": ["quality", "checks", {"check": "no_zero_volume_rows"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_zero_volume_rows"}, "evidence", "rows"]]},
+        {"label": "每一行在下一个交易日都买得到", "at": ["quality", "checks", {"check": "no_infeasible_entries"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_infeasible_entries"}, "evidence", "rows"]]},
+        {"label": "之后的收益从下一个交易日买入算起", "at": ["quality", "checks", {"check": "labels_present"}, "verdict"]},
+        {"label": "停牌、涨跌停和 ST 都有标记", "at": ["quality", "checks", {"check": "masks_present"}, "verdict"]},
+        {"label": "ST 逐个交易所核对，没有证据的写成不知道", "at": ["quality", "checks", {"check": "st_mask_measured_per_exchange"}, "verdict"]},
+        {"label": "三个交易所的 ST 都有带日期的证据", "file": "manifest.json", "at": ["st_pit_complete"], "minor": true, "figure": "北交所有 {0:,} 行不知道是不是 ST", "values": [["mask_rows_by_exchange_before_label_drop", "mask_is_st", "BJ", "UNKNOWN"]]}
+      ]
+    },
+    {
+      "id": "minute-statistics",
+      "subject": "行情",
+      "label": "分钟线的每日统计量",
+      "row": "一只股票的一个交易日",
+      "holds": "从每天的一分钟行情算出的数，例如开盘竞价和收盘前后的成交额、盘中的波动和回落。",
+      "supplier": "Hugging Face 上的公开合集 neigezhu/china-a-share-1min-ohlcv，它没有写明从哪家取得",
+      "terms": "只供私人研究，不得再分发",
+      "limits": [
+        "一天的分钟不全，或者和研究面板的价格、成交对不上，那一天就空着。",
+        "沪市 2018-08-20 之前的收盘价是最后一分钟的均价。"
+      ],
+      "used_by": ["ALPHA_C33", "ALPHA_C34", "ALPHA_C35"],
+      "renewal": "已经完成，不再改动",
+      "folder": "data/u0/minute_1m/v1",
+      "tables": [{"table": "intraday.parquet", "manifest": "intraday_manifest.json", "checked": ["tables", "minute bars"]}],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "沪深两市每一年都够全", "at": ["gates", "covered in every year", "passed"], "figure": "最低的一年 {0:.1%}", "values": [["gates", "covered in every year", "*", "*"]], "take": "min"},
+        {"label": "后来退市的股票也够全", "at": ["gates", "delisted stocks covered", "passed"], "figure": "最低的一段 {0:.1%}", "values": [["gates", "delisted stocks covered", "*", "covered"]], "take": "min"},
+        {"label": "成交额和研究面板相同", "at": ["gates", "same turnover as the panel", "passed"], "figure": "比了 {0:,} 行，{1:.1%} 相同", "values": [["gates", "same turnover as the panel", "rows"], ["gates", "same turnover as the panel", "share"]]}
+      ]
+    },
+    {
+      "id": "live-minutes",
+      "subject": "行情",
+      "label": "每周存下的分钟线",
+      "row": "一只股票最近五个交易日的每一分钟",
+      "holds": "接在历史分钟线后面的原始行情，每周存一次。",
+      "supplier": "腾讯的分时接口",
+      "limits": [
+        "接口只留最近五个交易日，隔一周不取，那几天就永远缺了。",
+        "没有自动任务，每周末要人运行一次，约一个半小时。",
+        "这些日子在盲测期里，不得用来挑选因子。"
+      ],
+      "used_by": [],
+      "renewal": "每个周末，手动",
+      "commands": ["scripts/u0_minute_bars.py capture --allow-network"],
+      "folder": "data/u0/minute_1m/live/{date}",
+      "tables": [{"table": "", "manifest": "checks.json", "days": ["covered"]}],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "价格和成交与收盘快照相符", "at": ["passed"], "figure": "最低的一天 {0:.1%}", "values": [["covered", "*"]], "take": "min"}
+      ]
+    },
+    {
+      "id": "closing-snapshots",
+      "subject": "行情",
+      "label": "收盘快照",
+      "row": "一只股票的一次收盘",
+      "holds": "每个交易日收盘后存下的价格、成交、涨跌停价和当天的简称。第二来源的日线到了以后逐项比对。",
+      "supplier": "腾讯的行情；用 TickFlow 的日线比对",
+      "limits": [
+        "当晚不取，就再也补不回来。",
+        "连续二十个交易日全部比对通过之前，不放进任何面板。",
+        "两家一致只说明抄得对，不说明它们共同的上游是对的。",
+        "这些日子在盲测期里，不得用来挑选因子。"
+      ],
+      "used_by": ["ENG_EOD4", "ENG_ST33", "FUND_F33"],
+      "renewal": "每个交易日收盘后，手动",
+      "commands": ["scripts/u0_eod_snapshot.py capture --allow-network"],
+      "folder": "data/u0/eod_snapshots/published/{date}",
+      "every_folder": true,
+      "tables": [{"table": "daily_bars.parquet", "manifest": "manifest.json"}],
+      "check_file": "data/u0/eod_snapshots/reconciliation/ENG_EOD4_ledger.jsonl",
+      "checks": [
+        {"label": "每个交易日都和第二来源比对过", "at": ["*", "passed"], "every_folder": true, "minor": true},
+        {"label": "开高低收四个价格相同到分", "at": ["*", "checks", "E1_prices"]},
+        {"label": "成交量和成交额相同", "at": ["*", "checks", "E2_quantities"]},
+        {"label": "没有只在第二来源里出现的行情", "at": ["*", "checks", "E3_presence"]},
+        {"label": "停牌名单和交易所的登记相同", "at": ["*", "checks", "E4_halts"]},
+        {"label": "昨收相同", "at": ["*", "checks", "E5_previous_close"]},
+        {"label": "涨跌停价相同", "at": ["*", "checks", "E6_limits"]},
+        {"label": "简称里的 ST 标记相同", "at": ["*", "checks", "E7_risk_marks"]},
+        {"label": "当天要用的登记都读到了", "at": ["*", "full"], "minor": true}
+      ]
+    },
+    {
+      "id": "continued-panel",
+      "subject": "行情",
+      "label": "续接的执行面板",
+      "row": "一只股票的一个交易日",
+      "holds": "研究面板之后的日行情、停牌、涨跌停、ST 和分红，规则和研究面板相同。只用来给纸面组合估值。",
+      "supplier": "TickFlow 的日线；停牌、退市和 ST 取自交易所与公告；分红和复权因子取自新浪",
+      "terms": "只供个人研究，不得再分发：里面沪市 ST 的证据这样要求",
+      "limits": [
+        "整张表都在盲测期里：只许核对数据，任何研究都不得读它，也不得算收益。",
+        "唯一获准的读者是财报组合的纸面估值。",
+        "没有带日期的 ST 证据就写成不知道，那天不买。",
+        "被吸收合并和现金退出的股票按零核销，每股实际得到多少写在清单里。"
+      ],
+      "used_by": ["FUND_F33"],
+      "renewal": "每月一次，手动：先按 docs/OPERATIONS.md 第 1 节补齐日线、分红和复权因子，最后运行这一条",
+      "commands": ["scripts/u0_extend_panel.py execution"],
+      "folder": "data/u0/panel/extended/{date}/execution_v{n}",
+      "tables": [{"table": "forward_holdout_execution.parquet", "manifest": "execution_panel_manifest.json"}],
+      "check_file": "execution_panel_manifest.json",
+      "checks": [
+        {"label": "没有缺口", "at": ["status"], "figure": "{0:,} 行不知道是不是 ST，{1:,} 行既没有行情也没有停牌记录", "values": [["missing", "st_unknown", "rows"], ["missing", "no_bar_and_no_halt", "rows"]]},
+        {"label": "昨收和交易所公布的相同", "at": ["against_published", "*", "previous_close_differ"], "passes": 0, "figure": "另有 {0:,} 个交易日没有公布的数可比", "values": [["not_compared"]]},
+        {"label": "涨停价相同", "at": ["against_published", "*", "limit_up_differ"], "passes": 0},
+        {"label": "跌停价相同", "at": ["against_published", "*", "limit_down_differ"], "passes": 0},
+        {"label": "停牌和收盘快照相同", "at": ["against_published", "*", "halt_differ"], "passes": 0, "where_given": true},
+        {"label": "ST 和收盘快照相同", "at": ["against_published", "*", "st_differ"], "passes": 0, "where_given": true},
+        {"label": "股票名单和收盘快照相同", "at": ["against_published", "*", "only_one_side_differ"], "passes": 0, "where_given": true, "minor": true}
+      ]
+    },
+    {
+      "id": "index-futures",
+      "subject": "行情",
+      "label": "指数点位和股指期货",
+      "row": "一个指数或一个期货合约的一个交易日",
+      "holds": "五个宽基指数的价格点位和全收益点位，四种股指期货每个合约的价格、结算价、成交和持仓。",
+      "supplier": "中国金融期货交易所和中证指数公司的网站",
+      "terms": "只准私人使用；转载、传播和商业用途须书面授权",
+      "limits": [
+        "没有通过的年份，读表的程序不得使用。",
+        "用来核对指数的第二来源只到 2026-05-18，里面没有中证全指。",
+        "中证1000 在 2010 至 2013 年没有第二来源可比。"
+      ],
+      "used_by": [],
+      "renewal": "需要时由数据部门运行，不用你处理",
+      "folder": "data/u0/index_futures/v1",
+      "tables": [
+        {"label": "股指期货", "table": "futures.parquet", "manifest": "futures.manifest.json"},
+        {"label": "指数点位", "table": "indexes.parquet", "manifest": "indexes.manifest.json"}
+      ],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "沪深300 期货，逐年", "at": ["futures", "IF", "*", "verdict"]},
+        {"label": "上证50 期货，逐年", "at": ["futures", "IH", "*", "verdict"]},
+        {"label": "中证500 期货，逐年", "at": ["futures", "IC", "*", "verdict"]},
+        {"label": "中证1000 期货，逐年", "at": ["futures", "IM", "*", "verdict"]},
+        {"label": "沪深300 点位，逐年", "at": ["indexes", "000300", "*", "verdict"]},
+        {"label": "上证50 点位，逐年", "at": ["indexes", "000016", "*", "verdict"]},
+        {"label": "中证500 点位，逐年", "at": ["indexes", "000905", "*", "verdict"]},
+        {"label": "中证1000 点位，逐年", "at": ["indexes", "000852", "*", "verdict"]},
+        {"label": "中证全指点位，逐年", "at": ["indexes", "000985", "*", "verdict"]}
+      ]
+    },
+    {
+      "id": "second-source",
+      "subject": "行情",
+      "label": "日线的第二来源",
+      "row": "一根补上的日线，或一个补上的成交额",
+      "holds": "把我们的日线和公开合集逐行比对，再补上缺的日线和空着的成交额。",
+      "supplier": "GitHub 的 chenditc/investment_data，Hugging Face 的 CryUshio/ashare-market-base 和 joshuaxql/qlib_data",
+      "terms": "许可以各仓库的声明为准，没有经过法律核实",
+      "limits": [
+        "其中两个合集同出一源（Tushare），只算一份证据。",
+        "复权因子的比对没有通过，不能用它们的因子替换我们的。"
+      ],
+      "used_by": ["ENG_DATA34", "ENG_PANEL33"],
+      "renewal": "已经完成，不再改动",
+      "folder": "data/u0/second_source",
+      "tables": [
+        {"label": "补上的日线", "table": "missing_bars.parquet", "manifest": "missing_bars.manifest.json"},
+        {"label": "补上的成交额", "table": "measured_turnover.parquet", "manifest": "measured_turnover.manifest.json"}
+      ],
+      "check_file": "check_bars.json",
+      "checks": [
+        {"label": "日线的价格相同", "at": ["certified", "limits", "price", "pass"], "figure": "比了 {0:,} 行", "values": [["certified", "rows_in_both"]]},
+        {"label": "日线的成交量相同", "at": ["certified", "limits", "volume", "pass"]},
+        {"label": "日线的成交额相同", "at": ["certified", "limits", "amount", "pass"]},
+        {"label": "补上的日线各处一致", "file": "check_holes.json", "at": ["accepted"], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["wanted"], ["agree"]]},
+        {"label": "复权因子相同", "file": "check_factors.json", "at": ["limits", "equal_in_both", "pass"], "minor": true, "figure": "{0:.1%} 的除权日相同，要求 {1:.1%}", "values": [["limits", "equal_in_both", "value"], ["limits", "equal_in_both", "limit"]]}
+      ]
+    },
+    {
+      "id": "company-reports",
+      "subject": "公司",
+      "label": "财报首次公布的数字",
+      "row": "一家公司的一份定期报告",
+      "holds": "2013 年报起，每份定期报告第一次公布时的收入、净利润、经营现金流、总资产和净资产，从公告原文读出。退市的公司也在里面。",
+      "supplier": "巨潮资讯网的公告原文",
+      "limits": [
+        "没有读出来的就空着，不用供应商的数顶替。空着本身不能当作信号。",
+        "北交所公司的收入、利润和现金流都是空的。",
+        "报告只有公布的日期，从下一个交易日起才算知道。",
+        "巨潮的目录漏了一些首份报告，这张表里也没有。"
+      ],
+      "used_by": ["FUND_C33", "FUND_F33", "EVENT_C33", "ENG_FV33"],
+      "renewal": "有新报告时由数据部门重建，不用你处理",
+      "folder": "data/u0/fundamentals/v6_20261226a",
+      "tables": [{"table": "first_reported_values.parquet", "manifest": "first_reported_values.manifest.json", "checked": ["tables", "first_reported_values", "sha256"]}],
+      "check_file": "truncation_report_v1.json",
+      "checks": [
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["differences"], "passes": 0, "figure": "不同 {0:,} 处", "values": [["differences"]]},
+        {"label": "每一行都在公布之后才可用", "file": "first_reported_values.manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+      ]
+    },
+    {
+      "id": "company-items",
+      "subject": "公司",
+      "label": "三个财报数，逐日",
+      "row": "一只股票的一个交易日",
+      "holds": "每只股票每天按当时已公布的财报算出的三个数：单季盈利与市值之比、单季净资产收益率、总资产收益率比一年前的变化。",
+      "supplier": "由财报首次公布的数字、股价和总股本算出",
+      "limits": [
+        "程序只能经 factors/company_fields_loader 读取，它会先核对文件有没有变过。",
+        "上市时间短的公司缺得多，空缺不是随机的。",
+        "年报和一季报同一天公布时，看不到第四季度的单季数。",
+        "盈利为负不等于便宜。",
+        "核对原文的两名读者都是语言模型，不是人。"
+      ],
+      "used_by": ["ALPHA_C34"],
+      "renewal": "由数据部门重建，不用你处理",
+      "folder": "data/u0/fundamentals/daily_v4",
+      "tables": [{"table": "company_fields.parquet", "manifest": "company_fields.manifest.json", "checked": ["table_sha256"]}],
+      "check_file": "g5_reading.json",
+      "checks": [
+        {"label": "两名读者对照公告原文，读数都对", "at": ["status"], "figure": "{0:,} 个读数", "values": [["rows"]]},
+        {"label": "和登记检验用过的月度表相同", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G1", "passed"], "figure": "比了 {0:,} 个月度日期，不同 {1:,} 处", "values": [["extra", "gates", "G1", "days"], ["extra", "gates", "G1", "differences"]]},
+        {"label": "只用当时已有的公告重建，结果相同", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G2", "passed"], "figure": "从 {0:,} 个日期重建", "values": [["extra", "gates", "G2", "cuts", "*", "differences"]], "take": "count"},
+        {"label": "2016 至 2025 年每个交易日都够全", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G3", "2016-2025", "passed"]},
+        {"label": "2014 和 2015 年每个交易日都够全", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G3", "2014-2015", "passed"], "minor": true},
+        {"label": "只有新报告或逾期才会改变一家公司的数", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G4", "passed"]},
+        {"label": "和上一版的每处不同都有原因", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G6", "passed"]}
+      ]
+    },
+    {
+      "id": "shareholders",
+      "subject": "公司",
+      "label": "股东户数",
+      "row": "一家公司的一份定期报告",
+      "holds": "每份定期报告第一次公布时写明的期末股东户数，退市的公司也在里面。",
+      "supplier": "巨潮资讯网的公告原文；东方财富的数只用来核对",
+      "limits": [
+        "公司自己印错的数照原样保留。",
+        "有些报告照抄了前几个季度的数，用它算出的变化是假的。",
+        "后来退市的公司缺行更多。",
+        "盲读原文是在更早的一版上做的，这一版没有重做。"
+      ],
+      "used_by": [],
+      "renewal": "由数据部门重建，不用你处理",
+      "folder": "data/u0/fundamentals/holders_v5",
+      "tables": [{"table": "holders.parquet", "manifest": "holders.manifest.json", "checked": ["table_sha256"]}],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_a_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_a_row", "without_a_row"]]},
+        {"label": "已上市公司的报告几乎都读到了户数", "at": ["gates", "G2_number_among_listed_companies_by_year_and_type", "status"], "figure": "{0:.1%} 有数", "values": [["gates", "G2_number_among_listed_companies_by_year_and_type", "with_a_number_overall"]]},
+        {"label": "和东方财富的数相同", "at": ["gates", "G3_equal_to_the_second_source", "status"], "figure": "比了 {0:,} 行，{1:.1%} 相同", "values": [["gates", "G3_equal_to_the_second_source", "compared"], ["gates", "G3_equal_to_the_second_source", "share_equal"]]},
+        {"label": "盲读原文，读数都对", "at": ["gates", "G5_blind_reading", "status"]}
+      ]
+    },
+    {
+      "id": "profit-previews",
+      "subject": "公司",
+      "label": "业绩预告和业绩快报",
+      "row": "一份公告",
+      "holds": "业绩预告和业绩快报第一次公布时写的利润和变动幅度，修正公告另成一行。",
+      "supplier": "巨潮资讯网的公告原文",
+      "limits": [
+        "原文没有取齐的表只是演练，不得用于研究。",
+        "亏损的公司写的增减常指亏损额，符号不能直接当作利润的增减。",
+        "2018 年 10 月以后的公告读得对不对，还没有检验。",
+        "标题上“更新后”这样的字是网站后来加的，不能当作特征。"
+      ],
+      "used_by": ["EVENT_C33"],
+      "renewal": "数据部门正在补取原文，不用你处理",
+      "folder": "data/u0/earnings_events/development_{date}",
+      "tables": [{"table": "earnings_notices.parquet", "manifest": "earnings_notices.manifest.json"}],
+      "check_file": "gates.json",
+      "checks": [
+        {"label": "原文取齐了，不是演练", "file": "earnings_notices.manifest.json", "at": ["extra", "rehearsal"], "passes": false, "figure": "存下了 {0:.1%} 的公告原文", "values": [["extra", "stored_share"]]},
+        {"label": "每一行都在公布之后才可用", "at": ["G3", "available_not_after_announcement"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["G3", "available_not_after_announcement"]]},
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["G3", "cuts", "*", "differences"], "passes": 0, "figure": "从 {0:,} 个日期重建", "values": [["G3", "cuts", "*", "differences"]], "take": "count"}
+      ]
+    },
+    {
+      "id": "share-capital",
+      "subject": "公司",
+      "label": "历史股本",
+      "row": "一家公司的一次股本变动",
+      "holds": "每家公司每次股本变动后的总股本和流通股本，以及从哪天起可以知道。退市的公司也在里面。",
+      "supplier": "东方财富的公司资料",
+      "limits": [
+        "供应商改正旧行时不留旧版本，改过没有看不出来。",
+        "里面有未上市公司的占位代码，只能按证券主表的代码取用。",
+        "689009.SH 不在里面。"
+      ],
+      "used_by": ["FUND_C33", "FUND_F33", "ALPHA_C33", "ALPHA_C34", "ENG_RISK33"],
+      "renewal": "需要时由数据部门运行，不用你处理",
+      "folder": "data/u0/pit/share_capital",
+      "tables": [{"table": "share_capital.parquet", "manifest": "manifest.json"}],
+      "checks": [
+        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+      ]
+    },
+    {
+      "id": "industries",
+      "subject": "公司",
+      "label": "带日期的申万行业",
+      "row": "一只股票属于一个行业的一段时间",
+      "holds": "每只股票从哪天起属于哪个申万一级行业，退市的股票也在里面。",
+      "supplier": "申万宏源研究的网站",
+      "limits": [
+        "2014-03-24 之前没有行业；2021-08-02 起换成新的分类。",
+        "没有带日期的行业就空着，不拿今天的分类去填。",
+        "退市股票的行业没有独立核对过。",
+        "北交所 2022 年以前缺得多，不用。",
+        "网站改正旧行时不留旧版本，改过没有看不出来。"
+      ],
+      "used_by": ["FUND_C33", "FUND_F33", "ALPHA_C33", "ALPHA_C34", "POLICY_C33", "ENG_RISK33"],
+      "renewal": "需要时由数据部门运行，不用你处理",
+      "folder": "data/u0/pit/industry_sw",
+      "tables": [{"table": "industry_sw.parquet", "manifest": "manifest.json"}],
+      "checks": [
+        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+      ]
+    },
+    {
+      "id": "money-flows",
+      "subject": "资金",
+      "label": "资金流和公开的大额交易",
+      "row": "一只股票一天的融资融券，或一笔公开的交易",
+      "holds": "五张表：融资融券、大宗交易、龙虎榜、机构席位、大股东增减持。",
+      "supplier": "东方财富数据中心",
+      "limits": [
+        "取的是供应商今天的行，后来改过没有看不出来。",
+        "融资融券到下一个交易日早上 9:00 才算知道，其余当晚 21:00 才算知道。",
+        "2025-08-29 之后的行没有请求过。",
+        "供应商附带的“之后几日涨幅”从来不取。"
+      ],
+      "used_by": ["ALPHA_C33", "ALPHA_C34"],
+      "renewal": "已经完成，不再改动",
+      "folder": "data/u0/flows/v1",
+      "tables": [
+        {"label": "融资融券", "table": "margin.parquet", "manifest": "margin_manifest.json", "checked": ["tables", "margin"]},
+        {"label": "大宗交易", "table": "block_trades.parquet", "manifest": "block_trades_manifest.json", "checked": ["tables", "block_trades"]},
+        {"label": "龙虎榜", "table": "unusual.parquet", "manifest": "unusual_manifest.json", "checked": ["tables", "unusual"]},
+        {"label": "机构席位", "table": "institutions.parquet", "manifest": "institutions_manifest.json", "checked": ["tables", "institutions"]},
+        {"label": "大股东增减持", "table": "holders.parquet", "manifest": "holders_manifest.json", "checked": ["tables", "holders"]}
+      ],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "融资融券：沪深两市每个交易日都有", "at": ["gates", "margin complete", "passed"], "figure": "{0:,} 个交易日", "values": [["gates", "margin complete", "sessions"]]},
+        {"label": "融资融券：和上交所自己的文件相同", "at": ["gates", "margin same as the exchange", "passed"], "figure": "抽查 {0:,} 个交易日", "values": [["gates", "margin same as the exchange", "sessions"]]},
+        {"label": "大宗交易：当天收盘价和研究面板相同", "at": ["gates", "block_trades same prices", "passed"], "figure": "比了 {0:,} 行，{1:.1%} 相同", "values": [["gates", "block_trades same prices", "rows_with_a_price"], ["gates", "block_trades same prices", "share_equal"]]},
+        {"label": "龙虎榜：成交额和研究面板对得上", "at": ["gates", "unusual same prices", "passed"], "figure": "比值的中位数 {0:.2f}", "values": [["gates", "unusual same prices", "median_ratio"]]},
+        {"label": "机构席位：成交额和研究面板对得上", "at": ["gates", "institutions same prices", "passed"], "figure": "比值的中位数 {0:.2f}", "values": [["gates", "institutions same prices", "median_ratio"]]},
+        {"label": "大宗交易：后来退市的股票没有少", "at": ["gates", "block_trades delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "block_trades delisted present", "*", "relative_rate"]], "take": "min"},
+        {"label": "龙虎榜：后来退市的股票没有少", "at": ["gates", "unusual delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "unusual delisted present", "*", "relative_rate"]], "take": "min"},
+        {"label": "机构席位：后来退市的股票没有少", "at": ["gates", "institutions delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "institutions delisted present", "*", "relative_rate"]], "take": "min"},
+        {"label": "大股东增减持：后来退市的股票没有少", "at": ["gates", "holders delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "holders delisted present", "*", "relative_rate"]], "take": "min"}
+      ]
+    },
+    {
+      "id": "evening-news",
+      "subject": "新闻",
+      "label": "新闻联播文字稿",
+      "row": "一条新闻",
+      "holds": "每天每条新闻的标题、正文和在节目里的次序，以及网页最后一次修改的时间。",
+      "supplier": "央视网的公开存档；网站上丢了的页面取自互联网档案馆",
+      "terms": "文字属于播出方：只供私人研究，不得转发",
+      "limits": [
+        "没有通过的年份，正文或标题缺得太多。",
+        "2021-10-17 整天没有。",
+        "网站上丢了的页面有些只剩标题。",
+        "当天 21:00 之后才算知道；网页改过的，改完之后才算。",
+        "由新闻做成的特征，在登记之前不得和收益放在一起看。"
+      ],
+      "used_by": ["POLICY_C33"],
+      "renewal": "需要时由数据部门运行，不用你处理",
+      "folder": "data/u0/evening_news/v1",
+      "tables": [{"table": "items.parquet", "manifest": "items.manifest.json"}],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "标题齐全，和节目单一致", "at": ["years", "*", "titles"]},
+        {"label": "正文齐全，和公开副本逐字相同", "at": ["years", "*", "texts"]}
+      ]
+    },
+    {
+      "id": "dividends-factors",
+      "subject": "规则",
+      "label": "分红送转和复权因子",
+      "row": "一只股票的一次除权，或一次分红送转",
+      "holds": "每只股票历次除权的复权因子，以及每次分红、送股和转增。已经公告、还没到的除权日也在里面。",
+      "supplier": "新浪财经",
+      "limits": [
+        "只查过有没有取全，没有和第二来源比过。",
+        "页面只算知道读取的前一天为止的除权。",
+        "北交所多数分红没有金额，写作零，不是没有分红。",
+        "分红记录和复权因子对不上时，以因子为准。",
+        "研究面板用的是更早取得的同两张表；盲测的评估还没有读这些。"
+      ],
+      "used_by": ["FUND_F33"],
+      "renewal": "每月续接执行面板之前，手动",
+      "commands": [
+        "scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_{today}",
+        "scripts/u0_pit_intervals.py dividends --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_{today}"
+      ],
+      "folder": "data/u0/pit_{date}",
+      "tables": [
+        {"label": "复权因子", "table": "adjust_factors.parquet", "manifest": "adjust_factors_manifest.json"},
+        {"label": "分红送转", "table": "corporate_actions.parquet", "manifest": "corporate_actions_manifest.json"}
+      ],
+      "checks": [
+        {"label": "复权因子：每只股票的页面都取到了", "file": "adjust_factors_manifest.json", "at": ["failed"], "passes": 0, "figure": "问了 {0:,} 只股票，{1:,} 只没有取到", "values": [["universe"], ["failed"]]},
+        {"label": "分红送转：每只股票的页面都取到了", "file": "corporate_actions_manifest.json", "at": ["failed"], "passes": 0, "figure": "问了 {0:,} 只股票，{1:,} 只没有取到", "values": [["universe"], ["failed"]]}
+      ]
+    },
+    {
+      "id": "st-history",
+      "subject": "规则",
+      "label": "沪市 ST 的历史",
+      "row": "一只股票是或者不是 ST 的一段时间",
+      "holds": "沪市每只股票从哪天到哪天是 ST，退市的股票也在里面。",
+      "supplier": "Baostock 的公开合集 zsm2245/quant_data 和 Tushare 的 joshuaxql/qlib_data 互相核对，不一致的查巨潮公告",
+      "terms": "只供个人研究，不得公开或再分发",
+      "limits": [
+        "没有北交所的股票。",
+        "用到盲测期要先得到你的同意。",
+        "退市整理期里写着不是 ST，不等于可以买入。",
+        "结束日是仍为 ST 的最后一天；深市的登记写的是已不是 ST 的第一天，合并前要换算。"
+      ],
+      "used_by": ["ENG_ST35", "ENG_PANEL33"],
+      "renewal": "已经完成；之后的 ST 由每天早上的任务记录",
+      "folder": "data/u0/second_source/st35",
+      "tables": [{"table": "st_evidence_sse.parquet", "manifest": "st_evidence_sse.manifest.json"}],
+      "check_file": "check.json",
+      "checks": [
+        {"label": "事先登记的标准", "at": ["limits", "*", "pass"], "figure": "一共 {0:,} 条", "values": [["limits", "*", "pass"]], "take": "count"},
+        {"label": "两个来源对 ST 的日子说法相同", "at": ["limits", "B1", "pass"], "figure": "{0:.3%} 相同", "values": [["limits", "B1", "value"]]},
+        {"label": "说不清的日子很少", "at": ["limits", "A2", "pass"], "figure": "{0:,} 行不知道", "values": [[".SH", "unknown_rows"]]},
+        {"label": "同样的方法用在深市，和深交所的登记相同", "at": ["limits", "V1_listed", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_listed", "st_rows"], ["limits", "V1_listed", "wrong_rows"]]},
+        {"label": "同上，只看后来退市的股票", "at": ["limits", "V1_delisted", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_delisted", "st_rows"], ["limits", "V1_delisted", "wrong_rows"]]},
+        {"label": "和公告原文写的结束日相同", "at": ["limits", "A3", "pass"], "figure": "抽查 {0:,} 个，{1:,} 个相同", "values": [["limits", "A3", "ends"], ["limits", "A3", "exact_ends"]]},
+        {"label": "和龙虎榜上写的状态相同", "at": ["limits", "A7", "pass"], "figure": "比了 {0:,} 行", "values": [["limits", "A7", "rows"]]},
+        {"label": "最后一天和每日 ST 登记相同", "at": ["limits", "A6", "pass"], "figure": "比了 {0:,} 只股票", "values": [["limits", "A6", "compared"]]}
+      ]
+    }
+  ]
+}
