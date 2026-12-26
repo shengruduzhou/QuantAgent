@@ -385,13 +385,37 @@ describe("an order", () => {
     expect(posts(fetch)[3][1].idempotencyKey).not.toBe(posts(fetch)[0][1].idempotencyKey);
   });
 
-  test("a list read since that does not show the order settles that it never arrived", async () => {
+  test("changed and changed back while the answer is still out, it is the same order when the answer never comes", async () => {
+    const fetch = open(paperAccount(), NEVER_RUN, [], PREVIEW);
+    await fill();
+    const send = within(form()).getByRole("button", { name: "提交买入委托" });
+    await waitFor(() => expect(send).toBeEnabled());
+    silent(fetch);
+    const answer = fetch.getMockImplementation() as typeof globalThis.fetch;
+    let lose = (): void => undefined;
+    fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") await new Promise<void>((_, reject) => { lose = () => reject(new TypeError("Failed to fetch")); });
+      return answer(url, init);
+    });
+    fireEvent.click(send);
+    await waitFor(() => expect(posts(fetch)).toHaveLength(1));
+    type("股数", "1000");
+    type("股数", "100");
+    lose();
+    await within(form()).findByRole("alert");
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(posts(fetch)).toHaveLength(2));
+    expect(posts(fetch)[1]).toEqual(posts(fetch)[0]);
+  });
+
+  test("a list read since that does not show the order says so, and the same order is sent again", async () => {
     const fetch = open(paperAccount(), NEVER_RUN, [], PREVIEW, new TypeError("Failed to fetch"));
     await fill();
     const send = within(form()).getByRole("button", { name: "提交买入委托" });
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
-    await waitFor(() => expect(within(form()).getByRole("alert")).toHaveTextContent("没有提交成功：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。服务没有回答，等待中的委托里也没有它。"));
+    await waitFor(() => expect(within(form()).getByRole("alert")).toHaveTextContent("服务没有回答，等待中的委托里也没有这一笔：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。再提交这一笔不会重复下单。"));
     fireEvent.click(send);
     await waitFor(() => expect(posts(fetch)).toHaveLength(2));
     expect(posts(fetch)[1]).toEqual(posts(fetch)[0]);

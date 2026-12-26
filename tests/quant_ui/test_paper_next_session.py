@@ -1031,10 +1031,41 @@ def test_the_cash_is_counted_with_what_the_other_waiting_orders_take(world, serv
     seen = service.preview(A, "BUY", 1_000)["estimate"]
     b = service.preview(B, "BUY", 1_000)["estimate"]
     assert (seen["others"], seen["cashAfter"]) == (1, alone["cashAfter"]) and seen["cashAfterAll"] == pytest.approx(alone["cashAfter"] + b["cash"])
+    world.clock = f"{MON} 09:16"  # the day after counts too: its cash is spoken for as well
+    service.submit(order("c", B, quantity=1_000))
+    assert service.preview(A, "BUY", 1_000)["estimate"]["others"] == 2
+
+
+def test_a_sale_that_waits_for_a_purchase_and_for_new_shares_names_both(world):
+    """1,000 held, 500 bought for Tuesday, 4 for 10 announced for that day: 2,000 on Wednesday need both, 1,500 only the purchase."""
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        world.tables(made=MON, folder="pit_new", records={(A, TUE): (0.0, 0.0, 0.4)})
+        service.submit(order("more", quantity=500))
+        world.clock = f"{TUE} 10:00"
+        said = {n: service.preview(A, "SELL", n)["refusals"] for n in (1_500, 1_900)}
+        assert said[1_500] == [{"code": "not_settled", "text": f"现在只持有 1,000 股，等 {TUE} 的买入（500 股）入账后才够卖"}]
+        assert said[1_900] == [{"code": "not_settled", "text": f"现在只持有 1,000 股，等 {TUE} 的买入（500 股）和公告的新股都入账后才够卖"}]
+
+
+def test_what_would_pass_also_fills(world, service):
+    """2,050 shares traded that day: 2,000 would be accepted, but only a tenth of the day's volume is ever filled."""
+    world.day(MON, {A: 10.0}, volume={A: 2_050.0})
+    world.clock = f"{MON} 20:00"
+    seen = service.preview(A, "BUY", 5_000)
+    assert (seen["most"], service.preview(A, "BUY", seen["most"])["estimate"]["quantity"]) == (200, 200)
+
+
+def _no_rows(path: Path) -> None:
+    pd.read_parquet(path).iloc[:0].to_parquet(path)
+
+
+def _all_text(path: Path) -> None:
+    pd.read_parquet(path).astype(str).to_parquet(path)
 
 
 @pytest.mark.parametrize("broken", ["trading_calendar.parquet", "delisting_fresh/delisting_intervals.parquet", "panel"])
-@pytest.mark.parametrize("damage", [Path.unlink, lambda path: path.write_bytes(b"cut off")], ids=["missing", "cut off"])
+@pytest.mark.parametrize("damage", [Path.unlink, lambda path: path.write_bytes(b"cut off"), _no_rows, _all_text], ids=["missing", "cut off", "no rows", "all text"])
 def test_the_waiting_orders_stay_on_the_page_while_a_table_cannot_be_read(world, broken, damage):
     """One table cut off took the whole list away, with the buttons that take an order back."""
     with _holding(world) as service:
@@ -1045,7 +1076,7 @@ def test_the_waiting_orders_stay_on_the_page_while_a_table_cannot_be_read(world,
     with world.service() as service:
         waiting = last(service)
         assert (waiting["state"], waiting["cancellable"]) == ("waiting", True) and waiting["expected"] in (None, [])
-        assert damage is Path.unlink or waiting["expected"] is None  # nobody knows, which is not "nothing against it"
+        assert waiting["expected"] is None or damage in (Path.unlink, _no_rows, _all_text)  # nobody knows, which is not "nothing against it"
         service.cancel("sell", "web")
         assert last(service)["state"] == "cancelled"
 

@@ -327,6 +327,7 @@ class PaperOrderService:
         self._lock = RLock()
         self._writer_lock_handle = None
         self.writer_lock_error: str | None = None
+        self._unjudged = ""  # the last reason why the waiting orders could not be judged
         if acquire_writer_lock:
             self._acquire_writer_lock()
 
@@ -776,29 +777,32 @@ class PaperOrderService:
             better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}")
         elif why["code"] == "not_settled" and request.quantity > held:  # it can be there by then, or it would not be entered
             awaited = self._most_to_sell(request.symbol, session)[1]
-            better = reason("not_bought_yet" if awaited else "new_shares_first", f"{held:,.0f}", "、".join(awaited), f"{sum(awaited.values()):,.0f}")
+            bought = sum(awaited.values())
+            text = "new_shares_first" if not awaited else "not_bought_yet" if held + bought >= request.quantity else "bought_and_new_first"
+            better = reason(text, f"{held:,.0f}", "、".join(awaited), f"{bought:,.0f}")
         else:
             return why
         return better | {"code": why["code"]}
 
     def _most_to_buy(self, request: PaperOrderRequest, session: str) -> int:
-        """The most shares, in whole lots, of an order like this one, which is too large, that nothing would refuse."""
+        """The most shares, in whole lots, of an order like this one, which is too large, that nothing would refuse and
+        that would fill in full at the last volume."""
         fits, refused = 0, int(request.quantity) // 100
         while refused - fits > 1:
             middle = (fits + refused) // 2
-            if self._judge(replace(request, quantity=middle * 100), session)[1]:
+            _, refusals, _, fill = self._judge(replace(request, quantity=middle * 100), session)
+            if refusals or fill is None or fill.quantity < middle * 100:
                 refused = middle
             else:
                 fits = middle
         return fits * 100
 
-    def _others(self, session: str) -> tuple[int, float]:
-        """How many waiting orders would fill up to that session at the last close, and what they would do to the cash."""
+    def _others(self) -> tuple[int, float]:
+        """How many of the waiting orders would fill at the last close, and what they would do to the cash."""
         fills = []
         for key, day in self._waiting().items():
-            if day <= session:
-                _, refusals, _, fill = self._judge(PaperOrderRequest.from_dict(self.claims.get(key).payload["request"]), day)
-                fills += [fill.cash_delta] if fill and not refusals else []
+            _, refusals, _, fill = self._judge(PaperOrderRequest.from_dict(self.claims.get(key).payload["request"]), day)
+            fills += [fill.cash_delta] if fill and not refusals else []
         return len(fills), sum(fills)
 
     def preview(self, symbol: str, side: str, quantity: int, limit_price: float | None = None) -> dict[str, Any]:
@@ -827,7 +831,7 @@ class PaperOrderService:
             if refusals and request.normalised_side == "BUY" and AMOUNTS.issuperset(refusals[0]["code"].split(",")):
                 answer["most"] = self._most_to_buy(request, session)
             if fill is not None:
-                after, (others, theirs) = self.broker.portfolio.cash + fill.cash_delta, self._others(session)
+                after, (others, theirs) = self.broker.portfolio.cash + fill.cash_delta, self._others()
                 answer["estimate"] = self._economics(fill) | {
                     "quantity": int(fill.quantity), "cashAfter": after, "others": others, "cashAfterAll": after + theirs}
             return answer
@@ -1315,10 +1319,13 @@ class PaperOrderService:
 
     def _against(self, request: PaperOrderRequest) -> list[dict[str, str]] | None:
         """What would refuse a waiting order as things stand. None while something it takes to know that cannot be read:
-        the order still waits, and can still be taken back."""
+        the order still waits, and can still be taken back, whatever is wrong with a table."""
         try:
             return self._judge(request, request.trade_date)[1]
-        except (OSError, ValueError, KeyError, CalendarUnreadable):
+        except Exception as error:
+            if repr(error) != self._unjudged:  # the page asks four times a minute
+                self._unjudged = repr(error)
+                logger.warning("what stands against the waiting orders cannot be said", exc_info=True)
             return None
 
     def _holdings(self) -> list[dict[str, Any]]:

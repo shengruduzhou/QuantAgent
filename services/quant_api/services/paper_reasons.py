@@ -41,6 +41,7 @@ REASONS: dict[str, str] = {
     "not_settled": "可卖的股数不够：没有持有这么多，或者是当天才买的",
     "not_bought_yet": "现在只持有 {0} 股，等 {1} 的买入（{2} 股）入账后才够卖",
     "new_shares_first": "现在只持有 {0} 股，等公告的新股入账后才够卖",
+    "bought_and_new_first": "现在只持有 {0} 股，等 {1} 的买入（{2} 股）和公告的新股都入账后才够卖",
     "too_many_orders": "同一只股票同一天的委托太多",
     "outside_session": "不在交易时段内",
     # The limits of the account

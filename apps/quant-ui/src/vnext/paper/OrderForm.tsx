@@ -111,7 +111,9 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
     onSuccess: (_, { order }) => setDraft((last) => (last.key === order.key ? EMPTY() : last)), // the next one may be typed by now
     onSettled: (_, error, sent) => {
       sending.current = false;
-      setLost((last) => [...last.filter(({ order }) => order.key !== sent.order.key), ...(error && unanswered(error) ? [{ ...sent, failed: Date.now() }] : [])]);
+      const silent = Boolean(error && unanswered(error));
+      setLost((last) => [...last.filter(({ order }) => order.key !== sent.order.key), ...(silent ? [{ ...sent, failed: Date.now() }] : [])]);
+      if (silent) setDraft((last) => (sameOrder(last, sent.order) ? { ...last, key: sent.order.key } : last)); // changed and changed back meanwhile: still that order
       for (const queryKey of [PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, PREVIEW_QUERY_KEY]) void queryClient.invalidateQueries({ queryKey });
     },
   });
@@ -178,7 +180,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
           return (
             <Notice key={id} tone="danger" latest={latest}>
               {unknown(sent) ? t("没有收到服务的回答，不知道收到了这笔委托没有：{0}，委托日期 {1}。再提交这一笔也不会重复下单。", words, tradeDate)
-                : t("没有提交成功：{0}，委托日期 {1}。服务没有回答，等待中的委托里也没有它。", words, tradeDate)}{" "}
+                : t("服务没有回答，等待中的委托里也没有这一笔：{0}，委托日期 {1}。再提交这一笔不会重复下单。", words, tradeDate)}{" "}
               <button type="button" className="atlas-action" disabled={!writable || send.isPending} onClick={() => submit(sent)}>{t("再提交这一笔")}</button>
             </Notice>);
         })}
