@@ -9,6 +9,7 @@ import gzip
 import json
 import shutil
 import sqlite3
+import subprocess
 import zlib
 from argparse import Namespace
 from pathlib import Path
@@ -355,3 +356,74 @@ def test_a_notice_that_is_not_stored_has_a_row_and_no_later_one_counts_as_the_fi
     assert gates["stored_share"] == round(12 / 13, 4) and gates["G3"]["cuts"]["2019-01-31"]["differences"] == 0
     with pytest.raises(SystemExit, match="only 92.31%"):
         build.cmd_notice_values(_notices(notice_store))
+
+
+def test_the_frozen_reader_is_the_one_in_the_tree():
+    """A change of the reader needs a new freeze: a new entry here, in the command and in the draft registration."""
+    assert build.reader_state()["reader"] == build.FROZEN_READER
+    draft = (Path(build.__file__).parents[1] / "docs" / "research" / "preregistrations" / "EVENT_C33_preregistration.md").read_text()
+    assert all(sha in draft for sha in build.FROZEN_READER.values())
+
+
+def test_a_table_with_a_version_is_only_built_by_the_frozen_reader(notice_store, monkeypatch):
+    monkeypatch.setitem(build.FROZEN_READER, "guidance_values.py", "0" * 64)
+    with pytest.raises(SystemExit, match="not the frozen one"):
+        build.cmd_notice_values(_notices(notice_store))
+    with pytest.raises(SystemExit, match="not a version"):
+        build.cmd_notice_values(_notices(notice_store, allow_partial=True))
+    build.cmd_notice_values(_notices(notice_store, tag="rehearsal", allow_partial=True))
+    made = json.loads((build.DATA / "earnings_events" / "rehearsal" / "earnings_notices.manifest.json").read_text())
+    assert "read_with_a_reader_that_is_not_the_frozen_one" in made["warnings"] and made["extra"]["rehearsal"]
+    assert made["extra"]["reader"] == build.reader_state()["reader"]
+
+
+def test_a_reader_that_was_edited_names_no_commit(tmp_path, monkeypatch):
+    git = lambda *command: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *command], cwd=tmp_path, check=True, capture_output=True)
+    for name in build.FROZEN_READER:
+        (tmp_path / name).write_text("one")
+    git("init"), git("add", "."), git("commit", "-m", "one")
+    monkeypatch.setattr(build.earnings_events, "__file__", str(tmp_path / "earnings_events.py"))
+    assert len(build.reader_state()["reader_commit"]) == 40
+    (tmp_path / "guidance_values.py").write_text("two")
+    assert build.reader_state()["reader_commit"] == "not committed"
+
+
+@pytest.fixture
+def table_v1(notice_store, monkeypatch):
+    monkeypatch.setattr(build, "SAMPLE_SIZE", 6)
+    build.cmd_notice_values(_notices(notice_store))
+    return build.DATA / "earnings_events" / "v1" / "earnings_notices.parquet"
+
+
+def test_the_readers_get_a_folder_with_the_texts_and_nothing_else(notice_store, table_v1):
+    build.cmd_notice_sample(_notices(notice_store))
+    folder = build.DATA / "earnings_events" / "v1_for_readers"
+    assert [f.name for f in folder.iterdir()] == ["sample.jsonl"]
+    given = [json.loads(line) for line in (folder / "sample.jsonl").read_text().splitlines()]
+    assert len(given) == 6 and set(given[0]) == {"number", "document_id", "document_url", "symbol", "ann_date", "title", "text"}
+    key = json.loads((table_v1.parent / "sample_key.manifest.json").read_text())["extra"]
+    assert key["table_sha256"] == build.hash_file(table_v1) and key["reader"] == build.FROZEN_READER
+    assert key["readers_file_sha256"] == build.hash_file(folder / "sample.jsonl")
+    with pytest.raises(SystemExit, match="drawn once"):
+        build.cmd_notice_sample(_notices(notice_store))
+
+
+def test_no_sample_from_a_table_that_changed_or_from_another_reader(notice_store, table_v1, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setitem(build.FROZEN_READER, "guidance_values.py", "0" * 64)
+        with pytest.raises(SystemExit, match="not read by the frozen reader"):
+            build.cmd_notice_sample(_notices(notice_store))
+    _change(notice_store, "UPDATE filings SET sha256 = 'another'")
+    with pytest.raises(SystemExit, match="no longer holds the documents"):
+        build.cmd_notice_sample(_notices(notice_store))
+    pd.read_parquet(table_v1).assign(lower=0.0).to_parquet(table_v1)
+    with pytest.raises(SystemExit, match="not the table its manifest describes"):
+        build.cmd_notice_sample(_notices(notice_store))
+    assert not (build.DATA / "earnings_events" / "v1_for_readers").exists()
+
+
+def test_no_sample_from_a_rehearsal_in_any_way(notice_store):
+    build.cmd_notice_values(_notices(notice_store, tag="rehearsal", allow_partial=True))
+    for allowed in (False, True):
+        with pytest.raises(SystemExit, match="not from a rehearsal"):
+            build.cmd_notice_sample(_notices(notice_store, tag="rehearsal", allow_partial=allowed))

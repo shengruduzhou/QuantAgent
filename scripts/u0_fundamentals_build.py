@@ -535,8 +535,33 @@ def stored_notices(path: Path, wanted: set[str]) -> dict[str, tuple]:
     return found
 
 
+#: The reader as frozen on notices published before 2018-10, by the sha256 of its two files. Nothing seen in
+#: a later notice may change them. A build refuses files that differ.
+FROZEN_READER = {
+    "guidance_values.py": "5f3a2ace73ef6387e29e514895bc8c6c99b59fea291ffd3d09166cacc129d436",
+    "earnings_events.py": "879775c5981566cbac34d7f52546f195f19aa3ec8e258144b32205a86c4a61fe",
+}
+
+
+def reader_state() -> dict:
+    """The sha256 of the reader's files as they are now, and the commit that holds exactly these."""
+    folder = Path(earnings_events.__file__).parent
+    names = [str(folder / name) for name in FROZEN_READER]
+
+    def git(*command: str) -> str:
+        return subprocess.run(["git", *command, "--", *names], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
+
+    return {"reader": {name: hash_file(folder / name) for name in FROZEN_READER},
+            "reader_commit": "not committed" if git("status", "--porcelain") else git("log", "-1", "--format=%H")}
+
+
 def cmd_notice_values(args) -> None:
     """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3."""
+    state = reader_state()
+    if state["reader"] != FROZEN_READER and not args.allow_partial:
+        raise SystemExit(f"the reader is not the frozen one: {state['reader']}")
+    if args.allow_partial and re.match(r"v\d", args.tag):
+        raise SystemExit("--allow-partial rehearses: give it a --tag that is not a version")
     out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
     gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
     source = args.root / args.version
@@ -589,11 +614,10 @@ def cmd_notice_values(args) -> None:
                      "far_from_report": int(to_check["far_from_report"].sum()), "compared_with_vendor": len(table[table["middle"].notna()].merge(vendor, on=keys))}
 
     warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
-    reader = Path(earnings_events.__file__).with_name("guidance_values.py")
-    commit = subprocess.run(["git", "log", "-1", "--format=%H", "--", str(reader)], cwd=reader.parent,
-                            capture_output=True, text=True, check=True).stdout.strip()
-    extra = {"reader_commit": commit, "reader_sha256": hash_file(reader), "table_code_sha256": hash_file(Path(earnings_events.__file__)),
-             "statements": str(source), "announcements_sha256": hash_file(source / "announcements.parquet"),
+    if state["reader"] != FROZEN_READER:
+        warnings += ("read_with_a_reader_that_is_not_the_frozen_one",)
+    extra = {**state, "command_sha256": hash_file(Path(__file__)), "rehearsal": bool(args.allow_partial), "statements": str(source),
+             "announcements_sha256": hash_file(source / "announcements.parquet"),
              "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
     save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
     save(to_check.assign(retrieved_at=table["retrieved_at"].dropna().max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney",
@@ -607,25 +631,39 @@ SAMPLE_FROM, SAMPLE_SIZE, SAMPLE_SEED = "2018-10-01", 300, 20261226
 
 
 def cmd_notice_sample(args) -> None:
-    """Draw the random sample of gate G2 once: texts for the readers, the program's readings in a file they do not get."""
-    out = DATA / "earnings_events" / args.tag
-    table = pd.read_parquet(out / "earnings_notices.parquet")
-    if "rehearsal" in json.dumps(json.loads((out / "earnings_notices.manifest.json").read_text())) and not args.allow_partial:
+    """Draw the random sample of gate G2 once from the complete table.
+
+    ``<tag>_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
+    readings of the same notices stay beside the table, in ``sample_key.parquet``.
+    """
+    folder = DATA / "earnings_events" / args.tag
+    path, key, readers = folder / "earnings_notices.parquet", folder / "sample_key.parquet", folder.with_name(f"{args.tag}_for_readers")
+    made = json.loads(path.with_suffix(".manifest.json").read_text())
+    table_sha = hash_file(path)
+    if made["content_hashes"] != {str(path): table_sha}:
+        raise SystemExit(f"{path} is not the table its manifest describes")
+    if made["extra"].get("rehearsal", True):
         raise SystemExit("the sample is drawn from the complete table, not from a rehearsal")
+    if not made["extra"].get("reader") == reader_state()["reader"] == FROZEN_READER:
+        raise SystemExit("the table was not read by the frozen reader, or the reader has changed since")
+    if readers.exists() or key.exists():
+        raise SystemExit(f"{readers} or {key} exists: the sample is drawn once")
+    table = pd.read_parquet(path)
     sample = earnings_events.draw_sample(table[table["ann_date"] >= SAMPLE_FROM], SAMPLE_SIZE, SAMPLE_SEED)
-    path = out / "sample_for_readers.jsonl"
-    if path.exists():
-        raise SystemExit(f"{path} exists: the sample is drawn once")
-    texts = {}
-    for name in ("notices_all.sqlite", "notices.sqlite"):
-        found = stored_notices(args.root / "_raw" / name, set(sample["document_id"]) - set(texts))
-        texts |= {aid: text for aid, (_, _, text, _, error) in found.items() if text is not None}
-    with path.open("w") as f:
+    texts = stored_notices(args.root / "_raw" / "notices_all.sqlite", set(sample["document_id"]))
+    other = [r.document_id for r in sample.itertuples()
+             if r.document_id not in texts or texts[r.document_id][1] != r.sha256 or texts[r.document_id][2] is None]
+    if other:
+        raise SystemExit(f"the store no longer holds the documents the table was read from: {other[:5]}")
+    readers.mkdir()
+    with (readers / "sample.jsonl").open("w") as f:
         for n, row in enumerate(sample.itertuples(index=False), 1):
             f.write(json.dumps({"number": n, "document_id": row.document_id, "document_url": row.document_url, "symbol": row.symbol,
-                                "ann_date": str(row.ann_date.date()), "title": row.title, "text": texts[row.document_id]}, ensure_ascii=False) + "\n")
-    save(sample, out / "sample_key.parquet", vendor="cninfo", pit_violations=None, warnings=("not_for_the_readers",),
-         extra={"seed": SAMPLE_SEED, "from": SAMPLE_FROM, "readers_file_sha256": hash_file(path)})
+                                "ann_date": str(row.ann_date.date()), "title": row.title, "text": texts[row.document_id][2]}, ensure_ascii=False) + "\n")
+    save(sample, key, vendor="cninfo", pit_violations=None, warnings=("not_for_the_readers",),
+         extra={"seed": SAMPLE_SEED, "from": SAMPLE_FROM, "size": SAMPLE_SIZE, "table_sha256": table_sha, "reader": made["extra"]["reader"],
+                "reader_commit": made["extra"]["reader_commit"], "command_sha256": hash_file(Path(__file__)),
+                "readers_file_sha256": hash_file(readers / "sample.jsonl")})
 
 
 def feature_keys() -> pd.DataFrame:
@@ -793,7 +831,7 @@ def main() -> int:
                              "morning supervisor has logged that day's end line")
     parser.add_argument("--needed-until", default="2025-06-30",
                         help="fetch-filings, build: last SH/SZ report period the registered test needs")
-    parser.add_argument("--allow-partial", action="store_true", help="build, notice-values: rehearse on what is stored")
+    parser.add_argument("--allow-partial", action="store_true", help="build, notice-values: rehearse on what is stored; no other command heeds it")
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
