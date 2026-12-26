@@ -12,7 +12,7 @@ import pandas as pd
 
 from quantagent.data.ashare.slow_characteristics import ITEMS, item_readings, quarter_number
 from quantagent.factors.company_fields import (
-    AGE, LAST_DAY, OVERDUE, build, not_one_quarter, overdue)
+    AGE, LAST_DAY, OVERDUE, build, company_changes, overdue)
 from quantagent.research.fund_c33 import MIN_ITEMS, Market, build_books, on_grid
 from quantagent.research.fund_c33_gates import (
     ANSWER_COLUMNS, MIN_SCORED_DAY, MIN_SCORED_PART, MIN_YEAR_NAMES, _far, draw, gate2_coverage, later_delisted, readings_table)
@@ -26,7 +26,7 @@ DISTANT, SHEET_ROWS, SHEET_SEEDS = 5.0, 60, (33, 34)
 #: two printed figures are the same when they differ by no more yuan than this
 TOLERANCE = 0.5
 #: G6: the cents of a figure cannot move an item by more than this part of it
-REST_MOVES = 0.01
+REST_MOVES = 1e-4
 ANSWERS = ANSWER_COLUMNS[1:]                     # what the reader fills in
 
 
@@ -134,15 +134,20 @@ def gate_changes(table: pd.DataFrame, reports: pd.DataFrame, keys: pd.DataFrame)
 
 
 def early_cells(table: pd.DataFrame, reports: pd.DataFrame, readings: pd.DataFrame) -> dict:
-    """Cells that used something before the session after its publication: counted from the announcement days, not from ``available_at``."""
+    """Cells that used something before the session after its publication: counted from the announcement days, not from ``available_at``.
+    The total assets at both ends of the quarters behind an item count too: without them nobody could tell that it is one company's."""
     newest = table[["symbol", "report_period", "trade_date"]].merge(reports[["symbol", "report_period", "ann_date"]], how="left", validate="many_to_one")
     out = {"report_period": int((newest["report_period"].notna() & ~(newest["ann_date"] < newest["trade_date"])).sum())}
     out["after_the_last_day"] = int((table["trade_date"] > LAST_DAY).sum())
     day = readings.assign(quarter=quarter_number(readings["report_period"])).set_index(["symbol", "quarter"])
     for name in ITEMS:
         out[name] = 0
-        for rows, field, at in _legs(table, name):
-            published = day["ann_date"].where(day[field].notna()).reindex(at).to_numpy()
+        filled, quarter = table.index[table[name].notna()], quarter_number(table.loc[table[name].notna(), "report_period"])
+        ends = [(filled, "total_assets", pd.MultiIndex.from_arrays([table.loc[filled, "symbol"], quarter - ago]))
+                for ago in ((0, 1, 4, 5) if name == "roa_change_4q" else (0, 1))]
+        for rows, field, at in [*_legs(table, name), *ends]:
+            read = day[field] > 0 if field == "total_assets" else day[field].notna()
+            published = day["ann_date"].where(read).reindex(at).to_numpy()
             out[name] += int((~(published < table.loc[rows, "trade_date"].to_numpy())).sum())
     return out
 
@@ -172,18 +177,25 @@ def with_rests(readings: pd.DataFrame, rests: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def gate_previous(table: pd.DataFrame, previous: pd.DataFrame, readings: pd.DataFrame, rests: pd.DataFrame, now_blank: set[str]) -> dict:
-    """G6: a cell differs from the table before only because a figure behind it got its cents, or because the item is one of
-    ``now_blank`` and its quarter mixes two companies."""
+def changed_rests(one: pd.DataFrame, other: pd.DataFrame) -> pd.DataFrame:
+    """(announcementId, field) of the figures that only one of the two completes, or both in another way."""
+    a, b = (r.loc[r["value"].notna(), ["announcementId", "field", "value"]].astype({"announcementId": str, "value": float}) for r in (one, other))
+    found = a.merge(b, how="outer", indicator=True)
+    return found.loc[found["_merge"].ne("both"), ["announcementId", "field"]].drop_duplicates(ignore_index=True)
+
+
+def gate_previous(table: pd.DataFrame, previous: pd.DataFrame, readings: pd.DataFrame, rests: pd.DataFrame, cause: str) -> dict:
+    """G6: a cell differs from the table before only because a figure behind it is one of the ``changed_rests``, or because
+    ``cause``, one of the reasons of ``company_changes``, blanks it now."""
     if not (table["symbol"].equals(previous["symbol"]) and table["trade_date"].equals(previous["trade_date"])):
         return {"passed": False, "reason": "other rows"}
     place = readings.assign(id=readings["announcementId"].astype(str), quarter=quarter_number(readings["report_period"])).set_index("id")[["symbol", "quarter"]]
-    mended = {field: pd.MultiIndex.from_frame(place.loc[r["announcementId"].astype(str)]) for field, r in rests[rests["value"].notna()].groupby("field")}
-    masks, late, cells = not_one_quarter(table, readings), table[OVERDUE].eq(1).to_numpy(), {}
+    mended = {field: pd.MultiIndex.from_frame(place.loc[r["announcementId"]]) for field, r in rests.groupby("field")}
+    masks, late, cells = company_changes(table, readings)[cause], table[OVERDUE].eq(1).to_numpy(), {}
     for name in ITEMS:
         new, old = table[name].to_numpy(), previous[name].to_numpy()
         differs = (new != old) & ~(np.isnan(new) & np.isnan(old))
-        third = differs & np.isnan(new) & masks[name] & ~late & (name in now_blank)
+        blanked = differs & np.isnan(new) & masks[name] & ~late
         touched = np.zeros(len(table), dtype=bool)
         for rows, field, at in _legs(table, name):
             if field in mended:
@@ -191,7 +203,7 @@ def gate_previous(table: pd.DataFrame, previous: pd.DataFrame, readings: pd.Data
         with np.errstate(divide="ignore", invalid="ignore"):
             moved = np.abs(new / old - 1)
         cents = differs & touched & (moved <= REST_MOVES)
-        cells[name] = {"decimals": int(cents.sum()), "third item": int(third.sum()), "unexplained": int((differs & ~third & ~cents).sum()),
+        cells[name] = {"decimals": int(cents.sum()), cause: int(blanked.sum()), "unexplained": int((differs & ~blanked & ~cents).sum()),
                        "largest_relative_change": float(moved[cents].max()) if cents.any() else 0.0}
     others = [c for c in table if c not in ITEMS]
     other = sum(int((~(table[c].eq(previous[c]) | table[c].isna() & previous[c].isna())).sum()) for c in others)
@@ -207,15 +219,14 @@ def changes_by_rule(old: pd.DataFrame, new: pd.DataFrame, readings: pd.DataFrame
     assert (old["symbol"].eq(new["symbol"]) & old["trade_date"].eq(new["trade_date"])).all()
     changed = pd.concat([~(old[c].eq(new[c]) | old[c].isna() & new[c].isna()) for c in ("report_period", *ITEMS, AGE)], axis=1)
     late, held = overdue(new).eq(1), new[list(ITEMS)].notna()
-    masks = not_one_quarter(new, readings)
-    now = pd.Series(masks["roe_q"], new.index)
-    blank = pd.concat([pd.Series(masks[name], new.index) & held[name] for name in ITEMS], axis=1).any(axis=1)
+    blank = {why: {name: ~late & held[name] & masks[name] for name in ITEMS} for why, masks in company_changes(new, readings).items()}
     out = {"rows": by_year(pd.Series(True, new.index)), "addendum": by_year(changed.any(axis=1)),
            "overdue": by_year(late), "overdue_blanked": by_year(late & held.any(axis=1)),
-           "asset_jump_blanked": by_year(~late & blank),
-           "of_them_only_the_quarter_a_year_ago": by_year(~late & ~now & masks["roa_change_4q"] & held["roa_change_4q"])}
-    return out | {"cells_blanked": {name: {"overdue": int((late & held[name]).sum()), "asset_jump": int((~late & masks[name] & held[name]).sum())}
-                                    for name in ITEMS}}
+           **{f"{why}_blanked": by_year(pd.concat(cells, axis=1).any(axis=1)) for why, cells in blank.items()}}
+    return out | {
+        "cells_blanked": {name: {"overdue": int((late & held[name]).sum()), **{why: int(cells[name].sum()) for why, cells in blank.items()}} for name in ITEMS},
+        "company_quarters_blanked": {why: {name: len(new.loc[c, ["symbol", "report_period"]].drop_duplicates()) for name, c in cells.items()}
+                                     for why, cells in blank.items()}}
 
 
 def described(table: pd.DataFrame, readings: pd.DataFrame) -> dict:
@@ -270,5 +281,5 @@ def gate_readings(sheet: pd.DataFrame, answers: Mapping[str, pd.DataFrame], buil
             **{key: g.reset_index().astype(str).to_dict("records") for key, g in (("unlike_the_table", unlike), ("readers_differ", apart))}}
 
 
-__all__ = ["ANSWERS", "CUTS", "changes_by_rule", "described", "differences", "early_cells", "gate_changes", "gate_coverage", "gate_cuts", "gate_monthly",
-           "gate_previous", "gate_readings", "reading_sheet", "study_universe", "with_rests"]
+__all__ = ["ANSWERS", "CUTS", "changed_rests", "changes_by_rule", "described", "differences", "early_cells", "gate_changes", "gate_coverage", "gate_cuts",
+           "gate_monthly", "gate_previous", "gate_readings", "reading_sheet", "study_universe", "with_rests"]

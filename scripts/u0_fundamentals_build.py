@@ -59,13 +59,13 @@ DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
-DAILY, PREVIOUS = "daily_v3", "daily_v2"
+DAILY, PREVIOUS = "daily_v4", "daily_v3"
 #: first publications that the index lacks: cninfo filed them under another type, or the title is mistyped. Only ``daily`` reads them
 ADDENDUM = "addendum_20261226b"
 #: the list of these documents (``CONFIGS``) and the folder that holds their stored texts; a new table is read from the same store
 ADDENDUM_DOCUMENTS = "addendum_20261226"
 #: the last digits of figures broken over a line end; only ``daily`` reads them
-RESTS = "rests_20261226b"
+RESTS, PREVIOUS_RESTS = "rests_20261226b", "rests_20261226"
 STUDY_PANEL = "gold/full_universe_r33/scoring_panel.parquet"
 #: readings that two readers have compared with the filings (data gate 5 of FUND_C33)
 READ_ALREADY = DATA.parents[1] / "archives/audits/cycle33/fund_check/gate5/checked.csv"
@@ -832,7 +832,8 @@ def cmd_daily(args) -> None:
     paths = {name: tables / f"{name}.parquet" for name in (
         "periodic_reports", "first_reported_values", PANEL, "vendor_income_latest_vintage", "vendor_balance_latest_vintage")}
     paths |= {f"added_{name}": args.root / ADDENDUM / f"{name}.parquet" for name in ("periodic_reports", "first_reported_values")}
-    paths |= {"rests": args.root / RESTS / "figures.parquet", "previous": args.root / PREVIOUS / "company_fields.parquet"}
+    paths |= {"rests": args.root / RESTS / "figures.parquet", "previous_rests": args.root / PREVIOUS_RESTS / "figures.parquet",
+              "previous": args.root / PREVIOUS / "company_fields.parquet"}
     paths |= {"shares": pit / "share_capital/share_capital.parquet", "industry": pit / "industry_sw/industry_sw.parquet",
               "master": DATA / "security_master.parquet", "scoring": DATA.parent / STUDY_PANEL, "read": READ_ALREADY}
     paths |= {p: DATA.parent / p for p in sorted({*PANELS.values(), fund_c33.MAIN.panel, fund_c33.EARLY.panel})}
@@ -858,7 +859,8 @@ def cmd_daily(args) -> None:
                               columns=["symbol", "trade_date", "mask_is_suspended", "mask_is_st", "mask_seasoning", "buy_excluded"])
     gates |= {"G2": checks.gate_cuts(table, close, shares, **more), "G3": checks.gate_coverage(table, markets, load_master(), scoring),
               "G4": checks.gate_changes(table, more["reports"], keys),
-              "G6": checks.gate_previous(table, pd.read_parquet(paths["previous"]), more["readings"], rests, {"earnings_yield_q"})}
+              "G6": checks.gate_previous(table, pd.read_parquet(paths["previous"]), more["readings"],
+                                        checks.changed_rests(rests, pd.read_parquet(paths["previous_rests"])), "assets_not_known")}
     early = checks.early_cells(table, **more)
     sheet, candidates = checks.reading_sheet(more["readings"], *(pd.read_parquet(paths[f"vendor_{k}_latest_vintage"]) for k in ("income", "balance")),
                                              set(pd.read_csv(paths["read"], dtype=str)["row_id"]))

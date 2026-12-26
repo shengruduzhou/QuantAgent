@@ -154,8 +154,49 @@ def test_the_change_of_return_also_needs_a_whole_quarter_a_year_ago():
     table = C.build(close, shares, reports, readings)
     assert np.isfinite(_row(table, "2017-05-02")[["earnings_yield_q", "roe_q"]].astype(float)).all() and np.isnan(_row(table, "2017-05-02")["roa_change_4q"])
     assert np.isnan(_row(table, "2016-04-29")["roe_q"]) and np.isfinite(_row(table, "2017-08-30")["roa_change_4q"])
-    unread = readings.assign(total_assets=np.nan)
-    assert np.isfinite(_row(C.build(close, shares, reports, unread), "2017-05-02")["roe_q"])                       # not known is no change
+
+
+def _assets(value, period="2017-03-31") -> tuple:
+    close, shares, reports, readings = _world()
+    at = readings["report_period"].eq(period) & readings["symbol"].eq("000001.SZ")
+    return close, shares, reports, readings.assign(total_assets=readings["total_assets"].mask(at, value))
+
+
+@pytest.mark.parametrize("value", [np.nan, 0.0, -1.0])
+def test_a_quarter_whose_assets_are_not_known_at_both_ends_has_no_items(value):
+    world = _assets(value)
+    table = C.build(*world)
+    for day, blank in (("2017-04-27", ("roa_change_4q",)), ("2017-05-02", ITEMS), ("2017-08-30", ITEMS)):                          # the quarter itself, and the one after it
+        assert [n for n in ITEMS if np.isnan(_row(table, day)[n])] == list(blank)
+    assert _row(table, "2017-08-30", "600002.SH")[list(ITEMS)].notna().all()
+    masks = C.company_changes(table, world[3])
+    assert not any(m.any() for m in masks["asset_jump"].values()) and masks["assets_not_known"]["roe_q"][table["trade_date"].eq("2017-05-02")].tolist() == [True, False]
+    year_ago = C.build(*_assets(value, "2016-03-31"))                                                             # only the change of return looks a year back
+    assert [n for n in ITEMS if np.isnan(_row(year_ago, "2017-05-02")[n])] == ["roa_change_4q"]
+
+
+def test_a_first_report_without_an_earlier_one_has_no_items():
+    close, shares, reports, readings = _world()
+    young = reports["report_period"].ge("2017-03-31")
+    table = C.build(close, shares, reports[young], readings[young])
+    assert np.isfinite(_row(C.registered_items(C.market_values(close, shares), reports[young], readings[young]), "2017-05-02")["earnings_yield_q"])
+    assert np.isnan(_row(table, "2017-05-02")["earnings_yield_q"]) and np.isfinite(_row(table, "2017-08-30")["earnings_yield_q"])
+
+
+@pytest.mark.parametrize("times", [1, 10])
+def test_the_assets_of_the_quarter_before_count_from_their_own_publication(times):
+    """The annual report comes two weeks after that of the first quarter: until then nobody can compare the two."""
+    close, shares, reports, readings = _world()
+    late, first = pd.Timestamp("2017-05-12"), pd.Timestamp("2017-05-15")
+    reports, readings = (f.assign(ann_date=f["ann_date"].mask(f["report_period"].eq("2016-12-31"), late),
+                                  available_at=f["available_at"].mask(f["report_period"].eq("2016-12-31"), first)) for f in (reports, readings))
+    readings["total_assets"] = readings["total_assets"].mask(readings["report_period"].le("2016-12-31"), readings["total_assets"] / times)
+    table, day = C.build(close, shares, reports, readings), lambda d: _row(table, d)["earnings_yield_q"]
+    masks = {k: m["earnings_yield_q"] & table["symbol"].eq("000001.SZ") & table["report_period"].eq("2017-03-31") for k, m in C.company_changes(table, readings).items()}
+    assert np.isnan(day("2017-05-12")) and np.isfinite(day("2017-05-15")) == (times == 1)
+    assert table.loc[masks["assets_not_known"], "trade_date"].max() == late and masks["asset_jump"].any() == (times == 10)
+    assert not masks["asset_jump"][table["trade_date"].le(late)].any()
+    assert G.gate_cuts(table, close, shares, reports, readings, cuts=(pd.Timestamp("2017-05-08"),))["cuts"]["2017-05-08"]["differences"] == 0
 
 
 # -- gates --------------------------------------------------------------------------
@@ -248,6 +289,8 @@ def test_cells_from_before_their_publication_are_counted():
         early.loc[at - 1, ["report_period", name]] = early.loc[at, ["report_period", name]]
         found = G.early_cells(early, *world[2:])
         assert found[name] >= 1 and found["report_period"] == 1
+    for assets in (np.nan, 0.0):                                                          # an item whose quarter nobody could check
+        assert G.early_cells(table, world[2], world[3].assign(total_assets=assets))["earnings_yield_q"] == 2 * table["earnings_yield_q"].notna().sum()
     unread = world[3].assign(equity_parent=np.nan)
     assert G.early_cells(table, world[2], unread)["roe_q"] == table["roe_q"].notna().sum()
     later = pd.concat([table, table.tail(1).assign(trade_date=pd.Timestamp("2025-09-01"))])
@@ -311,12 +354,17 @@ def test_the_changes_are_counted_by_their_cause():
     after = int(((DAYS >= "2017-08-30") & (DAYS.year == 2017)).sum())
     late = int(((DAYS >= "2017-11-01") & (DAYS.year == 2017)).sum())
     assert found["addendum"][2017] == 2 * after and found["overdue_blanked"][2017] == 2 * late and found["asset_jump_blanked"] == {}
-    assert found["cells_blanked"]["roe_q"]["asset_jump"] == 0
+    assert found["cells_blanked"]["roe_q"]["asset_jump"] == 0 == found["company_quarters_blanked"]["asset_jump"]["roe_q"]
+    unread = readings.assign(total_assets=readings["total_assets"].mask(readings["report_period"].eq("2017-03-31") & readings["symbol"].eq("000001.SZ")))
+    found = G.changes_by_rule(C.registered_items(keys, reports, unread), C.registered_items(keys, reports, unread), unread)
+    days = int(((DAYS >= "2017-04-28") & (DAYS <= "2017-10-31")).sum())
+    assert found["cells_blanked"]["roe_q"]["assets_not_known"] == days and found["assets_not_known_blanked"][2017] == days and found["asset_jump_blanked"] == {}
+    assert found["company_quarters_blanked"]["assets_not_known"]["roe_q"] == 2
 
 
 def _mended():
     """The equity of 000001.SZ at 2017-03-31 with the cents that its filing prints on the next line."""
-    return pd.DataFrame([{"announcementId": "000001.SZ5", "field": "equity_parent", "printed": 140.0, "value": 140.82, "how": "after the dot"},
+    return pd.DataFrame([{"announcementId": "000001.SZ5", "field": "equity_parent", "printed": 140.0, "value": 140.01, "how": "after the dot"},
                          {"announcementId": "600002.SH5", "field": "equity_parent", "printed": 280.0, "value": None, "how": "left"}])
 
 
@@ -324,35 +372,53 @@ def test_the_rest_of_a_figure_replaces_exactly_the_figure_it_was_read_from():
     readings = _world()[3]
     found = G.with_rests(readings, _mended())
     changed = found["equity_parent"].ne(readings["equity_parent"])
-    assert found.loc[changed, "announcementId"].tolist() == ["000001.SZ5"] and found.loc[changed, "equity_parent"].tolist() == [140.82]
+    assert found.loc[changed, "announcementId"].tolist() == ["000001.SZ5"] and found.loc[changed, "equity_parent"].tolist() == [140.01]
     assert found.drop(columns="equity_parent").equals(readings.drop(columns="equity_parent"))
-    for wrong in (_mended().assign(printed=141.0), pd.concat([_mended()] * 2), _mended().assign(announcementId="x")):
+    assert readings["equity_parent"].iloc[-1] == 300
+    unknown = _mended().assign(announcementId="x", printed=300.0)                          # no filing of ours, though the last reading has this figure
+    for wrong in (_mended().assign(printed=141.0), pd.concat([_mended()] * 2), unknown):
         with pytest.raises(ValueError, match="rests"):
             G.with_rests(readings, wrong)
 
 
-def test_only_the_two_corrections_may_separate_the_table_from_the_one_before():
+def test_the_rests_that_differ_between_two_tables_are_named():
+    old = _mended()
+    assert G.changed_rests(old, old).empty
+    for new in (old.iloc[1:], old.assign(value=[140.02, None]), old.assign(value=None)):
+        for one, other in ((old, new), (new, old)):
+            assert G.changed_rests(one, other).values.tolist() == [["000001.SZ5", "equity_parent"]]
+    assert G.changed_rests(old, old.iloc[:1]).empty                                         # a rest that was left alone changes nothing
+
+
+def test_only_named_causes_may_separate_the_table_from_the_one_before():
     close, shares, reports, readings = _world()
-    change = readings["report_period"].ge("2017-03-31") & readings["symbol"].eq("600002.SH")
-    readings["total_assets"] = readings["total_assets"].mask(change, readings["total_assets"] * 2)
-    mended = G.with_rests(readings, _mended())
-    new, plain = (C.build(close, shares, reports, r) for r in (mended, readings))
-    items = C.registered_items(C.market_values(close, shares), reports, readings)
-    jump = new["symbol"].eq("600002.SH") & new["report_period"].eq("2017-03-31") & new[C.OVERDUE].eq(0)
-    before = plain.assign(earnings_yield_q=plain["earnings_yield_q"].mask(jump, items["earnings_yield_q"]))     # as daily_v2: two items blank
-    found = G.gate_previous(new, before, mended, _mended(), {"earnings_yield_q"})
-    cells = int((new["symbol"].eq("000001.SZ") & new["report_period"].eq("2017-06-30") & new[C.OVERDUE].eq(0)).sum())
-    assert found["passed"] and found["cells"]["roe_q"] == {"decimals": cells, "third item": 0, "unexplained": 0, "largest_relative_change": pytest.approx(0.82 / 140.82)}
-    assert found["cells"]["earnings_yield_q"]["third item"] == jump.sum() > 0 and found["cells"]["earnings_yield_q"]["unexplained"] == 0
-    assert found["cells"]["roa_change_4q"]["decimals"] == 0 and found["other_columns"] == 0
+    unread = readings["report_period"].eq("2017-03-31") & readings["symbol"].eq("600002.SH")
+    readings["total_assets"] = readings["total_assets"].mask(unread)
+    table = C.build(close, shares, reports, readings)
+    items = C.registered_items(C.market_values(close, shares), reports, G.with_rests(readings, _mended()))
+    late = table[C.OVERDUE].eq(1)
+    before = table.assign(**{n: items[n].mask(late) for n in ITEMS})                        # as daily_v3: the cents, and nothing blank without assets
+    changed = G.changed_rests(_mended(), _mended().iloc[1:])
+
+    def gate(new=table, old=before, rests=changed, cause="assets_not_known"):
+        return G.gate_previous(new, old, readings, rests, cause)
+
+    found, on_time = gate(), table[C.OVERDUE].eq(0)
+    cells = {s: int((table["symbol"].eq(s) & table["report_period"].isin(pd.to_datetime(p)) & on_time).sum())
+             for s, p in (("000001.SZ", ["2017-06-30"]), ("600002.SH", ["2017-03-31", "2017-06-30"]))}
+    assert found["passed"] and found["cells"]["roe_q"] == {
+        "decimals": cells["000001.SZ"], "assets_not_known": cells["600002.SH"], "unexplained": 0, "largest_relative_change": pytest.approx(0.01 / 140)}
+    assert found["cells"]["earnings_yield_q"]["assets_not_known"] == cells["600002.SH"] > 0 == found["cells"]["earnings_yield_q"]["decimals"] == found["other_columns"]
     for column, by in (("roe_q", 1.0001), ("roa_change_4q", np.nan), (C.AGE, 2.0)):
-        other = new.assign(**{column: new[column].mask(new["trade_date"].eq("2017-05-15"), new[column] * by)})
-        assert not G.gate_previous(other, before, mended, _mended(), {"earnings_yield_q"})["passed"]
-    assert not G.gate_previous(new, before, mended, _mended(), set())["passed"]                       # only the item that was named
-    elsewhere = new.assign(earnings_yield_q=new["earnings_yield_q"].mask(new["trade_date"].eq("2017-03-15")))
-    assert not G.gate_previous(elsewhere, before, mended, _mended(), {"earnings_yield_q"})["passed"]
-    far = new.assign(roe_q=new["roe_q"].mask(new["symbol"].eq("000001.SZ") & new["report_period"].eq("2017-06-30"), 5.0))
-    assert not G.gate_previous(far, before, mended, _mended(), {"earnings_yield_q"})["passed"]        # cents do not move an item that far
+        assert not gate(table.assign(**{column: table[column].mask(table["trade_date"].eq("2017-05-15"), table[column] * by)}))["passed"]
+    assert not gate(cause="asset_jump")["passed"] and not gate(rests=changed.iloc[:0])["passed"]            # only what was named
+    of_the_half_year = table["symbol"].eq("000001.SZ") & table["report_period"].eq("2017-06-30") & on_time
+    assert not gate(table.assign(roe_q=table["roe_q"].mask(of_the_half_year, table["roe_q"] * 1.001)))["passed"]         # cents do not move an item that far
+    overdue = table["symbol"].eq("600002.SH") & table["trade_date"].eq("2017-11-15")
+    assert late[overdue].all() and not gate(old=before.assign(roe_q=before["roe_q"].mask(overdue, 0.1)))["passed"]       # an overdue row was blank before
+    shifted = before.assign(trade_date=before["trade_date"] + pd.Timedelta(days=1))
+    for other in (before.iloc[1:].reset_index(drop=True), shifted, before.assign(symbol=before["symbol"].iloc[::-1].to_numpy())):
+        assert gate(old=other) == {"passed": False, "reason": "other rows"}
 
 
 def test_the_largest_cells_come_with_their_readings():
@@ -486,7 +552,7 @@ def command(tmp_path, monkeypatch):
     files = {f"{script.VERSION}/periodic_reports": reports[~added], f"{script.VERSION}/first_reported_values": readings[~added],
              f"{script.VERSION}/{script.PANEL}": monthly[monthly["trade_date"].eq("2017-05-31")], f"{script.VERSION}/vendor_income_latest_vintage": vendor,
              f"{script.VERSION}/vendor_balance_latest_vintage": vendor, f"{script.ADDENDUM}/periodic_reports": reports[added],
-             f"{script.ADDENDUM}/first_reported_values": readings[added], f"{script.RESTS}/figures": _mended(),
+             f"{script.ADDENDUM}/first_reported_values": readings[added], f"{script.RESTS}/figures": _mended(), f"{script.PREVIOUS_RESTS}/figures": _mended().iloc[1:],
              f"{script.PREVIOUS}/company_fields": C.build(close, shares, reports, readings), "../pit/share_capital/share_capital": shares,
              "../pit/industry_sw/industry_sw": shares, "../security_master": pd.DataFrame({"symbol": ["000001.SZ", "600002.SH"], "name": "n"}),
              **{f"../../{p[:-8]}": shares for p in {*PANELS.values(), script.fund_c33.MAIN.panel, script.fund_c33.EARLY.panel}},
@@ -512,7 +578,7 @@ def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_pa
     table = pd.read_parquet(command.out / "company_fields.parquet")
     close, shares, reports, readings = _world()
     pd.testing.assert_frame_equal(table, C.build(close, shares, reports, G.with_rests(readings, _mended())))        # the addendum and the rests of figures
-    assert _row(table, "2017-08-30")["roe_q"] == 25 / 140.82
+    assert _row(table, "2017-08-30")["roe_q"] == 25 / 140.01
     manifest = json.loads((command.out / "company_fields.manifest.json").read_text())
     assert manifest["pit_violation_count"] == 0 and manifest["extra"]["G5"]["status"] == "PARTLY READ" and manifest["extra"]["commit"] == "c"
     assert manifest["extra"]["changes_against_daily_v1"]["addendum"][str(2016)] > 0
@@ -569,7 +635,7 @@ def test_changed_files_or_a_package_from_elsewhere_build_nothing(monkeypatch, tm
 
 
 def test_the_command_that_joins_broken_figures_writes_what_it_found_and_what_it_left(command, monkeypatch, tmp_path):
-    text = {"000001.SZ5": ("equity_parent", 140.0, 140.82), "600002.SH5": ("equity_parent", 280.0, None), "000001.SZ3": ("total_assets", 99.0, 99.5)}
+    text = {"000001.SZ5": ("equity_parent", 140.0, 140.01), "600002.SH5": ("equity_parent", 280.0, None), "000001.SZ3": ("total_assets", 99.0, 99.5)}
     monkeypatch.setattr(script, "RESTS", "rests_test")
     monkeypatch.setattr(script, "read_rests", lambda store, kinds, workers: [
         (a, {f: {"printed": old, "value": new, "how": "h"}}) for a, (f, old, new) in text.items() if a in kinds])
@@ -578,7 +644,7 @@ def test_the_command_that_joins_broken_figures_writes_what_it_found_and_what_it_
     found = pd.read_parquet(command.args.root / "rests_test/figures.parquet")
     assert json.loads((command.args.root / "rests_test/figures.manifest.json").read_text())["extra"]["commit"] == "c"
     assert found[["announcementId", "field", "printed"]].values.tolist() == [["000001.SZ5", "equity_parent", 140.0], ["600002.SH5", "equity_parent", 280.0]]
-    assert found["value"].tolist()[0] == 140.82 and np.isnan(found["value"].iloc[1])      # the third reading is not the one in the table: it was set by hand
+    assert found["value"].tolist()[0] == 140.01 and np.isnan(found["value"].iloc[1])      # the third reading is not the one in the table: it was set by hand
     assert {"source", "source_endpoint", "retrieved_at", "available_at", "quality_status"} <= set(found)
 
 
