@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("the share capital is compared with the reports: --holders and --master are needed")
     files = {"table": args.folder / TABLES[args.table]}
     if args.table == "share-capital":
-        files |= {"holders": args.holders / "holders.parquet", "master": args.master}
+        files |= {"holders": args.holders / "holders.parquet", "master": args.master, "manifest": args.folder / "manifest.json"}
     digests, table = {name: hash_file(path) for name, path in files.items()}, pd.read_parquet(files["table"])
     said: dict[str, object] = {"table": files["table"].name, "table_sha256": digests["table"], "checked_at": utc_now()}
     if args.table == "industries":
@@ -46,11 +46,11 @@ def main(argv: list[str] | None = None) -> int:
         passed = said["too_early"]["of"] > 0 and said["too_early"]["rows"] == said["too_early"]["overlapping"] == 0
     else:
         master = pd.read_parquet(files["master"], columns=["symbol", "status"])
-        end = pd.Timestamp(json.loads((args.folder / "manifest.json").read_text())["end_date"])
+        end = pd.Timestamp(json.loads(files["manifest"].read_text())["end_date"])
         said["too_early"] = checks.early_share_rows(table)
         said["against_reports"] = checks.against_reports(table, checks.printed_totals(pd.read_parquet(files["holders"], columns=HOLDERS)),
                                                          set(master.loc[master["status"].eq("delisted"), "symbol"]), end)
-        said["read"] = {name: {"file": str(files[name]), "sha256": digests[name]} for name in ("holders", "master")}
+        said["read"] = {name: {"file": str(files[name]), "sha256": digests[name]} for name in ("holders", "master", "manifest")}
         passed = said["too_early"]["of"] > 0 and said["too_early"]["rows"] == 0 and said["against_reports"]["passed"]
     if changed := [str(path) for name, path in files.items() if hash_file(path) != digests[name]]:
         parser.error(f"changed while it was read, nothing written: {', '.join(changed)}")

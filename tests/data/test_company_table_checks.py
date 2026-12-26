@@ -151,7 +151,8 @@ def test_the_program_writes_the_result_beside_the_table_and_names_every_file_it_
     assert done.returncode == 2 and "--holders and --master are needed" in done.stderr and not (folder / "checks.json").exists()
     assert ask(stored) == 0 and said(folder)["passed"] is True and (said(folder)["against_reports"]["reports"], said(folder)["against_reports"]["reports_of_delisted_companies"]) == (10, 4)
     assert said(folder)["table_sha256"] == hash_file(folder / "share_capital.parquet") and (said(folder)["too_early"]["rows"], said(folder)["too_early"]["of"]) == (0, 10)
-    assert {name: held["sha256"] for name, held in said(folder)["read"].items()} == {"holders": hash_file(stored / "reports/holders.parquet"), "master": hash_file(stored / "master.parquet")}
+    assert {name: held["sha256"] for name, held in said(folder)["read"].items()} == {
+        "holders": hash_file(stored / "reports/holders.parquet"), "master": hash_file(stored / "master.parquet"), "manifest": hash_file(folder / "manifest.json")}
     assert ask(stored, "industries") == 0 and said(stored / "industry_sw")["too_early"] == {"rows": 0, "of": 1, "by_assumption": 1, "overlapping": 0}
     assert said(stored / "industry_sw")["table_sha256"] == hash_file(stored / "industry_sw/industry_sw.parquet") and [path.name for path in folder.glob("*.partial")] == []
 
@@ -171,7 +172,7 @@ def test_no_report_of_a_delisted_company_leaves_that_share_unknown_and_the_table
     assert ask(stored) == 4 and said(stored / "share_capital")["against_reports"]["share_of_material_errors"]["delisted"] is None
 
 
-@pytest.mark.parametrize("changed", ["share_capital/share_capital.parquet", "reports/holders.parquet", "master.parquet"])
+@pytest.mark.parametrize("changed", ["share_capital/share_capital.parquet", "share_capital/manifest.json", "reports/holders.parquet", "master.parquet"])
 def test_a_file_that_changes_while_it_is_read_leaves_no_result(stored, monkeypatch, capsys, changed):
     count = checks.early_share_rows
 
@@ -179,7 +180,7 @@ def test_a_file_that_changes_while_it_is_read_leaves_no_result(stored, monkeypat
         (stored / changed).write_bytes(b"another version")
         return count(table)
 
-    # The table and the master are read before this point, the reports after it: those are changed once they were read.
+    # All but the reports are read before this point: those are changed once they were read.
     if changed.startswith("reports"):
         totals = checks.printed_totals
         monkeypatch.setattr(checks, "printed_totals", lambda rows: (totals(rows), (stored / changed).write_bytes(b"another version"))[0])
