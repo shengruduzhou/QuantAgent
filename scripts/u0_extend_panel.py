@@ -806,8 +806,9 @@ def one_vendor_seams(panel: pd.DataFrame) -> pd.DataFrame:
 def cmd_execution(args: argparse.Namespace) -> int:
     import build_u0_full_universe_gold as gold
     import u0_eod_snapshot as eod_script
-    from quantagent.data.ashare import execution_panel, forward_execution as forward
+    from quantagent.data.ashare import delisting_outcomes, execution_panel, forward_execution as forward
 
+    outcomes, outcomes_sha256 = delisting_outcomes.load_delisting_outcomes(), _sha256(delisting_outcomes.TABLE)
     bars = U0 / "panel/extended" / args.bars if args.bars else newest_bars()
     start, last = pd.Timestamp(args.start), pd.Timestamp(bars.name)
     through = pd.Timestamp(args.through) if args.through else last
@@ -881,6 +882,9 @@ def cmd_execution(args: argparse.Namespace) -> int:
         "against_published": checked,
         "published_differences": {str(check): _by_name(rows) for check, rows in differences.groupby("check")},
         "delisted_in_window": {s: str(d.date()) for s, d in delisted[delisted.between(start, through)].sort_index().items()},
+        # The panel closes a delisted position at zero, as the certified one does; this says what a share was really worth.
+        "written_off": {"table": delisting_outcomes.TABLE.name, "table_sha256": outcomes_sha256, "by_name": delisting_outcomes.exit_values(
+            outcomes, panel[panel["delisting_writeoff"]], panel.loc[~panel["delisting_writeoff"], ["symbol", "trade_date", "close"]])},
         "available_at": "trade date 15:00 CST for certified and gap rows, 16:30 for later bars",
         **{k: v for k, v in stats.items() if k not in ("schema", "symbols", "rows")}, "rows": len(panel), "symbols": int(panel["symbol"].nunique()),
         "files": {p.name: _sha256(p) for p in sorted(tmp.iterdir())},
