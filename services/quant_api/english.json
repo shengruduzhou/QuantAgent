@@ -1121,6 +1121,7 @@
  "这是初筛，不是入选：没有扣成本，没有检验衰减和容量，也没有去掉互相重复的因子。": "This is a first screen, not a selection: no costs are deducted, decay and capacity are not tested, and overlapping factors are not removed.",
  "这是研究结论，不是故障。改假设或约束后重新研究，不能事后放宽标准。": "This is a research conclusion, not a fault. Change the hypothesis or constraints and research again; standards cannot be loosened after the fact.",
  "这条反馈已经有人处理，不能收回": "This comment is already being dealt with and cannot be taken back",
+ "这条反馈的文件读不出来，不能收回": "The file of this comment cannot be read, so it cannot be taken back",
  "这次搜索已经作废": "This search has been invalidated",
  "这次运行已经作废": "This run has been invalidated",
  "这次运行没有跑成": "This run did not complete",

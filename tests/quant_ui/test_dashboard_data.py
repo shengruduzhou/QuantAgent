@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import hashlib
@@ -398,6 +399,44 @@ def test_a_note_can_be_taken_back_until_somebody_has_decided_on_it(client, runti
     assert client.delete("/api/feedback/..%2F20261225T010203-abcdef").status_code == 404
     assert client.delete("/api/feedback/20261225T010203-abcdef").status_code == 404 and outside.is_file()
     assert [note["id"] for note in client.get("/api/feedback").json()["data"]] == [kept]
+
+
+def test_a_note_is_either_answered_or_taken_back(client, runtime, monkeypatch):
+    """The agents answer in a process of their own. A note taken back between their reading and their writing came back answered."""
+    note = client.post("/api/feedback", json=NOTE).json()["data"]["id"]
+    has_read, go_on, write = Event(), Event(), FeedbackService._write
+
+    def slowly(self, row):
+        has_read.set()
+        assert go_on.wait(10)
+        write(self, row)
+
+    monkeypatch.setattr(FeedbackService, "_write", slowly)
+    with ThreadPoolExecutor(2) as pool:
+        answered = pool.submit(FeedbackService(runtime).answer, note, state="planned", text="下周")
+        assert has_read.wait(10)
+        taken_back = pool.submit(client.delete, f"/api/feedback/{note}")
+        with pytest.raises(TimeoutError):
+            taken_back.result(0.5)  # it waits until the answer is written
+        go_on.set()
+        assert answered.result(10)["state"] == "planned"
+        assert (taken_back.result(10).status_code, taken_back.result().json()["detail"]) == (409, "这条反馈已经有人处理，不能收回")
+    assert [(row["id"], row["answer"]) for row in client.get("/api/feedback").json()["data"]] == [(note, "下周")]  # the lock is no note
+
+
+@pytest.mark.parametrize("content", [b"{", b"\xff", b"[]", b"3", b'{"text": "x"}', b'{"state": "mine"}'])
+def test_a_file_that_holds_no_note_is_named_so_and_not_taken_back(client, runtime, content):
+    path = runtime / "ui_feedback" / "20261225T010203-abcdef.json"
+    path.parent.mkdir()
+    path.write_bytes(content)
+    assert [(row["id"], row["text"], row["state"]) for row in client.get("/api/feedback").json()["data"]] == [(path.stem, None, "open")]
+    assert client.post("/api/feedback", json=NOTE).status_code == 201  # the count of open notes goes on
+    for language, words in {"zh": "这条反馈的文件读不出来，不能收回", "en": "The file of this comment cannot be read, so it cannot be taken back"}.items():
+        refused = client.delete(f"/api/feedback/{path.stem}", headers={"Accept-Language": language})
+        assert (refused.status_code, refused.json()["detail"]) == (409, words)
+    assert path.read_bytes() == content
+    with pytest.raises(ValueError, match="no note"):
+        FeedbackService(runtime).answer(path.stem, state="done", text="")
 
 
 def test_a_damaged_note_stays_visible_and_an_id_cannot_leave_the_folder(runtime):
