@@ -42,12 +42,14 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
             assert low < point < high and all(f"{number:.2f}" in said for number in (low, point, high)), row["id"]
 
 
-def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None:
+def test_open_decisions_come_by_deadline_then_by_age_and_answers_newest_first(real) -> None:
     waiting, answered = real["decisions"]["open"], real["decisions"]["answered"]
-    assert [row["asked"] for row in waiting] == sorted(row["asked"] for row in waiting)
+    urgent, others = ([row for row in waiting if ("neededBy" in row) == due] for due in (True, False))
+    assert waiting == [*sorted(urgent, key=lambda row: row["neededBy"]), *others] and all(row["neededBy"] >= row["asked"] for row in urgent)
+    assert [row["asked"] for row in others] == sorted(row["asked"] for row in others)
     assert [row["answered"] for row in answered] == sorted((row["answered"] for row in answered), reverse=True)
     for row in (*waiting, *answered):
-        assert set(row) - {"files"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
+        assert set(row) - {"files", "neededBy"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
         assert bool(row["answered"]) == bool(row["answer"]) and (ROOT / row["source"]).is_file(), row["id"]
         assert row["answered"] is None or row["asked"] <= row["answered"], row["id"]
         # A question about files names them, and its source names the same ones.

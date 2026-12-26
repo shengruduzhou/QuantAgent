@@ -34,7 +34,8 @@ class RegisterService:
         return {
             "goal": record.get("goal"),
             "decisions": None if decisions is None else {
-                "open": sorted((row for row in decisions if not row["answered"]), key=lambda row: row["asked"]),
+                # What can be lost by waiting comes first, by its day; the rest in the order it was asked.
+                "open": sorted((row for row in decisions if not row["answered"]), key=lambda row: (row.get("neededBy", "9999"), row["asked"])),
                 "answered": sorted((row for row in decisions if row["answered"]),
                                    key=lambda row: row["answered"], reverse=True)},
             "questions": None if questions is None else [{**row, "backtestId": judged.get(row["id"])} for row in questions],

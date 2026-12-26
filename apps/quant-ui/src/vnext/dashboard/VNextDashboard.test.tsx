@@ -142,6 +142,15 @@ describe("landing page", () => {
     }
   });
 
+  test.each([["9999-12-30", "最迟 9999-12-30 答复", "warning"], ["2026-01-05", "期限 2026-01-05 已过", "danger"]])("a decision needed by %s says so beside the question and in the tile", async (neededBy, words, tone) => {
+    const [question, ...others] = REGISTER.decisions!.open;
+    serve({ "/register": { ...REGISTER, decisions: { ...REGISTER.decisions, open: [{ ...question, neededBy }, ...others] } } });
+    await screen.findByText("是否每晚自动抓收盘快照？");
+    expect(within(screen.getByRole("region", { name: "等你决定" })).getByText(words)).toHaveAttribute("data-tone", tone);
+    const tile = screen.getByRole("link", { name: /^等你决定\s*1 项/ });
+    expect(within(tile).getByText(words)).toHaveAttribute("data-tone", tone);
+  });
+
   test("the tile that counts what waits for the owner leads to the questions, also when their panel was hidden", async () => {
     localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
     serve({ "/register": REGISTER });

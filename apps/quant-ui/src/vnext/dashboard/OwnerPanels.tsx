@@ -3,7 +3,7 @@ import { useRegister } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
 import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
-import { beijingTime } from "../../utils/format";
+import { beijingTime, chinaTime } from "../../utils/format";
 import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
 
@@ -12,6 +12,11 @@ function CopyQuestion({ question }: { question: string }): JSX.Element {
   const [copied, setCopied] = useState(false);
   const copy = (): void => void navigator.clipboard?.writeText(t("关于“{0}”，我的决定是：", question)).then(() => setCopied(true));
   return <button type="button" className="atlas-action" onClick={copy}>{copied ? t("已复制，粘贴到对话里作答") : t("复制问题")}</button>;
+}
+
+/** The day by which an answer is needed, or that it has passed. */
+export function answerBy(day: string): { words: string; tone: "warning" | "danger" } {
+  return (chinaTime(Date.now()) ?? "").slice(0, 10) > day ? { words: t("期限 {0} 已过", day), tone: "danger" } : { words: t("最迟 {0} 答复", day), tone: "warning" };
 }
 
 /** Questions only the owner can answer. The page shows them; an answer counts only in the conversation. */
@@ -23,14 +28,17 @@ export function OpenDecisions(): JSX.Element {
       <header className="atlas-surface-header"><h2 id="decisions-title">{t("等你决定")}</h2>{open?.length ? <small>{t("{0} 项，在和 Claude 的对话里答复", open.length)}</small> : null}</header>
       {open?.length ? (
         <ul className="ops-deadlines">
-          {open.map((item) => (
+          {open.map((item) => {
+            const due = item.neededBy ? answerBy(item.neededBy) : null;
+            return (
             <li key={item.id}>
-              <div><strong>{item.question}</strong><small>{t("{0} 提出", item.asked)}</small></div>
+              <div><strong>{item.question}</strong>{due ? <span className="ops-state" data-tone={due.tone}>{due.words}</span> : null}<small>{t("{0} 提出", item.asked)}</small></div>
               <p>{item.why}</p>
               {item.files ? <details><summary>{t("{0} 个文件", item.files.length)}</summary><ul className="reason-list">{item.files.map((file) => <li key={file}><Path>{file}</Path></li>)}</ul></details> : null}
               <CopyQuestion question={item.question} />
             </li>
-          ))}
+            );
+          })}
         </ul>
       ) : (
         <p className="atlas-surface-body">{open ? t("目前没有等你决定的事。") : register.isPending ? t("正在读取。") : t("读不到待决事项。这不代表没有。")}</p>

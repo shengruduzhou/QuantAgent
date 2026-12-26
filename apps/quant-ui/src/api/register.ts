@@ -5,6 +5,8 @@ import type { ApiResponse } from "./types";
 export interface Decision {
   id: string;
   asked: string;
+  /** The day from which waiting costs something that cannot be made up. */
+  neededBy?: string;
   question: string;
   why: string;
   /** What the question is about, by name. */
