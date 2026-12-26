@@ -71,17 +71,18 @@ class DataSourcesService:
         tables = [self._table(table, folders) for table in source["tables"]]
         files = list(dict.fromkeys(check.get("file", source.get("check_file")) for check in source["checks"]))
         read = {name: self._checked(name, source, folders) for name in files}
-        checks = [_check(check, read[check.get("file", source.get("check_file"))]) for check in source["checks"]]
+        rows, stocks = [row["rows"] for row in tables], [row["stocks"] for row in tables]
+        #: Of the largest table: the same rows can stand in several.
+        size = None if None in rows else max(rows)
+        checks = [_check(check, read[check.get("file", source.get("check_file"))], size) for check in source["checks"]]
         #: Why the table itself is not measured, whatever its checks say.
         problem = "missing" if not all(row["found"] for row in tables) else "unreadable" if not all(row["readable"] for row in tables) else None
-        rows, stocks = [row["rows"] for row in tables], [row["stocks"] for row in tables]
         days = [day for row in tables for day in (row["dateStart"], row["dateEnd"]) if day]
         answer = {
             **{field: source.get(field) for field in ("id", "subject", "label", "version", "row", "holds", "supplier", "terms", "limits", "renewal")},
             "usedBy": source["used_by"],
             "tables": tables,
-            #: Of the largest table: the same rows can stand in several.
-            "rows": None if None in rows else max(rows),
+            "rows": size,
             "stocks": max((count for count in stocks if count is not None), default=None),
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
@@ -319,6 +320,13 @@ def _total(record: Any, places: list[list[Any]], check: dict[str, Any] | None = 
     return None if None in found else sum(number for numbers in found for number in numbers)
 
 
+def _share(record: Any, rule: dict[str, Any], check: dict[str, Any], rows: int | None = None) -> float | None:
+    """What stands at the "values" of a rule, as a share of what stands at "of", which can be all rows of the table."""
+    value = _total(record, rule["values"], check)
+    whole = 1 if "of" not in rule else rows if rule["of"] == "table" else _total(record, rule["of"], check)
+    return value / whole if value is not None and whole else None
+
+
 def _state(value: Any, check: dict[str, Any]) -> str:
     if "passes" in check:  # a number, a list or a flag, and the one that is right
         return "unmeasured" if type(value) is not type(check["passes"]) else "passed" if value == check["passes"] else "failed"
@@ -338,9 +346,9 @@ def _runs(parts: dict[str, str], state: str) -> list[list[str]]:
     return [[names[0], names[-1]] for names in runs]
 
 
-def _check(check: dict[str, Any], read: _Checked) -> dict[str, Any]:
+def _check(check: dict[str, Any], read: _Checked, rows: int | None) -> dict[str, Any]:
     """What one check found. Made year by year, day by day or part by part ("by") it can pass in some and not in others; any
-    other check passes as a whole or not at all."""
+    other check passes as a whole or not at all. A comparison with another table reaches only the rows that both have ("compared")."""
     parts = {name: _state(value, check) for name, value in _each(read.held, check["at"])}
     if "rest" in check:  # the file lists the days it did not compare; where it does not, nobody knows of how many days this is
         rest = _at(read.held, check["rest"])
@@ -351,15 +359,19 @@ def _check(check: dict[str, Any], read: _Checked) -> dict[str, Any]:
     found = set(parts.values())
     state = "limited" if "by" in check and "passed" in found and len(found) > 1 else next((worst for worst in ("failed", "unmeasured") if worst in found), "passed" if found else "unmeasured")
     values = [_numbers(read.held, place, check) for place in check.get("values", [])]
+    reached = _share(read.held, check["compared"], check, rows) if "compared" in check else 1
+    in_part = reached is None or reached < 1
     take = {"min": min, "max": max}.get(check.get("take"), lambda numbers: numbers[0])
     return {
         "label": check["label"],
-        "state": "limited" if state == "passed" and not read.named else state,
+        "state": "limited" if state == "passed" and (in_part or not read.named) else state,
         "by": check.get("by"),
         "parts": len(parts),
         #: The years, days or names with another result than "passed", as unbroken runs.
         "apart": [{"state": other, "count": sum(its == other for its in parts.values()), "runs": _runs(parts, other)} for other in ("failed", "unmeasured") if "by" in check and other in found],
         "figure": check["figure"].format(*map(take, values), parts=len(parts)) if "figure" in check and None not in values and found - {"unmeasured"} else None,
+        #: Not every row could be compared, or nobody knows of how many it was.
+        "inPart": in_part,
         "unnamed": not read.named,
         #: Why a failure limits the table without making it useless; None where it does, or goes further than that reason.
         "minor": _excuse(check, read.held) if state == "failed" else None,
@@ -369,9 +381,7 @@ def _check(check: dict[str, Any], read: _Checked) -> dict[str, Any]:
 def _excuse(check: dict[str, Any], record: Any) -> str | None:
     if (minor := check.get("minor")) is None:
         return None
-    value = _total(record, minor["values"], check)
-    if value is not None and "of" in minor:
-        value = value / whole if (whole := _total(record, minor["of"], check)) else None
+    value = _share(record, minor, check)
     return minor["why"] if value is not None and minor.get("least", value) <= value <= minor.get("most", value) else None
 
 

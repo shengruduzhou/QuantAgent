@@ -100,7 +100,7 @@ def test_nothing_measured_is_never_passed(shown) -> None:
     checks = [{"label": "够全", "at": ["gates", "complete", "passed"], "figure": "{0:,} 行", "values": [["gates", "complete", "rows"]]}]
     gone = shown({}, checks=checks)
     assert (gone["result"], gone["problem"]) == ("unmeasured", "missing")
-    assert gone["checks"][0] == {"label": "够全", "state": "unmeasured", "by": None, "parts": 1, "apart": [], "figure": None, "unnamed": False, "minor": None}
+    assert gone["checks"][0] == {"label": "够全", "state": "unmeasured", "by": None, "parts": 1, "apart": [], "figure": None, "inPart": False, "unnamed": False, "minor": None}
     assert {gone[field] for field in ("rows", "stocks", "dateStart", "dateEnd")} == {None}
     for content in ("", '{"gates": {"comp', {}, {"gates": {"complete": {}}}, {"gates": []}, "[1, 2]", "null"):
         assert shown({**TABLE, "data/x/checks.json": content}, checks=checks)["result"] == "unmeasured", content
@@ -177,6 +177,20 @@ def test_a_manifest_may_name_the_check_file_instead(shown) -> None:
     changed = shown({"data/x/checks.json": json.dumps({"passed": True, "note": "edited"})}, tables=tables, checks=[CHECK])
     unsaid = shown({"data/x/manifest.json": MANIFEST}, tables=tables, checks=[CHECK])
     assert [(source["result"], source["problem"]) for source in (changed, unsaid)] == [("unmeasured", "otherVersion")] * 2
+
+
+@pytest.mark.parametrize(("rule", "held", "in_part"), [
+    ({"values": [["compared"]]}, {"compared": .927}, True), ({"values": [["compared"]]}, {"compared": 1.0}, False), ({"values": [["compared"]]}, {}, True),
+    ({"values": [["compared"]], "of": [["rows"]]}, {"compared": 999, "rows": 1000}, True), ({"values": [["compared"]], "of": [["rows"]]}, {"compared": 1000, "rows": 1000}, False),
+    ({"values": [["compared"]], "of": [["compared"], ["only_there"]]}, {"compared": 1000, "only_there": 1}, True), ({"values": [["compared"]], "of": [["rows"]]}, {"compared": 1000}, True),
+    ({"values": [["compared"]], "of": "table"}, {"compared": 1199}, True), ({"values": [["compared"]], "of": "table"}, {"compared": 1200}, False),
+])
+def test_a_comparison_that_did_not_reach_every_row_is_not_passed(shown, rule, held, in_part) -> None:
+    """"The same as the second source" was shown as passed where the second source had only some of the rows."""
+    source = shown({**TABLE, "data/x/checks.json": {**NAMED, "passed": True, **held}}, checks=[{**CHECK, "compared": rule}])
+    assert (source["checks"][0]["inPart"], source["checks"][0]["state"], source["result"]) == (in_part, *["limited" if in_part else "passed"] * 2)
+    failed = shown({"data/x/checks.json": {**NAMED, "passed": False, **held}}, checks=[{**CHECK, "compared": rule}])
+    assert failed["checks"][0]["state"] == "failed"
 
 
 def test_a_check_that_names_no_table_says_so_and_only_limits(shown) -> None:
@@ -256,7 +270,7 @@ def test_the_st_history_fails_as_soon_as_one_of_its_registered_limits_does(shown
     files = {"check.json": check, "st_evidence_sse.parquet": "", "st_evidence_sse.manifest.json": {**MANIFEST, "check_sha256": sha256(check.encode()).hexdigest()}}
     source = shown({f"{ST35['folder']}/{name}": content for name, content in files.items()}, **ST35)
     assert source["result"] == ("failed" if broken else "passed")
-    assert [row["label"] for row in source["checks"] if row["state"] == "failed"] == {None: [], "B2": ["事先登记的标准全部达到"], "A3": ["事先登记的标准全部达到", "和公告原文写的结束日相同"]}[broken]
+    assert [row["label"] for row in source["checks"] if row["state"] == "failed"] == {None: [], "B2": ["事先登记的标准全部达到"], "A3": ["事先登记的标准全部达到", "抽查的结束日和公告原文相同"]}[broken]
 
 
 CLOSINGS = CONFIGURED["closing-snapshots"]
@@ -495,7 +509,7 @@ def test_the_configuration_holds_words_and_no_figures() -> None:
         places = [source["folder"], source.get("check_file", "data/"), *(check["file"] for check in source["checks"] if "file" in check), *(place for table in source["tables"] for place in (table["table"], table["manifest"]))]
         assert places[0].startswith("data/") and all(".." not in place and place.startswith("data/") >= ("/" in place) for place in places), name
         for check in source["checks"]:
-            assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor"}, (name, check["label"])
+            assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor", "compared"}, (name, check["label"])
             assert check.get("by", "day") in {"year", "day", "time"} and ("by" in check or not {"rest", "needs"} & set(check)), (name, check["label"])
             assert ("values" in check) == ("{0" in check.get("figure", "")) and ("take" in check) <= ("values" in check), (name, check["label"])
             if "minor" in check:  # a failure that is only a limit has a reason, and a bound beyond which it is more

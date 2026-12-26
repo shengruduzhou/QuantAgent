@@ -61,7 +61,8 @@
       "checks": [
         {"label": "沪深两市每一年都够全", "at": ["gates", "covered in every year", "passed"], "figure": "最低的一年 {0:.1%}", "values": [["gates", "covered in every year", "*", "*"]], "take": "min"},
         {"label": "后来退市的股票也够全", "at": ["gates", "delisted stocks covered", "passed"], "figure": "最低的一段 {0:.1%}", "values": [["gates", "delisted stocks covered", "*", "covered"]], "take": "min"},
-        {"label": "成交额和研究面板几乎相同", "at": ["gates", "same turnover as the panel", "passed"], "figure": "比了 {0:,} 行，{1:.1%} 对得上", "values": [["gates", "same turnover as the panel", "rows"], ["gates", "same turnover as the panel", "share"]]}
+        {"label": "成交额和研究面板几乎相同", "at": ["gates", "same turnover as the panel", "passed"], "figure": "比了 {0:,} 行，{1:.1%} 对得上", "values": [["gates", "same turnover as the panel", "rows"], ["gates", "same turnover as the panel", "share"]],
+         "compared": {"values": [["gates", "same turnover as the panel", "rows"]], "of": "table"}}
       ]
     },
     {
@@ -224,9 +225,12 @@
       ],
       "check_file": "check_bars.json",
       "checks": [
-        {"label": "日线的价格相同", "at": ["certified", "limits", "price", "pass"], "figure": "比了 {0:,} 行，不同 {1:,} 行；最多允许 {2:.2%}", "values": [["certified", "rows_in_both"], ["certified", "differing", "price"], ["certified", "limits", "price", "limit"]]},
-        {"label": "日线的成交量相同", "at": ["certified", "limits", "volume", "pass"], "figure": "比了 {0:,} 行，不同 {1:,} 行；最多允许 {2:.2%}", "values": [["certified", "rows_in_both"], ["certified", "differing", "volume"], ["certified", "limits", "volume", "limit"]]},
-        {"label": "日线的成交额相同", "at": ["certified", "limits", "amount", "pass"], "figure": "不同 {0:,} 行；最多允许 {1:.2%}", "values": [["certified", "differing", "amount_measured_rows"], ["certified", "limits", "amount", "limit"]]},
+        {"label": "日线的价格相同", "at": ["certified", "limits", "price", "pass"], "figure": "比了 {0:,} 行，不同 {1:,} 行；最多允许 {2:.2%}", "values": [["certified", "rows_in_both"], ["certified", "differing", "price"], ["certified", "limits", "price", "limit"]],
+         "compared": {"values": [["certified", "rows_in_both"]], "of": [["certified", "rows_in_both"], ["certified", "absent", "*"]]}},
+        {"label": "日线的成交量相同", "at": ["certified", "limits", "volume", "pass"], "figure": "比了 {0:,} 行，不同 {1:,} 行；最多允许 {2:.2%}", "values": [["certified", "rows_in_both"], ["certified", "differing", "volume"], ["certified", "limits", "volume", "limit"]],
+         "compared": {"values": [["certified", "rows_in_both"]], "of": [["certified", "rows_in_both"], ["certified", "absent", "*"]]}},
+        {"label": "日线的成交额相同", "at": ["certified", "limits", "amount", "pass"], "figure": "不同 {0:,} 行；最多允许 {1:.2%}", "values": [["certified", "differing", "amount_measured_rows"], ["certified", "limits", "amount", "limit"]],
+         "compared": {"values": [["certified", "rows_in_both"]], "of": [["certified", "rows_in_both"], ["certified", "absent", "*"]]}},
         {"label": "补上的日线各处一致", "file": "check_holes.json", "at": ["accepted"], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["wanted"], ["agree"]]},
         {"label": "600636.SH 退市整理期补上的日线也各处一致", "at": ["600636.SH", "left_out"], "file": "check_holes.json", "passes": [], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["600636.SH", "wanted"], ["600636.SH", "agree"]]},
         {"label": "复权因子相同", "file": "check_factors.json", "at": ["limits", "equal_in_both", "pass"], "minor": {"why": "只拿来对照：我们的复权因子没有换成它们的。", "values": [["limits", "equal_in_both", "value"]], "least": 0.9}, "figure": "{0:.1%} 的除权日相同，要求 {1:.1%}", "values": [["limits", "equal_in_both", "value"], ["limits", "equal_in_both", "limit"]]}
@@ -304,7 +308,8 @@
       "checks": [
         {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_a_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_a_row", "without_a_row"]]},
         {"label": "已上市公司的报告几乎都读到了户数", "at": ["gates", "G2_number_among_listed_companies_by_year_and_type", "status"], "figure": "{0:.1%} 有数", "values": [["gates", "G2_number_among_listed_companies_by_year_and_type", "with_a_number_overall"]]},
-        {"label": "和东方财富的数相同", "at": ["gates", "G3_equal_to_the_second_source", "status"], "figure": "比了 {0:,} 行，占 {1:.1%}；其中 {2:.1%} 相同", "values": [["gates", "G3_equal_to_the_second_source", "compared"], ["gates", "G3_equal_to_the_second_source", "share_compared"], ["gates", "G3_equal_to_the_second_source", "share_equal"]]},
+        {"label": "和东方财富的数相同", "at": ["gates", "G3_equal_to_the_second_source", "status"], "figure": "比了 {0:,} 行，占 {1:.1%}；其中 {2:.1%} 相同", "values": [["gates", "G3_equal_to_the_second_source", "compared"], ["gates", "G3_equal_to_the_second_source", "share_compared"], ["gates", "G3_equal_to_the_second_source", "share_equal"]],
+         "compared": {"values": [["gates", "G3_equal_to_the_second_source", "share_compared"]]}},
         {"label": "两名读者不看表格、照着原文重读，读数都对", "at": ["gates", "G5_blind_reading", "status"]}
       ]
     },
@@ -400,10 +405,13 @@
       "check_file": "checks.json",
       "checks": [
         {"label": "融资融券：沪深两市每个交易日都有", "at": ["gates", "margin complete", "passed"], "figure": "{0:,} 个交易日", "values": [["gates", "margin complete", "sessions"]]},
-        {"label": "融资融券：和上交所自己的文件相同", "at": ["gates", "margin same as the exchange", "passed"], "figure": "抽查 {0:,} 个交易日", "values": [["gates", "margin same as the exchange", "sessions"]]},
-        {"label": "大宗交易：当天收盘价和研究面板相同", "at": ["gates", "block_trades same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 相同", "values": [["gates", "block_trades same prices", "rows_with_a_price"], ["gates", "block_trades same prices", "rows"], ["gates", "block_trades same prices", "share_equal"]]},
-        {"label": "龙虎榜：成交额和研究面板对得上", "at": ["gates", "unusual same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 和当天的成交额相同；有的榜单写的是两三天的合计", "values": [["gates", "unusual same prices", "rows_with_a_price"], ["gates", "unusual same prices", "rows"], ["gates", "unusual same prices", "share_equal"]]},
-        {"label": "机构席位：成交额和研究面板对得上", "at": ["gates", "institutions same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 和当天的成交额相同；有的榜单写的是两三天的合计", "values": [["gates", "institutions same prices", "rows_with_a_price"], ["gates", "institutions same prices", "rows"], ["gates", "institutions same prices", "share_equal"]]},
+        {"label": "融资融券：抽查的交易日和上交所自己的文件相同", "at": ["gates", "margin same as the exchange", "passed"], "figure": "抽查 {0:,} 个交易日", "values": [["gates", "margin same as the exchange", "sessions"]]},
+        {"label": "大宗交易：当天收盘价和研究面板相同", "at": ["gates", "block_trades same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 相同", "values": [["gates", "block_trades same prices", "rows_with_a_price"], ["gates", "block_trades same prices", "rows"], ["gates", "block_trades same prices", "share_equal"]],
+         "compared": {"values": [["gates", "block_trades same prices", "rows_with_a_price"]], "of": [["gates", "block_trades same prices", "rows"]]}},
+        {"label": "龙虎榜：成交额和研究面板对得上", "at": ["gates", "unusual same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 和当天的成交额相同；有的榜单写的是两三天的合计", "values": [["gates", "unusual same prices", "rows_with_a_price"], ["gates", "unusual same prices", "rows"], ["gates", "unusual same prices", "share_equal"]],
+         "compared": {"values": [["gates", "unusual same prices", "rows_with_a_price"]], "of": [["gates", "unusual same prices", "rows"]]}},
+        {"label": "机构席位：成交额和研究面板对得上", "at": ["gates", "institutions same prices", "passed"], "figure": "比了 {1:,} 行里的 {0:,} 行，{2:.1%} 和当天的成交额相同；有的榜单写的是两三天的合计", "values": [["gates", "institutions same prices", "rows_with_a_price"], ["gates", "institutions same prices", "rows"], ["gates", "institutions same prices", "share_equal"]],
+         "compared": {"values": [["gates", "institutions same prices", "rows_with_a_price"]], "of": [["gates", "institutions same prices", "rows"]]}},
         {"label": "大宗交易：后来退市的股票没有少", "at": ["gates", "block_trades delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "block_trades delisted present", "*", "relative_rate"]], "take": "min"},
         {"label": "龙虎榜：后来退市的股票没有少", "at": ["gates", "unusual delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "unusual delisted present", "*", "relative_rate"]], "take": "min"},
         {"label": "机构席位：后来退市的股票没有少", "at": ["gates", "institutions delisted present", "passed"], "figure": "最低的一段是其他股票的 {0:.2f} 倍", "values": [["gates", "institutions delisted present", "*", "relative_rate"]], "take": "min"},
@@ -494,10 +502,10 @@
         {"label": "事先登记的标准全部达到", "at": ["limits", "*", "pass"], "figure": "一共 {parts} 条"},
         {"label": "两个来源对 ST 的日子说法相同", "at": ["limits", "B1", "pass"], "figure": "{0:.3%} 相同", "values": [["limits", "B1", "value"]]},
         {"label": "说不清的日子很少", "at": ["limits", "A2", "pass"], "figure": "{0:,} 行不知道", "values": [[".SH", "unknown_rows"]]},
-        {"label": "同样的方法用在深市，和深交所的登记相同", "at": ["limits", "V1_listed", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_listed", "st_rows"], ["limits", "V1_listed", "wrong_rows"]]},
-        {"label": "同样的方法用在深市后来退市的股票，和登记相同", "at": ["limits", "V1_delisted", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_delisted", "st_rows"], ["limits", "V1_delisted", "wrong_rows"]]},
-        {"label": "和公告原文写的结束日相同", "at": ["limits", "A3", "pass"], "figure": "抽查 {0:,} 个，{1:,} 个相同", "values": [["limits", "A3", "ends"], ["limits", "A3", "exact_ends"]]},
-        {"label": "和龙虎榜上写的状态相同", "at": ["limits", "A7", "pass"], "figure": "比了 {0:,} 行", "values": [["limits", "A7", "rows"]]},
+        {"label": "同样的方法用在深市，和深交所的登记相同", "at": ["limits", "V1_listed", "pass"], "figure": "{0:,} 行里错 {1:,} 行，不知道 {2:,} 行", "values": [["limits", "V1_listed", "st_rows"], ["limits", "V1_listed", "wrong_rows"], ["limits", "V1_listed", "unknown_rows"]]},
+        {"label": "同样的方法用在深市后来退市的股票，和登记相同", "at": ["limits", "V1_delisted", "pass"], "figure": "{0:,} 行里错 {1:,} 行，不知道 {2:,} 行", "values": [["limits", "V1_delisted", "st_rows"], ["limits", "V1_delisted", "wrong_rows"], ["limits", "V1_delisted", "unknown_rows"]]},
+        {"label": "抽查的结束日和公告原文相同", "at": ["limits", "A3", "pass"], "figure": "抽查 {0:,} 个，{1:,} 个相同", "values": [["limits", "A3", "ends"], ["limits", "A3", "exact_ends"]]},
+        {"label": "和龙虎榜上写的状态相同", "at": ["limits", "A7", "pass"], "figure": "比了 {0:,} 行，其中 {1:,} 行不知道", "values": [["limits", "A7", "rows"], ["limits", "A7", "state_unknown"]]},
         {"label": "最后一天和每日 ST 登记相同", "at": ["limits", "A6", "pass"], "figure": "比了 {0:,} 只股票", "values": [["limits", "A6", "compared"]]}
       ]
     }
