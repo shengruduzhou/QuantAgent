@@ -29,6 +29,10 @@ CLASSES = {
     "unknown": "none of the rules applies",
 }
 
+#: traditional characters of names, so that one rule serves both spellings
+_SIMPLE = str.maketrans("結構證券劵國際銀業團資產經紀參與戶專購憑託興華豐發創東廣灣實現責員長電視網聯達遠運輸車歐亞馬龍鳳機關開閉過進貿財務會計劃産",
+                        "结构证券券国际银业团资产经纪参与户专购凭托兴华丰发创东广湾实现责员长电视网联达远运输车欧亚马龙凤机关开闭过进贸财务会计划产")
+
 _STATE_NATURE = {"国有法人", "境内国有法人", "国家", "国家股", "国有股", "国有股东"}
 _PERSON_NATURE = {"境内自然人", "境外自然人", "自然人", "国内自然人"}
 _FOREIGN_NATURE = {"境外法人", "境外非国有法人", "境外机构", "境外企业", "外资", "外资股东"}
@@ -37,7 +41,7 @@ _COMPANY_NATURE = {"境内非国有法人", "境内非国有", "境内一般法�
 
 _ABROAD = (r"高盛(?!高华)|摩根大通(?!证券\(中国)|摩根士丹利(?!华鑫|基金|证券\(中国)|摩根斯坦利(?!华鑫)|瑞士银行|瑞士信贷|瑞银(?!证券有限|信托)|花旗|美林(?!控股)|巴克莱|"
            r"法国巴黎|德意志银行|渣打银行|香港上海汇丰|汇丰银行有限|野村|大和证券|法国兴业|荷兰|澳门金融管理局|香港金融管理局|科威特|阿布[扎达]比|挪威|淡马锡|"
-           r"新加坡政府|新加坡金融|魁北克|比尔及|富达基金\(香港\)|富达国际|施罗德(?!\S*证券投资)|安本标准|安本亚洲|贝莱德(?!基金)|马来西亚|韩国|耶鲁|普林斯顿|"
+           r"新加坡政府|新加坡金融|魁北克|比尔及|富达基金\(香港\)|富达国际|(?<!交银)施罗德(?!\S*证券投资)|安本标准|安本亚洲|贝莱德(?!基金)|马来西亚|韩国|耶鲁|普林斯顿|"
            r"加拿大|安大略|资本国际|GIC|QFII|ＱＦＩＩ")
 _LATIN_ORGANISATION = (r"\b(?:LTD|LIMITED|BANK|FUNDS?|PLC|INC|CORP|CORPORATION|AG|S\.?A\.?|CO|TRUST|L\.?P|LLC|LLP|UNIVERSITY|AUTHORITY|INVESTMENTS?|"
                        r"HOLDINGS?|ASSOCIATION|AKTIENGESELLSCHAFT|BANKAKTIENGESELLSCHAFT|PARIBAS|CORPORA|PENSION|CAPITAL|PARTNERS|COMPANY|GROUP|GMBH|N\.?V|B\.?V|PTE|SECURITIES|ASSET|MANAGEMENT|INTERNATIONAL|A/C|ETF|INDEX|UBS|CITIGROUP|"
@@ -45,15 +49,16 @@ _LATIN_ORGANISATION = (r"\b(?:LTD|LIMITED|BANK|FUNDS?|PLC|INC|CORP|CORPORATION|A
 
 #: (class, pattern on the plain name in capitals without blanks between Chinese characters)
 _NAME_RULES = tuple((kind, re.compile(pattern)) for kind, pattern in (
-    ("h_share_nominee", r"香港中央结算\(?代理人|HKSCCNOMINEES|中央结算\(代理人\)|香港中央结算.{0,6}代理人"),
-    ("northbound", r"香港中央结算|HONGKONGSECURITIESCLEARING"),
+    ("h_share_nominee", r"香港\(?中央结算.{0,8}代理|中央结算\(?代理|(?:HKSCC|HONGKONGSECURITIESCLEARINGCOMPANY)\(?NOMI|香港中央结算.{0,6}代理人|香港.{0,4}结算代理人"),
+    ("northbound", r"香港\(?中央结算|HONGKONGSECURITIESCLEARING|HKSCC"),
     ("treasury", r"回购专用(?!.*约定购回)|回购专户|库存股"),
     ("employee_plan", r"员工持股|职工持股|员工激励|股权激励|员工.{0,6}持股计划|事业合伙人持股"),
     ("social_security", r"社保基金|社会保障基金|基本养老保险|企业年金|职业年金|养老金(?:产品|计划)|年金计划"),
     ("state", r"中证金融资产管理计划|中国证券金融股份|中央汇金|国有资产监督管理|国资委|财政部|人民政府|财政局|财政厅|国有资产管理(?:局|委员会|办公室|中心)|外汇管理局|梧桐树投资"),
     ("private_fund", r"私募"),
     ("foreign_institution", r"南方东英|\(香港\).*-.*(?:基金|ETF)"),
-    ("mutual_fund", r"证券投资基金|\(LOF\)|\(QDII\)|\(FOF\)"),
+    ("mutual_fund", r"证券投资基金|\(LOF\)|\(QDII\)|\(FOF\)|^[#*]*基金-?[\u4e00-\u9fff]{2}$|^[#*]*[\u4e00-\u9fff]{2}基金$|"
+                    r"^(?!.*(?:公司|企业|中心|计划|组合|[-(])).{3,}(?:混合|股票|债券|指数增强|ETF)(?:[ACE]|基金)?$"),
     ("foreign_institution", _ABROAD),
     ("exchangeable", r"担保及信托|可交换(?:公司)?债|质押专户|EB担保|可交债"),
     ("mutual_fund", r"开放式指数|ETF|(?:混合|股票|债券|指数)型(?:发起式)?(?:开放式)?(?:证券)?(?:投资)?基金|开放式基金|交易型开放|"
@@ -69,7 +74,7 @@ _COMPANY_NAME = re.compile(r"公司|企业|合伙|集团|厂|中心|协会|银�
 
 
 def _clean(name: str) -> str:
-    return re.sub(r"\s+", "", plain(name)).upper()
+    return re.sub(r"\s+", "", plain(name)).upper().translate(_SIMPLE)
 
 
 def _is_latin(text: str) -> bool:

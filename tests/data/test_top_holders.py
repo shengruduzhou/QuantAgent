@@ -358,3 +358,234 @@ def test_the_number_of_the_next_row_is_no_pledge() -> None:
     rows = "1 " + people(0, 10, lambda n, s: f"{n} 国有法人 {s:,} {s / 1e6:.2f} 0 - {next(names)}")
     read = read_top_holders(table(rows, "序号 股东名称 股东性质 持股数量 持股比例 持有有限售条件股份数量 质押或冻结的股份数量"))["all"]
     assert {r.state for r in read.rows[:9]} == {"none"} and not any(r.state_shares for r in read.rows)
+
+
+#: 002141, third quarter of 2024: the whole row of a holder again for its second state; 000691 has three such rows
+ROW_FOR_EACH_STATE = """广东贤丰控股有限公司 境内非国有法人 28.59% 295,358,647 0 质押 292,200,000
+广东贤丰控股有限公司 境内非国有法人 28.59% 295,358,647 0 冻结 295,358,647
+贤丰控股集团有限公司 境内非国有法人 15.41% 159,152,000 0 质押 114,000,000
+贤丰控股集团有限公司 境内非国有法人 15.41% 159,152,000 0 冻结 159,152,000
+南方资本－宁波银行－梁雄健 其他 2.62% 27,084,228 0 不适用 0
+萧巧当 境内自然人 1.38% 14,301,300 0 不适用 0
+黄国良 境内自然人 1.28% 13,211,600 0 不适用 0
+深圳市云图资产管理服务有限
+公司－云图聚利 5 号私募证券
+投资基金
+其他 0.97% 10,000,000 0 不适用 0
+黄键良 境内自然人 0.82% 8,424,900 0 不适用 0
+郑昀希 境内自然人 0.63% 6,464,503 0 不适用 0
+朱晓念 境内自然人 0.54% 5,624,600 0 不适用 0
+林利娥 境内自然人 0.52% 5,320,000 0 不适用 0"""
+
+
+def test_a_holder_printed_once_for_each_state_is_one_holder() -> None:
+    read = read_top_holders(table(ROW_FOR_EACH_STATE))["all"]
+    assert (read.quality, len(read.rows), read.rows_printed, read.repeated, read.tie_at_tenth) == ("complete", 10, 12, 2, False)
+    first, second = read.rows[:2]
+    assert (first.name, first.state, first.pledged, first.frozen) == ("广东贤丰控股有限公司", "pledged+frozen", 292_200_000, 295_358_647)
+    assert (second.name, second.pledged, second.frozen) == ("贤丰控股集团有限公司", 114_000_000, 159_152_000)
+    assert [r.name for r in read.rows[-2:]] == ["朱晓念", "林利娥"] and [r.rank for r in read.rows] == list(range(1, 11))
+    assert sum(r.percent for r in read.rows) == pytest.approx(52.76)
+
+
+def test_three_lines_of_one_holder() -> None:
+    line = "兰州亚太矿业\n集团有限公司 \n境内非国有法\n人 9.95% 32,177,295.00 0.00 {} \n"
+    rows = "".join(line.format(state) for state in ("质押 26,500,000.00", "标记 26,500,000.00", "冻结 5,677,295.00"))
+    rows += """王玉倩 境内自然人 5.01% 16,200,000.00 0.00 不适用 0.00
+张汉亮 境内自然人 1.05% 3,397,700.00 0.00 不适用 0.00
+徐慧娟 境内自然人 0.97% 3,137,700.00 0.00 不适用 0.00"""
+    read = read_top_holders(table(rows))["all"]
+    first = read.rows[0]
+    assert (first.state, first.pledged, first.marked, first.frozen) == ("pledged+marked+frozen", 26_500_000, 26_500_000, 5_677_295)
+    assert (read.quality, len(read.rows), read.rows_printed) == ("fewer_than_ten", 4, 6)
+
+
+def test_the_pledge_on_the_second_line_is_not_zero() -> None:
+    """000413, first quarter of 2023: frozen on the first line, pledged on the second."""
+    rows = """东旭集团有限公
+司
+境内非国有
+法人 16.25 915,064,091 352,006,791 冻结 915,064,091
+东旭集团有限公
+司
+境内非国有
+法人 16.25 915,064,091 352,006,791 质押 799,643,042
+石家庄宝石电子
+集团有限责任公
+司
+境内非国有
+法人 4.47 251,665,471  质押 153,520,000
+昆山开发区国投
+控股有限公司 国有法人 0.74 41,838,269
+徐开东 境内自然人 0.22 12,593,500"""
+    first = read_top_holders(table(rows))["all"].rows[0]
+    assert (first.state, first.pledged, first.frozen, first.restricted) == ("frozen+pledged", 799_643_042, 915_064_091, 352_006_791)
+
+
+def test_a_second_line_without_the_name() -> None:
+    rows = """深圳翼威新材料有限
+公司
+境内非国有法人 19.55% 127,400,000 0 质押 59,606,200
+境内非国有法人 19.55% 127,400,000 0 冻结 93,003,900
+江苏九鼎集团有限公
+司 境内非国有法人 10.18% 66,330,806 0
+顾清波 境内自然人 6.94% 45,249,648 0 质押 14,994,000"""
+    read = read_top_holders(table(rows))["all"]
+    assert [(r.name, r.state, r.pledged, r.frozen) for r in read.rows] == [
+        ("深圳翼威新材料有限公司", "pledged+frozen", 59_606_200, 93_003_900), ("江苏九鼎集团有限公司", "blank", None, None),
+        ("顾清波", "pledged", 14_994_000, None)]
+
+
+def test_the_second_line_may_stand_further_down() -> None:
+    far = shenzhen("张大山", 1_500_000).replace("不适用 0", "{}")
+    rows = far.format("冻结 1,000,000") + "\n" + people(0, 9, shenzhen) + "\n" + far.format("质押 500,000")
+    read = read_top_holders(table(rows))["all"]
+    assert (read.quality, len(read.rows), read.rows[0].state, read.rows[0].pledged) == ("complete", 10, "frozen+pledged", 500_000)
+
+
+def test_two_contracts_are_added_and_the_same_number_is_not() -> None:
+    one, other = shenzhen("张大山", 1_500_000).replace("不适用 0", "质押 {}"), people(0, 9, shenzhen)
+    for second, pledged in (("200,000", 700_000), ("500,000", 500_000)):
+        read = read_top_holders(table("\n".join([one.format("500,000"), one.format(second), other])))["all"]
+        assert read.rows[0].pledged == pledged and len(read.rows) == 10
+
+
+def test_who_stays_two_holders() -> None:
+    # two accounts of one name with other shares; two funds of one manager with the same shares
+    rows = "\n".join([shenzhen("某某人寿保险股份有限公司－万能保险产品", 1_500_000), shenzhen("某某人寿保险股份有限公司－万能保险产品", 1_400_000),
+                      shenzhen("中欧基金－农业银行－中欧中证金融资产管理计划", 1_200_900), shenzhen("博时基金－农业银行－博时中证金融资产管理计划", 1_200_900),
+                      people(0, 6, shenzhen)])
+    read = read_top_holders(table(rows.replace("境内自然人", "其他")))["all"]
+    assert (read.quality, len(read.rows), read.repeated) == ("complete", 10, 0)
+    # ten lines, two of them equal in everything and side by side: the company counts them as two of its ten
+    twice = "\n".join([shenzhen("张大山", 1_500_000)] * 2 + [people(0, 8, shenzhen)])
+    assert len(read_top_holders(table(twice))["all"].rows) == 10
+    # not side by side it is a line printed again, and the tenth holder is not known (688636, 2024)
+    apart = "\n".join([shenzhen("张大山", 1_500_000), people(0, 8, shenzhen), shenzhen("张大山", 1_500_000)])
+    assert (lambda r: (r.quality, len(r.rows)))(read_top_holders(table(apart))["all"]) == ("fewer_than_ten", 9)
+
+
+def test_two_classes_of_shares_are_still_added() -> None:
+    rows = "\n".join(["某某集团有限公司 国有法人\nA 股 24,000,000 24.00 -\nH 股 1,000,000 1.00 -", people(
+        0, 9, lambda n, s: f"{n} 境内自然人 A 股 {s:,} {s / 1e6:.2f} -")])
+    read = read_top_holders(table(rows, "股东名称 股东性质 股份类别 持股数量 持股比例 质押、标记或冻结的股份数量"))["all"]
+    assert (read.rows[0].shares, read.rows[0].percent, len(read.rows)) == (25_000_000, 25.0, 10)
+
+
+def test_a_repeated_line_of_the_second_list() -> None:
+    line = lambda name, n: f"{name} {n:,} 人民币普通股 {n:,}"  # noqa: E731
+    rows = [line("三环集团有限公司", 9_000_000)] * 2 + [line(f"张{c}明", 1_000_000 - k) for k, c in enumerate("一二三四五六七八九")]
+    free = read_top_holders(SHENZHEN + "前10名无限售条件股东持股情况\n股东名称 持有无限售条件股份数量 股份种类 数量\n" + "\n".join(rows))["free"]
+    assert (free.quality, len(free.rows), free.rows_printed, free.rows[-1].name) == ("complete", 10, 11, "张九明")
+
+
+@pytest.mark.parametrize("cells, state, pledged", [
+    ("0 *质押 555,172,414", "pledged", 555_172_414), ("2,322,863 【注】 \n质押 2,099,000", "pledged", 2_099_000),
+    ("_ 质押 11,152,002", "pledged", 11_152_002), ("不变 0 600,000,000 质押 37,700,000", "pledged", 37_700_000),
+    ("部分流通，部分未流\n通 1,301,391 质押 106,620,000", "pledged", 106_620_000),
+    ("0 \n报告期内，质押状态 190,274,800 \n截至公告披露日，司\n法冻结状态 200,588,800", "pledged+frozen", 190_274_800),
+    ("0 无 47,982,376", "contradictory", None), ("0 无 600,000,000", "none", None), ("0 无 0", "none", None), ("0 不适用 2", "none", None),
+])
+def test_marks_and_broken_words_before_a_state(cells, state, pledged) -> None:
+    rows = f"某某集团有限公司 国有法人 60.00% 600,000,000 {cells}\n" + "\n".join(
+        f"赵{c}明 境内自然人 {n / 1e7:.2f}% {n:,} 0 不适用 0" for c, n in zip("一二三四", (9_000_000, 8_000_000, 7_000_000, 6_000_000)))
+    first, second = read_top_holders(table(rows))["all"].rows[:2]
+    assert (first.shares, first.state, first.pledged) == (600_000_000, state, pledged)
+    assert (second.name, second.state) == ("赵一明", "none")
+
+
+def test_a_state_broken_around_its_number() -> None:
+    """605016, 2023: "质 22,340,000 境 / 押 内": the word and the nature share their lines."""
+    rows = ("窦宝德 33,614,000 117,649,000 47.34 117,649,000 质 22,340,000 境\n押 内\n自\n然\n人 \n"
+            "青岛恩复开金创业\n投资基金合伙企业\n（有限合伙） \n2,910,000 22,010,000 8.86 0 无   \n境\n内\n非\n国\n有\n法\n人 \n"
+            "赵家礼 1,939,012 6,786,543 2.73 0 无   \n境\n内\n自\n然\n人")
+    read = read_top_holders(table(rows, "股东名称 （全称） 报告期内增减 期末持股数量 比例(%) 持有有限售条件的股份数量 质押、标记或冻结情况 股东性质 股份状态 数量"))["all"]
+    assert [(r.name, r.state, r.pledged, r.nature) for r in read.rows[:2]] == [
+        ("窦宝德", "pledged", 22_340_000, "境内自然人"), ("青岛恩复开金创业投资基金合伙企业（有限合伙）", "none", None, "境内非国有法人")]
+
+
+def test_the_last_digit_of_a_pledge_behind_the_page_end() -> None:
+    """000584, 2023: "79,239,99", the page end, and "0" on a line of its own."""
+    rows = ("无锡哲方 其他 14.99% 114,078,327.00 0 质押 79,239,99\n\f\n哈工智能\n机器人投\n资企业\n（有限合\n伙） \n0 \n冻结 79,239,990 \n"
+            "江苏双良\n科技有限\n公司 \n境内非国\n有法人 2.59% 19,722,793.00 0 不适用 0 \n李东璘 境内自然人 1.22% 9,302,800.00 0 不适用 0")
+    first = read_top_holders(table(rows))["all"].rows[0]
+    assert (first.name, first.state, first.pledged, first.frozen) == ("无锡哲方哈工智能机器人投资企业（有限合伙）", "pledged+frozen", 79_239_990, 79_239_990)
+
+
+def test_a_pledge_above_the_holding_is_kept_and_marked() -> None:
+    rows = SHENZHEN.replace("质押 20,000,000 冻结 5,000,000", "质押 80,000,000")
+    first, second = read_top_holders(rows)["all"].rows[:2]
+    assert (first.pledged, first.above_holding, second.above_holding) == (80_000_000, True, False)
+
+
+def test_more_than_ten_holders_and_a_tie_at_the_tenth_place() -> None:
+    same = "\n".join(shenzhen(f"张{c}明", 500_000) for c in "一二三")
+    read = read_top_holders(table(people(0, 9, shenzhen) + "\n" + same))["all"]
+    assert (read.quality, len(read.rows), read.rows_printed, read.tie_at_tenth) == ("complete", 10, 12, True)
+
+
+BEIJING = "序\n号 股东名称 股东性质 期初持股数 持股变动 期末持股数 期末持股比例% 期末持有限售股份数量 期末持有无限售股份数量"
+
+
+def test_beijing_with_the_percentage_at_the_start_of_the_period() -> None:
+    """920663, 2023: shares and percentage of the start stand before those of the end; the end is meant."""
+    rows = ("1 王明祥\n境内自\n然人 47,508,220 46.0351% 47,508,220 46.0351% 47,508,220 0\n2 沈旸\n境内自\n然人 18,500,000 17.9264% 18,500,000 17.9264% 18,500,000 0\n"
+            "3\n中国农业银\n行股份有限\n公司 其他 1,728,421 1.6748% 1,402,065 1.3586% 0 1,402,065\n"
+            "4 东北证券股份有限公司 国有法人 760,000 0.7364% 1,222,000 1.1841% 0 1,222,000\n5 何瑞芳\n境内自\n然人 0 0.0000% 495,739 0.4804% 0 495,739")
+    read = read_top_holders(table(rows, BEIJING))["all"]
+    assert [(r.name, r.shares, r.change) for r in read.rows] == [
+        ("王明祥", 47_508_220, 0), ("沈旸", 18_500_000, 0), ("中国农业银行股份有限公司", 1_402_065, -326_356), ("东北证券股份有限公司", 1_222_000, 462_000),
+        ("何瑞芳", 495_739, None)]
+
+
+def test_beijing_and_the_number_of_the_next_row() -> None:
+    rows = ("4 金建新 境内自然人 7,027,026 0 7,027,026 5.01% 0 7,027,026\n5 周丹 境内自然人 5,258,000 0 5,258,000 3.75% 0 5,258,000\n"
+            "6 程鹏 境内自\n然人\n4,880,025 -\n580,000\n4,300,025 3.066% 0 4,300,025\n"
+            "7 叶长青 境内自\n然人\n97,596 243,279 340,875 0.243% 0 340,875\n1\n0\n陈萍 境内自\n然人\n106,043 232,962 339,005 0.2417% 0 339,005")
+    read = read_top_holders(table(rows, BEIJING))["all"]
+    assert [(r.name, r.shares, r.state, r.pledged) for r in read.rows] == [
+        ("金建新", 7_027_026, "no_column", None), ("周丹", 5_258_000, "no_column", None), ("程鹏", 4_300_025, "no_column", None),
+        ("叶长青", 340_875, "no_column", None), ("陈萍", 339_005, "no_column", None)]
+
+
+@pytest.mark.parametrize("title", ["子公司前10名股东持股情况", "上年末前10名股东持股情况", "上期末前十名股东持股情况", "前10名股东持股情况（上年）", "报告期初前10名股东持股情况".replace("报告", "")])
+def test_a_list_of_another_company_or_day_is_refused(title) -> None:
+    other = table("\n".join([shenzhen("子公司甲", 2_000_000), people(0, 9, shenzhen)]), title=title)
+    assert read_top_holders(other)["all"].quality == "not_in_text"
+    both = read_top_holders(other + SHENZHEN)["all"]
+    assert (both.quality, both.rows[0].name) == ("complete", "北京某某控股有限公司")
+
+
+def test_a_sum_above_a_hundred_is_not_complete() -> None:
+    rows = shenzhen("张大山", 97_000_000) + "\n" + people(0, 9, shenzhen)
+    read = read_top_holders(table(rows))["all"]
+    assert sum(r.percent for r in read.rows) > 100.05
+    assert (read.quality, read.note) == ("partly", "percentages add up to more than 100")
+
+
+@pytest.mark.parametrize("name, wanted", [
+    ("香港（中央结算）代理人有限公司", "h_share_nominee"), ("HKSCC NOMINESS LIMITED", "h_share_nominee"), ("HKSCC NOMINEE LIMITED", "h_share_nominee"),
+    ("香港中央結算（代理人）有限公司", "h_share_nominee"), ("香港中央結算代理人有限公司", "h_share_nominee"), ("香港中央结算（代理）有限公司", "h_share_nominee"),
+    ("香港中央結算有限公司", "northbound"), ("香港中央结算有限公司", "northbound"), ("RAFFLES NOMINEES (PTE) LIMITED", "foreign_institution"),
+    ("SHENWAN HONGYUAN NOMINEES (H.K.) LIMITED", "foreign_institution"), ("交银施罗德资管－交银施罗德资管卓远2号集合资产管理计划", "trust_or_plan"),
+])
+def test_the_spellings_of_the_nominee(name, wanted) -> None:
+    assert classify(name, "境外法人")[0] == wanted
+
+
+@pytest.mark.parametrize("name", ["基金 泰和", "汉盛基金", "易方达中小盘混合"])
+def test_funds_are_no_persons(name) -> None:
+    assert classify(name, None)[0] == classify(name, "其他")[0] == "mutual_fund"
+    assert classify("李成长", "境内自然人")[0] == "natural_person"
+
+
+@pytest.mark.parametrize("printed, name", [
+    ("李五令境内自然人", "李五令"), ("国家机关中国烟草总公司", "中国烟草总公司"), ("[注1]李太杰", "李太杰"), ("（注2）张近东", "张近东"), ("香港中央结算有限公司\uf06d", "香港中央结算有限公司"),
+    ("境内国有法人股中国烟草总公司陕西省公司", "中国烟草总公司陕西省公司"), (". 0 0杨国文", "杨国文"), ("陇南众惠投资管理中心（有限合伙）（以下简称“众惠投资”）", "陇南众惠投资管理中心（有限合伙）"),
+    ("香港中央结算（代理人）有限公司H股", "香港中央结算（代理人）有限公司"), ("华夏基金－农业银行－华夏中证金融资产管理计划A股", "华夏基金－农业银行－华夏中证金融资产管理计划"),
+    ("量石投资有限公司", "量石投资有限公司"), ("无锡天人国际投资有限公司", "无锡天人国际投资有限公司"), ("华宝信托有限责任公司－“辉煌”195号单一资金信托", "华宝信托有限责任公司－“辉煌”195号单一资金信托"),
+])
+def test_more_marks_beside_a_name(printed, name) -> None:
+    row = Holder(1, printed)
+    clean_name(row)
+    assert row.name == name
