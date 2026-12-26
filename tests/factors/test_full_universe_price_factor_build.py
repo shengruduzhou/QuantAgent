@@ -194,6 +194,28 @@ def test_on_traded_prices_the_cicc_libraries_read_amount_over_volume(panel, libr
     assert _changed(got, _cicc(library, traded.assign(adjusted_vwap=average, adjusted_volume=traded["volume"]))) == set()
 
 
+def test_the_volume_shares_of_up_down_high_and_low_days_have_values(panel):
+    from quantagent.factors.cicc_ashare80 import compute_cicc_ashare80_factors
+
+    one = panel.head(60).copy()  # one stock
+    one.loc[50, "close"] = one.loc[49, "close"]  # a day that went neither up nor down
+    ret = one["close"] / one["close"].shift(1) - 1.0
+    against_mean = ret - ret.rolling(20).mean()
+    cases = {  # name: (the days counted, the first row with a value)
+        "cicc_crowd_up_volume_ratio_20d": (ret > 0, 20), "cicc_crowd_down_volume_ratio_20d": (ret < 0, 20),
+        "cicc_trade_high_return_volume_20d": (against_mean > 0, 39), "cicc_trade_low_return_volume_20d": (against_mean < 0, 39),
+    }
+    got = compute_cicc_ashare80_factors(one, names=list(cases), wide=True)
+    volume = one["adjusted_volume"].to_numpy()
+    for name, (counted, first) in cases.items():
+        expected = [np.nan if i < first else volume[i - 19:i + 1][counted[i - 19:i + 1]].sum() / volume[i - 19:i + 1].sum() for i in range(60)]
+        np.testing.assert_allclose(got[name], expected, rtol=1e-12, err_msg=name)
+    # A volume that is not known leaves every window that holds it unknown, whether its day counts or not.
+    got = compute_cicc_ashare80_factors(one.assign(adjusted_volume=one["adjusted_volume"].where(one.index != 45)), names=list(cases), wide=True)
+    for name in cases:
+        assert got[name][45:].isna().all() and got[name][39:45].notna().all(), name
+
+
 def test_adjusted_minute_bars_are_refused(panel):
     from quantagent.factors.cicc_high_freq import compute_cicc_high_freq_factors
 

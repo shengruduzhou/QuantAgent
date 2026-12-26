@@ -87,7 +87,7 @@ def test_every_reading_on_r29_made_with_a_wrong_input_says_which(quant_ui_settin
     overview = _overview(quant_ui_settings)
     void = {name for names in READS_AVERAGE_PRICE.values() for name in names}
     doubtful = {name for names in READS_VOLUME.values() for name in names} - void
-    assert (len(void), len(doubtful), len(rows)) == (43, 69, 241)
+    assert (len(void), len(doubtful), len(rows)) == (43, 73, 241)
     assert set(_of(overview, "average_price")) == void and set(_of(overview, "volume")) == doubtful
     assert set(_of(overview, None)) == {row["factor_name"] for row in rows} - void - doubtful
     assert {item["note"] for item in overview["factors"] if item["fault"] == "average_price"} == {

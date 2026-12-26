@@ -181,8 +181,8 @@ def _factor_values(data: pd.DataFrame) -> dict[str, pd.Series]:
     values["cicc_crowd_amount_autocorr_20d"] = _corr(data, amount, _delay(data, amount, 1), 20)
     values["cicc_crowd_turnover_spike_20d"] = volume / _rolling(data, volume, 20, "mean").replace(0.0, np.nan)
     values["cicc_crowd_range_amount_corr_20d"] = _corr(data, range_pct, amount, 20)
-    values["cicc_crowd_up_volume_ratio_20d"] = _rolling(data, volume.where(ret > 0.0), 20, "sum") / _rolling(data, volume, 20, "sum").replace(0.0, np.nan)
-    values["cicc_crowd_down_volume_ratio_20d"] = _rolling(data, volume.where(ret < 0.0), 20, "sum") / _rolling(data, volume, 20, "sum").replace(0.0, np.nan)
+    values["cicc_crowd_up_volume_ratio_20d"] = _volume_share(data, volume, ret > 0.0, ret.notna(), 20)
+    values["cicc_crowd_down_volume_ratio_20d"] = _volume_share(data, volume, ret < 0.0, ret.notna(), 20)
 
     for window in (5, 10, 20):
         values[f"cicc_trade_money_flow_{window}d"] = _rolling(data, signed_amount, window, "sum") / _rolling(data, amount.abs(), window, "sum").replace(0.0, np.nan)
@@ -190,8 +190,9 @@ def _factor_values(data: pd.DataFrame) -> dict[str, pd.Series]:
     values["cicc_trade_clv_20d"] = _rolling(data, clv, 20, "mean")
     values["cicc_trade_open_gap_amount_20d"] = _rolling(data, (data["open"] / data["prev_close"].replace(0.0, np.nan) - 1.0) * amount, 20, "sum") / _rolling(data, amount, 20, "sum").replace(0.0, np.nan)
     values["cicc_trade_close_strength_20d"] = _rolling(data, (close / vwap.replace(0.0, np.nan) - 1.0) * amount, 20, "sum") / _rolling(data, amount, 20, "sum").replace(0.0, np.nan)
-    values["cicc_trade_high_return_volume_20d"] = _rolling(data, volume.where(ret > _rolling(data, ret, 20, "mean")), 20, "sum") / _rolling(data, volume, 20, "sum").replace(0.0, np.nan)
-    values["cicc_trade_low_return_volume_20d"] = _rolling(data, volume.where(ret < _rolling(data, ret, 20, "mean")), 20, "sum") / _rolling(data, volume, 20, "sum").replace(0.0, np.nan)
+    mean_20d = _rolling(data, ret, 20, "mean")  # of the 20 returns ending on the day itself
+    values["cicc_trade_high_return_volume_20d"] = _volume_share(data, volume, ret > mean_20d, mean_20d.notna(), 20)
+    values["cicc_trade_low_return_volume_20d"] = _volume_share(data, volume, ret < mean_20d, mean_20d.notna(), 20)
     values["cicc_trade_amount_momentum_20d"] = _rolling(data, amount, 5, "mean") / _rolling(data, amount, 20, "mean").replace(0.0, np.nan) - 1.0
     values["cicc_trade_tail_amount_ratio_20d"] = amount / _rolling(data, amount, 20, "max").replace(0.0, np.nan)
     values["cicc_trade_smart_money_proxy_20d"] = _rolling(data, ret * amount, 20, "sum") / _rolling(data, amount, 20, "sum").replace(0.0, np.nan)
@@ -230,6 +231,16 @@ def _rolling(data: pd.DataFrame, series: pd.Series, window: int, op: str) -> pd.
     else:
         raise ValueError(f"unsupported rolling op: {op}")
     return out.reset_index(level=0, drop=True)
+
+
+def _volume_share(data: pd.DataFrame, volume: pd.Series, chosen: pd.Series, known: pd.Series, window: int) -> pd.Series:
+    """Share of the window's volume that was traded on the ``chosen`` days.
+
+    The other days count as zero. Every day of the window has to be ``known``, so up and down days need
+    ``window + 1`` rows of a stock (the first has no return), and days against a ``window``-day mean ``2 * window``.
+    """
+    part = volume.where(chosen, 0.0).where(known)
+    return _rolling(data, part, window, "sum") / _rolling(data, volume, window, "sum").replace(0.0, np.nan)
 
 
 def _corr(data: pd.DataFrame, left: pd.Series, right: pd.Series, window: int) -> pd.Series:

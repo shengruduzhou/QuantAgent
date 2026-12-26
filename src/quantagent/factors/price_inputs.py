@@ -29,8 +29,7 @@ READS_AVERAGE_PRICE = {
         "cicc_trade_close_strength_20d"),
     "cicc_high_freq": ("cicc_last_30min_return", "cicc_closing_flow_ratio"),
 }
-#: Volume does not change the values of alpha094, but decides where it is missing. Four more CICC factors read the volume (of the days
-#: that went up or down, or by more or less than the mean), but ask for 20 such days in a window of 20 and never have a value.
+#: Volume does not change the values of alpha094, but decides where it is missing.
 READS_VOLUME = {
     "alpha101": _named(
         "alpha", 2, 3, 6, 7, 11, 12, 13, 14, 15, 16, 17, 21, 22, 25, 26, 27, 28, 29, 30, 31, 35, 36, 39, 40, 43, 44, 45,
@@ -42,7 +41,8 @@ READS_VOLUME = {
         "cicc_corr_ret_volchg_5d", "cicc_corr_close_volume_5d", "cicc_corr_ret_volchg_10d", "cicc_corr_close_volume_10d",
         "cicc_corr_ret_volchg_20d", "cicc_corr_close_volume_20d", "cicc_corr_ret_lag_volchg_10d", "cicc_corr_ret_lag_volchg_20d",
         "cicc_crowd_volume_conc_5d", "cicc_crowd_volume_conc_10d", "cicc_crowd_volume_conc_20d",
-        "cicc_crowd_volume_autocorr_20d", "cicc_crowd_turnover_spike_20d"),
+        "cicc_crowd_volume_autocorr_20d", "cicc_crowd_turnover_spike_20d", "cicc_crowd_up_volume_ratio_20d",
+        "cicc_crowd_down_volume_ratio_20d", "cicc_trade_high_return_volume_20d", "cicc_trade_low_return_volume_20d"),
     "cicc_high_freq": ("cicc_close_volume_corr", "cicc_lead_lag_price_volume_corr", "cicc_turnover_concentration"),
 }
 #: The panels whose readings were made with the factor files of ``gold/full_universe``.
