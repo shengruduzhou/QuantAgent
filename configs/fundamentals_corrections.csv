@@ -18,3 +18,13 @@ announcement_id,field,value,printed,unit,quote,note
 1205967799,equity_parent,30760475412.93,"30,760,475,412.93",元,"股东的净资产（元） 4,831,911,547.56 30,760,475,412.93 4,922,969,405.92",the report prints 2018 before and after a merger under common control; its statements are those after it
 1219908933,revenue,948221814.92,"948,221,814.92",元,"营业收入 948,221,814.92 989,736,616.68 989,736,616.68 -4.19%",the page breaks the figures of the third year in two; this year's is whole
 1218188206,revenue,21927545009.46,"21,927,545,009.46",元,"其中：营业收入 21,927,545,009.46 24,856,370,145.43",the summary table breaks its figures in two; this is the income statement
+1221576406,net_profit_parent,-59424699.18,"-59,424,699.18",元,"归属于上市公司股东的净利润（元） -27,286,335.74 -19,625,831.73 -19,450,132.50 -40.29% -59,424,699.18",a figure broken over two lines: its last digits were lost
+1203106999,net_profit_parent,66279706.89,"66,279,706.89",元,"归属于上市公司股东的净利润 66,279,706.89",a figure broken over two lines: its last digits were lost
+1209795301,net_profit_parent,-365875868.24,"-365,875,868.24",元,"归属于上市公司股东的净利润（元） -365,875,868.24","the summary first prints a correction of 2019 with a line of the same name; this is the table of key figures, and the loss of 2020"
+1205561946,net_profit_parent,9841189.74,"9,841,189.74",元,"归属于上市公司股东的净利润（元） 2,213,455.50 4,650,531.42 4,650,531.42 -52.40% 9,841,189.74",a figure broken over two lines: its last digits were lost
+1219662426,net_profit_parent,275589641.99,"275,589,641.99",元,"归属于上市公司股东的净利润 275,589,641.99",a figure broken over two lines: its last digits were lost
+1216147805,net_profit_parent,4357599.67,"4,357,599.67",元,"归属于上市公司股东的净利润 4,357,599.67",a figure broken over two lines: its last digits were lost
+1200604050,net_profit_parent,39851013.07,"39,851,013.07",元,"归属于上市公司股东的净利润 39,851,013.07",a figure broken over two lines: its last digits were lost
+1217676891,equity_parent,844539669.3,"84,453.96693",万元,"归属于上市公司股东的净资产 84,453.96693",a figure broken over two lines: its last digits were lost
+1203784571,equity_parent,,,,"股东权益 211,454",gate 5 of FUND_C33 counts it as unreadable: the third reader's quote is not in the text of the filing
+1204826925,net_profit_parent,,,,归属于上市公司普通股股东的净利润,"only the profit of ordinary shareholders is printed, and the company has perpetual notes; the third reader left it empty"
