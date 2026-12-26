@@ -7,6 +7,7 @@ const TRUST: Record<string, string> = {
   research_only: t("仅限研究"),
   research_certified_panel_st_incomplete: t("认证面板，ST 证据不全"),
   walk_forward_oos: t("逐年检验：每年只用之前的数据"),
+  searched_validation: t("逐年检验，但这些年份前面的研究已经用过"),
   contaminated: t("已污染"),
   unclassified: t("未分级"),
 };

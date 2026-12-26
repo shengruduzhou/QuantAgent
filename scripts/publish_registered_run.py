@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Show a judged run on the workstation's backtest page.
 
-    python scripts/publish_registered_run.py FUND_C33 | ALPHA_C33
+    python scripts/publish_registered_run.py FUND_C33 | ALPHA_C33 | ALPHA_C34
 
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
-Every figure comes from the ledger or from the evaluator's own record. Beside the verdict of the factor study it writes what its
-registration promises as a description (section 6): the judged books beside three indexes, and with their market risk sold in index
-futures (against_indexes.json, from the tables of scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
+Every figure comes from the ledger or from the evaluator's own record. A round of the factor study that did not price its benchmark
+again is shown beside the one of the round before, by the hash of that round's own verdict. Beside the verdict of such a
+round it writes what its registration promises as a description (section 6 of ALPHA_C33, which the second round keeps): the judged books
+beside three indexes, and with their market risk sold in index futures (against_indexes.json, from the tables of
+scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
 when the verdict of the factor study is not the one its own figures give, when a list or a net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
 those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
 record's costs and turnover cannot be checked against another file.
@@ -20,6 +22,7 @@ import math
 from pathlib import Path
 import shutil
 import sys
+from typing import Callable
 
 import pandas as pd
 
@@ -63,15 +66,16 @@ def last(ledger: TrialLedger, family: str, kind: str) -> dict:
     return rows[-1]
 
 
-def fund_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dict]:
-    """The folder of the judged books, for each book its list and the hashes of list and net values, and what the page says."""
+def fund_c33(ledger: TrialLedger) -> tuple[dict[str, dict[str, str]], dict]:
+    """For each judged book its folder, its list and the hashes of list and net values, and what the page says."""
     row = verdict_of(ledger, "slow_fundamentals", "FUND_C33:verdict", "estimate")
     found, judged = row["metrics"], last(ledger, "slow_fundamentals", "FUND_C33:g0")["metrics"]
     priced = last(ledger, "slow_fundamentals", "FUND_C33:attempt")["metrics"]
-    books = {name: {"nav": digest, "names": priced["names"][name], "names_sha256": priced["sha256"][name]} for name, digest in judged["nav_sha256"].items()}
+    books = {name: {"folder": f"{judged['folder']}/{name}", "nav": digest, "names": priced["names"][name], "names_sha256": priced["sha256"][name]}
+             for name, digest in judged["nav_sha256"].items()}
     dsr = {name.removeprefix("N="): value for name, value in found["deflated_sharpe"].items()}
     family, library = sorted(dsr, key=int)
-    return Path(judged["folder"]), books, {
+    return books, {
         **said(ledger, row), "control": "benchmark", "window": [found["window"]["start"], found["window"]["end"]], "trust_class": found["trust_class"],
         "excess": {"point": found["estimate"] / 100, "ci95": [end / 100 for end in found["ci95"]]},
         "criteria": {
@@ -83,28 +87,35 @@ def fund_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dict
     }
 
 
-def alpha_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dict]:
-    """The same for the first round of the factor study: its main model beside the equal-weight book of all eligible stocks."""
-    row = verdict_of(ledger, "alpha_discovery", "ALPHA_C33:round1:verdict", "net values")
-    found, lists = row["metrics"], last(ledger, "alpha_discovery", "ALPHA_C33:round1:books")["metrics"]["lists"]
-    folder, excess, gap = Path(found["folder"]), found["net excess a year, pp"], found["difference of yearly growth, pp"]
-    if unknown := found["gates"].keys() ^ GATES.keys():
-        raise Refused(f"the conditions in the verdict entry are not the {len(GATES)} of the registration: {', '.join(sorted(unknown))}")
-    own = alpha_result.verdict(excess["low"], excess["high"], gap, all(gate["pass"] for gate in found["gates"].values()))
-    if own != row["verdict"]:
-        raise Refused(f"the verdict is {row['verdict']}, its own figures give {own}")
-    books = {f"{who}_0_8": {"nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
-             for who in ("main", "everyone")}
-    interval = [excess["low"] / 100, excess["high"] / 100]
-    gates = {GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}
-    if excess["estimate"] <= 0:              # the share of a loss says nothing; the ledger keeps the figure
-        gates["other_days"].update(value=None, no_excess=True)
-    return folder, books, {
-        **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": "walk_forward_oos",
-        "excess": {"point": excess["estimate"] / 100, "ci95": interval},
-        "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
-                     "growth_10_above": {"pass": gap >= 10, "value": gap}, **gates},
-    }
+def factor_round(run: str, trust_class: str, benchmark_of: str | None = None) -> Callable[[TrialLedger], tuple[dict[str, dict[str, str]], dict]]:
+    """The same for a round of the factor study: its main model beside the equal-weight book of all eligible stocks, which
+    ``benchmark_of`` priced where this round took it over. ``trust_class`` is the one its registration names."""
+    def judged(ledger: TrialLedger, of: str, who: str) -> dict[str, str]:
+        found, lists = verdict_of(ledger, "alpha_discovery", f"{of}:verdict", "net values")["metrics"], last(ledger, "alpha_discovery", f"{of}:books")["metrics"]["lists"]
+        folder = Path(found["folder"])
+        return {"folder": str(folder / f"{who}_0_8"), "nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
+
+    def read(ledger: TrialLedger) -> tuple[dict[str, dict[str, str]], dict]:
+        row = verdict_of(ledger, "alpha_discovery", f"{run}:verdict", "net values")
+        found = row["metrics"]
+        excess, gap = found["net excess a year, pp"], found["difference of yearly growth, pp"]
+        if unknown := found["gates"].keys() ^ GATES.keys():
+            raise Refused(f"the conditions in the verdict entry are not the {len(GATES)} of the registration: {', '.join(sorted(unknown))}")
+        own = alpha_result.verdict(excess["low"], excess["high"], gap, all(gate["pass"] for gate in found["gates"].values()))
+        if own != row["verdict"]:
+            raise Refused(f"the verdict is {row['verdict']}, its own figures give {own}")
+        books = {"main_0_8": judged(ledger, run, "main"), "everyone_0_8": judged(ledger, benchmark_of or run, "everyone")}
+        interval = [excess["low"] / 100, excess["high"] / 100]
+        gates = {GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}
+        if excess["estimate"] <= 0:              # the share of a loss says nothing; the ledger keeps the figure
+            gates["other_days"].update(value=None, no_excess=True)
+        return books, {
+            **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": trust_class,
+            "excess": {"point": excess["estimate"] / 100, "ci95": interval},
+            "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
+                         "growth_10_above": {"pass": gap >= 10, "value": gap}, **gates},
+        }
+    return read
 
 
 def shown(value: float | None, factor: float) -> float | int | None:
@@ -131,12 +142,14 @@ def said(ledger: TrialLedger, row: dict) -> dict:
             "ledger": {"path": str(ledger.path), "record_hash": row["record_hash"], "git_hash": row["git_hash"]}}
 
 
-RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": alpha_c33}
-DESCRIBED = {"ALPHA_C33"}
+RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": factor_round("ALPHA_C33:round1", "walk_forward_oos"),
+        "ALPHA_C34": factor_round("ALPHA_C34:round2", "searched_validation", benchmark_of="ALPHA_C33:round1")}      # years the first round had used
+DESCRIBED = {"ALPHA_C33", "ALPHA_C34"}
 
 
-def checked(sealed: Path, book: dict[str, str]) -> tuple[dict, pd.Series]:
+def checked(book: dict[str, str]) -> tuple[dict, pd.Series]:
     """The evaluator's record and the net values of one priced book, once they are the ones that were judged."""
+    sealed = Path(book["folder"])
     if hash_file(sealed / "nav.parquet") != book["nav"] or hash_file(Path(book["names"])) != book["names_sha256"]:
         raise Refused(f"the net values or the list of {sealed.name} are not the ones that were judged")
     record = json.loads((sealed / "result.json").read_text(encoding="utf-8"))
@@ -212,7 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("experiment", choices=sorted(RUNS))
     experiment, ledger = parser.parse_args(argv).experiment, TrialLedger()
-    folder, books, verdict = RUNS[experiment](ledger)
+    books, verdict = RUNS[experiment](ledger)
     out = ledger.path.parent.parent / "research" / experiment
     if out.exists():
         shown = json.loads((out / "verdict.json").read_text(encoding="utf-8"))["ledger"]["record_hash"]
@@ -223,7 +236,7 @@ def main(argv: list[str] | None = None) -> None:
     status = {row["id"]: row["status"] for row in json.loads(REGISTER.read_text(encoding="utf-8"))["questions"]}.get(experiment)
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
-    judged = {name: checked(folder / name, book) for name, book in books.items()}
+    judged = {name: checked(book) for name, book in books.items()}
     beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
     new = out.with_name(f".new_{experiment}")
     shutil.rmtree(new, ignore_errors=True)
