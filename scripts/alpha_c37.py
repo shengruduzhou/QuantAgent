@@ -5,6 +5,7 @@
   pin        after the verdict of the first round: write down which of its files this round reads, with their sha256
   check      say what keeps the study from running
   run        inputs, controls, scores, lists, books, verdict, in the order and with the seals of scripts/alpha_c33.py
+  after      once the ledger holds the verdict: five styles, futures, terciles of size (section 8, last paragraph); one file that nothing reads
   twice      on a finished rehearsal only, before the registration: every fit once more, bit for bit (control 4)
 
 Control 3: "For the 158 library factors and for 乙 the values of the four days come from their builders, run on inputs that hold only rows
@@ -55,11 +56,12 @@ import alpha_c35 as third  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research import alpha_result as result  # noqa: E402
 from quantagent.research import alpha_second as second  # noqa: E402
+from quantagent.research import hybrid_after  # noqa: E402
 from quantagent.research import hybrid_calibration as calibration  # noqa: E402
 from quantagent.research import hybrid_inputs as inputs  # noqa: E402
 from quantagent.research import hybrid_model as model  # noqa: E402
 from quantagent.research import hybrid_sources as files  # noqa: E402
-from quantagent.research.alpha_books import random_scores  # noqa: E402
+from quantagent.research.alpha_books import random_scores, signal_days  # noqa: E402
 from quantagent.research.alpha_steps import TEST_YEARS, TRAINING_FROM  # noqa: E402
 from quantagent.research.trial_ledger import FAMILY_SLOW_FUNDAMENTALS  # noqa: E402
 
@@ -87,14 +89,19 @@ DISK_GB = 20
 
 
 def takes_part() -> dict:
+    """What ``TAKES_PART`` says, once it says all of it; otherwise a refusal that names everything it lacks."""
+    if not TAKES_PART.exists():
+        raise guard.Refused(f"{TAKES_PART} is missing: it says which gated items take part, and why")
     said = read_json(TAKES_PART)
-    if set(said) != {"items", "files", "proofs"} or set(said["proofs"]) != {"library", "published"}:
-        raise guard.Refused(f"{TAKES_PART.name} needs items, files and the two proofs")
-    if bad := [name for name in inputs.GATED if type(said["items"].get(name, {}).get("on")) is not bool or not said["items"][name].get("why", "").strip()]:
-        raise guard.Refused(f"{TAKES_PART.name} does not say of these whether they take part, and why: {bad}")
-    needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name, one in said["items"].items() if one["on"]}
-    if set(said["items"]) != set(inputs.GATED) or set(said["files"]) != needed:
-        raise guard.Refused(f"{TAKES_PART.name} names other items or files than those that take part: {sorted(needed)}")
+    items, own, proofs = (said.get(part) or {} for part in ("items", "files", "proofs"))
+    needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name in inputs.GATED if items.get(name, {}).get("on") is True}
+    lacking = [f"item {name}: \"on\", true or false" for name in inputs.GATED if type(items.get(name, {}).get("on")) is not bool]
+    lacking += [f"item {name}: \"why\"" for name in inputs.GATED if not str(items.get(name, {}).get("why") or "").strip()]
+    lacking += [f"file: {name}" for name in sorted(needed - set(own))] + [f"proof: {name}" for name in ("library", "published") if name not in proofs]
+    lacking += [f"{path} is not under {first.DATA}" for path in (*own.values(), *proofs.values()) if not (first.DATA / path).is_file()]
+    surplus = [*(set(items) - set(inputs.GATED)), *(set(own) - needed), *(set(proofs) - {"library", "published"}), *(set(said) - {"items", "files", "proofs"})]
+    if lacking or surplus:
+        raise guard.Refused(f"{TAKES_PART.name} lacks {lacking}" + (f"; and has what nobody asked for: {sorted(surplus)}" if surplus else ""))
     return said
 
 
@@ -447,10 +454,79 @@ class Study(earlier.Study):
         return {}
 
 
+    # -- after the verdict ------------------------------------------------------------------------
+    def after(self) -> None:
+        """The last paragraph of section 8 for the main book. It writes one file beside the verdict and nothing into the ledger; no program reads the file."""
+        if not self.real:
+            raise guard.Refused("the returns of styles are real in a rehearsal too: there is nothing to rehearse them for")
+        entries = self.entries("verdict")
+        if len(entries) != 1 or "net values" not in entries[0]["metrics"]:
+            raise guard.Refused(f"the ledger holds {len(entries)} verdicts of this round, or one without books")
+        if (to := self.out / "after.json").exists():
+            raise guard.Refused(f"{to} is there already")
+        import publish_registered_run as published                                  # the first round's comparison with the futures: the same rules and gates
+
+        def judged(name: str) -> dict[str, str]:
+            """A book with its list and their hashes in the ledger. The benchmark's was priced by the first round if that had books."""
+            who, phase, _ = first.BOOKS[name]
+            run = first.RUN_ID if who == EVERYONE and self.with_books else self.run_id
+            paths = self.left_by(run, "book", name), self.left_by(run, "list", f"{who}_{phase}")
+            return dict(zip(("nav", "names_sha256"), map(hash_file, paths))) | {"folder": str(paths[0].parent), "names": str(paths[1])}
+
+        given = {name: judged(name) for name in ("main_0_8", f"{EVERYONE}_0_8")}
+        books = {name: published.checked(Path(book["folder"]), book) for name, book in given.items()}
+        strategy, everyone = (result.daily_log(nav, record["initial_cash"]) for record, nav in books.values())
+        excess = result.difference(strategy, everyone)
+        for name in ("universe", "limit_up", "amount", "market_cap", "close", "ret1", "turnover"):
+            self.pinned(f"store/{name}.npy")
+        rows = pd.read_parquet(given["main_0_8"]["names"])
+        book = {int(self.store.sessions.get_loc(day)): self.store.symbols.get_indexer(own) for day, own in rows.groupby("trade_date")["symbol"]}
+        days, start = signal_days(self.store, 0), self.store.windows[TEST_YEARS[0]].test[0]
+        if list(book) != list(days):
+            raise ValueError("the list has other days than the study")
+        values = {}
+        for name, (what, _) in hybrid_after.STYLES.items():
+            if what in self.columns.place:
+                x = self.columns.raw(days, what)
+                values[name] = np.where(x == inputs.MISSING, np.nan, x)
+            else:
+                values[name] = self.store[what][:, days] if what == "market_cap" else second.styles(self.store, self.device, {name: what})[name][:, days - start]
+        found = {"decides": "nothing", "verdict": {key: entries[0][key] for key in ("verdict", "record_hash", "git_hash")}, "judged": given, "net excess, pp a year": result.interval(excess),
+                 "five styles": hybrid_after.on_styles(excess, hybrid_after.style_returns(self.store, days, values)), "size": hybrid_after.by_size(self.store, book, excess),
+                 "indexes and futures": published.described(first.DATA.parent, books)}
+        keep_json(to, found)
+        print(json.dumps(found, indent=1, ensure_ascii=False, default=float))
+
+
 # -- before the registration ----------------------------------------------------------------------------------
 
+class Opened:
+    """Every file under ``roots`` this process opens from now on. Under ``closed`` it can open the features in ``store`` and nothing else."""
+
+    def __init__(self, closed: Path, *roots: Path):
+        self.closed, self.roots, self.seen, self.on = closed, (closed, *roots), set(), True
+        sys.addaudithook(self.look)              # stays until the process ends
+
+    def look(self, event: str, about: tuple) -> None:
+        if event != "open" or not self.on or not isinstance(about[0], (str, bytes, os.PathLike)):
+            return
+        path = Path(os.path.abspath(os.fsdecode(about[0])))
+        if path.is_relative_to(self.closed) and (path.parent != self.closed / "store" or path.name.startswith(("y", "exit"))):
+            raise PermissionError(f"not to be opened before the registration: {path.relative_to(self.closed)}")
+        if any(path.is_relative_to(root) for root in self.roots):
+            self.seen.add(str(path))
+
+
 def calibrate(args: argparse.Namespace) -> None:
-    """Section 9 on made-up labels. The store it is given refuses every label; no file of labels, lists or books is opened."""
+    """Section 9 on made-up labels. The store it is given refuses every label; no file of labels, lists or books can be opened, and the result names what was."""
+    opened = Opened(args.first.resolve(), first.DATA)
+    try:
+        _calibrate(args, opened.seen)
+    finally:
+        opened.on = False
+
+
+def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
     out, folder = args.out.resolve(), args.first.resolve() / "store"
     store, blind = calibration.Unlabelled(folder, out / "nothing"), calibration.WithoutLabels(folder, out / "nothing")
     if (free := shutil.disk_usage(args.first).free / 1e9) < DISK_GB:
@@ -463,14 +539,15 @@ def calibrate(args: argparse.Namespace) -> None:
     def saved(name: str, make) -> dict:
         path = out / f"calibration/{name}.json"
         if not path.exists() or read_json(path)["basis"] != basis:
-            keep_json(path, {"basis": basis, "found": make()})
+            keep_json(path, {"basis": basis, "found": make(), "opened": sorted(opened)})
             print(name, "done", flush=True)
+        opened.update(read_json(path)["opened"])
         return read_json(path)["found"]
 
     saved("inputs", lambda: inputs.build(out / "inputs", store, tables(store), sources(), switches()))
     world = calibration.world(blind, inputs.Inputs(out / "inputs", store), args.device)
     said = calibration.calibrate(world, calibration.rows_of_study(np.asarray(store["universe"]), store.windows), saved)
-    keep_json(args.calibration, {**about, **said})
+    keep_json(args.calibration, {**about, **said, "opened": sorted(opened)})
     chosen = calibration.read(read_json(args.calibration), calibration.items_of(world.names, world.groups))
     print(json.dumps({"small net": calibration.asdict(chosen.small), "blocks": [chosen.small_blocks, chosen.gru_blocks], "hours on the card": chosen.cost, "noise": chosen.noise, "planted": said["planted"],
                       "problems": chosen.problems}, indent=1, default=float))
@@ -478,7 +555,7 @@ def calibrate(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["calibrate", "pin", "check", "run", "twice", "step", "book"])
+    parser.add_argument("command", choices=["calibrate", "pin", "check", "run", "twice", "after", "step", "book"])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--first", type=Path, default=earlier.FIRST, help="folder of the first round")
     parser.add_argument("--calibration", type=Path, default=CALIBRATION, help="written by calibrate, read by all others")

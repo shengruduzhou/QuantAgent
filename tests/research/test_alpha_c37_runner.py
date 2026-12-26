@@ -43,7 +43,7 @@ class Bench:
         for module, name, value in ((first, "LEDGER", self.path), (first, "CHECKS", {}), (runner, "DOC", tmp_path / "text.md"), (earlier, "FIRST", self.first), (runner, "PINS", tmp_path / "pins_of_the_study.json"),
                                     (earlier, "STORE", tmp_path / "store.json"), (runner, "CALIBRATION", tmp_path / "calibration.json"), (runner, "features", lambda proofs=True: {"company items": tmp_path / "items"}),
                                     (runner, "learned_by", lambda: dict.fromkeys(runner.LEARNED_BY, "1")), (runner.second, "valued", lambda store, phase: DAYS), (runner.guard, "sealed", self.child),
-                                    (first, "current_git_hash", lambda: "abc"), (third, "still_running", lambda out: [])):
+                                    (runner.result, "DRAWS", 2_000), (first, "current_git_hash", lambda: "abc"), (third, "still_running", lambda out: [])):
             monkeypatch.setattr(module, name, value)
         self.not_final = runner.Study.not_final
         monkeypatch.setattr(runner.Study, "not_final", lambda study: self.unlike)
@@ -322,10 +322,66 @@ def test_the_real_draft_can_be_registered(bench, monkeypatch):
     assert "names a source" in bench.study().problems()[0]
 
 
+def test_what_section_8_wants_afterwards(bench, monkeypatch):
+    """One file with the real net excess, only with a verdict, only once, and the ledger stays as it was."""
+    import publish_registered_run as published
+
+    bench.first_round(real=True).ended()("pin")
+    bench.write()
+    assert "0 verdicts" in bench.refused("after")
+    bench("run")
+    days = np.arange(0, len(DAYS) - 2, 5)
+    rows = pd.DataFrame({"trade_date": DAYS[np.repeat(days, 2)], "symbol": ["a", "b"] * len(days)})
+    lists = bench.out / "sealed/lists/main_0.parquet"
+    rows.to_parquet(lists)
+    first.keep(bench.first / "sealed/lists/everyone_0.parquet", lambda p: rows.to_parquet(p))
+    names = [str(lists), str(bench.first / "sealed/lists/everyone_0.parquet")]
+    asked, real_left_by = [], runner.Study.left_by
+
+    def left_by(self, run, kind, name):
+        asked.append((run, kind, name))
+        return real_left_by(self, run, kind, name) if kind == "book" else Path(next(p for p in names if name in p))
+
+    monkeypatch.setattr(runner.Study, "left_by", left_by)
+    monkeypatch.setattr(published, "checked", lambda sealed, book: ({"initial_cash": first.CASH["everyone" if "everyone" in str(sealed) else "book"]}, pd.read_parquet(sealed / "nav.parquet")["nav"]))
+    monkeypatch.setattr(published, "described", lambda home, books: {"books": sorted(books), "home": str(home)})
+    monkeypatch.setattr(runner.Study, "pinned", lambda self, name: bench.first / name)
+    store = SimpleNamespace(sessions=DAYS, symbols=pd.Index(["a", "b", "c"]), windows={2019: SimpleNamespace(test=(0, 0))})
+    monkeypatch.setattr(runner.model, "Plain", lambda *folders: type("Made", (), {**vars(store), "__getitem__": lambda self, name: np.ones((3, len(DAYS)))})())
+    monkeypatch.setattr(runner, "signal_days", lambda store, phase: days)
+    monkeypatch.setattr(runner.Study, "columns", SimpleNamespace(place={"bp": 0}, raw=lambda days, name: np.array([[inputs.MISSING, 5, 7]] * len(days)).T))
+    monkeypatch.setattr(runner.second, "styles", lambda store, device, of: {name: np.arange(3 * len(DAYS)).reshape(3, -1) for name in of})
+    given = {}
+    monkeypatch.setattr(runner.hybrid_after, "style_returns", lambda store, days, values: given.update(values))
+    monkeypatch.setattr(runner.hybrid_after, "on_styles", lambda excess, styles: {"mean": excess.mean()})
+    monkeypatch.setattr(runner.hybrid_after, "by_size", lambda store, book, excess: {"days": len(book), "first": book[0].tolist()})
+    before = bench.path.read_bytes()
+    bench("after")
+    said, verdict = first.read_json(bench.out / "after.json"), bench.new()[-1]
+    assert bench.path.read_bytes() == before and said["net excess, pp a year"] == pytest.approx(verdict["metrics"]["net excess a year, pp"]) and said["verdict"]["record_hash"] == verdict["record_hash"]
+    assert set(given) == set(runner.hybrid_after.STYLES) and np.isnan(given["value"][0]).all() and (given["value"][2] == 7).all()
+    assert given["reversal"][1].tolist() == (len(DAYS) + days).tolist() and all(x.shape == (3, len(days)) for x in given.values())
+    assert said["size"] == {"days": len(days), "first": [0, 1]} and said["indexes and futures"]["books"] == ["everyone_0_8", "main_0_8"]
+    assert (runner.Study.run_id, "book", "main_0_8") in asked and (first.RUN_ID, "book", "everyone_0_8") in asked
+    assert "there already" in bench.refused("after")
+
+
+def test_a_rehearsal_has_no_afterwards(bench):
+    bench.first_round()("pin")
+    bench("run")
+    assert "real in a rehearsal too" in bench.refused("after") and not (bench.out / "after.json").exists()
+
+
 # -- what takes part ---------------------------------------------------------------------------------------------
 
 def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
     monkeypatch.setattr(runner, "TAKES_PART", tmp_path / "part.json")
+    monkeypatch.setattr(first, "DATA", tmp_path)
+    with pytest.raises(runner.guard.Refused):
+        runner.takes_part()
+    assert "is missing" in capfd.readouterr().out
+    for path in ("u0/h.parquet", "a", "b"):
+        first.keep(tmp_path / path, lambda p: p.write_text("x"))
     good = {"items": {name: {"on": name in inputs.HOLDERS, "why": "gate"} for name in inputs.GATED}, "files": {"holders": "u0/h.parquet"}, "proofs": {"library": "a", "published": "b"}}
 
     def ask(**more):
@@ -339,6 +395,11 @@ def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
                   {"items": {**items, "inquiry": {"on": True, "why": "x"}}}):
         with pytest.raises(runner.guard.Refused):
             ask(**wrong)
+    capfd.readouterr()
+    with pytest.raises(runner.guard.Refused):                                            # everything it lacks at once
+        ask(items={**{name: one for name, one in items.items() if name != "inquiry"}, "holders_change": {"on": True}}, files={}, proofs={"library": "gone"})
+    said = capfd.readouterr().out
+    assert all(what in said for what in ("item inquiry: \"on\"", "item inquiry: \"why\"", "file: holders", "proof: published", "gone is not under"))
 
 
 # -- its own steps ---------------------------------------------------------------------------------------------------
@@ -455,6 +516,9 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
     assert calls == [1, 1] and set(said["inputs"]) == {"company items"} and set(said["code"]) == set(runner.LEARNED_BY) and len(said["drawn"]) == 10
     shown = capfd.readouterr().out
     assert "hours on the card" in shown and "the signal itself" in shown
+    opened = {Path(path).name for path in said["opened"]}
+    assert {"universe.npy", "library_2016.npy", "close.npy", "sessions.parquet"} <= opened and not any(name.startswith(("y", "exit")) for name in opened)
+    assert {Path(path).parent for path in said["opened"]} == {folder}
     runner.main(command)
     assert calls == [1, 1] and first.read_json(tmp_path / "said.json") == said
     (tmp_path / "items").write_text("y")                                                 # a corrected input: everything once more
