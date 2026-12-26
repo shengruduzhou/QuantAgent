@@ -45,11 +45,12 @@ from time import sleep
 import numpy as np
 import pandas as pd
 import pyarrow
+import requests
 
 import quantagent
 from quantagent.data.ashare import (disclosures, earnings_events, filing_store, filing_values, fundamental_events,
                                     pit_fundamentals, slow_characteristics)
-from quantagent.data.ashare import holder_counts
+from quantagent.data.ashare import holder_counts, holder_pages
 from quantagent.data.ashare.broken_figures import completed
 from quantagent.data.ashare.datacenter import ENDPOINT as DATACENTER, MAX_PAGE_BYTES, DatacenterError, fetch_rows
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
@@ -1063,6 +1064,7 @@ HOLDER_WORKERS = 3
 #: gates of the holder counts, fixed before the first build
 HOLDERS_MIN_READ, HOLDERS_MIN_EQUAL, HOLDERS_JUMP = 0.97, 0.99, 5.0
 HOLDERS_REPORT, HOLDERS_RAW = "RPT_HOLDERNUM_DET", "holder_counts_eastmoney"
+HOLDERS_PAGES, HOLDERS_REFETCH = "holder_pages.sqlite", ("pages_not_stored", "no_number")
 HOLDERS_SEED, HOLDERS_SHEET = 20261226, {"read_sum": 20, "several_values": 15, "empty": 25, "all": 400}
 #: a place in a text where a reader should look; wider than what the program reads
 HOLDER_PLACE = re.compile(r"股\s*东\s*(?:总\s*(?:人\s*|户\s*)?数|人\s*数|户\s*数|数\s*量)|共\s*有[^。\n]{0,8}股\s*东")
@@ -1329,6 +1331,50 @@ def holder_sample(table: pd.DataFrame) -> pd.DataFrame:
                                     row_id=[f"H{n:03d}" for n in range(1, len(picked) + 1)])
 
 
+def cmd_holders_pages(args) -> None:
+    """Fetch again the reports of ``holders_<tag>`` whose number lies past the stored pages or beside its words."""
+    if not args.allow_network:
+        raise SystemExit("holders-pages downloads from cninfo: give --allow-network")
+    marker = args.root / "_raw" / "HOST_REFUSED.json"
+    if known := refusal(marker):
+        raise SystemExit(f"the host refused us at {known['at']} ({known['reason']}); {marker} must be "
+                         "removed by hand after that has been looked at")
+    table = pd.read_parquet(args.root / f"holders_{args.tag}" / "holders.parquet")
+    wanted = table[table["quality"].isin(HOLDERS_REFETCH)]
+    stored = {}
+    for store in text_stores(args.root):
+        if store.exists():
+            db = sqlite3.connect(read_only(store), uri=True)
+            stored.update({r[0]: (r[1], r[2]) for r in db.execute("SELECT announcement_id, url, sha256 FROM filings")})
+            db.close()
+    jobs = [(aid, *stored[aid]) for aid in wanted["announcement_id"]]
+
+    def paused() -> str | None:
+        if known := refusal(marker):
+            raise HostRefused(f"another job was refused: {known['reason']}")
+        return paused_reason(datetime.now(JST), stop_at=args.stop_at)
+
+    def download(url: str) -> bytes:
+        response = session.get(holder_pages.URL_ROOT + url.strip().lstrip("/"), timeout=90)
+        if response.status_code in (403, 429):
+            raise HostRefused(f"HTTP {response.status_code}")
+        response.raise_for_status()
+        return response.content
+
+    session = requests.Session()           # one connection
+    session.headers["User-Agent"] = "Mozilla/5.0 (X11; Linux x86_64) research-crawler"
+    try:
+        counts = holder_pages.fetch_pages(jobs, args.root / "_raw" / HOLDERS_PAGES, download,
+                                          workers=min(args.workers, HOLDER_WORKERS - 1), paused=paused,
+                                          log=lambda line: print(line, flush=True))
+    except HostRefused as exc:
+        if not refusal(marker):          # another job's record stays as it is
+            record_refusal(marker, f"holders-pages: {exc}")
+        print(f"HOST_REFUSED {exc}; stopped, will not retry", flush=True)
+        raise SystemExit(5) from exc
+    print(f"{utc_now()} holder pages done {counts}")
+
+
 def cmd_holders_sheet(args) -> None:
     """``<root>/holders_<tag>_for_readers/sheet.csv`` for two readers; the program's answers go elsewhere."""
     folder, key = args.root / f"holders_{args.tag}_for_readers", args.root / f"holders_{args.tag}_reader_key"
@@ -1379,7 +1425,8 @@ COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
             "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
             "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read,
-            "holders": cmd_holders, "holders-second-source": cmd_holders_second_source, "holders-sheet": cmd_holders_sheet}
+            "holders": cmd_holders, "holders-second-source": cmd_holders_second_source,
+            "holders-pages": cmd_holders_pages, "holders-sheet": cmd_holders_sheet}
 
 
 def main() -> int:
@@ -1401,7 +1448,7 @@ def main() -> int:
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
     parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
                         help="fetch-notices, notice-values: previews and flash results of all names in this time")
-    parser.add_argument("--allow-network", action="store_true", help="holders-second-source: download what is not stored yet")
+    parser.add_argument("--allow-network", action="store_true", help="holders-second-source, holders-pages: allow the requests")
     parser.add_argument("--answers", type=Path, nargs="*", help="daily-read: the filled sheet of each reader")
     parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")
     args = parser.parse_args()

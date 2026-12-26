@@ -34,7 +34,7 @@ LATER_KINDS = ("month_end_before_publication", "fifth_session_before_publication
 PLAUSIBLE = (1_000, 3_000_000)
 
 #: the last two forms are sentences: "公司共有普通股股东23,456户"
-_WORDS = re.compile(r"股东(?:总(?:人|户)?数(?:量)?|人数|户数)|共有(?:登记)?(?:普通股)?股东(?=\d[\d,]*(?:户|名))"
+WORDS = re.compile(r"股东(?:总(?:人|户)?数(?:量)?|人数|户数)|共有(?:登记)?(?:普通股)?股东(?=\d[\d,]*(?:户|名))"
                     r"|股东(?:总)?共有(?=\d[\d,]*(?:户|名))")
 _SPACE = re.compile(r"\S+")
 #: what may stand between the words and the number: a unit in brackets, a footnote mark, "为", a colon
@@ -239,7 +239,7 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
     doc = _Text(text)
     flat, found, words, pending, pending_when = doc.flat, [], False, -1, None
     reprints = list(_REPRINT.finditer(flat))
-    for word in _WORDS.finditer(flat):
+    for word in WORDS.finditer(flat):
         words = True
         if any(m.end() <= word.start() < m.end() + _REPRINTED for m in reprints):
             continue
@@ -264,7 +264,7 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
         if when is None:
             continue
         # labels of two dates in front of one number: which of them it belongs to cannot be said
-        columnwise = pending >= start and pending_when != when and bool(_WORDS.search(flat, start, word.start()))
+        columnwise = pending >= start and pending_when != when and bool(WORDS.search(flat, start, word.start()))
         class_named = _CLASS.findall(head)
         share_class = None
         if len(class_named) == 1:
