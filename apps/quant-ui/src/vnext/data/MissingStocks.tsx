@@ -1,9 +1,15 @@
 import { Link } from "react-router-dom";
 import type { UnexplainedGaps } from "../../api/data";
 import { useApi } from "../../hooks/useApi";
-import { t } from "../../i18n";
+import { t, tx } from "../../i18n";
 import { formatNumber } from "../../utils/format";
 import { MISSING_STOCKS } from "../operations/Finding";
+
+/** How long one stock misses its prices. */
+function Gap({ days, first, last, stopped }: UnexplainedGaps["stocks"][number]): JSX.Element {
+  const values = [formatNumber(days, 0), <time key="first">{first}</time>, <time key="last">{last}</time>];
+  return <p>{stopped ? tx("缺 {0} 个交易日，{1} 至 {2}，之后不再有行情", ...values) : tx("缺 {0} 个交易日，{1} 至 {2}，之后又有行情", ...values)}</p>;
+}
 
 /** Which stocks miss trading days that nothing explains. The check of completeness records only how many. */
 export function MissingStocks(): JSX.Element {
@@ -15,10 +21,10 @@ export function MissingStocks(): JSX.Element {
       {!gaps ? <p role={query.isError ? "alert" : "status"}>{query.isPending ? t("正在读取。") : query.error?.message}</p>
         : !gaps.stocks.length ? <p>{t("现在一只也没有：上面的数字是上次健康检查时的。")}</p> : (
           <ul className="issue-list" aria-label={t("缺日线的股票")}>
-            {gaps.stocks.map(({ symbol, name, stopped, days, first, last }) => (
-              <li key={`${symbol}/${stopped}`}>
-                <Link className="ops-link" to={`/stock-replay?symbol=${symbol}`}>{name ? `${name} ${symbol}` : symbol}</Link>
-                <p>{stopped ? t("缺 {0} 个交易日，{1} 至 {2}，之后不再有行情", formatNumber(days, 0), first, last) : t("缺 {0} 个交易日，{1} 至 {2}，之后又有行情", formatNumber(days, 0), first, last)}</p>
+            {gaps.stocks.map((stock) => (
+              <li key={`${stock.symbol}/${stock.stopped}`}>
+                <Link className="ops-link" to={`/stock-replay?symbol=${stock.symbol}`}>{stock.name ? `${stock.name} ${stock.symbol}` : stock.symbol}</Link>
+                <Gap {...stock} />
               </li>
             ))}
           </ul>)}

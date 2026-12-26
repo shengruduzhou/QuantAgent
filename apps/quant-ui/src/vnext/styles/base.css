@@ -51,6 +51,9 @@ button, a {
 /* What explains the text beside it. */
 .vnext-shell small { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; line-height: 1.5; }
 
+/* A date is not broken at its hyphens. */
+.vnext-shell time { white-space: nowrap; }
+
 /* Read aloud, not shown. */
 .sr-only {
   position: absolute;
