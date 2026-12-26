@@ -52,7 +52,7 @@ export function JobFailure({ job, logOpen = false }: { job: JobSummary; logOpen?
         {job.exitStatusObserved === false ? <TruthNotice tone="warning">{t("没有观测到退出码，不能断定它是完成还是中断。上面的判断只依据日志。")}</TruthNotice> : null}
         <details open={logOpen}>
           <summary>{failure.logTail.length ? t("错误原文和日志最后 {0} 行", failure.logTail.length) : t("错误原文")}</summary>
-          <p><code>{cut ? `${failure.detail.slice(0, EVIDENCE_LIMIT)}…` : failure.detail}</code>{cut ? <small>{t("全文在日志里。")}</small> : null}</p>
+          <p><code>{cut ? `${failure.detail.slice(0, EVIDENCE_LIMIT)}…` : failure.detail}</code>{cut ? <small>{" "}{t("全文在日志里。")}</small> : null}</p>
           {failure.logTail.length ? <pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre> : null}
         </details>
       </div>
