@@ -187,11 +187,11 @@ test("a page has one tab, which keeps its last address; what an older version sa
 });
 
 test("a pinned tab keeps its address, and the side bar returns to a page as it was left", async () => {
-  // A stock pinned to be kept showed the next one that was opened, and one press in the side bar cleared the search on a page.
+  // A stock pinned to be kept showed the next one that was opened, and one press in the side bar forgot what was chosen on a page.
   installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "电子", detail: "", path: "/?industry=x" }] }]);
   const tab = (id: string, path: string, pinned = false): object => ({ id, path, moduleId: "x", title: "x", pinned, createdAt: 1 });
   window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "home", tabs: [
-    tab("home", "/", true), tab("kept", "/stock-replay?symbol=600519.SH", true), tab("left", "/factors?query=vwap")] }));
+    tab("home", "/", true), tab("kept", "/stock-replay?symbol=600519.SH", true), tab("left", "/factors?factor=alpha042")] }));
   renderApp("/");
   const open = (): string[] => [...document.querySelectorAll<HTMLElement>(".vnext-tab-main")].map((button) => button.title);
   const find = async (text: string): Promise<void> => {
@@ -200,7 +200,7 @@ test("a pinned tab keeps its address, and the side bar returns to a page as it w
   };
   await find("920819");
   fireEvent.keyDown(screen.getByRole("combobox", { name: /^搜索股票/ }), { key: "Enter" });
-  const four = ["/", "/stock-replay?symbol=600519.SH", "/factors?query=vwap", "/stock-replay?symbol=920819.BJ"];
+  const four = ["/", "/stock-replay?symbol=600519.SH", "/factors?factor=alpha042", "/stock-replay?symbol=920819.BJ"];
   await waitFor(() => expect(open()).toEqual(four));
   fireEvent.click(screen.getByTitle(four[1])); // read the pinned one, and open another from there: its own tab takes it
   await find("920002");
@@ -209,7 +209,7 @@ test("a pinned tab keeps its address, and the side bar returns to a page as it w
 
   fireEvent.click(within(await screen.findByLabelText("QuantAgent 模块栏")).getByTitle(/^因子实验室 · /));
   await waitFor(() => expect(document.title).toBe("因子实验室 · QuantAgent"));
-  expect(open()).toContain("/factors?query=vwap");
+  expect(open()).toContain(four[2]);
 
   await find("电子"); // the start page is pinned from the beginning and has one tab all the same
   fireEvent.click(await screen.findByRole("option", { name: /电子/ }));
@@ -220,6 +220,18 @@ test("a pinned tab keeps its address, and the side bar returns to a page as it w
   cleanup();
   renderApp(four[1]);
   await waitFor(() => expect(open()).toEqual(before)); // and all of it is there after a reload
+});
+
+test("the side bar opens a page beside the one in the second pane, which stays as it is", async () => {
+  installFetchMock();
+  const tab = (id: string, path: string, pinned = false): object => ({ id, path, moduleId: "x", title: "x", pinned, createdAt: 1 });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "home", split: { tabId: "right", direction: "right" },
+    tabs: [tab("home", "/", true), tab("right", "/backtests?run=1")] }));
+  renderApp("/");
+  fireEvent.click(within(await screen.findByLabelText("QuantAgent 模块栏")).getByTitle(/^回测 · /));
+  expect(await screen.findByRole("region", { name: "回测 主工作区" })).toBeInTheDocument();
+  expect([...document.querySelectorAll<HTMLElement>(".vnext-tab-main")].map((button) => button.title)).toEqual(["/", "/backtests?run=1", "/backtests"]);
+  expect(within(screen.getByRole("region", { name: "回测 分屏工作区" })).getByText("/backtests?run=1")).toBeInTheDocument();
 });
 
 test("supports duplicate workspace instances and a real split pane", async () => {

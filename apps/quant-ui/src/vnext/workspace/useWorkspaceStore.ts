@@ -189,13 +189,13 @@ export function useWorkspaceStore() {
     navigate(tab.path);
   }, [navigate]);
 
-  /** A page from the side bar: its tab as it was left. */
+  /** A page from the side bar: its tab as it was left. The second pane keeps its own here too. */
   const openPage = useCallback((path: string) => {
-    const tabs = state.tabs.filter((tab) => tab.moduleId === moduleForVNextPath(path).id);
+    const tabs = state.tabs.filter((tab) => tab.moduleId === moduleForVNextPath(path).id && (tab.id === state.activeTabId || tab.id !== state.split?.tabId));
     const open = tabs.find((tab) => tab.id === state.activeTabId) ?? tabs.find((tab) => !tab.copy && !keeps(tab)) ?? tabs[0];
     if (open) activateTab(open.id);
     else navigate(path);
-  }, [activateTab, navigate, state.activeTabId, state.tabs]);
+  }, [activateTab, navigate, state.activeTabId, state.split, state.tabs]);
 
   const closeTab = useCallback((tabId: string) => {
     setState((current) => {
