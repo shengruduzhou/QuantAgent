@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
@@ -92,7 +92,7 @@ test("the detail that was open before the press is not taken for the new one", a
   render(<List late />);
   press("b");
   expect(scrolled).not.toHaveBeenCalled(); // still "a"
-  await vi.waitFor(() => expect(detail()).toHaveTextContent("b"));
+  await waitFor(() => expect(detail()).toHaveTextContent("b"));
   expect(detail()).toHaveFocus();
 });
 

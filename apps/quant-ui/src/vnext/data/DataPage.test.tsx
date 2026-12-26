@@ -248,7 +248,7 @@ describe("files", () => {
       "/system/runtime-index/": TABLE,
     });
     expect(await screen.findByText("还没有匹配的文件，列表正在更新，约几秒。")).toBeInTheDocument();
-    expect(await screen.findByRole("complementary", { name: "选中的文件" }, { timeout: 3_000 })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
+    expect(await screen.findByRole("complementary", { name: "选中的文件" })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
     expect(screen.getByText(/列表更新于/)).toBeInTheDocument();
   });
 
