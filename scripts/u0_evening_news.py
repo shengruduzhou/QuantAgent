@@ -45,6 +45,7 @@ RAW, OUT = (ROOT / "runtime/data/u0/evening_news" / part for part in ("raw", "v1
 MAX_FAILURES = 5                                 # days in a row: the host has had enough of us
 SIDE_BY_SIDE, PATIENCE = 6, 45                   # days; seconds: the host takes 20 to say that a page is gone
 MAX_COPIES = 5                                   # of one page, the oldest first: some are cut off, or show only that it was gone
+NO_COPY, NOT_LOST = "no copy of the list", "the broadcaster still has the list: fetch the day"          # answers, not refusals
 NOT_SERVED = (302, 404)                          # the Internet Archive lists a copy that it cannot show, and points to the next one
 KNOWN_FROM = pd.Timedelta(hours=21)
 SOURCE, OF_COPY = "CCTV evening news", ", copy in web.archive.org of "        # and its time, UTC
@@ -162,9 +163,9 @@ def day_of_copy(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None
     """A day whose list the broadcaster has lost: the list from a copy made when the day was over, its items from the broadcaster."""
     page = client.get(INDEX.format(day), encoding="utf-8")
     if not gone(page.status_code, page.text):
-        return {}, page.error or "the broadcaster still has the list: fetch the day"
+        return {}, page.error or NOT_LOST
     index, error = copy_of(client, INDEX.format(day), lambda page: bool(listed(page)), since=f"{day:%Y%m%d}160000")      # midnight in Beijing
-    return ask(client, day, index) if "html" in index else ({}, error or "no copy of the list")
+    return ask(client, day, index) if "html" in index else ({}, error or NO_COPY)
 
 
 def lost(kept: dict) -> dict[str, str]:
@@ -218,7 +219,7 @@ def keep(raw: Path, days: pd.DatetimeIndex, ask: Callable[[pd.Timestamp], tuple[
             part.replace(path)
             path.with_suffix(".failed").unlink(missing_ok=True)
         with lock:
-            failed, in_a_row = failed + bool(error), in_a_row + 1 if error else 0
+            failed, in_a_row = failed + bool(error), in_a_row + 1 if error and error not in (NO_COPY, NOT_LOST) else 0
             if error:
                 print(f"{day:%Y-%m-%d} {error}", flush=True)
             if in_a_row >= MAX_FAILURES:

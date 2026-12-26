@@ -227,6 +227,11 @@ def test_an_internet_archive_that_refuses_is_asked_nothing_more(tmp_path, monkey
     source = Archive({news.INDEX.format(day): refused(404) for day in days} | {f"{news.COPIES}?{news.INDEX.format(day)}": refused(429) for day in days})
     assert news.fetch_copies(tmp_path, days, source) == 1
     assert len(source.asked) == 2 * news.MAX_FAILURES
+    address = f"https://{link('c')}"
+    source.pages |= copied(address, served(OLD.format(AT_SEVEN)))
+    for day in days[1:]:                                                                                      # "there is none" and "it is not lost" are no refusals
+        source.pages |= copied(news.INDEX.format(day)) if day.day % 2 else {news.INDEX.format(day): archive(day).pages[news.INDEX.format(day)]}
+    assert news.fetch_copies(tmp_path, days, source) == 1 and news.table(tmp_path, DAYS).loc[2, "quality_status"] == "OK"
 
 
 def test_an_item_that_speaks_of_the_error_page_is_not_gone(tmp_path):
