@@ -550,6 +550,9 @@ def test_a_result_whose_entry_was_written_gets_its_place_at_the_next_start(world
     assert "its entry was in the ledger" in app.tidy(left)
     folder = app.book.BOOK / app.entries(app.value_ledger(), "value")[0]["metrics"]["folder"]
     assert app.hash_file(folder / "nav.parquet") == app.entries(app.value_ledger(), "value")[0]["metrics"]["nav_sha256"] and not app.unfinished()
+    left.mkdir()                               # killed between the last step and the clean-up: the result is in its place already
+    app.tidy(left)
+    assert (folder / "nav.parquet").exists() and not app.unfinished()
 
 
 def test_the_entry_names_every_input(world):
