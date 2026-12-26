@@ -314,6 +314,8 @@ def notice_store(tmp_path, monkeypatch):
     (root / "v0").mkdir(parents=True)
     (root / "_raw").mkdir()
     ann.to_parquet(root / "v0" / "announcements.parquet")
+    monkeypatch.setattr(build, "NOTICE_CATALOGUE", build.hash_file(root / "v0" / "announcements.parquet"), raising=False)
+    monkeypatch.setattr(build, "NOTICE_CUTS", "2019-01-31")
     pd.DataFrame({"symbol": ["000001.SZ"], "report_period": pd.Timestamp("2017-12-31"), "available_at": pd.Timestamp("2018-04-30"),
                   "net_profit_parent": 1e6}).to_parquet(root / "v0" / "first_reported_values.parquet")
     filing_store.open_store(root / "_raw" / "notices.sqlite").close()
@@ -334,7 +336,7 @@ def notice_store(tmp_path, monkeypatch):
 
 
 def _notices(root: Path, **changes) -> Namespace:
-    return _args(root, **{"every_notice": None, "cuts": "2019-01-31", **changes})
+    return _args(root, **{"every_notice": None, "cuts": None, **changes})
 
 
 def _change(root: Path, statement: str) -> None:
@@ -420,6 +422,60 @@ def test_no_sample_from_a_table_that_changed_or_from_another_reader(notice_store
     with pytest.raises(SystemExit, match="not the table its manifest describes"):
         build.cmd_notice_sample(_notices(notice_store))
     assert not (build.DATA / "earnings_events" / "v1_for_readers").exists()
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_table_with_look_ahead_is_not_written(notice_store, monkeypatch, allowed):
+    monkeypatch.setattr(build.earnings_events, "next_session", lambda days, sessions: pd.to_datetime(days))
+    with pytest.raises(SystemExit, match="look-ahead.*'available_not_after_announcement': 13"):
+        build.cmd_notice_values(_notices(notice_store, tag="rehearsal" if allowed else "v1", allow_partial=allowed))
+    assert not (build.DATA / "earnings_events").exists()
+
+
+def test_a_table_that_changes_when_rebuilt_at_a_cut_is_not_written(notice_store, monkeypatch):
+    whole = build.earnings_events.notice_table
+    monkeypatch.setattr(build.earnings_events, "notice_table",
+                        lambda listed, *rest: whole(listed, *rest).assign(prior_profit=float(len(listed))))
+    with pytest.raises(SystemExit, match="look-ahead"):
+        build.cmd_notice_values(_notices(notice_store))
+    assert not (build.DATA / "earnings_events").exists()
+
+
+@pytest.mark.parametrize("cuts", ["1990-01-01", "2030-01-01", "2019-01-31,2030-01-01"])
+@pytest.mark.parametrize("tag", ["v1", "rehearsal"])
+def test_a_cut_that_checks_nothing_does_not_pass_a_table(notice_store, monkeypatch, tag, cuts):
+    whole = build.earnings_events.notice_table
+    monkeypatch.setattr(build.earnings_events, "notice_table", lambda listed, *rest: whole(listed, *rest).assign(
+        prior_profit=float(len(listed) if "," not in cuts else 0)))
+    with pytest.raises(SystemExit, match="no --cuts" if tag == "v1" else "checks nothing"):
+        build.cmd_notice_values(_notices(notice_store, tag=tag, allow_partial=tag != "v1", cuts=cuts))
+    with monkeypatch.context() as m, pytest.raises(SystemExit, match="checks nothing"):
+        m.setattr(build, "NOTICE_CUTS", cuts)
+        build.cmd_notice_values(_notices(notice_store))
+    assert not (build.DATA / "earnings_events").exists()
+
+
+def test_no_sample_from_another_catalogue(notice_store, table_v1, monkeypatch):
+    monkeypatch.setattr(build, "NOTICE_CATALOGUE", "0" * 64, raising=False)
+    with pytest.raises(SystemExit, match="another catalogue"):
+        build.cmd_notice_sample(_notices(notice_store))
+    assert not (table_v1.parent / "sample_key.parquet").exists()
+
+
+def test_the_sample_is_drawn_from_the_first_whole_table_and_never_again(notice_store, table_v1, monkeypatch):
+    made = json.loads(table_v1.with_suffix(".manifest.json").read_text())["extra"]
+    assert [made["from"], made["to"]] == list(build.NOTICE_WINDOW)
+    assert made["command_sha256"] == build.hash_file(Path(build.__file__))
+    build.cmd_notice_values(_notices(notice_store, tag="v2", every_notice=["2019-01-01", "2019-12-31"]))
+    with pytest.raises(SystemExit, match="from table v1"):
+        build.cmd_notice_sample(_notices(notice_store, tag="v2"))
+    with monkeypatch.context() as m:
+        m.setattr(build, "NOTICE_WINDOW", ("2012-01-01", "2026-12-26"))
+        with pytest.raises(SystemExit, match="from table v1"):
+            build.cmd_notice_sample(_notices(notice_store))
+    (build.DATA / "earnings_events" / "v0_for_readers").mkdir()
+    with pytest.raises(SystemExit, match="drawn once"):
+        build.cmd_notice_sample(_notices(notice_store))
 
 
 def test_no_sample_from_a_rehearsal_in_any_way(notice_store):
