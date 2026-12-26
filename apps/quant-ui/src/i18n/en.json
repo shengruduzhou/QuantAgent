@@ -841,7 +841,7 @@
  "当前成分": "Current constituents",
  "当前成分，读取于 {0}": "Current constituents, read {0}",
  "当前阶段": "Current stage",
- "当天北京时间 14:57（日本时间 15:57）之前可以撤回": "Can be cancelled until 14:57 Beijing time (15:57 in Japan) on that day",
+ "当天北京时间 14:57（日本时间 15:57）之前可以撤回": "Can be canceled until 14:57 Beijing time (15:57 in Japan) on that day",
  "当天收盘后、北京时间 24 点之前运行第一条命令。错过了，就在之后的日子先后运行后两条，每条要几个小时，见 docs/OPERATIONS.md §3。": "Run the first command that day, after the close and before midnight Beijing time. If that was missed, run the other two on a later day, one after the other; each takes some hours, see docs/OPERATIONS.md §3.",
  "当日决策已冻结，等待执行": "Today's decision is frozen, waiting for execution",
  "当日决策是不交易，已冻结。": "Today's decision is not to trade; it is frozen.",

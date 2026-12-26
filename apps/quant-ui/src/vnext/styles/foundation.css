@@ -486,7 +486,7 @@
 /* Under a finger: 44px to press, and letters of 16px in a field, below which iOS zooms in. */
 @media (pointer: coarse) {
   .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding-block: 13px; }
-  .vnext-shell :is(input, select, textarea) { font-size: max(1rem, var(--vnx-text-body)); }
+  .vnext-shell :is(input, select, textarea) { font-size: max(16px, var(--vnx-text-body)); }
 }
 
 @container pane (max-width: 760px) {
