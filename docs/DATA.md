@@ -34,7 +34,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 | ST 区间 `pit/st_pit_evidence.parquet` | 每日 06:00 | 深市 2016 起；沪/北 2026-07-27 起 |
 | 退市 `pit/delisting_fresh/`，停复牌 `pit/suspension_exchange/` | 每日 06:00 | 退市 371 条（冻结表 `pit/delisting_intervals.parquet` 361 只、367 行）；深市停牌登记没有完整读过（§5） |
 | 交易日历 `pit/trading_calendar.parquet` | 2027-12-31 | 2027 年的 243 日由上交所通知推导，待新浪核对（§5） |
-| 股本 `pit/share_capital/`、申万行业 `pit/industry_sw/` | 2025-08-29 | 按需运行 `u0_share_capital.py`、`u0_industry_sw.py` |
+| 股本 `pit/share_capital/`、申万行业 `pit/industry_sw/` | 2025-08-29 | 按需运行 `u0_share_capital.py`、`u0_industry_sw.py`，再由 `u0_company_table_checks.py` 在表旁写 `checks.json` |
 | 旧行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证证券；当期快照 = 前视，只可用于归因 |
 | FUND_F33 每月输入 `u0/pit_<信号日>_fund_forward/`、`u0/fundamentals/fwd_<信号日>/` | 按月 | `fund_forward.py inputs` 每次写新文件夹 |
 
@@ -89,6 +89,13 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（`notices`、`notice` 查询巨潮，须加 `--allow-network`）。
   `panel --apply` 只接受按 sha256 登记的两个文件（`missing_bars.parquet` 59c69107…、`st35/st_evidence_sse.parquet` 7fa0f9be…；`build` 不覆盖它们），且须有项目所有者的决定（目前没有）；步骤与撤回见 OPERATIONS.md §1。
 
+### 历史股本（`pit/share_capital/`）
+
+- **来源**：东方财富 `RPT_F10_EH_EQUITY`；168,450 行，含退市公司与从未上市公司的占位代码。**可用时点** = 生效日与公告日中较晚的一个；送股、转增、拆并股自生效日起可用（条款总在除权日前公布），其中 126 行的公告日期反而较晚。数下来没有一行早于应有的时点。
+- **与公司报告核对**（`scripts/u0_company_table_checks.py share-capital`）：前十名股东的“持股数 ÷ 比例”圈定报告期末的总股本，与表中当日有效的一行比较。2013 年末至 2025 年中 178,158 份报告里，176,550 份与印出的位数完全相符，510 份（0.29%）相差超过 1%，
+  其中 272 份印的是变动之前的股本（多为刚发行新股）；按 ENG_FV33 规则 A（误差 > 1% 的占比：全体 ≤ 5%、退市公司 ≤ 10%、每类报告 ≤ 7.5%）通过。两次报告之间生效又失效的行看不到：能核对的 117,154 行里比到 72,470 行。
+  对照用的前十名股东表 v6 自己没有通过盲读（名称与状态），这里只用它的持股数与比例；两边各自独立，相符即互证，不符不说明是哪一边错。
+
 ### 带日期的申万一级行业（`pit/industry_sw/`）
 
 - **来源**：`swsresearch.com` 的 `StockClassifyUse_stock.xls`（即 `akshare.stock_industry_clf_hist_sw`）与 2014 / 2021 两张代码表；11,596 个区间、5,697 只，含退市公司。`_raw/` 含 2025-08-29 之后的行，发布表已剔除。
@@ -96,7 +103,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **体系**：行业名带前缀（`SW2014:` / `SW2021:`），任一截面只有一个。2014 体系自 2014-03-24 起，更早不命名；2021 体系自 2021-08-02 起，沪深同日切换。
 - **未知**：无带日期行业即无区间，不用快照填补。沪深各年覆盖 ≥ 99.90%（含退市股）；北交所 20.6% / 50.8% / 94.6% / 96.0% / 99.0% / 99.5%（2020→2025）；B 股不在表内。
   新股上市后通常约一个月才有行业（最长 601399 的 309 天）；302132、001914、601360 在新代码启用前缺失。
-- **核对**：与巨潮 `p_stock2110` 抽查 150 只，一致 591/598（2014 体系）、702/702（2021 体系）。**巨潮没有退市股数据 ⇒ 退市股行业没有独立核对。**
+- **核对**：`scripts/u0_company_table_checks.py industries` 数过，没有一行早于应有的时点，同一只股票的区间不重叠。与巨潮 `p_stock2110` 抽查 150 只，一致 591/598（2014 体系）、702/702（2021 体系）。**巨潮没有退市股数据 ⇒ 退市股行业没有独立核对。**
 - **限制**：只有当期供应商版本，更早被更正过的旧行无法发现；2014 年以来约 80% 的行在计入 31 天之后仍被编辑过，最初内容未知。
 - **适用范围**（独立审计）：2014-03-24 起的一级行业中性化，2021-08-02 处分段；未知行业剔除；不把重分类当作交易信号；北交所 2022 年前不用。
 
