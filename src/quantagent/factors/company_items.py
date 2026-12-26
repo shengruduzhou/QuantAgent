@@ -66,6 +66,7 @@ ITEMS: dict[str, Item] = {
     "cfp_ttm": Item("CFO_TTM / ME", ONE_YEAR, "HQZ B.2.2.17"),
     "cfp_q": Item("CFO_0 / ME", (0,), "HQZ B.2.2.18"),
     "cfp_ia": Item("cfp_q - its mean in the industry", (0,), "LWZ 12"),
+    "cfp_ttm_ia": Item("cfp_ttm - its mean in the industry", ONE_YEAR, "GHZ cfp_ia"),
     "assets_to_market": Item("TA_0 / ME", (0,), "HQZ B.2.2.6"),
     "market_leverage": Item("(TA_0 - EQ_0) / ME", (0,), "HQZ B.2.2.4"),
     # profitability
@@ -92,6 +93,10 @@ ITEMS: dict[str, Item] = {
     "margin_change_ia": Item("margin_change_4q - its mean in the industry", (0, 4), "LWZ 20"),
     "asset_turnover_change_4q": Item("Rev_0 / mean(TA_0, TA_1) - Rev_4 / mean(TA_4, TA_5)", (0, 4), "LWZ 13"),
     "asset_turnover_change_ia": Item("asset_turnover_change_4q - its mean in the industry", (0, 4), "LWZ 14"),
+    "margin_change_ttm": Item("NI_TTM / Rev_TTM - the same four quarters before", tuple(range(8)), "GHZ chpm"),
+    "margin_change_ttm_ia": Item("margin_change_ttm - its mean in the industry", tuple(range(8)), "GHZ chpmia"),
+    "asset_turnover_change_ttm": Item("Rev_TTM / mean(TA_0, TA_4) - the same four quarters before", tuple(range(8)), "GHZ chato"),
+    "asset_turnover_change_ttm_ia": Item("asset_turnover_change_ttm - its mean in the industry", tuple(range(8)), "GHZ chatoia"),
     # investment and financing
     "asset_growth": Item("TA_0 / TA_4 - 1", ONE_YEAR, "HQZ B.2.3.2"),
     "equity_growth": Item("EQ_0 / EQ_4 - 1", ONE_YEAR, "GHZ egr"),
@@ -112,7 +117,7 @@ ITEMS: dict[str, Item] = {
     "accrual_volatility": Item("std((NI_k - CFO_k) / TA_(k+1), k = 0..11), at least 8", (), "LWZ 81", "sixteen quarters; shortened to twelve"),
     "cash_flow_volatility": Item("std(CFO_k / Rev_k, k = 0..11), at least 8", (), "HQZ B.2.4.19", "sixteen quarters; shortened to twelve"),
     "industry_concentration": Item("sum over the industry of (Rev_TTM / sum of Rev_TTM) squared", (), "LWZ 33"),
-    "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine or another alcoholic drink, else 0", (), "GHZ sin", "tobacco and gambling too; Shenwan has no class of tobacco"),
+    "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine, another alcoholic drink or gambling, else 0", (), "GHZ sin", "tobacco too; Shenwan has no class of it"),
     # announcement
     "announcement_return": Item("sum over the sessions -2..+1 around the publication of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
     "announcement_turnover": Item("mean turnover of the sessions -1..+1 over that of the sessions with a trade among -29..-10, at least 15, less 1", (), "GHZ aeavol", "shares traded, not divided by the shares listed"),
@@ -124,11 +129,12 @@ OVER_ME = {"ep_ttm": "net_profit_ttm", "ep_q": "net_profit_q", "bp": "equity", "
            "cfp_q": "cash_flow_q", "assets_to_market": "assets", "market_leverage": "debt", "revenue_change_q_to_me": "revenue_change",
            "earnings_change_q_to_me": "profit_change"}
 #: items less their equally weighted mean over the stocks of the universe in the same Shenwan level-1 industry on that day
-IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_q", "margin_change_ia": "margin_change_4q", "asset_turnover_change_ia": "asset_turnover_change_4q"}
+IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_q", "cfp_ttm_ia": "cfp_ttm", "margin_change_ia": "margin_change_4q", "margin_change_ttm_ia": "margin_change_ttm",
+               "asset_turnover_change_ia": "asset_turnover_change_4q", "asset_turnover_change_ttm_ia": "asset_turnover_change_ttm"}
 YEARLY_GROWTH = ("sales_growth_1", "sales_growth_2", "sales_growth_3")             # all three or none
 RANK_WEIGHTS = (5, 4, 3)
-#: six-digit classes of alcoholic drinks: 白酒 啤酒 其他酒类 葡萄酒 黄酒 of 2014, 白酒 啤酒 其他酒类 of 2021 (SwClassCode_2014.xls, SwClassCode_2021.xls)
-SIN_CLASSES = ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602")
+#: six-digit classes of alcoholic drinks and gambling (博彩, 461001 of 2021): 白酒 啤酒 其他酒类 葡萄酒 黄酒 of 2014, 白酒 啤酒 其他酒类 of 2021 (SwClassCode_2014.xls, SwClassCode_2021.xls)
+SIN_CLASSES = ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602", "461001")
 FROM_PRICES = ("days_since_report", "issuance_3y", "share_growth_1y", "share_growth_20", "industry_concentration", "sales_growth_rank", "sin", "announcement_return",
                "announcement_turnover")
 AT_EVENTS = tuple(name for name in ITEMS if name not in {*OVER_ME, *FROM_PRICES, *IN_INDUSTRY})
@@ -222,6 +228,9 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
         accruals = year["ni"] - year["cfo"]
         liabilities = ta - book
         owed = _positive(liabilities)
+        yearly_turns, yearly_margin = (np.stack([x[:, 4 * n:4 * n + 4].sum(axis=1) for n in (0, 1)], axis=1) for x in (rev, ni))
+        yearly_margin /= _positive(yearly_turns)
+        yearly_turns /= (ta[:, [0, 4]] + ta[:, [4, 8]]) / 2
         years = _positive(np.stack([rev[:, 4 * n:4 * n + 4].sum(axis=1) for n in range(4)], axis=1))
         growth = years[:, :3] / years[:, 1:] - 1
         growth[~np.isfinite(growth).all(axis=1)] = np.nan
@@ -250,6 +259,7 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
             "revenue_growth_q": _positive(rev[:, 0]) / _positive(rev[:, 4]) - 1, "revenue_growth_1q": _positive(rev[:, 0]) / _positive(rev[:, 1]) - 1,
             "revenue_growth_ttm": years[:, 0] / years[:, 1] - 1,
             "increases": np.where(np.isfinite(ended), stop, np.nan), "margin_change_4q": margin[:, 0] - margin[:, 4],
+            "margin_change_ttm": yearly_margin[:, 0] - yearly_margin[:, 1], "asset_turnover_change_ttm": yearly_turns[:, 0] - yearly_turns[:, 1],
             "asset_turnover_change_4q": (rev / middle)[:, 0] - (rev / middle)[:, 4],
             "asset_growth": ta[:, 0] / ta[:, 4] - 1, "equity_growth": eq[:, 0] / eq[:, 4] - 1, "equity_growth_q": eq[:, 0] / eq[:, 1] - 1,
             "equity_change_to_assets": (book[:, 0] - book[:, 4]) / ta[:, 4], "liability_growth": owed[:, 0] / owed[:, 4] - 1,
@@ -502,8 +512,8 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r4"   # under runtime/data; the folder above, r2 and r3 hold earlier tables with other definitions
-SHA256 = "97c81a035626d76de410b88688548dad74a68c6925d7883a788f2296012f8a6c"                         # of company_events.parquet
+FOLDER = "u0/fundamentals/company_items_v1/r5"   # under runtime/data; the folder above, r2, r3 and r4 hold earlier tables with other definitions
+SHA256 = "not built yet"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 
