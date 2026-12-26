@@ -141,6 +141,8 @@ def test_a_twentieth_may_stay_unread_unless_the_document_does_not_print_it():
     with pytest.raises(ValueError, match="third reader has to read 2 rows"):
         check.judge(found, key, (none, reader), {}, _shares(found))
     assert check.judge(found, key, (none, reader), {i: none[i] for i in ask}, _shares(found))["not_printed"] == 2
+    # that it is printed is all that counts of a figure the program did not read, not which figure
+    assert check.disputed(key, _read(key, readings, {places[0]: ("5.00", "元")}), reader) == []
 
 
 def test_two_of_three_readers_decide_and_three_answers_are_an_error():
