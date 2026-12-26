@@ -52,6 +52,8 @@ data = [
   "pypdf>=5,<7",
   # Shenwan publishes its industry history as .xls (scripts/u0_industry_sw.py).
   "xlrd>=2.0,<3",
+  # pandas.read_html, for the dividend pages of Sina (data/ashare/sources.py).
+  "lxml>=5,<7",
   # Real public A-share daily/minute history provider used by the research-only
   # factor cycle. Production certification remains governed by router integrity;
   # installing a package is not evidence of PIT/production quality.
@@ -101,14 +103,16 @@ test = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "httpx>=0.27",
-  # The readers of company filings (.pdf) and of the published .xls tables.
+  # The readers of company filings (.pdf), of the published .xls tables and of HTML tables.
   "pypdf>=5,<7",
   "xlrd>=2.0,<3",
+  "lxml>=5,<7",
 ]
 all = [
   "akshare==1.18.84",
   "pypdf>=5,<7",
   "xlrd>=2.0,<3",
+  "lxml>=5,<7",
   "tushare",
   "baostock>=0.9.3",
   "tickflow",

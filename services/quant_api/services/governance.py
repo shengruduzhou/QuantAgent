@@ -86,7 +86,7 @@ CONDITIONS: tuple[Condition, ...] = (
 )
 
 #: The work is done and waits for the answer to a question of configs/register.json.
-_ASKED = "更正已经备好。在和 Claude 的对话里回答首页“等你决定”中的这个问题之后，才会应用。"
+_ASKED = "更正已经备好。你在和 Claude 的对话里对首页“等你决定”中的这个问题回答“同意”之后，才会应用。"
 
 #: Why a day did not count (scripts/shadow_day_registry.py).
 _DAY_REASONS: tuple[tuple[str, str], ...] = (

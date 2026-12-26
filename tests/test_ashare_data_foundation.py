@@ -190,6 +190,19 @@ def test_a_page_without_text_says_nothing_about_dividends(page, retry_class, row
         assert result.frame.iloc[0][["cash_dividend_per_share", "rights_ratio"]].tolist() == [0.25, 0.4]
 
 
+def test_a_missing_html_parser_stops_the_download_instead_of_failing_every_stock(monkeypatch):
+    from quantagent.data.ashare.sources import SinaSource
+
+    def read_html(*_args, **_kwargs):
+        raise ImportError("lxml not found, please install it")
+
+    monkeypatch.setattr(pd, "read_html", read_html)
+    outcome = _FakeOutcome(None)
+    outcome.text = "<table id='sharebonus_1'></table>"
+    with pytest.raises(ImportError):
+        SinaSource(_FakeClient([outcome])).dividends("000929.SZ")
+
+
 def test_tickflow_entitlement_error_is_classified_not_swallowed():
     class _Refused(Exception):
         status_code = 403               # what every SDK APIError carries

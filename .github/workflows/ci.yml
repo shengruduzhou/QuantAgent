@@ -92,7 +92,7 @@ jobs:
             tests/test_v7_target_initial_weights.py \
             -q
 
-  # The test job has no PyTorch and skips every file that needs it, among them those of the formula engine and the factor study.
+  # The test job has no PyTorch and skips every file that needs it.
   torch-contract:
     runs-on: ubuntu-latest
     steps:
@@ -114,6 +114,8 @@ jobs:
           python -m pip install --upgrade pip wheel setuptools -c requirements/ci-constraints.txt
           python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==2.7.1+cpu" -c requirements/ci-constraints.txt
           python -m pip install -e ".[test]" -r requirements/ci-torch.txt -c requirements/ci-constraints.txt
+      - name: PyTorch can be imported (if not, every test below would only be skipped)
+        run: python -c "import torch; print(torch.__version__)"
       - name: Tests that need PyTorch
         shell: bash
         run: python -m pytest -q -rs $(git grep -l 'importorskip("torch")' -- tests)
