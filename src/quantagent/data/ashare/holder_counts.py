@@ -26,6 +26,7 @@ QUALITY = (
     "conflict",          # several different numbers that the rule cannot separate
     "one_class_only",    # only the holders of one share class are stated, and the company has another
     "no_text",           # the document gave no text
+    "pages_not_stored",  # the words are not in the stored pages and the document has more (set by the builder)
     "other_company",     # the document is another company's report (set by the builder)
 )
 LATER_KINDS = ("month_end_before_publication", "fifth_session_before_publication", "stated_date",

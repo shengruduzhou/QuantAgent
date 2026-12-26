@@ -147,10 +147,10 @@ def test_no_text_and_no_words(text, quality):
 
 
 def test_every_empty_reason_of_the_closed_list_is_covered():
-    """``other_company`` is set by the builder; every other reason has a case above."""
+    """``other_company`` and ``pages_not_stored`` are set by the builder; every other reason has a case here."""
     examples = {"no_words": "x", "no_text": "", "no_number": "股东总数及前十名", "uncertain_digits": "股东总数 12.5万户",
                 "several_columns": "股东总数 138,994 219,570 前 10 名", "implausible": "股东总数 6 户",
                 "conflict": "报告期末股东总数 2,000 户。报告期末股东总数 3,000 户。", "one_class_only": "A股股东总数 5,000 户。H股股东另计。"}
-    assert set(examples) | {"read", "read_sum", "other_company"} == set(QUALITY)
+    assert set(examples) | {"read", "read_sum", "other_company", "pages_not_stored"} == set(QUALITY)
     for quality, text in examples.items():
         assert read(text).quality == quality, quality
