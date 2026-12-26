@@ -71,12 +71,15 @@ def test_an_answer_names_what_it_costs(real) -> None:
     waiting = {row["id"]: row for row in real["decisions"]["open"]}  # an answered question needs none of this
     effects = {(row["id"], choice["answer"]): choice["effect"] for row in waiting.values() for choice in row["choices"]}
     if sealed := effects.get(("blind-test-opening", "先不揭盲")):
-        chances = re.search(r"到第二次约为 (.+?)，", (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8"))[1].split(" / ")
-        assert len(chances) == 3 and all(text in sealed for text in (*chances, "草案", "扣除成本后", "每日流程和这些模型都不能改"))
+        roadmap = (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8")
+        chances = [chance for look in ("到第二次约为", "到最后一次通过的机会约为") for chance in re.search(rf"{look} (.+?)，", roadmap)[1].split(" / ")]
+        assert len(chances) == 6 and all(text in sealed for text in (*chances, "草案", "扣除成本后"))
+        assert "约 2029-07）各看一次" in roadmap and "最后一次查看约在 2029 年 7 月，在那之前每日流程和这些模型都不能改，13 项检验也要等到那时" in sealed
     if scheduled := effects.get(("evening-capture-schedule", "同意")):
         assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-01-04", "Claude"))
     if corrected := effects.get(("second-source-repair", "同意")):
-        assert "完整性检查" in corrected and "揭盲还缺分红数据和评估程序" in corrected and "255 根日线没有这样的对照" in corrected
+        assert "完整性检查" in corrected and "255 根日线没有这样的对照" in corrected
+        assert "揭盲至少还缺分红数据和评估程序；揭盲之前还要再重算一遍全部分数，重新回放第四个候选策略" in corrected  # ROADMAP P0-4
         # The health check on the same page counts 240 holes and one stock that stopped; the two add up to what the question says.
         total, *parts = map(int, re.findall(r"(\d+) 根", waiting["second-source-repair"]["why"]))
         assert total == sum(parts) == 255 and len(parts) == 2
