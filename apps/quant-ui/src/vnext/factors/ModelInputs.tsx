@@ -48,7 +48,7 @@ const STATES: Record<TableState, { label: string; tone: Tone }> = {
   failed: { label: t("检查没有通过"), tone: "danger" },
   otherVersion: { label: t("检查查的是另一版文件，不算数"), tone: "warning" },
   building: { label: t("正在建"), tone: "warning" },
-  absent: { label: t("还没有"), tone: "neutral" },
+  absent: { label: t("尚未建成"), tone: "neutral" },
 };
 
 const LISTS: Record<InputList, { label: string; source: string; links: Array<[string, string]> }> = {
@@ -73,7 +73,15 @@ const counted = (value: number | null): string => (value === null ? t("未知") 
 const columnsOf = (items: InputItem[]): number => new Set(items.filter(({ verdict }) => verdict === "in").flatMap(({ columns }) => columns)).size;
 const haystack = (item: InputItem): string => [item.titleZh, item.titleEn, item.textZh, item.textEn, item.number, ...item.columns, ...item.factors].join(" ").toLowerCase();
 
-function Head(): JSX.Element {
+/** The one-minute answer: how many columns go in, and from where. Left out while a table that names columns is missing. */
+function Total({ data }: { data: ModelInputs }): JSX.Element | null {
+  if (LETTERS.some((group) => data.groups[group]?.columns == null)) return null;
+  const listed = columnsOf(data.items.filter(({ list }) => list !== "own"));
+  const all = columnsOf(data.items);
+  return <p><strong>{t("进模型的一共 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", all, listed, all - listed)}</strong></p>;
+}
+
+function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
   const register = useRegister();
   const question = register.data?.data.questions?.find(({ id }) => id === MODEL);
   return (
@@ -84,11 +92,12 @@ function Head(): JSX.Element {
       </header>
       <div className="atlas-surface-body">
         <p>{t("这个模型把六组信息合起来给股票打分，四种学习方法各占四分之一，每 5 个交易日选一次股。指标进不进来只看我们的数据算不算得出，不看它过去灵不灵。")}</p>
+        {data ? <Total data={data} /> : null}
         <p>
           {t("研究登记里的状态：")}{" "}
           {question ? <span className="atlas-chip" data-tone={QUESTION[question.status].tone}>{QUESTION[question.status].label}</span>
             : <span className="atlas-chip" data-tone="neutral">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</span>}
-          {gap}<Link className="ops-link" to="/runs#questions">{t("在研究问题里看")}</Link>
+          {" "}<Link className="ops-link" to="/runs#questions">{t("在研究问题里看")}</Link>
         </p>
         <p><strong>{question && !BEFORE_A_RESULT.has(question.status) ? t("结论见研究问题。本页只列输入，不放任何业绩数字。") : question ? t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。") : t("读不到状态，不能说它检验过没有。本页只列输入，不放任何业绩数字。")}</strong></p>
         <small>{tx("设计全文：{0}", <Path>{DESIGN}</Path>)}</small>
@@ -162,14 +171,14 @@ function Detail({ item }: { item: InputItem }): JSX.Element | null {
       {item.formula ? <small lang="en">{t("公式（定义表原文）")}{" "}<code>{item.formula}</code></small> : null}
       {item.change ? <small lang="en">{t("和原文的差别（定义表原文）")} {item.change}</small> : null}
       {english ? <small lang="en">{t("理由（定义表原文）")} {english}</small> : null}
-      {links.length ? <small>{LISTS[item.list].source}{gap}{links.map(([label, href]) => <a key={href} className="ops-link" href={href} target="_blank" rel="noreferrer">{label}</a>)}</small> : null}
+      {links.length ? <small>{LISTS[item.list].source}{" "}{links.map(([label, href]) => <a key={href} className="ops-link" href={href} target="_blank" rel="noreferrer">{label}</a>)}</small> : null}
     </details>
   );
 }
 
 function Meaning({ item, taken }: { item: InputItem; taken: Map<string, InputItem> }): JSX.Element {
   const other = item.sameAs ? taken.get(item.sameAs) : undefined;
-  const said = item.sameKind ? SAME[item.sameKind](other ? title(other) : item.sameAs ?? "") : item.factors.length ? t("因子实验室里已经逐个说明过的公开公式。") : text(item);
+  const said = item.sameKind ? SAME[item.sameKind](other ? title(other) : item.sameAs ?? "") : text(item);
   return <>{said || (item.verdict === "out" ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}<Detail item={item} /></>;
 }
 
@@ -220,7 +229,7 @@ export function ModelInputsView(): JSX.Element {
   const data = inputs.data?.data;
   return (
     <>
-      <Head />
+      <Head data={data} />
       {inputs.error ? <StateView state="error" title={t("读不到模型的输入")} detail={inputs.error.message} />
         : !data ? <StateView state="loading" detail={t("正在读取定义表和数据表的状态。")} />
           : (

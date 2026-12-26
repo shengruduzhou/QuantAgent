@@ -38,6 +38,8 @@ test("the address names the view, and the view says that nothing has been tested
   open();
   expect(await screen.findByText("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")).toBeTruthy();
   expect(screen.getByText("准备中")).toBeTruthy();
+  // A group whose table is missing leaves the total unsaid.
+  expect(screen.queryByText(/进模型的一共/)).toBeNull();
   press("因子视图", /单因子读数/);
   expect(screen.getByLabelText("地址").textContent).toBe("");
   press("因子视图", /模型的输入/);
@@ -59,7 +61,7 @@ test("the groups show their columns and the state of their tables, unknown as un
   expect(row(/日内成交/)).toContain("检查查的是另一版文件，不算数");
   expect(row(/资金、持有人、公告/)).toContain("还有检查没做");
   expect(row(/资金、持有人、公告/)).toContain("正在建");
-  expect(row(/公开研究里/)).toContain("还没有");
+  expect(row(/公开研究里/)).toContain("尚未建成");
   expect(within(screen.getByRole("table", { name: "四种学习方法" })).getAllByRole("cell", { name: "四分之一" })).toHaveLength(4);
 });
 
@@ -98,4 +100,9 @@ test("a file that cannot be read is named and nothing is made up for it", async 
   expect(await screen.findByText("没有逐项清单")).toBeTruthy();
   expect(screen.getByText("有文件读不到，下面缺的部分写作未知，不是零：").closest(".iw-truth-notice")?.textContent).toContain("alpha_c37_catalogue.csv");
   expect(screen.queryByRole("table", { name: "逐项清单" })).toBeNull();
+});
+
+test("the total of the columns is said once every group is counted", async () => {
+  open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, C: { columns: 0, tables: [] } } } });
+  expect(await screen.findByText("进模型的一共 5 列：3 列来自两份公开目录，2 列是我们自己的。")).toBeTruthy();
 });

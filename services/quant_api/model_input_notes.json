@@ -107,6 +107,8 @@
   "earnings_change_q_to_me": ["单季净利润比去年同季的增减，相对市值。", "The change of quarterly profit from a year before, against market value."]
  },
  "own": {
+  "Alpha101": ["Alpha101", "Alpha101", "公开的 Alpha101 价量公式；每个是什么，因子实验室里逐个写了说明和公式。", "The published Alpha101 price and volume formulas; the factor lab gives each one’s explanation and formula."],
+  "GTJA191": ["国泰君安 191", "GTJA191", "国泰君安研究报告里的价量公式；因子实验室里有名字和读数，还没有逐个写说明。", "Price and volume formulas from a Guotai Junan research report; the factor lab has their names and readings, and no explanation of each yet."],
   "auction_amount": ["开盘竞价成交额", "Opening auction turnover", "开盘集合竞价成交了多少元。", "Money traded in the opening auction."],
   "first_half_hour_amount": ["开盘半小时成交额", "First half hour turnover", "09:31 到 10:00 成交了多少元。", "Money traded from 09:31 to 10:00."],
   "last_half_hour_amount": ["尾盘半小时成交额", "Last half hour turnover", "14:31 到 15:00 成交了多少元。", "Money traded from 14:31 to 15:00."],

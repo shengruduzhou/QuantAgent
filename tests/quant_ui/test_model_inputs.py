@@ -57,7 +57,7 @@ def test_the_counts_are_those_of_the_tables(empty_quant_ui_settings) -> None:
 def test_every_item_of_the_real_tables_has_its_words(empty_quant_ui_settings) -> None:
     _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
     items = _view(empty_quant_ui_settings)["data"]["items"]
-    silent = [item["id"] for item in items if item["verdict"] != "same" and not item["factors"] and not (item["textZh"] and item["textEn"])]
+    silent = [item["id"] for item in items if item["verdict"] != "same" and not (item["textZh"] and item["textEn"])]
     assert silent == []
     assert [item["id"] for item in items if item["verdict"] == "same" and not (item["sameAs"] and item["sameKind"])] == []
     notes = json.loads(NOTES.read_text(encoding="utf-8"))

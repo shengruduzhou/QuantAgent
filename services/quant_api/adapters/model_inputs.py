@@ -227,6 +227,6 @@ def _library_items(library: dict[str, list[str]], notes: dict) -> list[dict[str,
         words = notes.get("own", {}).get(column, _NO_WORDS)
         items.append(_item(f"own:{column}", "own", "", "E", "in", [column], (words[0] or column, words[1] or column), (words[2], words[3])))
     for name, label, key in (("Alpha101", "Alpha101", "ALPHA_FEATURES"), ("国泰君安 191", "GTJA191", "GTJA_FEATURES")):
-        columns = library[key]
-        items.append(_item(f"own:{label}", "own", "", "E", "in", columns, (name, label), ("", ""), factors=columns))
+        columns, words = library[key], notes.get("own", {}).get(label, _NO_WORDS)
+        items.append(_item(f"own:{label}", "own", "", "E", "in", columns, (name, label), (words[2], words[3]), factors=columns))
     return items
