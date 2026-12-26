@@ -100,6 +100,7 @@ NO_GUARD_NEEDED = {
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
     "scripts/stage10_paper_trade.py": "live paper monitoring, no fit",
     "scripts/stage10_verify_orders.py": "live paper monitoring, no fit",
+    "scripts/u0_index_futures.py": "tables of published prices, in which IC is a futures contract; chooses nothing",
 }
 
 
