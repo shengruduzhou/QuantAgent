@@ -422,6 +422,39 @@ def test_no_sample_from_a_table_that_changed_or_from_another_reader(notice_store
     assert not (build.DATA / "earnings_events" / "v1_for_readers").exists()
 
 
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_table_with_look_ahead_is_not_written(notice_store, monkeypatch, allowed):
+    monkeypatch.setattr(build.earnings_events, "next_session", lambda days, sessions: pd.to_datetime(days))
+    with pytest.raises(SystemExit, match="look-ahead.*'available_not_after_announcement': 13"):
+        build.cmd_notice_values(_notices(notice_store, tag="rehearsal" if allowed else "v1", allow_partial=allowed))
+    assert not (build.DATA / "earnings_events").exists()
+
+
+def test_a_table_that_changes_when_rebuilt_at_a_cut_is_not_written(notice_store, monkeypatch):
+    whole = build.earnings_events.notice_table
+    monkeypatch.setattr(build.earnings_events, "notice_table",
+                        lambda listed, *rest: whole(listed, *rest).assign(prior_profit=float(len(listed))))
+    with pytest.raises(SystemExit, match="look-ahead"):
+        build.cmd_notice_values(_notices(notice_store))
+    assert not (build.DATA / "earnings_events").exists()
+
+
+def test_the_sample_is_drawn_from_the_first_whole_table_and_never_again(notice_store, table_v1, monkeypatch):
+    made = json.loads(table_v1.with_suffix(".manifest.json").read_text())["extra"]
+    assert [made["from"], made["to"]] == list(build.NOTICE_WINDOW)
+    assert made["command_sha256"] == build.hash_file(Path(build.__file__))
+    build.cmd_notice_values(_notices(notice_store, tag="v2", every_notice=["2019-01-01", "2019-12-31"]))
+    with pytest.raises(SystemExit, match="from table v1"):
+        build.cmd_notice_sample(_notices(notice_store, tag="v2"))
+    with monkeypatch.context() as m:
+        m.setattr(build, "NOTICE_WINDOW", ("2012-01-01", "2026-12-26"))
+        with pytest.raises(SystemExit, match="from table v1"):
+            build.cmd_notice_sample(_notices(notice_store))
+    (build.DATA / "earnings_events" / "v0_for_readers").mkdir()
+    with pytest.raises(SystemExit, match="drawn once"):
+        build.cmd_notice_sample(_notices(notice_store))
+
+
 def test_no_sample_from_a_rehearsal_in_any_way(notice_store):
     build.cmd_notice_values(_notices(notice_store, tag="rehearsal", allow_partial=True))
     for allowed in (False, True):

@@ -555,9 +555,16 @@ def reader_state() -> dict:
             "reader_commit": "not committed" if git("status", "--porcelain") else git("log", "-1", "--format=%H")}
 
 
+#: the time table v1 covers, and so the only one a sample is drawn from
+NOTICE_WINDOW = ("2012-01-01", "2026-12-25")
+
+
 def cmd_notice_values(args) -> None:
-    """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3."""
-    state = reader_state()
+    """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3.
+
+    Nothing is written when a row could be used on the day of its notice or a rebuild at a cut differs.
+    """
+    state = {**reader_state(), "command_sha256": hash_file(Path(__file__))}
     if state["reader"] != FROZEN_READER and not args.allow_partial:
         raise SystemExit(f"the reader is not the frozen one: {state['reader']}")
     if args.allow_partial and re.match(r"v\d", args.tag):
@@ -565,7 +572,7 @@ def cmd_notice_values(args) -> None:
     out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
     gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
     source = args.root / args.version
-    start, end = args.every_notice or ("2012-01-01", "2026-12-25")
+    start, end = args.every_notice or NOTICE_WINDOW
     # all earlier ones too: a notice of January can revise one of the October before
     listed = notices(pd.read_parquet(source / "announcements.parquet"), "2000-01-01", end)
     listed = listed[listed["symbol"].str.endswith((".SH", ".SZ"))]
@@ -599,6 +606,8 @@ def cmd_notice_values(args) -> None:
     for cut in (pd.Timestamp(c) for c in (args.cuts or NOTICE_CUTS).split(",")):
         rebuilt = table_of(listed[listed["ann_date"] <= cut], original[original["available_at"] <= cut])
         report["G3"]["cuts"][str(cut.date())] = table_differences(table[table["ann_date"] <= cut], rebuilt, ["document_id"])
+    if late.any() or any(cut["differences"] for cut in report["G3"]["cuts"].values()):
+        raise SystemExit(f"look-ahead, nothing is written: {report['G3']}")
     by_code = {code: symbol for code, symbol in load_master()[["code", "symbol"]].astype(str).itertuples(index=False)}
     guided = fundamental_events.eastmoney_guidance(read_events(args.root, "guidance"), by_code, sessions)
     guided = guided.assign(kind="preview", vendor_value=(guided["profit_lower"] + guided["profit_upper"]) / 2)
@@ -616,10 +625,10 @@ def cmd_notice_values(args) -> None:
     warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
     if state["reader"] != FROZEN_READER:
         warnings += ("read_with_a_reader_that_is_not_the_frozen_one",)
-    extra = {**state, "command_sha256": hash_file(Path(__file__)), "rehearsal": bool(args.allow_partial), "statements": str(source),
+    extra = {**state, "from": start, "to": end, "rehearsal": bool(args.allow_partial), "statements": str(source),
              "announcements_sha256": hash_file(source / "announcements.parquet"),
              "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
-    save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
+    save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=0, warnings=warnings, extra=extra)
     save(to_check.assign(retrieved_at=table["retrieved_at"].dropna().max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney",
          pit_violations=None, warnings=(*warnings, "holds_later_values_only_to_check_the_reader_never_a_feature"))
     (out / "gates.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
@@ -631,9 +640,9 @@ SAMPLE_FROM, SAMPLE_SIZE, SAMPLE_SEED = "2018-10-01", 300, 20261226
 
 
 def cmd_notice_sample(args) -> None:
-    """Draw the random sample of gate G2 once from the complete table.
+    """Draw the random sample of gate G2: once, from table v1 of the whole ``NOTICE_WINDOW``, whatever the arguments.
 
-    ``<tag>_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
+    ``v1_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
     readings of the same notices stay beside the table, in ``sample_key.parquet``.
     """
     folder = DATA / "earnings_events" / args.tag
@@ -646,8 +655,13 @@ def cmd_notice_sample(args) -> None:
         raise SystemExit("the sample is drawn from the complete table, not from a rehearsal")
     if not made["extra"].get("reader") == reader_state()["reader"] == FROZEN_READER:
         raise SystemExit("the table was not read by the frozen reader, or the reader has changed since")
-    if readers.exists() or key.exists():
-        raise SystemExit(f"{readers} or {key} exists: the sample is drawn once")
+    if made["pit_violation_count"] != 0:
+        raise SystemExit("the table has rows with look-ahead")
+    if args.tag != "v1" or [made["extra"].get("from"), made["extra"].get("to")] != list(NOTICE_WINDOW):
+        raise SystemExit(f"the sample is drawn from table v1 of {NOTICE_WINDOW} only")
+    drawn = [*folder.parent.glob("*_for_readers"), *folder.parent.glob("*/sample_key.parquet")]
+    if drawn:
+        raise SystemExit(f"{drawn[0]} exists: the sample is drawn once")
     table = pd.read_parquet(path)
     sample = earnings_events.draw_sample(table[table["ann_date"] >= SAMPLE_FROM], SAMPLE_SIZE, SAMPLE_SEED)
     texts = stored_notices(args.root / "_raw" / "notices_all.sqlite", set(sample["document_id"]))
