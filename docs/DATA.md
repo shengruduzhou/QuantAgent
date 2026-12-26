@@ -342,6 +342,12 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - 首公告日的总资产/净资产可依赖日后副本（≤0.05%，未核对行 ≤0.5%），特征面板不用这些值。
 - `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
 - 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
+  这是 v6 及以前 `guidance_events` 所用的旧读法；这些表保持原样，但今后再运行 `events` 一步会用新读法，数值会略有不同。
+- 业绩预告与快报的首次公布值（`runtime/data/u0/earnings_events/`）：每份公告一行，由 `guidance_values.py`（提交 32b9a15f 起冻结）从原文读出，
+  命令 `notice-values`；修正公告另成一行，不改旧行。只用 2018-09 以前的公告开发；2018-10 以后的正确率尚未检验，由 `notice-sample`
+  抽 300 份交独立读者检查。`growth_*` 照录公告印的变动幅度，亏损公司常指"亏损额的增减"，符号不可直接当作利润增减。
+  `prior_profit` 优先取公告自印的上年数，否则取首次报告值（后者自 2013 年报起才有）。`title_mark` 是巨潮后来加在标题上的字，当天看不到，不得作为特征。
+  `outliers_to_check` 含日后的数，只供核对。标记为 rehearsal / development 的目录是演练，不得用于研究。
 
 不要用于 PIT 研究：`financial_features.build_financial_features`（全样本去极值；对累计值直接 shift）、
 `AkShareFinancialProvider`（把最后公布日当首次公告日）、`runtime/data/v7/silver/fundamentals`（同因，且约 3,650 只）。
