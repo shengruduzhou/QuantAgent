@@ -723,6 +723,11 @@ def test_text_of_the_table_in_a_name(printed, name, doubt) -> None:
     ("HKSC NOMINEES LIMITED", "境外法人", "h_share_nominee"), ("某某股份有限公司未确认持有人证券专用账户", "境内非国有法人", "account"),
     ("未明确持有人", "其他", "account"), ("某某股份有限公司未确权股份托管账户", "其他", "account"),
     ("某某特殊钢股份有限公司破产企业财产处置专用账户", "其他", "other_company"),
+    ("中国某某交通有限公司", "境外法人", "foreign_institution"), ("上海商业银行有限公司", "境外法人", "foreign_institution"),
+    ("深圳某某资本管理有限公司－某某逆向证券投资基金", "其他", "private_fund"), ("宁波某某资产管理中心（有限合伙）－融通5号证券投资基金", "其他", "private_fund"),
+    ("北京某某投资基金管理有限公司－泽泉六号证券投资基金", "其他", "private_fund"), ("广东某某投资管理有限责任公司－尚泰1号证券投资基金", "其他", "private_fund"),
+    ("中国银行－华夏回报二号证券投资基金", "其他", "mutual_fund"), ("交通银行－易方达科讯股票型证券投资基金", "其他", "mutual_fund"),
+    ("上海东方证券资产管理有限公司－东方红睿丰证券投资基金", "其他", "mutual_fund"), ("某某基金管理有限公司－社保核心证券投资基金", "其他", "mutual_fund"),
     ("富士通（中国）有限公司", "境外法人", "other_company"), ("上海世茂企业发展有限公司", "境外法人", "other_company"), ("李峰", "国有法人", "natural_person"),
     ("上海某某有限公司（香港）", "境外法人", "foreign_institution"),
 ])
@@ -748,7 +753,12 @@ def test_a_holder_keeps_its_class_from_report_to_report() -> None:
         ("r1", "金安某某科技集團有限公司", "境外法人"), ("r2", "金安某某科技集团有限公司", "境内非国有法人"), ("r3", "#金安某某科技集团有限公司", "国有法人"))]
     assert settled(one) == ["foreign_institution"] * 3
     two = [(r, "all", 1, "某某有限公司", nature, 9_000_000, None) for r, nature in (("r1", "其他"), ("r2", "国有法人"), ("r3", "境内非国有法人"))]
-    assert settled(two) == ["other_company"] * 3
+    # "其他" beside a company says nothing, so the first nature that says something decides from there on
+    assert settled(two) == ["other_company", "state", "state"]
+    three = [(r, "all", 1, "某某有限公司", nature, 9_000_000, None) for r, nature in (("r1", "境内非国有法人"), ("r2", "国有法人"), ("r3", None))]
+    assert settled(three) == ["other_company"] * 3 and settled(three[1:]) == ["state"] * 2
+    four = [(r, "all", 1, "怡珀新能源", nature, 9_000_000, None) for r, nature in (("r1", "其他"), ("r2", "境内非国有法人"))]
+    assert settled(four) == ["unknown", "other_company"]            # what no rule knew is not handed on
     # the first period came out last: it has no part in the others, and they are no earlier lists for it
     late = REPORTS.assign(available_at=pd.to_datetime(["2021-05-01", "2020-08-31", "2020-10-31"]))
     assert settled(two, reports=late) == ["other_company", "state", "state"]
@@ -868,3 +878,116 @@ def test_a_dash_before_the_free_shares_is_no_minus() -> None:
     row = Holder(1, "浙江某某有限公司", shares=3_095_205)
     _assign(row, _Tail(numbers=[-3_095_205, None, None]), ("nature", "start", "shares", "change", "percent", "restricted", "unrestricted", "state"), [3_095_205, None])
     assert (row.state, row.restricted) == ("none", None)
+
+
+# ------------------------------------------------------------------ v7
+
+def test_a_and_h_shares_on_one_line_are_one_holder() -> None:
+    """601328 2019 to 2020: the class of shares stands before the nature, and the second class follows without a name."""
+    rows = ("中华人民共和国财政部 13,178,424,446 17.75 无 - A 股 国家 4,553,999,999 6.13 无 - H 股 \n香港中央结算（代理人）有限公司 14,968,942,755 20.16 未知 - H 股 境外法人 \n"
+            "香港上海汇丰银行有限公司 13,886,417,698 18.70 无 - H 股 境外法人 \n全国社会保障基金理事会 1,134,886,185 1.53 无 - A 股 国家 1,405,555,555 1.89 无 - H 股 \n"
+            + "".join(f"某某{c}投资集团公司 {s:,} {s / 742_627_266.45:.2f} 无 - A 股 国有法人 \n" for c, s in zip("一二三四五六", range(2_222_588_791, 700_000_000, -250_000_000))))
+    found = read_top_holders(table(rows, "股东名称 期末持股数量（股） 比例（%） 质押或冻结情况 股份状态 数量 股份类别 股东性质"))["all"]
+    assert [(r.name, r.shares, r.percent, r.nature) for r in found.rows[:5]] == [
+        ("中华人民共和国财政部", 17_732_424_445, 23.88, "国家"), ("香港中央结算（代理人）有限公司", 14_968_942_755, 20.16, "境外法人"),
+        ("香港上海汇丰银行有限公司", 13_886_417_698, 18.7, "境外法人"), ("全国社会保障基金理事会", 2_540_441_740, 3.42, "国家"),
+        ("某某一投资集团公司", 2_222_588_791, 2.99, "国有法人")]
+    assert found.quality == "complete" and len(found.rows) == 10
+
+
+def test_a_class_of_shares_in_front_of_the_number_is_no_holder() -> None:
+    """601818: the H shares of the holder above, behind a dash or the change of the period."""
+    rows = ("某某光大集团股份公司 境内法人 \n- A 股 24,000,000 24.00 - \n1,610,000 H 股 3,000,000 3.00 - \n某某再保险股份有限公司 境内法人 \n-196,618 A 股 9,000,000 9.00 - \n- H 股 1,000,000 1.00 - \n"
+            + people(0, 8, lambda n, s: f"{n} 境内自然人 - A 股 {s:,} {s / 1e6:.2f} - "))
+    found = read_top_holders(table(rows, "股东名称 股东性质 \n报告期内增减 \n股份 \n类别 \n持股数量 \n持股 \n比例 \n质押或冻结 \n的股份数量"))["all"]
+    assert [(r.name, r.shares, r.percent, r.state) for r in found.rows[:2]] == [
+        ("某某光大集团股份公司", 27_000_000, 27.0, "none"), ("某某再保险股份有限公司", 10_000_000, 10.0, "none")]
+    assert found.quality == "complete" and not any("股" == r.name[-1:] or r.shares is None for r in found.rows)
+
+
+def test_a_class_of_shares_behind_a_page_end_keeps_the_names_apart() -> None:
+    """600547, 600028: "国投 A 股 1.14 / page end / 中国人寿…沪 / A 股 0.44"."""
+    rows = (people(0, 5, lambda n, s: f"{n} A 股 {s:,} {s / 1e6:.2f} - 无 - ") + "\n\f\n某某人寿保险股份有限公司－传\n统－普通保险产品\nA 股 800,000 0.80 - 无 - \n"
+            + people(6, 4, lambda n, s: f"{n}明 A 股 {s - 100_000:,} {(s - 100_000) / 1e6:.2f} - 无 - "))
+    found = read_top_holders(table(rows, "股东名称 持股数量（股） 持股比例(%) 持有有限售条件股份数量（股） 质押、标记或冻结情况 股份状态 数量"))["all"]
+    assert [r.name for r in found.rows[4:7]] == ["周一鸣", "某某人寿保险股份有限公司－传统－普通保险产品", "郑一鸣明"]
+
+
+def test_a_header_in_disorder_does_not_move_the_nature() -> None:
+    """000657: the header names the nature last, the rows print it first."""
+    rows = "某某五矿股份有限公司 国有法人 30.60% 30,600,000 0 不适用 0 \n国新某某有限公司 国有法人 3.83% 3,830,000 0 不适用 0 \n" + people(0, 8, shenzhen)
+    found = read_top_holders(table(rows, "股东名称 股东 持股比例 持股数量 持有有限售条件的股 质押、标记或冻结情况\n性质 （%） 份数量 股份状\n态 数量"))["all"]
+    assert [(r.name, r.nature, r.name_sure) for r in found.rows[:2]] == [("某某五矿股份有限公司", "国有法人", True), ("国新某某有限公司", "国有法人", True)]
+
+
+def test_a_word_in_the_cell_of_the_state_is_no_holder() -> None:
+    """920284 and 600936 print 有, 601838 prints 否."""
+    header = "股东名称 期末持股数量 比例(%) 持有有限售条件股份数量 质押或冻结情况 股东性质 股份状态 数量"
+    line = lambda n, s, state="无": f"{n} {s:,} {s / 1e6:.2f}% {s:,} {state} 国有法人\n"  # noqa: E731
+    found = read_top_holders(table(line("某某电视台", 9_000_000) + line("某某广播台", 8_000_000, "有  8,000,000") + "".join(
+        line(f"第{c}电视台", 900_000 - 10_000 * k) for k, c in enumerate("一二三四五六七八")), header))["all"]
+    assert found.quality == "complete" and [r.rank for r in found.rows] == list(range(1, 11))
+    assert [(r.state, r.pledged, r.state_shares) for r in found.rows[:3]] == [("none", None, None), ("number_without_a_word", None, 8_000_000), ("none", None, None)]
+    found = read_top_holders(table("".join(f"{n}\n" + line(name, 9_000_000 - n * 100_000, "否") for n, name in enumerate(
+        ["某某金融控股集团有限公司", "HONG LEONG BANK BERHAD", *(f"第{c}电视台" for c in "一二三四五六七八")], 1)), header))["all"]
+    assert found.rows[1].name == "HONG LEONG BANK BERHAD" and {(r.state, r.name_sure) for r in found.rows} == {("none", True)}
+
+
+def test_a_line_left_out_makes_a_short_list_no_complete_one() -> None:
+    from quantagent.data.ashare.top_holders import Reading, _grade
+    rows = lambda count: [Holder(n, f"第{n}电视台" if n != 2 else "A股", shares=None if n == 2 else 1_000_000 - n, percent=1.0) for n in range(1, count + 1)]  # noqa: E731
+    for count, quality, last in ((11, "complete", 10), (10, "partly", 9)):
+        reading = Reading("all")
+        _grade(reading, rows(count))
+        assert (reading.quality, reading.rows[-1].rank, reading.rows[1].name) == (quality, last, "第3电视台")
+
+
+def test_two_words_with_a_number_each_below_each_other() -> None:
+    """600928 2023: 质押 / 冻结 / 61,208,188 / 75,208,188, and the nature is one of shares (法人股)."""
+    header = "股东名称 期末持股数量 比例(%) 持有有限售条件股份数量 质押或冻结情况 股东性质 股份状态 数量"
+    rows = ("某某控股集团有限\n公司 75,208,188 7.52 0 \n质押\n冻结\n61,208,188\n75,208,188\n境内非国\n有法人股\n西安某某有限公司 66,666,659 6.67 0 无 -\n境内国有法\n人股\n"
+            "某某风险投资有限\n公司 50,000,000 5.00 0\n质押 40,000,000 境内国有法\n人股冻结 45,000,000\n" + people(0, 7, lambda n, s: f"{n} {s * 10:,} {s / 1e6:.2f} 0 无 - 境内自然人"))
+    found = read_top_holders(table(rows, header))["all"]
+    assert [(r.name, r.nature, r.state, r.pledged, r.frozen) for r in found.rows[:3]] == [
+        ("某某控股集团有限公司", "境内非国有法人", "pledged+frozen", 61_208_188, 75_208_188), ("西安某某有限公司", "境内国有法人", "none", None, None),
+        ("某某风险投资有限公司", "境内国有法人", "pledged+frozen", 40_000_000, 45_000_000)]
+
+
+def test_a_nature_woven_into_a_fund_leaves_a_doubtful_name() -> None:
+    row = Holder(6, "中国基工商银行股份有限公司－某某混合型证券投资基金金、理财产品7")
+    clean_name(row)
+    assert (row.name, row.nature, row.name_sure) == ("中国工商银行股份有限公司－某某混合型证券投资基金", "基金、理财产品", False)
+
+
+BELOW = "持股5%以上的股东或前十名股东是否存在质押、司法冻结股份 \n{} \n"
+SMALL = "序号 股东名称 期末持有的质押股份数量 期末持有的司法冻结股份数量 \n1 某某控股\n集团有限公司 6,500,000 0 \n2 李四 {} \n合计 {} \n"
+
+
+@pytest.mark.parametrize("below, first, second, third", [
+    (BELOW.format("□是 √否"), ("none", None), ("none", None), "none"), ("", ("no_column", None), ("no_column", None), "no_column"),
+    (BELOW.format("□适用 √不适用"), ("none", None), ("none", None), "none"),
+    (BELOW.format("√是 □否") + SMALL.format("0 100,000", "6,500,000 100,000"), ("pledged", 6_500_000), ("frozen", None), "none"),
+    (BELOW.format("√是 □否") + SMALL.format("100,000", "6,500,000 100,000"), ("pledged", 6_500_000), ("number_without_a_word", None), "no_column"),
+    (BELOW.format("√是 □否") + SMALL.format("0 100,000", "9,500,000 100,000"), ("pledged", 6_500_000), ("frozen", None), "no_column"),     # somebody is missing
+])
+def test_pledges_that_stand_below_the_list(below, first, second, third) -> None:
+    """Beijing's quarters: the list has no column of the state."""
+    from quantagent.data.ashare.top_holders import pledges_below
+    rows = [Holder(1, "某某控股集团有限公司", shares=39_550_205, state="no_column"), Holder(2, "李四", shares=900_000, state="no_column"), Holder(3, "王五", shares=800_000, state="no_column")]
+    pledges_below(below, rows)
+    assert [(r.state, r.pledged) for r in rows[:2]] == [first, second] and rows[2].state == third
+    printed = [Holder(1, "某某", shares=5, state="pledged")]
+    pledges_below(below, printed)
+    assert printed[0].state == "pledged"                            # a column of the list itself counts
+
+
+def test_a_line_above_the_limit_of_holders_abroad_is_the_nominees() -> None:
+    """All holders abroad together may have 30 % of the A shares."""
+    assert holder_classes.LIMIT_ABROAD == 0.30
+    assert [holder_classes.by_size(0.1, a) for a in (0.2999, 0.3001)] == ["northbound", "h_share_nominee"]
+
+
+def test_a_broken_number_moves_the_total_only_by_a_little() -> None:
+    from quantagent.data.ashare.top_holders import _near, _Pair
+    pair = lambda shares: _Pair(0, 1, shares, 50.0, 2, "ps", True)  # noqa: E731
+    assert [_near(pair(n), 1e8) for n in (50_240_000, 49_760_000, 50_260_000, 49_740_000)] == [True, True, False, False]

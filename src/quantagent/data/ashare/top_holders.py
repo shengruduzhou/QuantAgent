@@ -154,7 +154,8 @@ _HEADER_LAST = re.compile("(?:" + "|".join((r"(?<!法人)(?<!法\s人)" if w == 
 _NATURES = ("境内非国有法人", "境内国有法人", "境内自然人", "境外自然人", "境外法人", "国有法人", "境内法人", "境内一般法人", "一般法人", "非国有法人", "国有股东", "外资股东",
             "基金、理财产品等", "基金理财产品等", "基金、理财产品", "国家股", "国有股", "国家", "其他法人", "其他", "其它", "未知", "自然人", "境内非国有", "境外非国有法人",
             "境内合伙企业", "社会法人", "法人", "外资", "境外机构", "境内机构", "有限合伙", "投资基金", "社团法人", "境外企业",
-            "民营法人", "国内自然人", "国内法人", "其他内资", "内资股", "外资股")
+            "民营法人", "国内自然人", "国内法人", "其他内资", "内资股", "外资股",
+            "境内国有法人股", "境内非国有法人股", "国有法人股", "境外法人股", "境内法人股", "非国有法人股")
 _NATURE = "(?:" + "|".join(r"\s*".join(re.escape(c) for c in word) for word in sorted(_NATURES, key=len, reverse=True)) + ")"
 _NATURE_END = re.compile(rf"(?:^|(?<=[\s\)]))\s*(?P<n>{_NATURE})(?:\s*[ABH]\s*股)?\s*$|(?P<m>[境国]\s*[内外]\s*(?:自\s*然\s*人|非\s*国\s*有\s*法\s*人|法\s*人)|国\s*有\s*法\s*人)(?:\s*[ABH]\s*股)?\s*$")
 #: the beginning of a nature whose end stands on the next page
@@ -163,7 +164,7 @@ _NATURE_CUT = re.compile(r"(?<=\s)(?P<n>境(?:\s*[内外](?:\s*(?:非(?:\s*国(?
 _NATURE_INSIDE = re.compile(r"\s(?P<n>境\s*[内外]\s*(?:自\s*然\s*人|非\s*国\s*有\s*法\s*人|法\s*人)|国\s*有\s*法\s*人)\s*\n(?=\s*\S)")
 #: the same at the start of what follows the numbers, for tables that print the nature last
 _NATURE_CUT_LAST = re.compile(r"\s*(?P<n>境\s*内\s*非\s*国\s*有(?:\s*法)?|境(?:\s*[内外](?:\s*(?:非(?:\s*国)?|自(?:\s*然)?|法))?)?|国(?:\s*有(?:\s*法)?)?)\s*(?=\f)")
-_NATURE_START = re.compile(rf"\s*(?P<n>{_NATURE})(?=\s|$)")
+_NATURE_START = re.compile(rf"\s*(?P<n>{_NATURE})(?=\s|$|(?:冻\s*结|质\s*押)\s*\d)")
 #: digits in groups of three; a broken line or a stray blank may stand inside a group
 _GROUPED = r"\d{1,3}(?:\s?,\s?\d\s?\d\s?\d)+(?:\.0 ?\n0(?!\d)| ?\n\.00(?!\d)|\. ?\n00(?!\d)|\.\d{1,2}(?!\d))?"
 _SHARES = rf"(?:{_GROUPED}|\d{{3,11}}(?:\.00)?(?![\d,.%]))"
@@ -176,7 +177,9 @@ _STATE = re.compile(rf"\s*[(并及和、,;]?\s*(?P<w>(?:司\s*法|轮\s*候|被)
                     r"\s*(?:\([^()]{1,60}\)|\))?\s*:?")
 #: "无", "不适用", "无质押和冻结", "不存在质押或冻结情况", "未质押或冻结": the holder has none
 _NO_STATE = re.compile(rf"\s*(?P<w>(?:不\s*存\s*在|没\s*有|无|未\s*(?:被\s*)?(?=质|冻|标))(?:任\s*何)?(?:(?:\s*(?:[、,;或/和及与的]|无|被|司\s*法|轮\s*候))*\s*{_ANY_STATE})+"
-                       r"(?:\s*的?\s*(?:情\s*况|情\s*形|股\s*份(?!有|\s*数)))?|不\s*适\s*用|未\s*知|无(?!\s*锡|\s*限)|不\s*存\s*在|没有|N/?A(?=\s)|正常)")
+                       r"(?:\s*的?\s*(?:情\s*况|情\s*形|股\s*份(?!有|\s*数)))?|不\s*适\s*用|未\s*知|无(?!\s*锡|\s*限)|不\s*存\s*在|没有|N/?A(?=\s)|正常|否(?=\s|$))")
+#: "有 60,333,880" in one cell for pledges and freezes: a number, and nobody can say of which
+_SOME_STATE = re.compile(rf"\s*有(?=\s+{_GROUPED})")
 _NUMBER = re.compile(rf"\s*(?P<v>[-+]?{_GROUPED}|\(\s*{_GROUPED}\s*\)|[-+]?\d+(?:\.\d+)?(?![\d,.]))(?P<unit>\s*(?:%|股(?!份|\s*东)))?")
 _WAN_NUMBER = re.compile(r"\s*(?P<v>[-+]?\d{1,3}(?:,\d{3})*(?:\.\d{1,6})?(?![\d,.]))(?P<unit>\s*%)?")
 _NOTE_MARK = re.compile(r"\s*(?:\(?\s*注\s?\d{0,2}\s*\)?|\(\s*(?:\d|[ABH]\s*股)\s*\)|(?:部\s*分\s*)?[未已]\s*流\s*通[,、]?|部\s*分\s*流\s*通[,、]?|非\s*公\s*开\s*发\s*行\s*认\s*购\s*股\s*份)(?=\s|$|\d|-|部)")
@@ -531,6 +534,8 @@ def _read_tail(text: str, start: int, nature_last: bool, most: int, pair: _Pair 
             if nature_last and (rest_of := _NATURE_START.match(m["n"] + rest[m.end():])):
                 tail.nature = re.sub(r"\s+", "", rest_of["n"])
                 place += rest_of.end() - len(m["n"])
+        elif not tail.states and tail.numbers and (m := _SOME_STATE.match(rest)):
+            tail.states.append(["有", None])
         elif not tail.states and (m := re.match(r"\s*不\s*变(?=\s)", rest)):
             tail.numbers.append(0)                  # in the column of the change
         elif tail.nature is None and (m := _NO_STATE.match(rest)):
@@ -557,6 +562,8 @@ def _read_tail(text: str, start: int, nature_last: bool, most: int, pair: _Pair 
             if glued and rest[m.end()] not in "质冻标托设无未不境国其(":
                 break                               # the number opens a name
             waiting = bool(tail.states) and tail.states[-1][1] is None
+            if not waiting and value and re.match(r"\s*[ABH]\s*股\s*(?:\d|$)", rest[m.end():]) and "\n" in m.group():
+                break                               # the change of the next line, which has the other class of shares
             if waiting and tail.states[-1][0][0] in "无不没未" and _CLASS_BEHIND.match(rest[m.end():]):
                 value = 0                           # "无 -316,704,584 H 股 24.15": the change of the line, before the next class
             if waiting:
@@ -583,8 +590,11 @@ def _read_tail(text: str, start: int, nature_last: bool, most: int, pair: _Pair 
         tail.nature = re.sub(r"\s+", "", m["n"])
         place += m.end()
     if nature_last and (m := _CLASS_BEFORE.match(text[place:])):
-        tail.nature = tail.nature or re.sub(r"\s+", "", m["c"])
         place += m.end()
+        if tail.nature is None:                     # "无 - A 股 国家": the class stands before the nature
+            behind = _NATURE_START.match(text[place:])
+            tail.nature = re.sub(r"\s+", "", behind["n"] if behind else m["c"])
+            place += behind.end() if behind else 0
     tail.end = place
     return tail
 
@@ -741,13 +751,23 @@ def _assign(holder: Holder, tail: _Tail, columns: tuple[str, ...], lead: list) -
     words = [s for s in tail.states if s[0]]
     found = []
     change_behind = "change" in columns and "state" in columns and columns.index("change") > columns.index("state")
-    for word, number in tail.states:
+    for place, (word, number) in enumerate(tail.states):
         if word is None:
             continue
+        second = next(iter(tail.states[place + 1:]), ["", None])
+        if word in ("质押冻结", "冻结质押") and number and second[0] is None and second[1] and max(number, second[1]) <= (holder.shares or 0):
+            # the words below each other in one cell and the numbers in the next: the first belongs to the first
+            for state, value in zip((word[:2], word[2:]), (number, second[1])):
+                found.append(dict(_STATE_WORDS)[state])
+                setattr(holder, found[-1], value)
+            continue
         hits = [state for chinese, state in _STATE_WORDS if chinese in word]
-        if word[0] in "无不没" and number and change_behind:
+        if word == "有":
+            found.append("number_without_a_word")
+            holder.state_shares = number
+        elif word[0] in "无不没否" and number and change_behind:
             found.append("none")                    # the number is the change of the holding, the column behind the state
-        elif word[0] in "无不没" and number and number >= 1000 and number != holder.shares or hits and word[0] == "未" and number:
+        elif word[0] in "无不没否" and number and number >= 1000 and number != holder.shares or hits and word[0] == "未" and number:
             found.append("contradictory")           # "无 47,982,376"; the whole holding again is a form of some companies
             holder.state_shares = number
         elif hits and word[0] in "无不没未":
@@ -980,6 +1000,9 @@ def read_all(table: Table, known: frozenset[str] | set[str] = frozenset()) -> Re
         ends = [_read_tail(text, p.end, True, 4, p).nature for p in pairs]
         nature_last = sum(n is not None for n in ends) > len(pairs) // 2 and not any(
             _NATURE_END.search(text[a.end:b.start]) for a, b in zip(pairs, pairs[1:]))
+    if nature_last and len(pairs) >= MIN_FITTING:   # a header with its lines in disorder: the rows say where the nature stands
+        front = text[:pairs[0].start]
+        nature_last = not (_NATURE_END.search(front[:_strip_lead(front, 1, True)[0]]) and _read_tail(text, pairs[-1].end, True, 4, pairs[-1]).nature is None)
     before_pair = [c for c in columns if c in ("change", "start") and "percent" in columns
                    and columns.index(c) < columns.index("percent")]
     after_pair = [c for c in columns if c in ("change", "restricted", "unrestricted") and c not in before_pair]
@@ -996,6 +1019,8 @@ def read_all(table: Table, known: frozenset[str] | set[str] = frozenset()) -> Re
             continue
         behind = next((p.start for p in fitting if p.start >= pair.end), len(text))
         gap = text[tail.end:pair.start]
+        if m := re.search(r"(?<=\s)[ABH]\s*股\s*$", plain(gap)):
+            gap = gap[:m.start()]                   # the class of the shares, in a cell before the number
         end, lead = _strip_lead(gap, len(before_pair), pair.order == "sp")
         nature = None
         if not nature_last and (m := _NATURE_END.search(gap[:end])):
@@ -1238,10 +1263,17 @@ _STATE_INSIDE = re.compile(r"(?<=[\u4e00-\u9fff])\.\s?[\d,.]*\s*(?:不适用|质
 _STATE_LAST = re.compile(r"(?<=公司)(?:质押|冻结|标记)\s*\d[\d,]{4,}$")
 
 
+#: "中国基工商银行…证券投资基金金、理财产品7": the nature 基金、理财产品 in the column beside the name, and the next row's number
+_WOVEN_FUND = re.compile(r"(?<=基金)金、理财产品等?\d{0,2}$")
+
+
 def clean_name(row: Holder) -> None:
     """Take off a name what the cells beside it left; a nature found there is the row's if it has none."""
     if m := _DIGITS_OF_A_CELL.search(row.name or ""):       # "投资管理有限,3公司": the end of a number broken over two lines
         row.name, row.name_sure = row.name[:m.start()] + row.name[m.end():], False
+    if m := _WOVEN_FUND.search(row.name or ""):
+        row.nature, row.name_sure = row.nature or "基金、理财产品", False
+        row.name = re.sub(r"基(?!金)", "", row.name[:m.start()], count=1)
     before = None
     while before != row.name and row.name:
         before = row.name
@@ -1255,7 +1287,7 @@ def clean_name(row: Holder) -> None:
         if (m := _NATURE_AND_CLASS.search(row.name) or _BACK.search(row.name)) and m.start() >= 2:
             row.nature = row.nature or m["n"] or next((m.groupdict().get(k) for k in "opq" if m.groupdict().get(k)), None)
             row.name = row.name[:m.start()]
-        row.name = _CLASS_LAST.sub("", row.name).rstrip()
+        row.name = re.sub(r"(?<=.{4})[,，]?\s*其中[:：]?\s*[-－]?$", "", _CLASS_LAST.sub("", row.name)).rstrip()
         row.name = _TWICE.sub(r"\1", without_short_name(row.name))
 
 
@@ -1286,6 +1318,8 @@ def name_doubt(name: str) -> bool:
 
 def _drop_index(rows: list[Holder], always: bool = False) -> None:
     """Take the number of the row off the names where the table numbers its rows and no blank stands behind."""
+    for r in rows if always else ():                # "1 0王玉琴": the digits below each other
+        r.name = re.sub(r"^1\s0(?=[^\d\s])", "10", r.name) if r.rank == 10 else r.name
     numbered = [r for r in rows if re.match(rf"{r.rank}(?=[\u4e00-\u9fff#*\s])", r.name)]
     if always or [r.rank for r in numbered] == [1] or len(numbered) >= max(3, len(rows) // 2):
         for r in numbered:
@@ -1334,6 +1368,9 @@ def _count_once(reading: Reading, rows: list[Holder]) -> None:
 
 
 def _grade(reading: Reading, rows: list[Holder]) -> None:
+    # a class of shares or 有 in the place of a name, and no number: a cell of the row above, which takes no rank
+    cells = [r for r in rows if r.shares is None and (r.name == "有" or r.name and _ONLY_A_CLASS.fullmatch(r.name))]
+    rows[:] = [r for r in rows if r not in cells]
     if any(r.shares is None and _OTHER_TABLE.search(r.name) for r in rows):
         rows[:] = [r for r in rows if r.shares is not None or r.name and not _OTHER_TABLE.search(r.name)]
         reading.rows_printed = len(rows)
@@ -1343,6 +1380,7 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
     joined, reading.rows_printed = _join_classes(rows), len(rows) + reading.repeated
     move_ends(rows)
     for row in rows:
+        row.nature = re.sub(r"(?<=法人)股$", "", row.nature or "") or None
         clean_name(row)
         if name_doubt(row.name):
             row.name_sure = False
@@ -1361,8 +1399,8 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
     elif len(rows) + joined >= 10:
         reading.quality = "complete"
         reading.note = "one holder fills two of the ten rows" if len(rows) < 10 else None
-    else:
-        reading.quality = "fewer_than_ten"
+    else:                                           # with a line left out, nobody can say that the table ends before the tenth
+        reading.quality = "partly" if cells else "fewer_than_ten"
 
 
 # ------------------------------------------------------------------ the list of freely tradable shares
@@ -1563,6 +1601,44 @@ def classes_as_one(table: Table) -> Table | None:
     return replace(table, raw=raw, text=text) if text != table.text else None
 
 
+#: Beijing's interim reports have no column for pledges; they answer below the list: "是否存在质押、司法冻结股份 √是 □否"
+_ANSWER_BELOW = re.compile(r"质\s*押\s*、?\s*(?:或\s*)?司\s*法\s*冻\s*结\s*(?:的\s*)?股\s*份\s*(?P<yes>[√□])\s*(?:是|适\s*用)\s*(?P<no>[√□])\s*(?:否|不\s*适\s*用)")
+_TABLE_BELOW = re.compile(r"质\s*押\s*股\s*份\s*数\s*量\s*期\s*末\s*持\s*有\s*的\s*司\s*法\s*冻\s*结\s*股\s*份\s*数\s*量(?P<rows>[\s\S]{0,1500}?)合\s*计(?P<total>[^\n]*)")
+
+
+def pledges_below(text: str, rows: list[Holder]) -> None:
+    """Fill the states that a list without their column leaves open from the answer and the small table printed below it.
+
+    Who is not in that table has none, but only where the numbers found add up to its last line. One number in a row of
+    two columns is not known to be a pledge.
+    """
+    answer = _ANSWER_BELOW.search(text)
+    if not answer or answer["yes"] == answer["no"] or any(r.state != "no_column" for r in rows if r.shares):
+        return
+    if answer["no"] == "√":
+        for row in rows:
+            row.state = "none" if row.shares else row.state
+        return
+    table = _TABLE_BELOW.search(text, answer.end(), answer.end() + 2000)
+    if not table:
+        return
+    cell, sums, found = rf"({_GROUPED}|0|-)(?![\d,])", [0, 0], {}
+    for row in rows:
+        name = r"\s*".join(re.escape(c) for c in re.sub(r"\s", "", plain(row.name or "")))
+        if row.shares and len(name) > 1 and (m := re.search(rf"(?<=\s){name}\s+{cell}(?:[^\S\n]+{cell})?", table["rows"])):
+            found[row.rank] = numbers = [None if n is None else _int(n) if n != "-" else 0 for n in m.groups()]
+            sums = [a + (b or 0) for a, b in zip(sums, numbers)]
+    totals = [_int(n) for n in re.findall(rf"{_GROUPED}|(?<!\S)0(?!\S)", table["total"])]
+    for row in rows:
+        pledged, frozen = found.get(row.rank, (0, 0))
+        if row.rank in found and frozen is None and pledged:
+            row.state, row.state_shares = "number_without_a_word", pledged
+        elif row.shares and (row.rank in found or totals == sums and all(None not in n for n in found.values())):
+            row.pledged, row.frozen = pledged or None, frozen or None
+            row.state = "+".join(w for w, n in (("pledged", pledged), ("frozen", frozen)) if n) or "none"
+        row.above_holding |= bool(row.shares) and max(row.pledged or 0, row.frozen or 0, row.state_shares or 0) > row.shares
+
+
 def _better(a: Reading, b: Reading) -> Reading:
     key = lambda r: (_RANKING[r.quality], -sum(x.shares is not None for x in r.rows))
     return b if key(b) < key(a) else a
@@ -1602,6 +1678,7 @@ def read_top_holders(text: str | None) -> dict[str, Reading]:
                         r.name_sure for r in result["all"].rows):
                     result["all"] = again
     agree_names(result["all"], result["free"])
+    pledges_below(plain(body), result["all"].rows)
     return result
 
 

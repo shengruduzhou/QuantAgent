@@ -3,8 +3,9 @@
 Written rules on the printed name and the printed nature, tried in order; the first that applies decides. A name
 says more than a nature (a mutual fund is printed as 其他, 未知 or even 境内非国有法人, depending on the company), so
 the rules on names come first and the nature decides only what no name rule knows. ``basis`` says which of the
-two it was. ``classify`` looks at one line. ``settle_classes`` then looks at the company's earlier reports that were public
-by then: a holder keeps the class it had, and the lines of Hong Kong's clearing house are told apart.
+two it was, or ``default``: a company of which neither says more. ``classify`` looks at one line. ``settle_classes`` then
+looks at the company's earlier reports that were public by then: a holder keeps the class that a rule or a printed nature
+gave it, and the lines of Hong Kong's clearing house are told apart.
 """
 from __future__ import annotations
 
@@ -58,6 +59,9 @@ _LATIN_ORGANISATION = (r"\b(?:LTD|LIMITED|BANK|FUNDS?|PLC|INC|CORP|CORPORATION|A
                        r"HOLDINGS?|ASSOCIATION|AKTIENGESELLSCHAFT|BANKAKTIENGESELLSCHAFT|PARIBAS|CORPORA|PENSION|CAPITAL|PARTNERS|COMPANY|GROUP|GMBH|N\.?V|B\.?V|PTE|SECURITIES|ASSET|MANAGEMENT|INTERNATIONAL|A/C|ETF|INDEX|UBS|CITIGROUP|"
                        r"JPMORGAN|MORGAN|GOLDMAN|BARCLAYS|MERRILL|NOMURA|HSBC)\b")
 
+#: a manager that may offer funds to the public, or a bank that keeps them; other managers' 证券投资基金 are private funds
+_PUBLIC_MANAGER = r"银行|商行|银股份|基金|证券|信托|保险|人寿|泰康资产|人保资产|太平资产|国寿|国际金融"
+_FORMS_FOR_THE_PUBLIC = r"开放式|(?:混合|股票|债券|指数)型|\(LOF\)|\(QDII\)|ETF"
 #: (class, pattern on the plain name in capitals without blanks between Chinese characters)
 _NAME_RULES = tuple((kind, re.compile(pattern)) for kind, pattern in (
     ("h_share_nominee", r"香港\(?中央结算.{0,8}代理|中央结算\(?代理|(?:HKSCC?|HONGKONGSECURITIESCLEARINGCOMPANY)\(?NOMI|香港中央结算.{0,6}代理人|香港.{0,4}结算代理人"),
@@ -67,7 +71,8 @@ _NAME_RULES = tuple((kind, re.compile(pattern)) for kind, pattern in (
     ("employee_plan", r"员工持股|职工持股|员工激励|股权激励|员工.{0,6}持股计划|事业合伙人持股"),
     ("social_security", r"社保基金|社会保障基金|基本养老保险|企业年金|职业年金|养老金(?:产品|计划)|年金计划"),
     ("state", r"中证金融资产管理计划|中国证券金融股份|中央汇金|国有资产监督管理|国资委|财政部|人民政府|财政局|财政厅|国有资产管理(?:局|委员会|办公室|中心)|外汇管理局|梧桐树投资"),
-    ("private_fund", r"私募"),
+    ("private_fund", rf"私募|^(?!.*(?:{_FORMS_FOR_THE_PUBLIC}))(?:(?:(?!{_PUBLIC_MANAGER})[^-])*(?:公司|合伙\)|企业|中心|\))-+.*证券投资基金$|"
+                     r"(?!.*(?:银行|信托)).*-.*[\d一二三四五六七八九十][号期]证券投资基金$)"),
     ("foreign_institution", r"南方东英|\(香港\).*-.*(?:基金|ETF)"),
     ("mutual_fund", r"证券投资基金|\(LOF\)|\(QDII\)|\(FOF\)|^[#*]*基金-?[\u4e00-\u9fff]{2}$|^[#*]*[\u4e00-\u9fff]{2}基金$|"
                     r"^(?!.*(?:公司|企业|中心|计划|组合|[-(])).{3,}(?:混合|股票|债券|指数增强|ETF)(?:[ACE]|基金)?$"),
@@ -88,7 +93,7 @@ _COMPANY_NAME = re.compile(r"公司|企业|合伙|集团|厂|中心|协会|银�
 #: a company registered in the mainland by its own name, whatever nature is printed once ("金安国际科技集团有限公司" has two)
 _MAINLAND = re.compile(r"^(?!.*(?:香港|澳门|台湾|BVI|开曼)).*(?:"
                        r"\((?:中国|上海|北京|深圳|广州|天津|苏州|厦门|青岛|宁波|杭州|江苏|浙江|广东|福建|山东)\)|"
-                       r"^(?:中国|北京|上海|天津|重庆|深圳|广州|宁波|杭州|苏州|厦门|青岛|大连|南京|无锡|常州|珠海|东莞|佛山|成都|武汉|西安|长沙|合肥|福州|济南|烟台|拉萨|"
+                       r"^(?:北京|上海(?!商业银行)|天津|重庆|深圳|广州|宁波|杭州|苏州|厦门|青岛|大连|南京|无锡|常州|珠海|东莞|佛山|成都|武汉|西安|长沙|合肥|福州|济南|烟台|拉萨|"
                        r"江苏|浙江|广东|福建|山东|河北|河南|湖北|湖南|江西|安徽|四川|贵州|云南|海南|陕西|山西|辽宁|吉林|黑龙江|甘肃|青海|新疆|西藏|内蒙古|广西|宁夏)"
                        r"(?!.*(?:LIMITED|LTD))).*(?:公司|合伙\)|合伙企业|集团)")
 #: frequent family names that begin no short name of a company
@@ -140,10 +145,12 @@ def classify(name: str | None, nature: str | None = None) -> tuple[str, str | No
             return "foreign_institution", "name"
     elif re.search(r"\(?(?:香港|BVI|澳门|台湾)\)?.*(?:公司|企业)$|有限公司\((?:香港|BVI)\)|國|灣", text) and nature not in _COMPANY_NATURE:
         return "foreign_institution", "name"
-    if kind == "exchangeable" or _COMPANY_NAME.search(text):
+    if kind == "exchangeable":
         return "other_company", "name"
     if nature in _COMPANY_NATURE:
         return "other_company", "nature"
+    if _COMPANY_NAME.search(text):
+        return "other_company", "default"           # not known to be anything else: a later report may say 国有法人
     if re.fullmatch(r"[*#☆]*[\u4e00-\u9fff]{2,3}(?:[·.]?[\u4e00-\u9fff]{1,8})?", text) and len(text.strip("*#☆")) <= (12 if "·" in text else 4):
         return "natural_person", "name"
     return "unknown", None
@@ -265,7 +272,7 @@ def settle_classes(rows: pd.DataFrame, reports: pd.DataFrame, capital: pd.DataFr
 
     A holder has the class it had most recently in a list of the company for an earlier period that was public by then,
     and only if there is none the class of what is printed now. No report published later than a row's own has a part in it.
-    What is text of the table and no name is ``unknown`` and hands nothing on.
+    Only a class from a rule on names or from a printed nature is handed on, never ``unknown`` or a ``default``.
     """
     text = lambda column: [None if v is None or v is pd.NA or v != v else v for v in column]  # noqa: E731
     order = reports.sort_values(["symbol", "report_period", "available_at"])
@@ -304,8 +311,9 @@ def settle_classes(rows: pd.DataFrame, reports: pd.DataFrame, capital: pd.DataFr
                 old = _last_public(classes.get(fold, []), day)
                 now[fold] = (old, "earlier_report") if old and old != kind else (kind, basis)
             kinds[i], bases[i] = now[fold]
-        for fold, (kind, _) in now.items():
-            classes.setdefault(fold, []).append((day, kind))
+        for fold, (kind, basis) in now.items():
+            if basis in ("name", "nature", "earlier_report"):
+                classes.setdefault(fold, []).append((day, kind))
         if waiting:
             before = dict(_last_public(custody, day) or {})
             lines = [{"word": kind == "h_share_nominee", "shares": shares[i], "list": lists[i],
