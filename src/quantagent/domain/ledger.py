@@ -217,6 +217,9 @@ class CanonicalLedger:
             if event_payload
             else None
         )
+        action = payload.get("corporateAction")
+        if action and "writtenOff" in action:  # an unreleased name of ``booked``; unread, it would bring the shares back
+            raise LedgerCorruption(f"record {payload['sequence']} says writtenOff, which this version does not read")
         return LedgerRecord(
             sequence=int(payload["sequence"]),
             recorded_at=payload["recordedAt"],
@@ -225,7 +228,7 @@ class CanonicalLedger:
             event=event,
             trade_date=payload.get("tradeDate"),
             intent=payload.get("intent"),
-            corporate_action=payload.get("corporateAction"),
+            corporate_action=action,
         )
 
     @staticmethod
