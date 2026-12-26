@@ -149,4 +149,5 @@ Built at `6c4cd7ab`. Every limit but F2 held in the comparison of 07:05, the fir
   never from `dataset.parquet`; `buy_excluded` is obeyed; no Beijing; an unknown limit stays blocked; each corrected factor is a new trial; E influences no choice.
 - **E was run on 2026-12-26**, on the code of `47f98a5d` (exit code 0, up to 21.4 GB). The bought value with unknown ST on r33 is 0: holds. The run on r29 gives E1's stored daily values again: holds. R0 on both panels and the paired difference with its interval: computed; they have no limit.
   The figures stand in `runtime/data/gold/full_universe_r33/comparison_e/` only, to be read by the statistician only until ALPHA_C33 is registered.
+  Opened the same day, after ALPHA_C33 had been registered (`d247eaa0`) and started: R0 earned 14.54 % a year net on r29 and 14.28 % on r33, a difference of −0.26 points with a 95 % interval of [−1.78, +0.85]; of the bought value 46.2 % had an unknown ST state on r29.
 - **After the code review** (`3b3b77be..a5276651`): the frozen candidates of the blinded test keep the close for a missing turnover, by a named argument; r33 and its libraries never use it.
