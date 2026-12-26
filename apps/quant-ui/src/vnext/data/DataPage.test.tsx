@@ -63,7 +63,8 @@ test("a dataset that a person has to fetch comes with the whole command", async 
   const health = operationsHealth();
   const command = "cd /srv/quant && AI_quant_venv/bin/python3 scripts/u0_eod_snapshot.py capture --allow-network";
   open("/runtime?view=data&dataset=market_panel", { "/operations/health": { ...health, datasets: health.datasets.map((item) => (item.id === "market_panel" ? { ...item, command } : item)) } });
-  expect(within(await screen.findByRole("complementary", { name: "选中的数据集" })).getByText(command).tagName).toBe("CODE");
+  const inspector = await screen.findByRole("complementary", { name: "选中的数据集" });
+  expect(within(inspector).getByRole("button", { name: "复制" }).closest(".atlas-command")?.querySelector("code")?.textContent).toBe(command);
 });
 
 const calls = (fetchMock: ReturnType<typeof vi.fn>, path: string): string[] => fetchMock.mock.calls.map(([input]) => String(input)).filter((url) => url.includes(path));
