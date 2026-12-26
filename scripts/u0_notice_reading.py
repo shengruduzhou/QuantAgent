@@ -1,31 +1,38 @@
 #!/usr/bin/env python3
 """Gate G2 of EVENT_C33: 300 profit notices read blind, and what the frozen reader made of them.
 
+  pages     with --allow-network, the original of every notice of the sample, and its text with the columns kept apart
   sheets    the readers' sample in files of a few dozen notices, with the rules beside them
   third     the notices on which the two readers differ, and twenty others among them, for a third reader
   judge     settles every cell from the three answers, then opens the program's readings and counts, once
 
-The rules are section 6 of docs/research/preregistrations/EVENT_C33_preregistration.md. ``sheets`` and ``third`` never
-open the program's readings. ``judge`` does, and only for answers whose sha256 stand in the committed text.
-
-An answer file is a JSON list with every notice once: {"number", "parts": [{"kind", "period_end", "lower", "upper",
-"change_lower", "change_upper", "change_of", "prior", "prior_adjusted"}]}. A figure is given as printed, with its unit.
+The rules are section 6 of docs/research/preregistrations/EVENT_C33_preregistration.md. Only ``judge`` opens the
+program's readings, and only for answers whose sha256 stand in the committed text. An answer file is a JSON list with
+every notice once, in the form that RULES describe.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
+import hashlib
+import io
 import json
 from pathlib import Path
 import random
 import re
+import sqlite3
 import subprocess
 import unicodedata
 
 import pandas as pd
+import pypdf
 
+from quantagent.data.ashare import filing_store
 from quantagent.data.ashare.earnings_events import READ
+from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.manifest import hash_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +40,7 @@ TEXT = ROOT / "docs/research/preregistrations/EVENT_C33_preregistration.md"
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 SAMPLE = RUNTIME / "earnings_events/v1_for_readers/sample.jsonl"
 TABLE = RUNTIME / "earnings_events/v1"
+RAW = RUNTIME / "fundamentals/_raw"
 REPORTED = RUNTIME / "fundamentals/v6_20261226a/first_reported_values.parquet"
 SIZE, UNDISPUTED, SEED = 300, 20, 20270107
 
@@ -48,17 +56,20 @@ LIMITS = ((294, 6), (261, 5), (227, 4), (192, 3), (156, 2))
 RULES = f"""What to copy from each notice
 
 You see the title, the date and the text of notices of Chinese listed companies, as extracted from the PDF. A label, a
-number or a word may be broken over two or more lines: join its parts. If the columns of a table cannot be told apart, open
-the notice itself: pdf/<number>.pdf, and pdf/<number>.txt, its text with the columns kept apart.
+number or a word may be broken over two or more lines: join its parts. If the text is empty or garbled, or the columns of
+a table cannot be told apart, open the notice itself: pdf/<number>.txt, its text with the columns kept apart, and
+pdf/<number>.pdf.
 
-A notice can hold several parts: several periods, or a flash result (业绩快报) together with a preview (业绩预告). Copy
-every part separately. For each part:
+For every notice return its number and its parts, a list. A notice can hold several parts: several periods, or a flash
+result (业绩快报) together with a preview (业绩预告). Copy every part separately. A notice that announces no result has one
+part: kind neither, period_end empty, {ABSENT} in every other cell, change_of none. Each part has these cells:
 
-kind          preview: the company estimates a result (业绩预告, 预计, 预增, 预亏, 修正公告 ...); flash: 业绩快报, preliminary
-              figures of a period that is over; neither: no result of the company itself. A notice that only tells the
-              result of a subsidiary is neither.
-period_end    the last day of the period that begins on January 1, YYYY-MM-DD (半年度 = 06-30, 前三季度 = 09-30).
-              Never the single second, third or fourth quarter; the first quarter is a period of its own (03-31).
+kind          preview: the company estimates a result (业绩预告, 预计, 预增, 预亏 ...); flash: 业绩快报, preliminary figures of a
+              period that is over; neither: no result of the company itself. A notice that only tells the result of a
+              subsidiary is neither. A correction keeps the kind of what it corrects: 业绩快报修正公告 is flash,
+              业绩预告修正公告 is preview.
+period_end    the last day of the period that begins on January 1, written like 2019-06-30 (半年度 = 06-30, 前三季度 =
+              09-30). Never the single second, third or fourth quarter; the first quarter is a period of its own (03-31).
 lower, upper  net profit attributable to the shareholders of the listed company (归属于上市公司股东的净利润), as printed and
               with its unit: 3,000万元. By size, a loss is negative: 亏损3,000万元至5,000万元 is lower -5,000万元, upper
               -3,000万元; 亏损超过5,000万元 is upper -5,000万元 and lower {ABSENT}; 盈利不低于3,000万元 is lower 3,000万元 and
@@ -69,14 +80,19 @@ lower, upper  net profit attributable to the shareholders of the listed company 
 change_lower, change_upper
               only where the part prints NO amount: the printed change against the same period of the year before, with
               % or a unit; a rise is positive, a fall negative; 为上年同期的130% is 30%. By size, as above. If a change in
-              yuan and one in % are printed, the one in yuan. Where the profit itself is printed: {ABSENT} in both.
+              yuan and one in % are printed, the one in yuan. 增长2倍 is 200%, 持平 is 0%. Where the profit itself is
+              printed: {ABSENT} in both.
 change_of     only then: profit or loss, whichever the notice says rises or falls (亏损减少30% is loss, -30%); else none.
 prior         the same profit for the same period of the year before, as the notice itself prints it; before the
-              restatement if it prints one before and one after it (调整前); prior_adjusted: after it (调整后).
+              restatement if it prints one before and one after it (调整前). A loss is negative here too.
+prior_adjusted
+              that profit after the restatement (调整后), only if both are printed; else {ABSENT}.
 quote         the words of the notice that hold the figures.
 
-An empty cell does not exist: write {ABSENT} if the notice does not print the figure, {UNCLEAR} if it does but you cannot
-read it with certainty. These two are not the same. Never guess, compute nothing, use nothing but the notice.
+A figure is digits, with or without commas and decimals, and its unit (元, 千元, 万元, 百万元, 亿元 or %), a minus sign before
+it if it is negative and no plus sign: 3000万 is 3000万元. An empty cell does not exist: write {ABSENT} if the notice does
+not print the figure, {UNCLEAR} if it does but you cannot read it with certainty (for period_end too). These two are not
+the same. Never guess, compute nothing, use nothing but the notice.
 """
 
 
@@ -116,9 +132,12 @@ def finer(one: Figure | str, other: Figure | str) -> Figure | str:
 def parts_of(row: dict) -> dict[tuple[str, str], dict]:
     """What one reader copied from a notice, by part. A part that is given twice keeps only what both say."""
     parts: dict[tuple[str, str], dict] = {}
+    if not row["parts"]:
+        raise SystemExit(f"notice {row['number']}: no part; a notice without a result has one part of the kind neither")
     for part in row["parts"]:
-        if part["kind"] not in KINDS or part["change_of"] not in ("profit", "loss", "none"):
-            raise SystemExit(f"notice {row['number']}: {part['kind']!r}, {part['change_of']!r}")
+        dated = part["kind"] == "neither" or part["period_end"] == UNCLEAR or re.fullmatch(r"\d{4}-\d\d-\d\d", part["period_end"])
+        if part["kind"] not in KINDS or part["change_of"] not in ("profit", "loss", "none") or not dated:
+            raise SystemExit(f"notice {row['number']}: {part['kind']!r}, {part['period_end']!r}, {part['change_of']!r}")
         key = (part["kind"], "" if part["kind"] == "neither" else part["period_end"])
         priors = [figure(part[name]) for name in ("prior", "prior_adjusted")]
         cells = {**{name: figure(part[name]) for name in CELLS}, "change_of": part["change_of"],
@@ -187,21 +206,26 @@ def among(value: float, figures: list[Figure]) -> bool:
     return any(its.unit == "元" and abs(Decimal(str(value)) - its.value) <= its.half for its in figures)
 
 
-def fault(row: pd.Series, parts: dict[tuple[str, str], dict], first_reported: float | None) -> str | None:
-    """What is wrong with the program's reading of one notice, or None."""
-    read = row["quality_status"] in READ
+def named(row: pd.Series) -> tuple[str, str]:
+    """What the program takes a notice for, in the readers' words: its kind and its period."""
+    kind = "neither" if row["kind"] == "other" else row["kind"]
+    return kind, "" if kind == "neither" or pd.isna(row["report_period"]) else f"{row['report_period']:%Y-%m-%d}"
+
+
+def fault(row: pd.Series, parts: dict[tuple[str, str], dict], reported: list[Figure]) -> str | None:
+    """What is wrong with the program's reading of one notice, or None. ``reported``: last year's profit as first published."""
+    read, (kind, period) = row["quality_status"] in READ, named(row)
     if not parts:
         return "no two readers agree on what it is" if read else None
-    if row["kind"] not in {kind for kind, _ in parts}:
+    if kind not in {its for its, _ in parts}:
         return "kind"
-    period = "" if pd.isna(row["report_period"]) else f"{row['report_period']:%Y-%m-%d}"
-    if (row["kind"], period) not in parts:
+    if (kind, period) not in parts:
         # a program that says it could not tell the period has not told a wrong one; nor is one wrong that nobody can read
-        known = [end for kind, end in parts if kind == row["kind"] and end != UNCLEAR]
+        known = [end for its, end in parts if its == kind and end != UNCLEAR]
         return "period" if read or (known and row["quality_status"] != "NO_PERIOD") else None
     if not read:
         return None
-    part, prior = parts[row["kind"], period], row["prior_profit"]
+    part, prior = parts[kind, period], row["prior_profit"]
     for name, told in zip(("lower", "upper"), bounds(part, prior)):
         if told == UNCLEAR:
             return f"{name}: the notice cannot be read with certainty"
@@ -210,7 +234,6 @@ def fault(row: pd.Series, parts: dict[tuple[str, str], dict], first_reported: fl
                 return f"{name}: the notice prints none"
         elif pd.isna(row[name]) or not among(row[name], [told]):
             return name
-    reported = [] if pd.isna(first_reported) else [Figure(Decimal(str(first_reported)), Decimal(1), "元")]
     return "prior_profit" if pd.notna(prior) and not among(prior, [*part["priors"], *reported]) else None
 
 
@@ -263,29 +286,71 @@ def cmd_third(args) -> None:
     print(f"the two readers differ on {len(apart)} of {len(one)} notices")
 
 
+def cmd_pages(args) -> None:
+    """The originals, checked against the documents the program read; nothing of what it read in them is opened."""
+    if not args.allow_network:
+        raise SystemExit("--allow-network")
+    if (known := refusal(args.refused)) or (known := paused_reason(datetime.now(JST))):
+        raise SystemExit(f"no downloads now: {known}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
+    with sqlite3.connect(f"file:{args.store}?mode=ro", uri=True) as store:
+        for row in sample(args.sample):
+            path = args.out / f"{row['number']}.pdf"
+            if path.exists():
+                continue
+            sha256, = store.execute("SELECT sha256 FROM filings WHERE announcement_id = ?", (row["document_id"],)).fetchone()
+            try:
+                content = filing_store._download(row["document_url"])
+            except HostRefused as exc:
+                record_refusal(args.refused, str(exc))
+                raise SystemExit(f"the host refused: {exc}") from exc
+            if hashlib.sha256(content).hexdigest() != sha256:
+                raise SystemExit(f"notice {row['number']} is no longer the document the program read")
+            path.with_suffix(".txt").write_text(columns_apart(content), "utf-8")
+            path.write_bytes(content)
+
+
+def columns_apart(content: bytes) -> str:
+    """The text of a notice with its tables laid out as printed; the plain text where that fails."""
+    if not content[:5].lstrip().startswith(b"%PDF"):
+        return filing_store.extract(content, "annual")[0]
+    pages = pypdf.PdfReader(io.BytesIO(content)).pages[:filing_store.LEADING_PAGES]
+    try:
+        return "\n\f".join(page.extract_text(extraction_mode="layout") for page in pages)
+    except Exception as exc:  # noqa: BLE001 - whatever a font does to the layout, the reader still gets the words
+        return f"(columns not kept apart: {type(exc).__name__})\n" + "\n\f".join(page.extract_text() for page in pages)
+
+
 def cmd_judge(args) -> None:
-    out = args.table / "reading/result.json"
+    """Everything that can go wrong with the answers is asked before the key is opened: after it nothing may change."""
+    out, key_file = args.table / "reading/result.json", args.table / "sample_key.parquet"
     if out.exists():
         raise SystemExit(f"{out} exists: the sample is counted once")
     if uncommitted(TEXT, Path(__file__)):
         raise SystemExit("the rules or this program are not committed")
-    text = TEXT.read_text("utf-8")
-    unnamed = [path.name for path in args.answers if hash_file(path) not in text]
-    if len(args.answers) != 3 or unnamed:
-        raise SystemExit(f"three answers whose sha256 stand in {TEXT.name}; missing there: {unnamed}")
+    text, given = TEXT.read_text("utf-8"), {path.name: hash_file(path) for path in args.answers}
+    unnamed = [name for name, sha256 in given.items() if sha256 not in text]
+    if len(set(given.values())) != 3 or len(args.answers) != 3 or unnamed:
+        raise SystemExit(f"three different answers whose sha256 stand in {TEXT.name}; missing there: {unnamed}")
+    drawn = json.loads(key_file.with_suffix(".manifest.json").read_text("utf-8"))["extra"]
+    if drawn["readers_file_sha256"] != hash_file(args.sample):
+        raise SystemExit("the readers' notices are not the sample that was drawn")
     (one, other), third = both(args.answers[:2]), answers(args.answers[2])
     apart = {number for number in one if disputed(one[number], other[number])}
-    if not apart <= third.keys():
-        raise SystemExit(f"the third reader has not read {sorted(apart - third.keys())}")
+    if not apart <= third.keys() <= one.keys():
+        raise SystemExit(f"the third reader has not read {sorted(apart - third.keys())}, or something else: {sorted(third.keys() - one.keys())}")
     settled = {number: settle(one[number], other[number], third[number] if number in apart else None) for number in one}
-    key = pd.read_parquet(args.table / "sample_key.parquet").reset_index(drop=True)  # the n-th row is the n-th notice of the sheets
+    reported = pd.read_parquet(args.reported, columns=["symbol", "report_period", "available_at", "net_profit_parent"])
+    passed_over = pd.read_parquet(args.table / "earnings_notices.parquet", columns=["ann_date", "quality_status"])
+    key = pd.read_parquet(key_file).reset_index(drop=True)  # its n-th row is the n-th notice of the sheets
     if [str(name) for name in key["document_id"]] != [str(row["document_id"]) for row in sample(args.sample)]:
         raise SystemExit("the key and the readers' notices are not one sample")
-    result = count(key, settled, pd.read_parquet(args.reported, columns=["symbol", "report_period", "available_at", "net_profit_parent"]))
-    result |= {"notices_apart": len(apart), "third_reader_differs_on_undisputed": sum(
-        disputed(settled[number], third[number]) for number in third.keys() - apart), "undisputed_read_by_the_third": len(third.keys() - apart),
-        "answers_sha256": {path.name: hash_file(path) for path in args.answers}, "program_sha256": hash_file(Path(__file__)),
-        "sample_key_sha256": hash_file(args.table / "sample_key.parquet")}
+    result = count(key, settled, reported)
+    result |= {"notices_apart": len(apart), "third_reader_differs_on_undisputed": sum(disputed(settled[number], third[number]) for number in third.keys() - apart),
+               "undisputed_read_by_the_third": len(third.keys() - apart),
+               "called_no_result_and_not_sampled": int((passed_over["quality_status"].eq("NOT_A_RESULT") & (passed_over["ann_date"] >= drawn["from"])).sum()), "answers_sha256": given,
+               "program_sha256": hash_file(Path(__file__)), "sample_key_sha256": hash_file(key_file)}
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=1), "utf-8")
     print(json.dumps({name: value for name, value in result.items() if name != "wrong"}, ensure_ascii=False, indent=1))
@@ -294,23 +359,22 @@ def cmd_judge(args) -> None:
 
 def count(key: pd.DataFrame, settled: dict[int, dict], reported: pd.DataFrame) -> dict:
     """The gate: how many notices the program got wrong, each at most once, against what is allowed for as many as it read."""
-    known = reported.sort_values("available_at", kind="stable")
+    known = reported.dropna(subset=["net_profit_parent"]).sort_values("available_at", kind="stable")
     wrong, printed, other_parts, only_reported, no_prior = {}, 0, 0, 0, 0
     for number, (_, row) in enumerate(key.iterrows(), 1):
-        parts, period = settled[number], "" if pd.isna(row["report_period"]) else f"{row['report_period']:%Y-%m-%d}"
-        year_before = row["report_period"] - pd.DateOffset(years=1)
+        parts, year_before = settled[number], row["report_period"] - pd.DateOffset(years=1)
         its = known.loc[known["symbol"].eq(row["symbol"]) & known["report_period"].eq(year_before) & known["available_at"].le(row["ann_date"]), "net_profit_parent"]
-        why = fault(row, parts, its.iloc[0] if len(its) else None)
-        if why:
+        first = [Figure(Decimal(str(its.iloc[0])), Decimal(1), "元")] if len(its) else []
+        if why := fault(row, parts, first):
             wrong[number] = {"document_id": str(row["document_id"]), "why": why, "status": row["quality_status"]}
-        own = parts.get((row["kind"], period))
+        own = parts.get(named(row))
         if own:
-            other_parts += sum(kind != "neither" for kind, _ in parts) - 1
+            other_parts += sum(kind != "neither" for kind, _ in parts) - (named(row)[0] != "neither")
         if row["quality_status"] not in READ:
             printed += any(isinstance(part[name], Figure) for part in parts.values() for name in CELLS)
         elif own and own["priors"]:
             no_prior += pd.isna(row["prior_profit"])
-            only_reported += pd.notna(row["prior_profit"]) and not among(row["prior_profit"], own["priors"])
+            only_reported += pd.notna(row["prior_profit"]) and not among(row["prior_profit"], own["priors"]) and among(row["prior_profit"], first)
     read = int(key["quality_status"].isin(READ).sum())
     allowed = next((most for least, most in LIMITS if read >= least), None)
     return {"passed": allowed is not None and len(wrong) <= allowed, "notices": len(key), "read": read, "allowed": allowed,
@@ -322,17 +386,20 @@ def count(key: pd.DataFrame, settled: dict[int, dict], reported: pd.DataFrame) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["sheets", "third", "judge"])
+    parser.add_argument("command", choices=["pages", "sheets", "third", "judge"])
     parser.add_argument("--answers", type=Path, nargs="+", default=[], help="third: of the two readers; judge: of all three, in this order")
     parser.add_argument("--sample", type=Path, default=SAMPLE)
     parser.add_argument("--table", type=Path, default=TABLE)
     parser.add_argument("--reported", type=Path, default=REPORTED)
-    parser.add_argument("--out", type=Path, help="sheets, third: a new folder")
+    parser.add_argument("--store", type=Path, default=RAW / "notices_all.sqlite", help="pages: where the documents' sha256 stand")
+    parser.add_argument("--refused", type=Path, default=RAW / "HOST_REFUSED.json")
+    parser.add_argument("--allow-network", action="store_true")
+    parser.add_argument("--out", type=Path, help="pages, sheets, third: the folder to write")
     parser.add_argument("--each", type=int, default=30, help="notices per file")
     args = parser.parse_args()
     if args.command != "judge" and args.out is None:
         parser.error("--out")
-    {"sheets": cmd_sheets, "third": cmd_third, "judge": cmd_judge}[args.command](args)
+    {"pages": cmd_pages, "sheets": cmd_sheets, "third": cmd_third, "judge": cmd_judge}[args.command](args)
 
 
 if __name__ == "__main__":

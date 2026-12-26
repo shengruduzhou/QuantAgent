@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import hashlib
+import io
 import json
+import sqlite3
 import sys
 
 import pandas as pd
@@ -29,7 +32,24 @@ def row(kind="preview", end="2019-12-31", lower=None, upper=None, prior=None, st
 
 
 def judged(given: pd.Series, *parts: dict, reported: float | None = None) -> str | None:
-    return reading.fault(given, reading.settle(read(*parts), read(*parts), None), reported)
+    known = [] if reported is None else [reading.Figure(Decimal(str(reported)), Decimal(1), "元")]
+    return reading.fault(given, reading.settle(read(*parts), read(*parts), None), known)
+
+
+@pytest.mark.parametrize("parts", [[], [part(end="2019/12/31")], [part(end="")], [part(kind="forecast")], [part(of="both")]])
+def test_an_answer_out_of_form_is_refused_before_anything_is_counted(parts):
+    with pytest.raises(SystemExit, match="notice 1"):
+        read(*parts)
+
+
+def test_a_notice_without_a_result_is_one_to_reader_and_program_alike():
+    neither = part(kind="neither", end="")
+    assert judged(row(kind="other", status="UNREADABLE"), neither) is None and judged(row(kind="other", status="UNREADABLE"), part(lower="1万元", upper="1万元")) == "kind"
+
+
+def test_the_rules_name_every_cell_and_every_word_an_answer_may_hold():
+    for word in (*part(), "quote", *reading.KINDS, "profit or loss", "none", NONE, DIM, *reading.UNITS, "业绩快报修正公告 is flash", "pdf/<number>.txt"):
+        assert word in reading.RULES, word
 
 
 @pytest.mark.parametrize("cell, value, half", [
@@ -92,7 +112,7 @@ def test_the_third_reader_decides_cell_by_cell_and_never_adds_a_reading_of_its_o
     assert reading.settle(one, other, read(part(lower="3,000万元", upper="7,000万元")))[key]["upper"] == DIM
     alone = read(part(end="2019-09-30", lower="1万元", upper="1万元"))
     assert set(reading.settle(one, alone, one)) == {key} and reading.settle(one, alone, read(part(kind="neither", end=""))) == {}
-    assert reading.fault(row(lower=3e7, upper=5e7), {}, None) and reading.fault(row(status="TEXT_ONLY"), {}, None) is None
+    assert reading.fault(row(lower=3e7, upper=5e7), {}, []) and reading.fault(row(status="TEXT_ONLY"), {}, []) is None
 
 
 def test_readers_agree_when_only_cells_that_do_not_count_differ():
@@ -115,10 +135,12 @@ def test_the_limit_falls_with_the_number_of_notices_read(read_ones, wrong, passe
 def test_last_years_profit_counts_as_known_only_from_the_day_it_was_published():
     key = pd.DataFrame([row(lower=1e7, upper=1e7, prior=5e6)])
     said = {1: read(part(lower="1,000万元", upper="1,000万元", prior="700万元"))}
-    for day, wrong in (("2020-01-20", 0), ("2020-01-21", 1)):
+    for day, wrong, only_reported in (("2020-01-20", 0, 1), ("2020-01-21", 1, 0)):
         reported = pd.DataFrame({"symbol": ["000001.SZ"], "report_period": pd.to_datetime(["2018-12-31"]), "available_at": pd.to_datetime([day]), "net_profit_parent": [5e6]})
         got = reading.count(key, said, reported)
-        assert (got["wrong_count"], got["prior_only_as_first_reported"]) == (wrong, 1)
+        assert (got["wrong_count"], got["prior_only_as_first_reported"]) == (wrong, only_reported)
+    unprinted = {1: read(part(lower="1,000万元", upper="1,000万元"))}
+    assert reading.count(key, unprinted, reported)["wrong"][1]["why"] == "prior_profit"  # neither printed nor known on the day
 
 
 @pytest.fixture
@@ -134,12 +156,15 @@ def world(tmp_path, monkeypatch):
     pd.DataFrame({"symbol": ["000001.SZ"], "report_period": pd.to_datetime(["2018-12-31"]), "available_at": pd.to_datetime(["2019-04-01"]), "net_profit_parent": [5e6]}).to_parquet(tmp_path / "reported.parquet")
     (tmp_path / "sample.jsonl").write_text("".join(json.dumps({"number": n, "document_id": str(n), "document_url": f"{n}.PDF", "symbol": "000001.SZ", "ann_date": "2020-01-20",
                                                               "title": "业绩预告", "text": f"正文{n}"}, ensure_ascii=False) + "\n" for n in range(1, 31)), "utf-8")
+    (table / "sample_key.manifest.json").write_text(json.dumps({"extra": {"from": "2018-10-01", "readers_file_sha256": hash_file(tmp_path / "sample.jsonl")}}), "utf-8")
+    pd.DataFrame({"ann_date": pd.to_datetime(["2018-09-30", "2018-10-01", "2020-01-02"]), "quality_status": ["NOT_A_RESULT", "NOT_A_RESULT", "OK"]}).to_parquet(table / "earnings_notices.parquet")
     for name, slip in (("one", 0), ("other", 3), ("last", 0)):
-        (tmp_path / f"{name}.json").write_text(json.dumps([{"number": n, "parts": [part(lower=f"{n + (n == slip)}万元", upper=f"{n + (n == slip)}万元")]} for n in range(1, 31)]), "utf-8")
+        said = [{"number": n, "note": name, "parts": [part(lower=f"{n + (n == slip)}万元", upper=f"{n + (n == slip)}万元")]} for n in range(1, 31)]
+        (tmp_path / f"{name}.json").write_text(json.dumps(said), "utf-8")
 
-    def run(command: str, *names: str, **more) -> None:
+    def run(command: str, *names: str, flags: tuple[str, ...] = (), **more) -> None:
         said = [str(tmp_path / f"{name}.json") for name in names]
-        monkeypatch.setattr(sys, "argv", ["reading", command, *(["--answers", *said] if said else []), "--sample", str(tmp_path / "sample.jsonl"), "--table", str(table),
+        monkeypatch.setattr(sys, "argv", ["reading", command, *flags, *(["--answers", *said] if said else []), "--sample", str(tmp_path / "sample.jsonl"), "--table", str(table),
                                           "--reported", str(tmp_path / "reported.parquet"), *[x for k, v in more.items() for x in (f"--{k}", str(v))]])
         reading.main()
     return tmp_path, run
@@ -164,12 +189,19 @@ def test_the_third_reader_gets_the_disputed_notice_among_twenty_others(world, ca
         run("third", "one", "other", out=folder / "again")
 
 
+def told(folder, *names: str) -> None:
+    """The text that names the answers."""
+    (folder / "rules.md").write_text(" ".join(hash_file(folder / f"{name}.json") for name in names), "utf-8")
+
+
 def test_the_sample_is_counted_once_and_only_for_answers_named_in_the_text(world, monkeypatch):
     folder, run = world
-    (folder / "rules.md").write_text("", "utf-8")
+    told(folder)
     with pytest.raises(SystemExit, match="sha256"):
         run("judge", "one", "other", "last")
-    (folder / "rules.md").write_text(" ".join(hash_file(folder / f"{name}.json") for name in ("one", "other", "last")), "utf-8")
+    told(folder, "one", "other", "last")
+    with pytest.raises(SystemExit, match="three different answers"):
+        run("judge", "one", "other", "one")
     monkeypatch.setattr(reading, "uncommitted", lambda *paths: " M rules.md")
     with pytest.raises(SystemExit, match="not committed"):
         run("judge", "one", "other", "last")
@@ -178,16 +210,63 @@ def test_the_sample_is_counted_once_and_only_for_answers_named_in_the_text(world
         run("judge", "one", "other", "last")
     result = json.loads((folder / "v1/reading/result.json").read_text("utf-8"))
     assert end.value.code == 0 and result["passed"] and list(result["wrong"]) == ["5"] and result["notices_apart"] == 1
-    assert result["undisputed_read_by_the_third"] == 29 and result["third_reader_differs_on_undisputed"] == 0
+    assert result["undisputed_read_by_the_third"] == 29 and result["third_reader_differs_on_undisputed"] == 0 and result["called_no_result_and_not_sampled"] == 1
     with pytest.raises(SystemExit, match="counted once"):
         run("judge", "one", "other", "last")
 
 
-def test_a_key_of_another_sample_is_refused(world):
+def test_whatever_is_wrong_with_the_answers_is_said_before_the_key_is_opened(world, monkeypatch):
     folder, run = world
-    (folder / "rules.md").write_text(" ".join(hash_file(folder / f"{name}.json") for name in ("one", "other", "last")), "utf-8")
+    opened = []
+    monkeypatch.setattr(reading.pd, "read_parquet", lambda *a, **k: opened.append(a) or pytest.fail("opened"))
+    last = json.loads((folder / "last.json").read_text("utf-8"))
+    for answer, why in ((last[:2], "has not read"), ([*last, {**last[0], "number": 31}], "something else"), ([*last, last[0]], "twice")):
+        (folder / "last.json").write_text(json.dumps(answer), "utf-8")
+        told(folder, "one", "other", "last")
+        with pytest.raises(SystemExit, match=why):
+            run("judge", "one", "other", "last")
+    (folder / "last.json").write_text(json.dumps(last), "utf-8")
+    told(folder, "one", "other", "last")
     lines = (folder / "sample.jsonl").read_text("utf-8").splitlines()
     (folder / "sample.jsonl").write_text("\n".join([lines[1], lines[0], *lines[2:]]), "utf-8")
-    with pytest.raises(SystemExit, match="one sample"):
+    with pytest.raises(SystemExit, match="not the sample that was drawn"):
         run("judge", "one", "other", "last")
-    assert not (folder / "v1/reading").exists()
+    assert not opened and not (folder / "v1/reading").exists()
+
+
+def test_the_originals_are_the_documents_the_program_read(world, monkeypatch):
+    folder, run = world
+    writer, page = reading.pypdf.PdfWriter(), io.BytesIO()
+    writer.add_blank_page(100, 100)
+    writer.write(page)
+    documents = {f"{n}.PDF": page.getvalue() + b"%" + str(n).encode() for n in range(1, 31)}
+    with sqlite3.connect(folder / "store.sqlite") as store:
+        store.execute("CREATE TABLE filings (announcement_id TEXT, sha256 TEXT)")
+        store.executemany("INSERT INTO filings VALUES (?, ?)", [(name[:-4], hashlib.sha256(content).hexdigest()) for name, content in documents.items()])
+    asked = []
+    monkeypatch.setattr(reading.filing_store, "_download", lambda url: asked.append(url) or documents[url])
+    monkeypatch.setattr(reading, "paused_reason", lambda now: None)
+    where = dict(out=folder / "pdf", store=folder / "store.sqlite", refused=folder / "refused.json")
+    with pytest.raises(SystemExit, match="--allow-network"):
+        run("pages", **where)
+    monkeypatch.setattr(reading, "sample", lambda path, whole=reading.sample: whole(path)[:3])
+
+    def allowed() -> None:
+        run("pages", flags=("--allow-network",), **where)
+    allowed()
+    allowed()  # what is there is not asked for again
+    assert asked == ["1.PDF", "2.PDF", "3.PDF"] and {path.name for path in (folder / "pdf").iterdir()} == {f"{n}.{kind}" for n in (1, 2, 3) for kind in ("pdf", "txt")}
+    (folder / "pdf/2.pdf").unlink()
+    documents["2.PDF"] += b"changed since"
+    with pytest.raises(SystemExit, match="no longer the document"):
+        allowed()
+
+    def refuse(url):
+        raise reading.HostRefused("HTTP 403")
+    monkeypatch.setattr(reading.filing_store, "_download", refuse)
+    with pytest.raises(SystemExit, match="refused"):
+        allowed()
+    asked.clear()
+    with pytest.raises(SystemExit, match="no downloads now"):
+        allowed()
+    assert not asked and json.loads((folder / "refused.json").read_text("utf-8"))["reason"] == "HTTP 403"
