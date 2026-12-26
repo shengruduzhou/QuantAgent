@@ -172,6 +172,8 @@
   用它的研究只有草案（POLICY_C33，未登记，统计审计已看过一次）：即使有效，每年也只多不到 1 pp，只作其他因子的补充；ALPHA_C33 第一轮裁决之前不得运行。
 - **GitHub 上从未跑过需要 PyTorch 的测试**：主任务没有装它，五个测试文件里需要它的测试一直被跳过，结果仍是绿色。新任务 `torch-contract` 装 CPU 版专跑它们，先确认能导入，再核对名单没有遗漏。
   代码直接使用却没有登记的三个包（lxml、pypdf、xlrd）补上登记与固定版本；原先只是碰巧随别的包装上。
+- **验证（786c9428，其后只改了文字）**：生产 venv 5,670 passed / 36 skipped / 0 failed；按 ci-constraints 新建的环境 5,649 passed / 48 skipped / 0 failed；`torch-contract` 任务 70 passed / 4 skipped；
+  GitHub 的命令在全新克隆中退出 0；前端 337 个测试、类型检查与构建通过。
 
 ### 清理：删除不可达代码与重复文档
 
