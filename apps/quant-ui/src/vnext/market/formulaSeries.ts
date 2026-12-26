@@ -80,7 +80,7 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
 }
 
 /** The words and icons of one formula, the ones of one bar and side under each other so that none covers another. */
-function markSeries(marks: FormulaMark[], found: Placed, palette: VNextChartPalette, axis: number, words: boolean, gloss: (word: string) => string) {
+function markSeries(marks: FormulaMark[], found: Placed, palette: VNextChartPalette, axis: number, words: boolean) {
   const places = new Map<string, { at: number; above: boolean; price: number; words: string[]; color: string }>();
   for (const mark of marks) {
     const at = found.at[mark.index];
@@ -99,20 +99,22 @@ function markSeries(marks: FormulaMark[], found: Placed, palette: VNextChartPale
     symbol: "diamond",
     symbolSize: 7,
     z: 4,
+    // A word that would cover another is left out: its diamond stays, and the tooltip and the list name it.
+    labelLayout: { hideOverlap: true },
     data: [...places.values()].map(({ at, above, price, words: said, color }) => ({
       value: [at, price],
       itemStyle: { color },
-      label: { show: words, position: above ? "top" as const : "bottom" as const, formatter: said.map(gloss).join("\n"), color, lineHeight: 15 },
+      label: { show: words, position: above ? "top" as const : "bottom" as const, formatter: said.join("\n"), color, lineHeight: 15 },
     })),
   };
 }
 
 /** All that one formula draws, on the axis of its panel. */
-export function formulaSeries(found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, words: boolean, gloss: (word: string) => string) {
+export function formulaSeries(found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, words: boolean) {
   const { result } = found;
   return [
     ...result.sticks.map((stick) => stickSeries(stick, found, bars, palette, axis)),
     ...result.lines.filter((line) => line.drawn).map((line) => lineSeries(line, found, bars, palette, axis)),
-    ...(result.marks.length ? [markSeries(result.marks, found, palette, axis, words, gloss)] : []),
+    ...(result.marks.length ? [markSeries(result.marks, found, palette, axis, words)] : []),
   ];
 }

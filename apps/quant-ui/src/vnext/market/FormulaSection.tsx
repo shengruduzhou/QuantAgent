@@ -74,7 +74,7 @@ export function FormulaResults({ results }: { results: FormulaResult[] }): JSX.E
               columns={[
                 { header: t("日期"), cell: (row) => row.date, short: true },
                 { header: t("信号"), cell: (row) => glossed(row.ownerWord) },
-                { header: t("指标"), cell: (row) => glossed(row.formula) },
+                { header: t("出自指标"), cell: (row) => glossed(row.formula) },
                 { header: t("当天收盘（前复权）"), cell: (row) => formatNumber(row.close), numeric: true },
               ]}
             />
@@ -86,7 +86,7 @@ export function FormulaResults({ results }: { results: FormulaResult[] }): JSX.E
           <header className="atlas-surface-header"><h2>{glossed(result.name)}</h2><small>{t("{0} 的数值", result.lastDay)}</small></header>
           <div className="atlas-surface-body">
             {result.ownerTitle ? <p className="formula-hint">{result.ownerTitle}</p> : null}
-            <dl className="atlas-facts">{result.outputs.map(({ name, value }) => <div key={name}><dt>{glossed(name)}</dt><dd>{value === null ? "—" : formatNumber(value)}</dd></div>)}</dl>
+            <dl className="atlas-facts formula-outputs">{result.outputs.map(({ name, value }) => <div key={name}><dt>{glossed(name)}</dt><dd>{value === null ? "—" : formatNumber(value)}</dd></div>)}</dl>
             {result.ownerCaptions.map((caption) => <p key={caption} className="formula-hint">{caption}</p>)}
             {result.unknown.length || result.notes.some((note) => !shared.includes(note)) ? (
               <ul className="formula-said">

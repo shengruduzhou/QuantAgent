@@ -47,3 +47,4 @@
 .vnext-shell .formula-readout strong { color: var(--vnx-text); }
 .vnext-shell .formula-hint { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .formula-said { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
+.vnext-shell .formula-outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: var(--vnx-space-5); }

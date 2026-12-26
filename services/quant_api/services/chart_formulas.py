@@ -60,7 +60,9 @@ class ChartFormulas:
             try:
                 return cf.parse(data.decode("utf-8")), None, hashlib.sha256(data).hexdigest()
             except (cf.FormulaRefused, UnicodeDecodeError) as exc:
-                return None, str(exc) if isinstance(exc, cf.FormulaRefused) else "文件不是 UTF-8 文本", hashlib.sha256(data).hexdigest()
+                if not isinstance(exc, cf.FormulaRefused):
+                    return None, "文件不是 UTF-8 文本", hashlib.sha256(data).hexdigest()
+                return None, exc.reason if isinstance(exc, cf.MinuteFormula) else str(exc), hashlib.sha256(data).hexdigest()
 
         found = {path.stem: self._once(path, read) for path in sorted(self.folder.glob("*.txt"))}
         return {name: known for name, known in found.items() if known}

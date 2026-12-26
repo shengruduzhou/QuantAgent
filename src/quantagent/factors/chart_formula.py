@@ -100,6 +100,10 @@ class FormulaRefused(ValueError):
         super().__init__(reason if line is None else f"第 {line} 行：{reason}")
 
 
+class MinuteFormula(FormulaRefused):
+    """The file reads the day's minutes: the whole of it is not for daily bars, not one of its lines."""
+
+
 @dataclass(frozen=True)
 class Node:
     op: str                                  # "number", "text", "name", "call", or an operator
@@ -392,7 +396,7 @@ def parse(text: str) -> Formula:
     tokens, unknown = _tokens(text)
     bare = _COMMENT.sub(lambda found: "\n" * found.group().count("\n"), text)
     if minute := _MINUTE.search(bare):
-        raise FormulaRefused(f"这是分时公式（用到 {minute.group().upper()}），需要当天的分钟行情，这里不计算",
+        raise MinuteFormula(f"这是分时公式（用到 {minute.group().upper()}），需要当天的分钟行情，这里不计算",
                              bare.count("\n", 0, minute.start()) + 1)
     if unknown:
         raise unknown
@@ -871,5 +875,5 @@ def one_scale(bars: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-__all__ = ["CHIP_STEP", "DATA", "INPUTS", "Chips", "Drawing", "Formula", "FormulaRefused", "Gap", "Line", "Result",
+__all__ = ["CHIP_STEP", "DATA", "INPUTS", "Chips", "Drawing", "Formula", "FormulaRefused", "MinuteFormula", "Gap", "Line", "Result",
            "one_scale", "parse"]

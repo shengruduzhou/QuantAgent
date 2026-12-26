@@ -69,7 +69,8 @@ def test_the_files_of_the_folder_are_listed_with_why_one_is_not_computed(client)
     assert list(found) == sorted(found) == ["分时", "坏", "试验主图"]
     assert (found["试验主图"]["computable"], found["试验主图"]["onPrice"], found["试验主图"]["ownerTitle"]) == (True, True, "试验主图")
     assert found["试验主图"]["ownerOutputs"] == ["M", "大盘", "换手值"] and {"index_close", "float_shares", "volume"} <= set(found["试验主图"]["needs"])
-    assert found["分时"]["reason"] == "第 1 行：这是分时公式（用到 FORMATTIME），需要当天的分钟行情，这里不计算"
+    assert found["分时"]["reason"] == "这是分时公式（用到 FORMATTIME），需要当天的分钟行情，这里不计算"
+    assert found["坏"]["reason"].startswith("第 2 行：")
     assert not found["坏"]["computable"] and "不认识的函数 FOO" in found["坏"]["reason"]
 
 
@@ -122,7 +123,7 @@ def test_without_the_index_table_the_page_is_told(client):
 def test_the_english_answer_keeps_the_owners_words(client):
     english = {"Accept-Language": "en"}
     found = {row["name"]: row for row in _get(client, "formulas", headers=english)}
-    assert found["分时"]["reason"] == "Line 1: this is an intraday formula (it uses FORMATTIME): it needs the day's minute prices and is not computed here"
+    assert found["分时"]["reason"] == "This is an intraday formula (it uses FORMATTIME): it needs the day's minute prices and is not computed here"
     assert found["试验主图"]["ownerTitle"] == "试验主图"
     said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图", headers=english)
     assert said["marks"][0]["ownerWord"] == "买" and said["signals"][0]["ownerWord"] == "买" and said["name"] == "试验主图"

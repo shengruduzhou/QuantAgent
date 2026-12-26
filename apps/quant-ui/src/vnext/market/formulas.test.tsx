@@ -112,7 +112,7 @@ type Series = { type: string; data: unknown[]; renderItem?: (params: unknown, ap
 test("sticks, lines and marks are drawn as the formula says them", () => {
   const found = placed(result, ["2026-12-18", ...DATES]); // the chart can have a day the formula does not
   const bars = [{ ...BARS[0], datetime: "2026-12-18" }, ...BARS];
-  const [sticks, line, marks] = formulaSeries(found, bars, night, 0, true, (word) => word) as unknown as Series[];
+  const [sticks, line, marks] = formulaSeries(found, bars, night, 0, true) as unknown as Series[];
   expect(line.data).toEqual([null, 20, 40, 60]);
   expect(sticks.data).toEqual([[1, 10, 11, 1], [3, 12, 5, 0]]); // the first is its candle's body on a day that rose: hollow
   const api = (row: number[]) => ({ value: (at: number) => row[at], coord: ([x, y]: [number, number]) => [x * 10, 100 - y], size: () => [10, 1] });
@@ -121,8 +121,9 @@ test("sticks, lines and marks are drawn as the formula says them", () => {
   expect(body?.style).toEqual({ fill: night.surface, stroke: night.formula.blue, lineWidth: 1 });
   // one label for the two marks of one bar, so that neither covers the other
   expect(marks.data).toHaveLength(1);
+  expect(marks).toMatchObject({ labelLayout: { hideOverlap: true } });
   expect(marks.data[0]).toMatchObject({ value: [3, 11], label: { show: true, position: "bottom", formatter: "波段\n启动" }, itemStyle: { color: night.formula.yellow } });
-  const below = formulaSeries(found, bars, night, 2, false, (word) => word) as unknown as Series[];
+  const below = formulaSeries(found, bars, night, 2, false) as unknown as Series[];
   expect(below[0].data).toEqual([[1, 10, 11, 0], [3, 12, 5, 0]]); // a panel has no candles to stand for
   expect(below[2].data[0]).toMatchObject({ label: { show: false } });
 });

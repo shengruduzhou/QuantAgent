@@ -8,7 +8,7 @@ import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/f
 import { useVNextChartPalette } from "../theme";
 import { formulaSeries, onBars, placed } from "./formulaSeries";
 import { formulaColor, glossed, type FormulaResult } from "./formulas";
-import { locale, t } from "../../i18n";
+import { gap, locale, t } from "../../i18n";
 
 /** Preset ranges, in trading sessions counted back from the latest bar. */
 const YEAR = 250;
@@ -140,8 +140,8 @@ export function MarketCandlestickChart({ bars, symbol, formulas = NONE }: { bars
           yAxisIndex: 1,
           data: bars.map((bar) => ({ value: bar.volume ?? null, itemStyle: bar.close >= bar.open ? { color: palette.surface, borderColor: palette.positive } : { color: palette.negative } })),
         },
-        ...onPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, !dense, glossed)),
-        ...below.flatMap((one, index) => formulaSeries(one, bars, palette, index + 2, !dense, glossed)),
+        ...onPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, !dense)),
+        ...below.flatMap((one, index) => formulaSeries(one, bars, palette, index + 2, !dense)),
       ],
     } as EChartsOption;
   }, [bars, dates, palette, found, dense]);
@@ -188,10 +188,10 @@ export function MarketCandlestickChart({ bars, symbol, formulas = NONE }: { bars
         time={time}
         onPointer={formulas.length ? point : undefined}
       />
-      {formulas.length && (dense || overlaid) ? (
+      {formulas.length ? (
         <p className="formula-hint">
-          {dense ? t("窗口超过 {0} 根时标记只画菱形，放大后显示文字；下面的列表写全。", DENSE) : null}
-          {overlaid ? t("主图指标打开时不画页面自带的均线。") : null}
+          {t("标记的文字挤在一起，或窗口超过 {0} 根时，只画菱形；放大后显示文字，下面的列表写全。", DENSE)}
+          {overlaid ? <>{gap}{t("主图指标打开时不画页面自带的均线。")}</> : null}
         </p>
       ) : null}
     </>
