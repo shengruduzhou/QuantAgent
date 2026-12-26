@@ -98,7 +98,7 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
           <Fact label={t("成交时点")}>{run.timingCanonical ? t("信号日的下一个交易日成交") : t("旧的成交时点（有错）")}</Fact>
-          <Fact label={t("参考基准，不用于裁决")}>{benchmarkName(run)}{run.benchmark ? <small>{run.benchmark.mode.startsWith("universe_equal_weight") ? t("年化 {0}。含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。", formatPercent(run.benchmark.annualizedReturn)) : t("年化 {0}。", formatPercent(run.benchmark.annualizedReturn))}</small> : null}</Fact>
+          <Fact label={t("参考基准，不用于裁决")}>{benchmarkName(run)}{run.benchmark ? <small>{run.benchmark.mode.startsWith("universe_equal_weight") ? t("年化 {0}。含当天买不到的股票，也不扣成本，实际做不到，只作参考。", formatPercent(run.benchmark.annualizedReturn)) : t("年化 {0}。", formatPercent(run.benchmark.annualizedReturn))}</small> : null}</Fact>
           <Fact label={t("成本")}>{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : t("没有记录成本")}</Fact>
           <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
           <Fact label={t("持仓数")}>{names ? t("每个信号日的名单平均 {0} 只，最少 {1}，最多 {2}", ...[names.average, names.fewest, names.most].map((count) => formatNumber(count, 0))) : run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>

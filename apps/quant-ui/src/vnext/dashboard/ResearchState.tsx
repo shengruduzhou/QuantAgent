@@ -1,6 +1,6 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
-import { useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
+import { latestMeasured, useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
 import type { BacktestSummary, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
@@ -47,10 +47,10 @@ export function ResearchState(): JSX.Element {
   const models = useApi<ModelSummary[]>(["models"], "/models");
   const register = useRegister().data?.data;
   const goal = register?.goal;
-  const measured = register?.questions?.find((question) => question.excess);
+  const measured = latestMeasured(register);
   const questions = register?.questions ?? [];
   const runs = backtests.data?.data;
-  const passed = runs?.filter((run) => run.standing === "passed").length;
+  const edges = questions.filter(({ kind }) => kind === "edge");
   return (
     <section className="atlas-surface" aria-labelledby="research-state-title">
       <header className="atlas-surface-header"><h2 id="research-state-title">{t("研究结论")}</h2></header>
@@ -63,8 +63,8 @@ export function ResearchState(): JSX.Element {
             <p>{measured.question}{gap}{measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
           </div>
         ) : null}
-        <Questions title={t("收益检验：能不能比等权组合多赚")} questions={questions.filter(({ kind }) => kind === "edge")} />
-        <p>{runs === undefined ? t("正在读取回测结论。") : passed ? t("{0} 个回测通过了预先登记的检验。", passed) : t("没有策略通过预先登记的检验，目前没有可以上线的策略。")}</p>
+        <Questions title={t("收益检验：能不能比等权组合多赚")} questions={edges} />
+        {edges.length ? <p>{edges.some(({ status }) => status === "passed") ? t("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。") : t("没有策略通过预先登记的检验，目前没有可以上线的策略。")}</p> : null}
         <Questions title={t("数据和工程检验：通过不代表赚钱")} questions={questions.filter(({ kind }) => kind === "engineering")} />
         <Counts rows={[
           { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message },

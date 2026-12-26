@@ -52,4 +52,7 @@ export interface Register {
   deviationsPath: string;
 }
 
+/** The newest registered test of returns that measured something: the register lists them in the order of their registration. */
+export const latestMeasured = (register: Register | undefined): ResearchQuestion | undefined => register?.questions?.filter(({ kind, excess }) => kind === "edge" && excess).at(-1);
+
 export const useRegister = (): UseQueryResult<ApiResponse<Register>, Error> => useApi<Register>(["register"], "/register");

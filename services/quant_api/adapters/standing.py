@@ -38,6 +38,10 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
                      (("absolute_net.dsr", "净收益"), ("active_vs_r0.dsr", "相对等权对照"))),
     "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", (("positive_years", ""),)),
+    "lower_end_above_0": ("每年多赚的 90% 区间下限高于 0", "区间下限", (("pp", ""),)),
+    "upper_end_at_least_3": ("每年多赚的 90% 区间上限不低于 3 个百分点", "区间上限", (("pp", ""),)),
+    "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR",
+                             (("family", "同类试验"), ("library", "全部试验"))),
 }
 
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
@@ -124,7 +128,7 @@ def standing(
     if verdict == "BLOCKED":
         return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
     if verdict == "PASS":
-        return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
+        return {"standing": PASSED, "standingReasons": ["达到预先登记的标准。只表示可以进入下一关和纸面跟踪，不能据此投入资金"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
 
 
@@ -155,7 +159,8 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "verdict": str(payload["verdict"]),
             "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
-            "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0")),
+            "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0") or payload.get("excess")),
+            "control": payload.get("control"),
             "path": path,
         }
     return None

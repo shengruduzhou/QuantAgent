@@ -113,7 +113,7 @@ def _cost_and_benchmark(metrics: dict[str, Any], *, has_benchmark_nav: bool) -> 
     if mode and str(mode).startswith("universe_equal_weight"):
         caveat = (
             "universe_equal_weight includes untradeable names (limit-up, suspended, ST) "
-            "and pays no costs; excess against it is overstated"
+            "and pays no costs: nobody could have earned it, so an excess against it proves nothing"
         )
     elif mode == "unlabelled":
         caveat = "benchmark column present but its identity was not recorded"
@@ -186,14 +186,17 @@ class BacktestAdapter:
             _day(_first(metrics, key) or fallback)
             for key, fallback in zip(("start_date", "end_date"), window)
         )
-        # The evaluator's own summary is the only record that says a book is the
-        # equal-weight comparison and not a strategy; it also holds what the metrics leave out.
+        # The evaluator's own summary holds what the metrics leave out. A book of equal weights is the comparison, unless
+        # the verdict names another one: a strategy that hands the evaluator its own list has equal weights as well.
         evaluator = self._nearby_json(directory, "evaluator.json")
-        reference = evaluator.get("weighting") == "all_eligible_equal"
+        verdict = preregistered_verdict(directory)
+        listed = evaluator.get("weighting") == "all_eligible_equal"
+        control = verdict.pop("control") if verdict else None
+        reference = directory.parent.name == control if control else listed
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
-        verdict = None if reference else preregistered_verdict(directory)
+        verdict = None if reference else verdict
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
         caveats = _evaluation_caveats(metrics, start, end)
@@ -202,9 +205,9 @@ class BacktestAdapter:
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
             "startDate": start,
             "endDate": end,
-            # A comparison book writes every stock it ever held as its size.
-            "namesHeld": None if reference else _first(metrics, "top_k") or _first(config, "top_k"),
-            "namesPerSignal": self._names_per_signal(evaluator.get("predictions")) if reference else None,
+            # A book made from a list writes every stock it ever held as its size.
+            "namesHeld": None if listed else _first(metrics, "top_k") or _first(config, "top_k"),
+            "namesPerSignal": self._names_per_signal(evaluator.get("predictions")) if listed else None,
             "isReference": reference,
             "initialCash": _first(config, "initial_cash"),
             "totalReturn": _first(metrics, "total_return", "total"),

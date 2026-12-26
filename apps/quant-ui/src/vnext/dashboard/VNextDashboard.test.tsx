@@ -182,9 +182,9 @@ describe("landing page", () => {
       "/models": [{ id: "m", ...withdrawn }],
     });
     const region = await screen.findByRole("region", { name: "研究结论" });
-    await waitFor(() => expect(region).toHaveTextContent("没有策略通过预先登记的检验"));
-    expect(within(region).getByRole("row", { name: "回测 不含 1 个对照组 0 0 1 1" })).toBeInTheDocument(); // the control is left out aloud
+    expect(await within(region).findByRole("row", { name: "回测 不含 1 个对照组 0 0 1 1" })).toBeInTheDocument(); // the control is left out aloud
     expect(within(region).queryByRole("list")).toBeNull(); // no register, no counts of questions
+    expect(region).not.toHaveTextContent("可以上线的策略"); // and nothing said about them
     expect(document.body).not.toHaveTextContent("36.52");
   });
 });
@@ -204,6 +204,17 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
+});
+
+test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {
+  const [first, second] = REGISTER.questions!;
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
+  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52通过。95% 区间 +1.73 至 +7.31，目标 10"));
+  expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
+  const region = screen.getByRole("region", { name: "研究结论" });
+  expect(region).toHaveTextContent("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。");
+  expect(region).not.toHaveTextContent("没有策略通过预先登记的检验");
 });
 
 test("only failures of the last week count as this morning's work", () => {

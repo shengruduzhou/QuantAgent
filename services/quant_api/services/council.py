@@ -546,7 +546,7 @@ def _search_data_quality(search: dict[str, Any], subject: dict[str, Any], thresh
     if search["benchmark"] == EQUAL_WEIGHT:
         return _finding(
             "data_quality", "warn", "基准不是指数",
-            "基准是股票池等权，包含实际不能买的股票，超额可能偏高。",
+            "基准是股票池等权，包含实际不能买的股票，也不扣成本，超额只作参考。",
             evidence, "提供指数收益后重新运行",
         )
     return _finding(

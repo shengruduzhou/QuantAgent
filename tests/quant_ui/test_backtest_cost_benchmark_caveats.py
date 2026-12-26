@@ -45,7 +45,7 @@ def test_baseline_protocol_benchmark_is_named_universe_equal_weight_with_caveat(
     bench = out["benchmark"]
     assert bench["mode"] == "universe_equal_weight"
     assert bench["source"] == "baseline_protocol_export"
-    assert "untradeable" in bench["caveat"] and "overstated" in bench["caveat"]
+    assert "untradeable" in bench["caveat"] and "nobody could have earned it" in bench["caveat"]
     assert bench["annualizedReturn"] == 0.522753
 
 

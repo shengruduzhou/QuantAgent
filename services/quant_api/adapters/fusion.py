@@ -273,7 +273,7 @@ class FusionAdapter:
             if float(cost) < math.floor(least):
                 notes.append(f"成本只按每次换仓 {float(cost):g} bps 计。按标准费率至少要 {least:.0f} bps，收益偏高。")
         if self._benchmark(summary) == EQUAL_WEIGHT:
-            notes.append("基准是股票池等权，不是指数。它包含实际不能买的股票，超额可能偏高。")
+            notes.append("基准是股票池等权，不是指数。它包含实际不能买的股票，也不扣成本，超额只作参考。")
         if horizon:
             notes.append(f"回撤按每 {horizon} 个交易日一期的净值计算，是日频回撤的下限。")
         if summary.get("representsInteraction") is False:
