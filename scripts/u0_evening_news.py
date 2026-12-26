@@ -20,6 +20,7 @@ import html
 import json
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -34,6 +35,7 @@ INDEX = "https://tv.cctv.com/lm/xwlb/day/{:%Y%m%d}.shtml"
 FIRST_DAY = "2016-02-25"                         # the lists of the three weeks before lead to pages that are gone; there are none before
 RAW, OUT = (ROOT / "runtime/data/u0/evening_news" / part for part in ("raw", "v1"))
 MAX_FAILURES = 5                                 # days in a row: the host has had enough of us
+WAITING = 4                                      # requests open at a time: a page that is gone keeps one waiting for seconds
 KNOWN_FROM = pd.Timedelta(hours=21)
 #: the least number of items of a day; the least share, in every year, of items with a text and a time, and of the texts that
 #: a collection has word for word
@@ -55,13 +57,11 @@ def pages(client: HttpClient, day: pd.Timestamp) -> tuple[list[dict], str | None
     links = list(dict.fromkeys(LINK.findall(index.text or "")))
     if not index.ok or not links:
         return [], index.error or "no item in the list"
-    out = []
-    for link in links:
-        page = client.get(f"https://{link}", encoding="utf-8")
-        if not page.ok and page.retry_class != RETRY_PERMANENT:
-            return [], f"{link}: {page.error}"
-        out.append({"url": f"https://{link}", "retrieved_at": page.retrieved_at, "html": page.text if page.ok else None})
-    return out, None
+    with ThreadPoolExecutor(WAITING) as pool:
+        answers = list(pool.map(lambda link: client.get(f"https://{link}", encoding="utf-8"), links))
+    lost = [f"{link}: {page.error}" for link, page in zip(links, answers) if not page.ok and page.retry_class != RETRY_PERMANENT]
+    return [] if lost else [{"url": f"https://{link}", "retrieved_at": page.retrieved_at, "html": page.text if page.ok else None}
+                            for link, page in zip(links, answers)], "; ".join(lost) or None
 
 
 def fetch(raw: Path, days: pd.DatetimeIndex, client: HttpClient) -> int:
@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.allow_network:
         print("fetch asks tv.cctv.com: pass --allow-network")
         return 2
-    return fetch(args.raw, days, HttpClient(max_bytes=4 << 20))
+    return fetch(args.raw, days, HttpClient(timeout=10, max_bytes=4 << 20))
 
 
 if __name__ == "__main__":
