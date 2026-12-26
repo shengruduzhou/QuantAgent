@@ -195,7 +195,7 @@ $PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易
 $PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
 $PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
 $PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
-$PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的价值，约 10 分钟、约 15 GB 内存，不联网：先补齐当月离市股票的结果表、当月 `pit_<日期>` 与续接执行面板（须含月末后一个交易日）；所有者没有同意时拒绝（登记文件 §11）
+$PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的价值，约 10 分钟、约 15 GB 内存，不联网：先补齐当月离市股票的结果表、当月 `pit_<日期>` 与续接执行面板（须含月末后一个交易日）；所有者没有同意时拒绝（登记文件 §11）。全程占着本账的锁：月末当晚不得运行，否则 `list` 与 `month-end` 以 73 退出
 ```
 
 月末当晚的次序：快照 → `month-end` → 把输出的 `record_hash` 写入 EXPERIMENT_LEDGER，提交并推送（下一交易日 10:15 之前）→ `pushed`。

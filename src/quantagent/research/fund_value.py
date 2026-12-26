@@ -280,6 +280,11 @@ def look(d: pd.Series) -> dict:
             "verdict": verdict}
 
 
+def distance_from(first: pd.Timestamp, ends: Sequence[pd.Timestamp], calendar: pd.DatetimeIndex) -> pd.Timestamp:
+    """The month end from which the distance is shown to a book whose first orders are executed on ``first``."""
+    return next(end for end in ends if ((calendar >= first) & (calendar <= end)).sum() / SESSIONS_A_YEAR >= TOO_EARLY_BEFORE)
+
+
 def ended_by(one: dict) -> str | None:
     """The verdict of a look if it ends the book: closed, or the last look."""
     return one["verdict"] if one["verdict"] == CLOSED or one["month"] == max(LOOKS) else None
@@ -315,9 +320,9 @@ def worse(main: dict, other: dict) -> dict:
     """What counts when lists without an outside time are taken as missed (section 3): the worse of the two results."""
     def rank(one: dict) -> tuple:
         verdict = one.get("ended") or one.get("look", {}).get("verdict")
-        return (WORST_FIRST.index(verdict) if verdict else len(WORST_FIRST), one["distance"].get("main_figure_pp_a_year", 0.0))
+        return (WORST_FIRST.index(verdict) if verdict else len(WORST_FIRST), "ended" not in one, one["distance"].get("main_figure_pp_a_year", 0.0))
     return min(main, other, key=rank)
 
 
-__all__ = ["BEFORE_THE_FIRST_LIST", "LOOKS", "LeavingNames", "MAX_FLAGGED", "Unpriceable", "by_month", "consent", "distance", "ended_by", "flagged", "gaps_in_use",
+__all__ = ["BEFORE_THE_FIRST_LIST", "LOOKS", "LeavingNames", "MAX_FLAGGED", "Unpriceable", "by_month", "consent", "distance", "distance_from", "ended_by", "flagged", "gaps_in_use",
            "judge", "look", "look_rank", "permission", "process_failed", "ratio_steps", "rounding_only", "signals", "worse", "wrong_write_offs"]

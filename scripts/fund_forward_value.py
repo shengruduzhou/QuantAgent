@@ -47,7 +47,7 @@ OWN = ("scripts/fund_forward_value.py", "scripts/fund_value_book.py", "src/quant
 #: what this program uses beside the evaluator, whose files each book names itself
 RESTS_ON = (*OWN, "scripts/fund_forward.py", *(f"src/quantagent/research/{n}.py" for n in ("fund_forward", "fund_c33_result", "fund_c33_report", "trial_ledger")),
             *(f"src/quantagent/data/ashare/{n}.py" for n in ("forward_execution", "delisting_outcomes")))
-NOTE = "这是策略书自己的价值，主要反映整个市场的涨跌，不说明选股好坏；与对照的距离约从 2027 年 4 月底起显示，并总带误差范围。"
+NOTE = "这是策略书自己的价值，主要反映整个市场的涨跌，不说明选股好坏；与对照的距离约从 {0.year} 年 {0.month} 月底起显示，并总带误差范围。"
 ONE_BOOK = "import sys, fund_value_book; fund_value_book.one_book(*sys.argv[1:])"
 REGISTER, DECISION = "configs/register.json", "forward-book-view"
 NOTICES = REPO / "configs/notice_distributions.json"
@@ -358,13 +358,17 @@ def unfinished() -> list[Path]:
 
 def tidy(left: Path) -> str:
     """The folder of a run that ended early. If its result is in the ledger it is put in its place; otherwise nobody may see it and it goes."""
-    stamp = left.name[1:].removesuffix(".partial")
-    keep = (left / "done").exists() and any(e["trial_id"].endswith(f":{stamp}") for e in entries(value_ledger(), "value"))
-    if keep:
-        (left / "done").rename(left.with_name(stamp))
+    stamp, done = left.name[1:].removesuffix(".partial"), left / "done"
+    for other in left.iterdir():               # the books themselves go first: the ledger may be unreadable
+        if other != done:
+            shutil.rmtree(other)
+    entered = any(e["trial_id"].endswith(f":{stamp}") for e in entries(value_ledger(), "value"))
+    if keep := entered and done.exists():
+        done.rename(left.with_name(stamp))
         book.settle(left.with_name(stamp))
     shutil.rmtree(left)
-    return f"{left.name}: " + ("its entry was in the ledger, the folder is in its place now" if keep else "without an entry in the ledger, taken away unread")
+    return f"{left.name}: " + ("its entry is in the ledger, the folder is in its place now" if keep else "its entry is in the ledger and its folder was in its place already"
+                               if entered else "without an entry in the ledger, taken away unread")
 
 
 def cmd_value(args) -> None:
@@ -396,9 +400,11 @@ def valued(args) -> None:
         raise Refused(f"the outside time of {', '.join(silent)} is not entered; run: fund_forward.py pushed (a push after the opening is entered too)")
     timed = {day for day, said in pushed.items() if said["before_the_opening"]}
     done = entries(value_ledger(), "value")
-    if over := [e for e in done if e["metrics"]["shown"].get("ended") and e["window"]["month"] < str(month)]:
-        raise Refused(f"the book ended with {over[0]['window']['month']}: {over[0]['metrics']['shown']['ended']}")
-    looked = {e["metrics"]["look"]["month"]: e["metrics"]["look"] for e in reversed(entries(value_ledger(), "look"))}          # the first entry counts
+    looks = entries(value_ledger(), "look")    # a run can die after this entry and before that of the value
+    over = {e["window"]["month"]: said for e, said in [*((e, e["metrics"]["ended"]) for e in looks), *((e, e["metrics"]["shown"].get("ended")) for e in done)] if said}
+    if over and min(over) < str(month):
+        raise Refused(f"the book ended with {min(over)}: {over[min(over)]}")
+    looked = {e["metrics"]["look"]["month"]: e["metrics"]["look"] for e in reversed(looks)}          # the first entry counts
     if due := [m for m in value.LOOKS if m < len(months) and m not in looked]:
         raise Refused(f"the look of month {due[0]} ({first + due[0] - 1}) comes first")
     if full := book.crowded():
@@ -415,6 +421,9 @@ def valued(args) -> None:
               "lists": {str(d.date()): {k: one[k] for k in ("sha256", "record_hash")} for d, one in lists.items() if d < last}}
     work = book.BOOK / "value" / f".{stamp}.partial"
     counted = looked.get(len(months)) if value.A_LOOK_IS_JUDGED_ONCE else None
+    note = NOTE.format(value.distance_from(forward.next_session(min(lists), calendar), list(ends.values()), calendar))
+    if inputs["notice_distributions_sha256"] != inputs["notice_distributions_of_the_panel_sha256"]:
+        print(f"{NOTICES.name} is another file now than when this panel was built")
     record(value_ledger(), "begun", stamp, {"reason": reason, "inputs": inputs}, "BEGUN", {"month": str(month)})
     work.mkdir(parents=True)
     try:
@@ -424,7 +433,7 @@ def valued(args) -> None:
         for one in (main, other):
             if one["code"] and one["code"] != proof["code"]:
                 raise Refused("the evaluator loaded other files than in the reproduction of FUND_C33; nothing was stored or shown")
-        shown, entry = finish(main, other, months, month, last, looked, counted, inputs, reason, stamp, work / "done")
+        shown, entry = finish(main, other, months, month, last, looked, counted, inputs, reason, note, stamp, work / "done")
     finally:
         tidy(work)                             # with an entry the result goes to its place, without one nothing stays
     print(json.dumps(shown, indent=1, ensure_ascii=False, default=str))
@@ -432,7 +441,7 @@ def valued(args) -> None:
 
 
 def finish(main: dict, other: dict, months: pd.PeriodIndex, month: pd.Period, last: pd.Timestamp, looked: dict, counted: dict | None, inputs: dict,
-           reason: str, stamp: str, out: Path) -> tuple[dict, dict]:
+           reason: str, note: str, stamp: str, out: Path) -> tuple[dict, dict]:
     """(what is shown, its entry). The files are on the disk before the entry, and the entry before anything is shown."""
     counts = value.worse(main["judged"], other["judged"])
     early = main["judged"]["distance"]["too_early"]
@@ -444,7 +453,7 @@ def finish(main: dict, other: dict, months: pd.PeriodIndex, month: pd.Period, la
     if ended := counts.get("ended"):
         shown["ended"] = ended
     if early:
-        shown["note"] = NOTE
+        shown["note"] = note
     out.mkdir(parents=True)
     keep = {"strategy": nav[nav.index <= last]}
     if not early:                              # before that nothing about the benchmark book is kept: its value is the distance
@@ -457,7 +466,7 @@ def finish(main: dict, other: dict, months: pd.PeriodIndex, month: pd.Period, la
         shown["look_recomputed"] = min((one["judged"]["look_recomputed"] for one in (main, other)), key=value.look_rank)
     elif look:
         looked = looked | {len(months): look}
-        record(value_ledger(), "look", str(len(months)), {"look": look, "main": main["judged"]["look"], "with_outside_time_only": other["judged"]["look"],
+        record(value_ledger(), "look", str(len(months)), {"look": look, "ended": counts.get("ended"), "main": main["judged"]["look"], "with_outside_time_only": other["judged"]["look"],
                                                           "inputs": inputs}, look["verdict"], {"month": str(month)})
     shown["looks"] = {str(m): one for m, one in looked.items() if m <= len(months)}
     write_new(out / "result.json", shown)
