@@ -85,7 +85,7 @@ describe("datasets", () => {
     const inspector = await detail("选中的数据集");
     expect(inspector).toHaveTextContent("证券主表过期");
     expect(inspector).toHaveTextContent("刷新于2026-07-26已有 100 个交易日没有刷新");
-    expect(inspector).toHaveTextContent("没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理");
+    expect(inspector).toHaveTextContent("没有定时任务，由助手重建（scripts/u0_security_master.py），不用你处理");
     // Coverage reads tables; this dataset is dated by a JSON record.
     expect(within(inspector).queryByRole("button")).not.toBeInTheDocument();
   });

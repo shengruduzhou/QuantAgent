@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beijingTime, chinaTime, formatAmount, formatNumber, formatPercent, signed } from "./format";
+import { beijingTime, chinaTime, formatAmount, formatNumber, formatPercent, signed, withWeekday } from "./format";
 
 const PAGES = import.meta.glob<string>("../**/*.tsx", { query: "?raw", import: "default", eager: true });
 
@@ -15,6 +15,10 @@ describe("a time is read on the exchange's clock, and the page says so", () => {
     expect(headers.length).toBeGreaterThan(6);
     expect(headers.filter((header) => !header.includes("北京时间"))).toEqual([]);
   });
+});
+
+it("names the day of the week of a day to come, whatever the clock of the computer", () => {
+  expect(["2026-12-28", "2027-01-02"].map(withWeekday)).toEqual(["2026-12-28（周一）", "2027-01-02（周六）"]);
 });
 
 describe("missing measurements are never rendered as zero", () => {
