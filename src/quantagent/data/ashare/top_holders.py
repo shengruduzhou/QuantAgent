@@ -846,7 +846,7 @@ def _join_repeats(rows: list[Holder]) -> int:
         for at in range(len(kept) - 1, 0, -1):
             above, row = kept[at - 1], kept[at]
             if above.shares and (above.shares, above.percent, above.share_classes) == (row.shares, row.percent, row.share_classes) and (
-                    above.state != row.state and (name := _one_name(above.name or "", row.name or "")) is not None):
+                    above.state != row.state and (name := one_name(above.name or "", row.name or "")) is not None):
                 above.name, junk = name
                 if m := re.search(_ANY_STATE, plain(junk)):         # "控股集团 有限公司 有法人 冻结" between the two
                     word = dict(_STATE_WORDS)[re.sub(r"\s+", "", m.group())[-2:]]
@@ -858,13 +858,15 @@ def _join_repeats(rows: list[Holder]) -> int:
     return joined
 
 
-def _one_name(one: str, two: str) -> tuple[str, str] | None:
+def one_name(one: str, two: str) -> tuple[str, str] | None:
     """(name, what stands before it) where one of two names is a piece of the other: "质徐诚东" and "徐诚东".
 
     What stands in front of the piece belongs to the cells between the two lines, what stands behind it ends the name.
     """
     long, short = (one, two) if len(one) >= len(two) else (two, one)
     if len(name_key(short)) < 2 or long == short or (at := plain(long).find(plain(short))) < 0:
+        return None
+    if re.match(r"\s*[-－—–]", long[at + len(short):]):      # a manager, and the account of a product it manages
         return None
     return long[at:], long[:at]
 
@@ -1132,7 +1134,7 @@ _TWO_COMPANIES = re.compile(r"有限(?:责任)?公司[\u4e00-\u9fff]{4,}(?<!分)
 #: what the cells beside a name leave in front of it: a state broken in two ("质/押"), a line, a class of shares
 _FRONT = re.compile(r"^(?:[\[(（【]\s*注\s*\d*\s*[\])）】](?=.)|[\d.]*[%％][\d\s.%％]*(?:无|未知|不适用)*[\d\s]*(?:其他|境[内外](?:自然人|(?:非国有)?法人)|国有法人)?(?=[\u4e00-\u9fffA-Z]{2})(?!质押)|"
                     r"(?:及|或)?(?:司法|轮候)*(?:冻结|质押)[\d\s]*(?=[\u4e00-\u9fff]{2})(?!数量|[专与]户)|"
-                    r"\d(?![号期组年季月])(?=[\u4e00-\u9fff]{2})|合格境外机构投资者(?=.{4})|国家机关(?=.{4})|(?:境[内外])?(?:非?国有)?法人股(?=.{4})|量量(?=[\u4e00-\u9fff]{4})|"
+                    r"\d(?![号期组年季月])(?=[\u4e00-\u9fff]{2})|[-－—](?=[\u4e00-\u9fff]{2})|合格境外机构投资者(?=.{4})|国家机关(?=.{4})|(?:境[内外])?(?:非?国有)?法人股(?=.{4})|量量(?=[\u4e00-\u9fff]{4})|"
                     r"[.,][\d.,\s]*(?:不适用[\d.,\s]*)?(?=[\u4e00-\u9fff]{2})|0(?:\s+0)*\s+(?=[\u4e00-\u9fff]{2})|无(?=香港中央|中国|中央汇金|全国社保|[A-Z]{3})|[(（][ABH、]+或其他[)）]|[。，；：:]+(?=.)|股(?!份)(?=[\u4e00-\u9fff]{4,}公司$)|[有无]限售条件的?[ABH]股-*\d{0,2}(?=\S{3})|(?:国内|境内)非国有法人(?=.{4})|[─—=\\¬|+*]+(?=[^─—=\\¬|+*])|[质押类](?=[\u4e00-\u9fffA-Z]{4})(?!押)|(?:不详)+(?=.)|注\s*\d+(?=\S{4})|情形(?=.{4})|法人股(?=.{4})|"
                     r"A\+H股(?=.)|人民币普通股(?=.{2})|国家(?=[A-Z]{4})|0(?=[\u4e00-\u9fff]))")
 #: and what follows it: the marks of notes, a class of shares, a nature printed without a blank
@@ -1173,6 +1175,42 @@ def without_short_name(name: str) -> str:
 _DIGITS_OF_A_CELL = re.compile(r"(?<=[\u4e00-\u9fff)）]),\d{1,3}\.?(?=[\u4e00-\u9fff])")
 
 
+#: the end of a name at the start of the next one, with the end of the nature that stood beside it: "股有限公司 人" + "汕头市…"
+_END_FIRST = re.compile(r"(?P<end>[\u4e00-\u9fff]{0,4}?有\s*限\s*(?:责\s*任\s*)?公\s*司|限\s*公\s*司|合\s*伙\s*企\s*业\s*[(（]\s*有\s*限\s*合\s*伙\s*[)）])\s*"
+                        r"(?P<nature>境内|境外|非?国有法人|有?法人|人(?!民币))?\s*\d?\s*(?:(?:冻结|质押)\s*)?(?=[\u4e00-\u9fff#*]{2}|[A-Z]{2})(?!约定购回|客户|转融通|回购|未确认|未明确|破产|第[一二三四五]|员工)")
+#: the start of a name in Latin letters behind the end of a Chinese one: "某某集团有限公司HKSCC NOMINEES" + "LIMITED"
+_LATIN_AFTER = re.compile(r"(?:公司|基金|计划|银行|[(（](?:有限合伙|LOF|集团)[)）])(?P<latin>\s*[A-Z][A-Za-z.,&\s-]{2,})$")
+
+
+def move_ends(rows: list[Holder]) -> None:
+    """Give the pieces of names that a page end or two crossing columns put into the neighbouring row back to their own."""
+    for above, row in zip(rows, rows[1:]):
+        a, b = above.name or "", row.name or ""
+        if a and b and not _ENDS.search(plain(re.sub(r"(?:投资)$", "", a))) and (m := _END_FIRST.match(b)) and len(a) >= 4:
+            rest = b[m.end():]
+            if (cell := re.search(r"\d?未{1,2}$", a)) and rest.startswith("知"):
+                a, rest = a[:cell.start()], rest[1:]
+            elif m["nature"]:
+                a = re.sub(r"(?:境[内外](?:非(?:国有法?)?|自然)?|非?国有法?)$", "", a)
+            elif cell := re.search(r"\d未{1,2}知$", a):
+                a = a[:cell.start()]
+            if re.search(r"(?<![金数智测自温主])控$", a) and re.match(r"有限|集团", m["end"]):
+                a += "股"                            # the 股 of 控股 went with the cell of the class of shares
+            above.name, row.name = a + m["end"], rest
+            above.name_sure = row.name_sure = True          # name_doubt looks at both once more
+        elif (m := _LATIN_AFTER.search(a)) and re.match(r"[A-Z]", b):
+            above.name, row.name = a[:m.start("latin")], f"{m['latin'].strip()} {b}"
+            above.name_sure = row.name_sure = True
+
+
+_PRINTED_NATURE = r"境内非国有法人|境内一般法人|境[内外]自然人|境外法人|(?<!非)国有法人|国家法人"
+#: the nature and what follows it, joined to the end of a name; the nature at its start; the cells of the state inside it
+_NATURE_LAST = re.compile(rf"(?<=[\u4e00-\u9fffA-Za-z)）.]{{2}})(?P<n>{_PRINTED_NATURE})(?:股东|持股|股)?\s*(?:A\s*股?\s*[、,+和]?\s*H\s*股|[\d.,%\s]+)?$")
+_NATURE_FIRST = re.compile(rf"^(?:股东|无)?(?P<n>{_PRINTED_NATURE})(?=[\u4e00-\u9fff]{{2}}|[A-Z]{{2}})(?!股|持股)")
+_STATE_INSIDE = re.compile(r"(?<=[\u4e00-\u9fff])\.\s?[\d,.]*\s*(?:不适用|质押|冻结|标记|无)\s?[\d,.]+\s?(?=[\u4e00-\u9fff])")
+_STATE_LAST = re.compile(r"(?<=公司)(?:质押|冻结|标记)\s*\d[\d,]{4,}$")
+
+
 def clean_name(row: Holder) -> None:
     """Take off a name what the cells beside it left; a nature found there is the row's if it has none."""
     if m := _DIGITS_OF_A_CELL.search(row.name or ""):       # "投资管理有限,3公司": the end of a number broken over two lines
@@ -1180,6 +1218,11 @@ def clean_name(row: Holder) -> None:
     before = None
     while before != row.name and row.name:
         before = row.name
+        row.name = _STATE_LAST.sub("", _STATE_INSIDE.sub("", row.name))
+        if m := _NATURE_LAST.search(row.name):
+            row.name, row.nature = re.sub(r"^无(?=[\u4e00-\u9fff]{2,3}$)", "", row.name[:m.start()]), row.nature or m["n"]
+        if m := _NATURE_FIRST.match(row.name):
+            row.name, row.nature = row.name[m.end():], row.nature or m["n"]
         if (m := _FRONT.match(row.name)) and len(row.name) > m.end():
             row.name = row.name[m.end():]
         if (m := _NATURE_AND_CLASS.search(row.name) or _BACK.search(row.name)) and m.start() >= 2:
@@ -1189,7 +1232,7 @@ def clean_name(row: Holder) -> None:
 
 
 #: words and signs of other cells and of the text around the table; a pledge is part of the name of some accounts only
-_OF_THE_TABLE = re.compile(r"[%％①-⑳]|(?:本|上年?度?|年?初?至|系|^)报告期|(?<!资)本集团|较(?:上年|年?期)初|同比|上年同期|\d年\d+月\d+日(?!已?更名)|[（(](?:千|万)元|未经审计|销售费用|主要系|季度报告|"
+_OF_THE_TABLE = re.compile(r"[%％①-⑳]|(?<!金)控有限|^民币|^[否是]\s?\d|^通股$|^\W*(?:CO\.?,?\s?)?(?:LIMITED|LTD)\W*$|(?:公司|基金|计划|[(（](?:有限合伙|LOF)[)）])[A-Z][A-Za-z]{3,}(?![^(（]*[)）])|(?:本|上年?度?|年?初?至|系|^)报告期|(?<!资)本集团|较(?:上年|年?期)初|同比|上年同期|\d年\d+月\d+日(?!已?更名)|[（(](?:千|万)元|未经审计|销售费用|主要系|季度报告|"
                            r"自自?然?人人?$|自然人(?!民)|境[内外]?一般|境内非?[公国]?有?法|非国有法?人?|国有法|有法人|(?<!公司)(?<!非)法人[\u4e00-\u9fff\d]|境外上市|不适用|"
                            r"(?:质押|冻结|标记)(?!专?用?[户宝证]|与户|集合|股票|式|专项|融资|担保|资产|回购)|^[\W\d_]*$")
 
@@ -1270,6 +1313,7 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
             row.rank = rank
     _drop_index(rows)
     joined, reading.rows_printed = _join_classes(rows), len(rows) + reading.repeated
+    move_ends(rows)
     for row in rows:
         clean_name(row)
         if name_doubt(row.name):
@@ -1320,6 +1364,9 @@ def read_free(table: Table, listed: Reading | None = None) -> Reading:
             start, end = name_from + ahead.start(1), broken.end()
             shares = _int(ahead[1] + m["s"])
             parts, classes = [shares], [re.sub(r"\s+", "", broken["c"])]
+        # a digit of the text beside the table between the number and its class: "4,502,098\n1 \n人民币普通股 4,502,098"
+        if note := re.compile(rf"\s*\n\s*\d{{1,2}}\s*\n(?=\s*{_CLASS_CELL.pattern.replace('?P<c>', '?:')}\s*{re.escape(m['s'])}(?!\d))").match(text, end):
+            end = note.end()
         while not broken and (cell := _CLASS_CELL.match(text, end)):
             n = in_class.match(text, cell.end())
             classes.append(re.sub(r"\s+", "", cell["c"]))
@@ -1446,6 +1493,7 @@ def _grade_free(reading: Reading, rows: list[Holder], listed: Reading | None = N
     _drop_index(rows)
     rows[:] = _without_other_rows(rows, listed)
     reading.rows_printed = len(rows)
+    move_ends(rows)
     for row in rows:
         clean_name(row)
         if name_doubt(row.name):
@@ -1533,5 +1581,5 @@ def agree_names(one: Reading, two: Reading) -> None:
 
 
 __all__ = ["LISTS", "LIST_QUALITY", "ROW_QUALITY", "STATES", "Holder", "Reading", "Table", "agree_names", "find_tables",
-           "join_name", "name_doubt", "name_key", "plain", "read_all", "read_free", "read_top_holders", "table_text",
+           "join_name", "name_doubt", "name_key", "plain", "read_all", "one_name", "read_free", "read_top_holders", "table_text",
            "without_running_lines", "without_short_name"]

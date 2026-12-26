@@ -785,3 +785,52 @@ def test_two_classes_of_shares_with_the_same_number_are_two_lines() -> None:
     for classes, joined in ((("人民币普通股", "境外上市外资股"), 0), (("人民币普通股", "人民币普通股"), 1)):
         rows = [Holder(1, "某某有限公司", shares=5_000_000, percent=5.0, share_classes=c) for c in classes] + list(others)
         assert _join_repeats(rows) == joined and len(rows) == 11 - joined
+
+
+def test_a_manager_and_its_product_are_two_holders() -> None:
+    """1203407509: the same number of shares, and one name is the start of the other."""
+    from quantagent.data.ashare.top_holders import one_name
+    assert one_name("上海某某投资管理有限公司", "上海某某投资管理有限公司－长安天迪定增1号基金") is None
+    assert one_name("质徐诚东", "徐诚东") == ("徐诚东", "质") and one_name("安徽共邦", "安徽元邦") is None
+
+
+def test_a_digit_between_a_number_and_its_class_makes_no_second_row() -> None:
+    """1207602765: "4,502,098 / 1 / 人民币普通股 4,502,098" at the end of a page, and the name goes on behind it."""
+    funds = "".join(f"{n}基金－农业银行－{n}中证金融资\n产管理计划 \n4,502,098 人民币普通股 4,502,098 \n" for n in ("南方", "中欧", "博时", "大成"))
+    free = ("中央汇金资产管理有限责任公司 13,214,336 人民币普通股 13,214,336 \n工银瑞信基金－农业银行－工银瑞信中 4,502,098\n1 \n人民币普通股 4,502,098 \n"
+            "\n\x0c某某股份有限公司 2020 年第一季度报告全文 \n 5 \n证金融资产管理计划 \n" + funds)
+    read = read_top_holders(both(free))["free"]
+    assert [r.name for r in read.rows[1:3]] == ["工银瑞信基金－农业银行－工银瑞信中证金融资产管理计划", "南方基金－农业银行－南方中证金融资产管理计划"]
+
+
+@pytest.mark.parametrize("above, below, wanted", [
+    ("唯赛勃环保材料控", "股有限公司人汕头市某某管理合伙企业(有限合伙)", ("唯赛勃环保材料控股有限公司", "汕头市某某管理合伙企业(有限合伙)")),        # 688718 2022H1
+    ("杭州某某达控", "集团有限公司人2陈某", ("杭州某某达控股集团有限公司", "陈某")), ("山东某某企业管理咨境内非", "询服务有限公司国有法人中国银行", ("山东某某企业管理咨询服务有限公司", "中国银行")),
+    ("中央汇金资产管理未", "有限责任公司知谢某", ("中央汇金资产管理有限责任公司", "谢某")),
+    ("中国一拖集团有限公司HKSCC NOMINEES", "LIMITED", ("中国一拖集团有限公司", "HKSCC NOMINEES LIMITED")),                                  # 601038 2018H1
+    ("上海某某投资", "合伙企业（有限合伙）深圳市某某投资有限公司", ("上海某某投资合伙企业（有限合伙）", "深圳市某某投资有限公司")),
+    ("北京某某有限公司", "有限公司上海某某有限公司", ("北京某某有限公司", "有限公司上海某某有限公司")),
+    ("鑫芯（香港）投资有限公司（Xinxin（Hongkong）Capital Co., Limited）", "UBS AG", ("鑫芯（香港）投资有限公司（Xinxin（Hongkong）Capital Co., Limited）", "UBS AG")),
+])
+def test_pieces_of_a_name_go_back_to_their_row(above, below, wanted) -> None:
+    from quantagent.data.ashare.top_holders import move_ends
+    rows = [Holder(1, above), Holder(2, below)]
+    move_ends(rows)
+    assert (rows[0].name, rows[1].name) == wanted
+
+
+def test_a_latin_name_glued_to_a_chinese_one_is_no_sure_name() -> None:
+    assert name_doubt("深圳市某某投资有限公司BARCLAYS") and name_doubt("LIMITED")
+    assert not name_doubt("鑫芯（香港）投资有限公司（Xinxin（Hongkong）Capital Co., Limited）") and not name_doubt("GUOTAI JUNAN SECURITIES（HONG KONG）LIMITED")
+
+
+@pytest.mark.parametrize("read, name, nature", [
+    ("中国某某有限公司国有法人A股、H股", "中国某某有限公司", "国有法人"), ("张某某境内自然人26.45%", "张某某", "境内自然人"), ("宝某集团有限公司国有法人股东", "宝某集团有限公司", "国有法人"),
+    ("无境外法人全国社会保障基金理事会", "全国社会保障基金理事会", "境外法人"), ("安徽某某投资. 140,628,500.不适用0集团有限公司", "安徽某某投资集团有限公司", None),
+    ("无邢某某境内自然人", "邢某某", "境内自然人"), ("香港某某集团有限公司冻结23,888,245", "香港某某集团有限公司", None),
+])
+def test_cells_beside_a_name_are_taken_off(read, name, nature) -> None:
+    from quantagent.data.ashare.top_holders import clean_name
+    row = Holder(1, read)
+    clean_name(row)
+    assert (row.name, row.nature) == (name, nature) and not name_doubt(row.name)

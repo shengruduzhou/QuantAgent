@@ -469,7 +469,8 @@ def one_under_two_names(rows: pd.DataFrame, summary: pd.DataFrame) -> float | No
     """Share of complete lists without two neighbours that are one holder under a garbled name ("质徐诚东", "徐诚东").
 
     They are taken for one where the table has more than ten lines, shares and percentage are the same and one name is a
-    piece of the other; what is printed in the cells of the state is not asked.
+    piece of the other; what is printed in the cells of the state is not asked. A company and the account of a product that
+    it manages ("某某公司", "某某公司－某某1号基金") are two.
     """
     lists = pd.concat([summary.loc[summary[f"{k}_quality"].eq("complete"), ["announcement_id", f"{k}_rows_printed"]].set_axis(
         ["announcement_id", "lines"], axis=1).assign(list=k) for k in LISTS])
@@ -477,7 +478,7 @@ def one_under_two_names(rows: pd.DataFrame, summary: pd.DataFrame) -> float | No
     above = mine.shift(1)
     same = mine["announcement_id"].eq(above["announcement_id"]) & mine["list"].eq(above["list"]) & mine["shares"].eq(above["shares"]) & (
         mine["percent"].eq(above["percent"]) | mine["list"].eq("free"))
-    pieces = [bool(a and b and (a in b or b in a)) for a, b in zip(mine.loc[same, "name"].fillna("").map(name_key), above.loc[same, "name"].fillna("").map(name_key))]
+    pieces = [bool(a and b) and top_holders.one_name(a, b) is not None for a, b in zip(mine.loc[same, "name"].fillna(""), above.loc[same, "name"].fillna(""))]
     bad = mine[same][np.array(pieces, dtype=bool)]
     return round(1 - len(bad[["announcement_id", "list"]].drop_duplicates()) / len(lists), 5) if len(lists) else None
 

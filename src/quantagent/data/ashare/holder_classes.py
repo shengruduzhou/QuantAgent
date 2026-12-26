@@ -187,9 +187,10 @@ def capital_by_then(reports: pd.DataFrame, capital: pd.DataFrame) -> pd.DataFram
         known = of.get(symbol)
         if known is None:
             continue
-        known = known[(known["notice_date"] <= day) & (known["effective_date"] <= period)]
-        if len(known):
-            last = known.iloc[-1]
+        known = known[known["notice_date"] <= day]
+        by_period = known[known["effective_date"] <= period]
+        if len(known):                              # a report between the end of a period and the first day of trading
+            last = by_period.iloc[-1] if len(by_period) else known.iloc[0]
             h, b = (0.0 if pd.isna(last[c]) else float(last[c]) for c in ("h_shares", "b_shares"))
             out[n] = h, float(last["total_shares"]) - h - b
     return pd.DataFrame(out, columns=["h", "a"], index=reports["announcement_id"])
