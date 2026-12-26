@@ -85,6 +85,7 @@ ITEMS: dict[str, Item] = {
     "revenue_growth_1q": Item("Rev_0 / Rev_1 - 1", (0, 1), "LWZ 77"),
     "revenue_growth_ttm": Item("Rev_TTM / (Rev_4 + .. + Rev_7) - 1", tuple(range(8)), "HQZ B.2.1.24"),
     "revenue_change_q_to_me": Item("(Rev_0 - Rev_1) / ME", (0, 1), "LWZ 73"),
+    "earnings_change_q_to_me": Item("(NI_0 - NI_4) / ME", (0, 4), "GHZ sue"),
     "sales_growth_rank": Item("5 R(G_1) + 4 R(G_2) + 3 R(G_3); G_j growth of Rev_TTM j-1 years ago over the year before, R its rank in the universe over their number", tuple(range(16)), "HQZ B.2.2.12", "five years; shortened to three"),
     "increases": Item("number of k = 0, 1, .. before the first with NI_k <= NI_(k+4), at most 8", (), "LWZ 48"),
     "margin_change_4q": Item("NI_0/Rev_0 - NI_4/Rev_4", (0, 4), "LWZ 19"),
@@ -114,13 +115,14 @@ ITEMS: dict[str, Item] = {
     "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine or another alcoholic drink, else 0", (), "GHZ sin", "tobacco and gambling too; Shenwan has no class of tobacco"),
     # announcement
     "announcement_return": Item("sum over the sessions -2..+1 around the publication of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
-    "announcement_turnover": Item("mean turnover of the sessions -1..+1 over that of the sessions -29..-10, less 1", (), "GHZ aeavol", "shares traded, not divided by the shares listed"),
+    "announcement_turnover": Item("mean turnover of the sessions -1..+1 over that of the sessions with a trade among -29..-10, at least 15, less 1", (), "GHZ aeavol", "shares traded, not divided by the shares listed"),
     "days_since_report": Item("calendar days since the newest report was published", (), "daily_v4"),
 }
 UNITS = dict.fromkeys(ITEMS, PURE)
 #: numerators of the items that need the market value of the day
 OVER_ME = {"ep_ttm": "net_profit_ttm", "ep_q": "net_profit_q", "bp": "equity", "sp_ttm": "revenue_ttm", "sp_q": "revenue_q", "cfp_ttm": "cash_flow_ttm",
-           "cfp_q": "cash_flow_q", "assets_to_market": "assets", "market_leverage": "debt", "revenue_change_q_to_me": "revenue_change"}
+           "cfp_q": "cash_flow_q", "assets_to_market": "assets", "market_leverage": "debt", "revenue_change_q_to_me": "revenue_change",
+           "earnings_change_q_to_me": "profit_change"}
 #: items less their equally weighted mean over the stocks of the universe in the same Shenwan level-1 industry on that day
 IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_q", "margin_change_ia": "margin_change_4q", "asset_turnover_change_ia": "asset_turnover_change_4q"}
 YEARLY_GROWTH = ("sales_growth_1", "sales_growth_2", "sales_growth_3")             # all three or none
@@ -240,6 +242,7 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
         found = {
             "net_profit_ttm": year["ni"], "equity": book[:, 0], "revenue_ttm": year["rev"], "cash_flow_ttm": year["cfo"], "net_profit_q": ni[:, 0],
             "debt": liabilities[:, 0], "revenue_q": rev[:, 0], "cash_flow_q": cfo[:, 0], "assets": ta[:, 0], "revenue_change": rev[:, 0] - rev[:, 1],
+            "profit_change": ni[:, 0] - ni[:, 4],
             **dict(zip(YEARLY_GROWTH, growth.T)),
             "roe_q": roe[:, 0], "roa_q": roa[:, 0], "profit_to_liabilities": ni[:, 0] / owed[:, 0], "margin_ttm": year["ni"] / _positive(year["rev"]),
             "margin_q": margin[:, 0], "asset_turnover_ttm": year["rev"] / ta[:, 4], "asset_turnover_q": turns[:, 0],
@@ -416,14 +419,16 @@ class Daily:
         value, r, s = np.full(len(zero), np.nan), row[inside][:, None], zero[inside][:, None]
 
         def around(x: np.ndarray, days: tuple[int, ...]) -> np.ndarray:
-            return np.where(s + days[0] >= 0, x[r, np.maximum(s + np.array(days), 0)], np.nan if x.dtype == float else False)
+            return np.where(s + np.array(days) >= 0, x[r, np.maximum(s + np.array(days), 0)], np.nan if x.dtype == float else False)
 
         with np.errstate(divide="ignore", invalid="ignore"):
             if returns:
                 x = np.where(around(p.traded, AROUND).sum(axis=1) >= 3, around(self._returns(), AROUND).sum(axis=1), np.nan)
             else:
-                x = around(p.turnover, NEAR).mean(axis=1) / _positive(around(p.turnover, EARLIER).mean(axis=1)) - 1
-                x = np.where(around(p.traded, NEAR).all(axis=1), x, np.nan)
+                there = around(p.traded, EARLIER)
+                base = np.where(there, around(p.turnover, EARLIER), 0).sum(axis=1) / there.sum(axis=1)
+                x = around(p.turnover, NEAR).mean(axis=1) / _positive(base) - 1
+                x = np.where(around(p.traded, NEAR).all(axis=1) & (there.sum(axis=1) >= 15), x, np.nan)
         value[inside] = x
         known = self._carried(zero + AROUND[-1], np.arange(len(zero)), row)
         if not len(value):
