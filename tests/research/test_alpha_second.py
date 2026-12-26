@@ -371,3 +371,8 @@ def test_the_store_and_a_year_are_made_from_what_the_loader_gives(store, table, 
     (first / "store/close.npy").write_bytes(b"other")
     with pytest.raises(runner.guard.Refused):
         study.make_store()
+
+
+def test_both_rounds_end_before_the_blinded_days():
+    """scripts/alpha_c34.py calls no exclusion function: this end is its reason in test_every_training_entry_point_excludes_blinded_data.py."""
+    assert second.LAST_DAY is steps.LAST_DAY and steps.LAST_DAY <= "2025-08-31"

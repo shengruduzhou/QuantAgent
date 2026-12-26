@@ -168,12 +168,6 @@ def test_a_hard_cap_is_still_in_the_script(name):
     assert 'pd.Timestamp("2025-09-01")' in (ROOT / name).read_text(encoding="utf-8")
 
 
-def test_the_registered_study_ends_before_the_blinded_days():
-    from quantagent.research import alpha_second, alpha_steps
-
-    assert alpha_second.LAST_DAY is alpha_steps.LAST_DAY and alpha_steps.LAST_DAY <= "2025-08-31"
-
-
 def test_the_scan_sees_a_new_script(tmp_path):
     new = "frame.groupby('trade_date').apply(lambda g: g.score.rank().corr(g.forward_return_5d.rank()))"
     assert _READS_RETURNS.search(new)
