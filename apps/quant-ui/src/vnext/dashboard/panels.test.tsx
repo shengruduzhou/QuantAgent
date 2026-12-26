@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
 import { healthyPipeline, operationsHealth } from "../../test/operationsHealth";
@@ -102,17 +102,18 @@ test("an industry opens its stocks, and closes again", async () => {
 });
 
 const InPane = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}>{children}</main>;
+const BANKS_WITH_TURNOVER = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: 5e8 }], "/market/day": DAY };
 const BANKS = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY };
 
 test("the stocks of a pressed industry come into view with the focus; closed, the focus is back on the tile", async () => {
   farBelow(["industry-stocks"]);
   show(<InPane><VNextDashboard /></InPane>, BANKS);
   fireEvent.click(await screen.findByRole("button", { name: /银行/ }));
-  const stocks = await screen.findByRole("group", { name: "银行的股票，涨幅大的在前" });
+  const stocks = await screen.findByRole("group", { name: "银行的股票" });
   await waitFor(() => expect(stocks).toHaveFocus());
   expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
   fireEvent.click(within(stocks).getByRole("button", { name: "收起" }));
-  expect(screen.queryByRole("group", { name: "银行的股票，涨幅大的在前" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "银行的股票" })).toBeNull();
   expect(screen.getByRole("button", { name: /银行/ })).toHaveFocus();
 });
 
@@ -128,13 +129,41 @@ test("a link from a stock opens its industry: the first ten stocks, then all of 
   const stocks = Array.from({ length: 12 }, (_, index) => ({ symbol: `6000${10 + index}.SH`, name: `第 ${index + 1} 只`, close: 8, change: 0.01, valueTraded: 1e8 }));
   show(<MarketToday />, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行#industries");
   const table = await screen.findByRole("table", { name: "银行的股票" });
-  expect(screen.getByText("银行的股票，涨幅大的在前")).toBeInTheDocument();
   expect(document.getElementById("industries")).toHaveTextContent("涨跌幅中位数，点开看股票"); // the block the address names, or nothing scrolls there
   expect(within(table).getAllByRole("rowheader")).toHaveLength(10);
   fireEvent.click(screen.getByRole("button", { name: "显示全部 12 只" }));
   expect(within(table).getAllByRole("rowheader")).toHaveLength(12);
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
+});
+
+const Address = (): JSX.Element => <output data-testid="address">{decodeURIComponent(useLocation().search)}</output>;
+
+test("the stocks that fell most stand first when asked for, and the order stays for the next industry", async () => {
+  // On a day of falls they were row 130 of 130, or 590 of 590.
+  const changes: Array<[string, number | null]> = [["涨的", 0.02], ["跌的", -0.03], ["跌得最多的", -0.1], ["没有前收盘的", null]];
+  const stocks = changes.map(([name, change], at) => ({ symbol: `60000${at}.SH`, name, close: 8, change, valueTraded: 1e8 }));
+  show(<><MarketToday /><Address /></>, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行");
+  const names = async (): Promise<(string | null)[]> => within(await screen.findByRole("table", { name: /^(银行|综合)的股票$/ })).getAllByRole("link").map(({ textContent }) => textContent);
+  expect(await names()).toEqual(["涨的", "跌的", "跌得最多的", "没有前收盘的"]);
+  const order = screen.getByRole("navigation", { name: "排列顺序" });
+  expect(within(order).getByRole("button", { name: "涨幅大的在前" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(within(order).getByRole("button", { name: "跌幅大的在前" }));
+  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合&order=fall");
+  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合");
+  expect(screen.getByTestId("address")).not.toHaveTextContent("order");
+});
+
+test("on a phone the turnover of a stock stands under its name, and not past the edge", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(330);
+  show(<MarketToday />, BANKS_WITH_TURNOVER, "/?industry=银行");
+  const table = await screen.findByRole("table", { name: "银行的股票" });
+  await waitFor(() => expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual(["股票", "收盘价", "涨跌幅"]));
+  expect(within(table).getByRole("rowheader")).toHaveTextContent("浦发银行 600000.SH 成交额（元） 5.00亿");
 });
 
 test("no panel on the machine is said, not drawn as a quiet market", async () => {
