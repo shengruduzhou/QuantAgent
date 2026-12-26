@@ -344,6 +344,13 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
 - 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
 
+**三个财报项的日频表 `fundamentals/daily_v1/`**（`u0_fundamentals_build.py daily`，约 2 分钟、8 GB；`factors/company_fields.py`）：2012-01-04 → 2025-08-29 每个交易日、r33 与 2012–2015 面板的每一行，
+`earnings_yield_q`、`roe_q`、`roa_change_4q` 与 `days_since_report`（最新报告公布后的日历天数）。定义与 `v6_20261226a` 的输入同 FUND_C33；`arrays` 给出引擎用的 float32 数组。五道门的结果在清单里，第五道的阅读记录在 `g5_reading.json`。
+
+- 公告只有日期没有钟点，从公布日的**下一个交易日**起算，比"当晚 22:00 已知"晚一个交易日。
+- 读数从 2013 年年报开始：2014-04 之前三项几乎全空，`roa_change_4q` 到 2015-04 底才齐。2014–2015 年达不到登记的覆盖下限（2014-04-30 为 81.4%，银行 63%），只作说明。
+- 极值多来自定义，不是读错：借壳当年的单季利润是新公司的数减去旧壳的数，再除以旧壳的资产；净资产接近零时 `roe_q` 可达上千。使用时先排名或截尾。
+
 不要用于 PIT 研究：`financial_features.build_financial_features`（全样本去极值；对累计值直接 shift）、
 `AkShareFinancialProvider`（把最后公布日当首次公告日）、`runtime/data/v7/silver/fundamentals`（同因，且约 3,650 只）。
 同花顺/扶摇：无凭据（`NO_CREDENTIAL`），文档中也未见首报口径字段。
