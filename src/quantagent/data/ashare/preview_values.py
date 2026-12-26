@@ -31,10 +31,10 @@ _END = re.compile(r"(?:[二三]、|\([二三]\)|\d、)(?:上年|去年)(?:度|\(
 _START = re.compile(r"(?:本期|本次|本报告期)(?:的)?业绩(?:的)?(?:预计|预告|情况)|预计(?:的)?(?:公司)?(?:本期|本报告期|20\d\d年)[^。]{0,10}(?:业绩|情况)"
                     r"|业绩预[告计](?:的)?(?:情况|类型|期间)|预告期间|预计(?:的)?(?:经营)?业绩")
 _EARLIER = re.compile(r"(?:前次|前期|上次|原|此前|原先|已披露的?)(?:的)?(?:业绩)?(?:预告|预计|披露|公告|预测|业绩)|修正前|更正前|调整前(?!上年)")
-_LATER = re.compile(r"(?:修正|更正|调整|变更)(?:后|为|如下)|现(?:将|预计|对|更正)|本次(?:业绩)?(?:预计|修正|预告)|(?<!次)(?<!期)业绩预告情况表|预计的(?:本期|本报告期)?(?:经营)?业绩")
+_LATER = re.compile(r"实际(?:经营)?(?:业绩|完成)情况|(?:修正|更正|调整|变更)(?:后|为|如下)|现(?:将|预计|对|更正)|本次(?:业绩)?(?:预计|修正|预告)|(?<!次)(?<!期)业绩预告情况表|预计的(?:本期|本报告期)?(?:经营)?业绩")
 _TWO_COLUMNS = re.compile(r"(?:修正|更正|变更|原预告|原业绩预告)(前|后)?(?:的)?[^。;:,\d业项增幅]{0,10}?(?:修正|更正|调整|变更)(前|后)(?!的预计|的业绩)")
 
-_NUMBER = re.compile(r"(?P<open>\()?(?P<sign>[-－])?(?P<open2>\()?(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+|,\d\d(?!\d))?|\d+(?:\.\d+)?)(?P<close>\))?"
+_NUMBER = re.compile(r"(?P<open>\()?(?P<sign>[-－])?(?P<open2>\()?(?P<num>\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+|,\d\d(?!\d))?|\d{1,3}(?:,\d{3})*,(?:\d\d|\d{4,5})(?:\.\d+|(?=万元))|\d{1,3}(?:,\d{3})+(?:\.\d+|,\d\d(?!\d))?|\d+(?:\.\d+)?)(?P<close>\))?"
                      rf"(?P<unit>{_UNIT})?(?P<pct>%)?")
 _GLUE = re.compile(r"^(?:\((?:含|不含)\)|人民币|约为?|左右|亏损|盈利|净亏损|同比|增长|下降|上升|减少|增加|下滑|降低|增幅|降幅|:|为|负|亏|增|降|减|之?间)*$")
 _LOSS = re.compile(r"亏损|净亏|负|亏(?!为)")
@@ -71,8 +71,11 @@ def normalise(text: str) -> str:
     text = re.sub(r"(?<=[\d%元万亿])--(?=\d)", "~~", text)
     text = re.sub(r"(?<=[至到~约:])-{2,}(?=\d)", "-", text)
     text = re.sub(r"(?<=[\d%元万亿])--(?=约|人民币|盈|亏)", "~", text)
-    text = re.sub(r"(?<!\d)2\|?0\|?(\d)\|?(\d)\|?(?=年)", r"20\1\2", text)
+    text = re.sub(r"(?<!\d)2\|?0\|?(\d)\|?(\d)\|?(?=年|\.\d\d\.\d)", r"20\1\2", text)
+    text = re.sub(r"(?<!\d)(20\d\d)[./](0?[1-9]|1[0-2])[./](0\|?[1-9]|[12]\d|3[01]|[1-9])(?!\d)[日.]?", r"\1年\2月\3日", text)
+    text = re.sub(r"注:(?:上述|表中|本公告)?净利润[均系]?指归属于[^。;:]{2,12}的净利润[。;]?", "注:", text)
     text = re.sub(r"(?<=\d)\|(?=\d[年月日])|(?<=\d\.\d)\|(?=\d(?:万|亿|元|%))", "", text)
+    text = re.sub(r"(?<![\d|,.])\d(?:\|\d){2,}(?=万|亿|元)", lambda m: m.group().replace("|", ""), text)
     return _CN_NUMBER.sub(_chinese, text)
 
 
@@ -213,7 +216,7 @@ _QUARTER = re.compile(r"(?<!\d)0?(?:4|7|10)月?(?:份)?(?:0?1日?)?(?:~|-|至|�
 _QUARTER_WORD = re.compile(r"第[二三四234]季度(?!报|业绩预|末|累计)|单季度?")
 _SINCE_JANUARY = re.compile(r"(?:(?<![\d月])|(?<=月)(?=1-9月(?!3)))0?1月?(?:份)?(?:0?1日?)?(?:~|-|至|到)+(?:20\d\d年)?(?:0?6|0?9|12)月|前[三3]季度|年初至|全年|上半年")
 _INLINE_PRIOR = re.compile(rf"(?:上年|去年)同期(?:的|为|\((?:20\d\d年[^)\d]{{0,30}}?)?为?)?(?:亏损|盈利)?-?[\d,.]+(?:{_UNIT})\)?(?=相比|\)|,)")
-_TABLE = re.compile(r"项目(?:\([^)]*\))?本报告期|本报告期上年同期")
+_TABLE = re.compile(r"项目(?:\([^)]*\))?本报告期|本报告期上年同期|项目本期报告?上年同期")
 _STATED_PRIOR = re.compile(r"(?:上年|去年)(?:度|\([^)]{0,12}\))?\(?同期\)?(?:\([^)]{0,24}\))?(?:的)?(?:公司)?(?:已?披露)?(?:经营|财务)?(?:业绩|情况|数据|净利润情况)"
                            r"|[二三四]、(?:公司)?\(?20\d\d年[^。]{0,12}?(?:业绩|净利润)(?:情况|数据)?(?=1|\(|[^,。]{0,6}(?:归|净))")
 
@@ -236,7 +239,7 @@ def _region(clean: str, revision: bool) -> str:
     earlier = _EARLIER.search(region)
     later = [m for m in _LATER.finditer(whole[:1500], earlier.end() if earlier else 0)]
     later = [m for m in later if not re.match("的?(?:上年|去年)", whole[m.end():])]
-    final = [m for m in later if re.match("(?:修正|更正|变更)后", m.group())] or (later if earlier else [])
+    final = [m for m in later if re.match("(?:修正|更正|变更)后|实际", m.group())] or (later if earlier else [])
     told = [m for m in final if re.search(r"^[^。]{0,160}?(?:\d(?:%|元|万|亿)|元\)[^。]{0,9}\d)", whole[m.end(): m.end() + 260])]
     if not earlier and not told:
         return region
@@ -340,7 +343,7 @@ def notice_kind(title: str) -> tuple[str, bool]:
 def read_preview(text: str, title: str = "", prior: float | None = None) -> Reading:
     """What the notice says of the owners' profit for its period; see the module text for ``prior``."""
     clean = normalise(text)
-    region = _region(clean, bool(re.search("修正|更正|补充", title)))
+    region = _region(clean, notice_kind(title)[1])
     region = _SPLIT_LABEL.sub(lambda m: m[1] + m[3] + m[2], region)
     printed_prior = stated_prior(clean)
     priors = [p for p in (printed_prior, prior) if p is not None]
@@ -349,7 +352,7 @@ def read_preview(text: str, title: str = "", prior: float | None = None) -> Read
         and not re.search(r"亏损[□√■]?(?:扭亏|、扭亏)|扭亏为盈", region))
     found = _read(region, title, priors, printed_prior, loss_only)
     if found is None or found.status in ("TEXT_ONLY", "GROWTH_ONLY", "QUARTER_ONLY") or found.basis != "amount" or not _TABLE.search(region) and not _earlier_told(clean):
-        tables = [m.end() for m in _TABLE.finditer(clean)]
+        tables = [m.end() for m in _TABLE.finditer(clean)] + [m.start() for m in _TWO_COLUMNS.finditer(clean)]
         for start in tables:
             again = _read(clean[start: start + 600], title, priors, printed_prior, loss_only)
             if again is not None and again.status in ("OK", "ONE_SIDED") and (again.basis == "amount" or found is None or found.lower is found.upper is None):
@@ -422,7 +425,7 @@ def _read(region: str, title: str, priors: list[float], printed_prior: float | N
                     return got
             readings.append(got)                               # another table may be the one with last year's known profit
         if readings:
-            return next((r for r in readings[1:] if r.basis == "amount" and _agree(r, readings[0])), readings[0])
+            return next((r for r in readings[1:] if r.basis == "amount" != readings[0].basis and _agree(r, readings[0])), readings[0])
     if quarter_only and found is None:
         return Reading(status="QUARTER_ONLY", quote=region[:160])
     return found
@@ -442,7 +445,7 @@ def _since_january(header: str, levels: list[Item]) -> int:
         if cluster and cluster[0][0] - at > 45:
             break
         cluster.insert(0, (at, kind))
-    dated = [(at, kind) for at, kind in cluster if not _QUARTER_WORD.match(header, max(0, header.rfind("每股收益")) + at)]
+    dated = [(at, kind) for at, kind in cluster if header[max(0, header.rfind("每股收益")) + at].isdigit()]
     cluster = dated if any(kind == "quarter" for _, kind in dated) else cluster
     if cluster[-4:][:1] and cluster[-4:][0][1] == "quarter" or len(cluster) == 4:
         cluster = cluster[-4:]
@@ -479,7 +482,8 @@ def _choose(items: list[Item], priors: list[float], printed_prior: float | None,
     if levels and levels[-1].loose and (column is not None or len(levels) == 1):
         now, before = _apart(levels[-1])                       # "A-B": a range, or this year's cell and last year's loss
         table = not priors and re.search(r"上年同期[^。]{0,60}$", header)
-        if (any(_same(before.values[0], p, before.printed) for p in priors) or any(_fits(now, g, before.values[0]) for g in growth)
+        third = column is not None and len(levels) == 2 and "上年同期" in header[-160:]
+        if (third or any(_same(before.values[0], p, before.printed) for p in priors) or any(_fits(now, g, before.values[0]) for g in growth)
                 or table and not growth and (now.values[0] < 0 or re.search(r"类型:[√■]?扭亏", header) or region[len(header) + 1:][:60].find("扭亏") >= 0)):
             levels = [*levels[:-1], now, before]
             priors = priors or [before.values[0]]
