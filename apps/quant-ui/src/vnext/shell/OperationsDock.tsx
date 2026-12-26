@@ -120,7 +120,7 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
     ...recentFailures(jobs).map((job) => ({
       id: job.id,
       title: t("{0}：{1}", commandName(job.commandId), job.failure?.title ?? t("任务失败")),
-      detail: job.failure?.remediation ?? job.error ?? job.message ?? t("没有记录原因，请看日志。"),
+      detail: job.failure?.remediation ?? job.message ?? t("没有记录原因，请看日志。"),
       open: () => { setSelectedJobId(job.id); setTab("logs"); },
     })),
   ], [jobs, openPath, operations, setTab]);

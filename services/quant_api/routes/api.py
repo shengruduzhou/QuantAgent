@@ -577,6 +577,14 @@ def strategy_defaults(request: Request) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
+def _with_reason(conclusion: dict, job: dict | None) -> dict:
+    """A run that reached no verdict because its job failed has the job's reason: which file is missing only follows from it."""
+    failure = (job or {}).get("failure")
+    if not failure or conclusion["outcome"] not in {"incomplete", "no_evidence"}:
+        return conclusion
+    return {**conclusion, "reasons": [failure["title"]], "remediation": failure["remediation"]}
+
+
 @router.get("/strategies/runs")
 def list_strategy_runs(
     request: Request,
@@ -584,8 +592,10 @@ def list_strategy_runs(
 ) -> dict:
     """Every launched run with its live job, conclusion and standing."""
     svc = services(request)
-    runs = svc.strategies.judged_runs(strategy_id)
-    enriched = [{**run, "job": svc.jobs.get(run.get("jobId"))} for run in runs]
+    enriched = []
+    for run in svc.strategies.judged_runs(strategy_id):
+        job = svc.jobs.get(run.get("jobId"))
+        enriched.append({**run, "job": job, "conclusion": _with_reason(run["conclusion"], job)})
     return response(enriched, status="ready" if enriched else "empty")
 
 
@@ -614,6 +624,7 @@ def get_strategy_run(request: Request, run_id: str) -> dict:
     if data is None:
         raise HTTPException(404, "strategy run not found")
     data["job"] = svc.jobs.get(data.get("jobId"))
+    data["result"] = {**data["result"], "conclusion": _with_reason(data["result"]["conclusion"], data["job"])}
     result_status = data["result"]["status"]
     return response(
         data,
