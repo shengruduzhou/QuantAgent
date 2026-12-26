@@ -616,6 +616,7 @@ def files(tmp_path, world, monkeypatch):
     monkeypatch.setattr(table, "INPUTS", {name: table.hash_file(data / name) for name in table.INPUTS})
     monkeypatch.setattr(table, "LAST_DAY", str(SESSIONS[-1].date()))
     monkeypatch.setattr(table.read, "__defaults__", (table.LAST_DAY, pi.COLUMNS))
+    monkeypatch.setattr(table, "CUTS", ("2016-08-31",))
     monkeypatch.setattr(table, "code_state", lambda: {"commit": "none"})
     return types.SimpleNamespace(data=data, out=data / pi.FOLDER, workers=1, cuts=("2016-08-31",), pairs=25, catalogue=_catalogue(tmp_path / "table.csv", pi.ITEMS))
 
@@ -637,6 +638,11 @@ def test_the_table_is_written_checked_and_loaded(files, built, monkeypatch):
     kept, last = pd.read_parquet(files.out / table.REBUILT), SESSIONS[FIRST:].get_loc("2016-08-31")
     assert checks["P2"]["rebuilt_values"] == {"file": table.REBUILT, "sha256": table.hash_file(files.out / table.REBUILT), "rows": 17} and kept.columns.tolist() == ["symbol", "trade_date", *pi.ITEMS]
     assert (kept["trade_date"] == "2016-08-31").all() and all(np.array_equal(kept[name], x[:, last], equal_nan=True) for name, x in built[1].items())
+    proof = table.json.loads((files.out / table.PROOF).read_text())
+    assert list(proof) == ["passed", "days", "columns", "inputs", "outputs", "code", "values"] and proof["passed"] is True and proof["days"] == ["2016-08-31"]
+    assert proof["columns"] == {name: {"cells": 17 * (last + 1)} for name in pi.ITEMS} and proof["inputs"] == table.INPUTS and proof["code"] == checks["code_sha256"]
+    assert len(proof["outputs"]) == 71 and all(table.hash_file(files.data / path) == sha for path, sha in proof["outputs"].items())
+    assert proof["values"] == {"file": table.REBUILT, "sha256": table.hash_file(files.out / table.REBUILT)}
     assert list(checks)[-1] == "limit" and {"scripts/u0_published_items.py", "src/quantagent/factors/published_items.py"} <= set(checks["code_sha256"])
     assert checks["P0"]["different_cells"]["close"] == 0 and checks["P1"]["pairs"] == 25 and checks["P2"]["cuts"]["2016-08-31"]["sessions"] > 100
     assert checks["P3"]["turn_20"]["by_year"]["2016"] > 0.9 and len(checks["P4"]["price"]["extremes"]) == 17 and checks["cost_cap"]["cut"] > 0
@@ -680,5 +686,6 @@ def test_a_table_that_fails_a_check_gets_no_manifest(files, monkeypatch):
     unchecked.write_text(table.json.dumps(about))
     with pytest.raises(SystemExit) as stopped:
         table.cmd_check(files)
+    assert table.json.loads((files.out / table.PROOF).read_text())["passed"] is False
     assert stopped.value.code == 3 and not (files.out / "manifest.json").exists()
     assert table.json.loads((files.out / "checks.json").read_text())["P2"]["cuts"]["2016-08-31"]["different_cells"] == {"beta_250": 1}

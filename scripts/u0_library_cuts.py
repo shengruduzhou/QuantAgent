@@ -9,7 +9,7 @@ A row is known by its ``available_at``; the later rows do not exist in the files
 recursive means and running sums carry every earlier day, so a shorter one need not give the same bits. The builder's ``build`` itself is not called,
 because it goes on to compute later returns. States (ST, delisting periods, halts, limits) are none of the 158 factors and enter none: they are left out.
 
-The result file gives PASS when, on the last 60 sessions up to each day, every factor of every stock equals the stored file bit for bit, missing in the
+The result file and proof.json, which the hybrid's program reads, pass when, on the last 60 sessions up to each day, every factor of every stock equals the stored file bit for bit, missing in the
 same places, and the prices and volumes that the libraries read do so over the whole history. The rebuilt values of the four days are kept whatever comes
 out: the hybrid's program ranks them within the universe of the day and scores them, and those ranks decide control 3. Nothing is overwritten.
 """
@@ -33,9 +33,10 @@ from scripts import build_full_universe_price_factors as library
 from scripts import build_u0_full_universe_gold as gold
 from scripts.e1_econ_test import ALPHA_FEATURES, BASE_FEATURES, GTJA_FEATURES
 from scripts.u0_fundamentals_build import code_state
-from scripts.u0_published_items import CUTS, DATA, LIMIT, code_files, usage, write_json
+from scripts import u0_published_items as items
+from scripts.u0_published_items import DATA, LIMIT, REBUILT, code_files, usage, write_json
 
-FOLDER, RESULT, REBUILT = "u0/library_cut_days_v1", "result.json", "cut_days.parquet"
+FOLDER, RESULT = "u0/library_cut_days_v1", "result.json"
 #: the stored files as ALPHA_C33 registered them (section 11), and the factors of the 158 that its first round takes from each
 PANEL = "gold/full_universe_r33"
 STORED = {"scoring_panel": "5efaeab1e3ce777dc769e731ff8352b5272a228a7601f707e834a44bb7fc3dc9", "factors_alpha101": "a62ff7571f46d5c103e9740d4ff1fba35ed5acfb7f90d71376b2aa881fbc9bf8",
@@ -148,10 +149,10 @@ def compared(ours: Path, stored: Path, names: list[str], first: pd.Timestamp, da
     only = {"only_rebuilt": np.setdiff1d(a, b, assume_unique=True), "only_stored": np.setdiff1d(b, a, assume_unique=True)}
     extra = sum(map(len, only.values()))
     today = both % 100_000 == day.to_datetime64().astype("datetime64[D]").astype(np.int64)
-    filled, different = {}, {}
+    filled, different, cells = {}, {}, {}
     for name in names:
         x, y = column(ours, name, mine[in_a]), column(stored, name, theirs[in_b])
-        filled[name] = int(np.isfinite(y).sum())
+        filled[name], cells[name] = int(np.isfinite(y).sum()), len(x) + extra
         wrong = (x.view(np.int64) != y.view(np.int64)) & ~(np.isnan(x) & np.isnan(y))
         if extra or wrong.any():
             gap = np.abs(x - y)[wrong & np.isfinite(x) & np.isfinite(y)]
@@ -160,7 +161,7 @@ def compared(ours: Path, stored: Path, names: list[str], first: pd.Timestamp, da
                 "missing_only_stored": int((wrong & np.isnan(y)).sum()), "largest": float(gap.max(initial=0.0)),
                 "first_cells": [[*cell_name(both[k]), float(x[k]), float(y[k])] for k in np.flatnonzero(wrong)[:SHOWN]]}
     return {"from": str(first.date()), "rows": len(both), **{k: {"rows": len(v), "first": [cell_name(n) for n in v[:SHOWN]]} for k, v in only.items()},
-            "cells_compared": (len(both) + extra) * len(names), "filled": filled, "different": different}
+            "cells_compared": cells, "filled": filled, "different": different}
 
 
 def on_the_day(files: dict[str, Path], day: pd.Timestamp) -> pd.DataFrame:
@@ -192,6 +193,7 @@ def one_day(data: Path, work: Path, day: pd.Timestamp) -> tuple[dict, pd.DataFra
         print(f"{day.date()} {family}", usage(started), flush=True)
     del panel
     first = days[-min(SESSIONS, len(days))]
+    out["planned_rows"] = len(rows_of(stored["scoring_panel"], first, day)[0])
     out["factors"] = {name: compared(files[name], stored[name], FACTORS[name], first, day) for name in STORED}
     values = on_the_day(files, day)
     for path in files.values():
@@ -215,7 +217,7 @@ def main() -> None:
     cuts, values = {}, []
     args.work.mkdir(parents=True)
     try:
-        for cut in CUTS:
+        for cut in items.CUTS:
             cuts[cut], found = one_day(args.data, args.work, pd.Timestamp(cut))
             values.append(found)
     finally:
@@ -225,14 +227,17 @@ def main() -> None:
     names = [name for some in FACTORS.values() for name in some]
     filled = {name: sum(c["factors"][file]["filled"][name] for c in cuts.values()) for file, some in FACTORS.items() for name in some}
     empty = [name for name in names if not filled[name]]
-    passed = all(c["passed"] for c in cuts.values()) and not empty
     out.mkdir(parents=True)
     pd.concat(values, ignore_index=True).to_parquet(out / REBUILT, index=False)
+    cells = {name: sum(c["factors"][file]["cells_compared"].get(name, 0) for c in cuts.values()) for file, some in FACTORS.items() for name in some}
+    passed = items.write_proof(out, all(c["passed"] for c in cuts.values()) and not empty, cells, dict.fromkeys(names, sum(c["planned_rows"] for c in cuts.values())), list(cuts),
+                               {x["path"].removeprefix("runtime/data/"): x["sha256"] for x in before["raw_inputs"].values()},
+                               {f"{PANEL}/{name}.parquet": sha for name, sha in before["stored"].items()})
     write_json(out / RESULT, {
         "result": "PASS" if passed else "FAIL", "made_at": utc_now_iso(),
         "rule": f"every one of the {len(names)} factors on the last {SESSIONS} sessions up to each day, and what the libraries read on every session, equal the stored files bit for bit and are "
                 "missing in the same places. Control 3 of ALPHA_C37 is decided by the ranks of the rebuilt values, which the hybrid's program makes",
-        "columns": names, "columns_without_any_value": empty, "cells_compared": sum(x["cells_compared"] for c in cuts.values() for x in c["factors"].values()),
+        "columns": names, "columns_without_any_value": empty, "cells_compared": sum(cells.values()),
         "different_factors": sorted({n for c in cuts.values() for x in c["factors"].values() for n in x["different"]}), "cuts": cuts,
         "rebuilt_values": {"file": REBUILT, "sha256": hash_file(out / REBUILT), "rows": sum(map(len, values))}, "inputs": before,
         "settings": {"first_day": START, "adjustment": "hfq", "factors_at_once": library.FACTORS_AT_ONCE, "known_at": "22:00 of the day, by available_at"},

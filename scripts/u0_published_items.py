@@ -39,7 +39,7 @@ INPUTS = {fields.PANELS["2012-01-04"]: "183026a2c512155fe1422b2102179bb49c9a39ec
 CUTS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30")
 PAIRS, SEED, WORKERS = 400, 37, 8
 QUANTILES, EXTREMES, LEAST_COVERAGE, ALIKE, EVERY = (0.001, 0.01, 0.5, 0.99, 0.999), 20, 0.6, 0.99, 5
-UNCHECKED, STOCKS, SESSIONS, REBUILT = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "cut_days.parquet"
+UNCHECKED, STOCKS, SESSIONS, REBUILT, PROOF = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "cut_days.parquet", "proof.json"
 LIMIT = "This shows that the builders do not look ahead. It does not show that the rows of panel r33 were never revised."
 
 
@@ -101,6 +101,18 @@ def write_json(path: Path, content: object) -> None:
     unfinished = path.with_name(f".{path.name}.unfinished")
     unfinished.write_text(json.dumps(content, ensure_ascii=False, indent=1, default=lambda x: x.item()), encoding="utf-8")
     os.replace(unfinished, path)
+
+
+def write_proof(folder: Path, identical: bool, cells: dict[str, int], planned: dict[str, int], days: list[str], inputs: dict[str, str], outputs: dict[str, str]) -> bool:
+    """``proof.json``, the one form in which control 3 of ALPHA_C37 reads a cut-day proof. ``cells``: how many were compared, by column.
+
+    It passes when every planned column was compared on every planned cell of the four days and all of them are identical bit for bit. Ranks are not
+    looked at. ``inputs`` and ``outputs`` are named by their path under runtime/data.
+    """
+    passed = bool(identical and planned and all(planned.values()) and cells == planned and tuple(days) == CUTS and outputs)
+    write_json(folder / PROOF, {"passed": passed, "days": list(days), "columns": {name: {"cells": n} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
+                                "code": code_files(), "values": {"file": REBUILT, "sha256": hash_file(folder / REBUILT)}})
+    return passed
 
 
 def cmd_build(args: argparse.Namespace) -> None:
@@ -192,16 +204,16 @@ def from_truncated_files(items: pi.Items, world_until: Callable[[str], dict], cu
         first = first_of(p.sessions)
         then, rows, n = pi.compute(p, first, workers=workers), items.symbols.get_indexer(p.symbols), len(p.sessions) - first
         other = np.setdiff1d(np.arange(len(items.symbols)), rows)
-        different, filled = {}, {}
+        different, filled, cells = {}, {}, {}
         for name, x in then.items():
             whole = items.values[name][:, :n]
-            filled[name] = int(np.isfinite(x).sum())
+            filled[name], cells[name] = int(np.isfinite(x).sum()), whole.size
             if count := int((~((whole[rows] == x) | np.isnan(whole[rows]) & np.isnan(x))).sum()) + int(np.isfinite(whole[other]).sum()):
                 different[name] = count
         if p.sessions[-1] != pd.Timestamp(cut):
             raise SystemExit(f"{cut} is no session")
         days.append(pd.DataFrame({"symbol": p.symbols, "trade_date": p.sessions[-1], **{name: x[:, -1] for name, x in then.items()}}))
-        out[cut] = {"sessions": n, "stocks": len(rows), "cells_compared": n * len(items.symbols) * len(then), "different_cells": different, "filled": filled}
+        out[cut] = {"sessions": n, "stocks": len(rows), "cells_compared": cells, "different_cells": different, "filled": filled}
     pd.concat(days, ignore_index=True).to_parquet(keep, index=False)
     return {"passed": bool(out) and all(not x["different_cells"] and all(x["filled"].values()) for x in out.values()), "columns": list(pi.ITEMS),
             "rebuilt_values": {"file": keep.name, "sha256": hash_file(keep), "rows": sum(map(len, days))}, "cuts": out}
@@ -270,7 +282,7 @@ def cap_binds(p: pi.Trading, first: int) -> dict:
 
 def cmd_check(args: argparse.Namespace) -> None:
     out, manifest, rebuilt = (args.out / name for name in ("checks.json", "manifest.json", REBUILT))
-    if there := [str(x) for x in (out, manifest, rebuilt) if x.exists()]:
+    if there := [str(x) for x in (out, manifest, rebuilt, args.out / PROOF) if x.exists()]:
         raise SystemExit(f"refusing to overwrite {there}")
     before, code, started = pinned(args.data), code_state(), perf_counter()
     about = json.loads((args.out / UNCHECKED).read_text(encoding="utf-8"))
@@ -294,6 +306,10 @@ def cmd_check(args: argparse.Namespace) -> None:
     if before != pinned(args.data):
         raise SystemExit("an input changed during the checks; nothing was written")
     write_json(out, result)
+    cuts, before_each = result["P2"]["cuts"], [int((items.sessions <= pd.Timestamp(cut)).sum()) for cut in CUTS]
+    write_proof(args.out, result["P2"]["passed"], {name: sum(x["cells_compared"].get(name, 0) for x in cuts.values()) for name in result["P2"]["columns"]},
+                dict.fromkeys(pi.ITEMS, sum(before_each) * len(items.symbols)), list(cuts), before,
+                {f"{pi.FOLDER}/{name}": sha for name, sha in result["table_sha256"].items() if name.endswith(".npy")})
     gates = {name: result[name]["passed"] for name in ("P0", "P1", "P2")}
     if all(gates.values()):
         about["extra"]["gates"], about["quality_status"], about["pit_violation_count"] = {**gates, "checks_sha256": hash_file(out)}, "passed", 0

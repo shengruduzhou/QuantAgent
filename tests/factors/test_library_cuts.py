@@ -44,7 +44,7 @@ def data(store, tmp_path_factory):  # noqa: F811
 def ready(data, monkeypatch):
     register_inputs(data / "u0", monkeypatch)
     monkeypatch.setattr(cuts, "START", "2023-07-03")
-    monkeypatch.setattr(cuts, "CUTS", DAYS)
+    monkeypatch.setattr(cuts.items, "CUTS", DAYS)
     monkeypatch.setattr(cuts, "code_state", lambda: {"commit": "none"})
     return data
 
@@ -57,6 +57,10 @@ def _copy(data, tmp_path, *changed):
     for name in (SCORING, ALPHA, GTJA):
         (shutil.copy if name in changed else lambda a, b: b.symlink_to(a))(data / cuts.PANEL / name, root / cuts.PANEL / name)
     return root
+
+
+def _proof(tmp_path) -> dict:
+    return json.loads((tmp_path / "out" / cuts.items.PROOF).read_text())
 
 
 def _run(data, tmp_path, monkeypatch) -> tuple[int, dict, pd.DataFrame]:
@@ -104,6 +108,11 @@ def test_the_builders_as_they_are_pass(ready, tmp_path, monkeypatch):
         pd.testing.assert_frame_equal(stored, values[[*keys, *factors]], check_exact=True)
     assert result["cuts"][DAYS[0]]["input_rows"]["panel"]["kept"] < result["cuts"][DAYS[1]]["input_rows"]["panel"]["kept"] < result["cuts"][DAYS[1]]["input_rows"]["panel"]["rows"]
     assert set(result["inputs"]["raw_inputs"]) == set(cuts.gold.INPUT_FILES) and {"src/quantagent/factors/alpha101.py", "scripts/build_u0_full_universe_gold.py"} <= set(result["code_sha256"])
+    proof = _proof(tmp_path)
+    assert list(proof) == ["passed", "days", "columns", "inputs", "outputs", "code", "values"] and proof["passed"] is True and proof["days"] == list(DAYS)
+    assert proof["columns"] == {name: {"cells": 2 * 60 * 14} for name in result["columns"]} and proof["code"] == result["code_sha256"]
+    assert proof["outputs"] == {f"{cuts.PANEL}/{name}.parquet": sha for name, sha in cuts.STORED.items()} and proof["values"] == {k: result["rebuilt_values"][k] for k in ("file", "sha256")}
+    assert len(proof["inputs"]) == 15 and all(cuts.hash_file(ready / path) == sha for path, sha in {**proof["inputs"], **proof["outputs"]}.items())
     with pytest.raises(SystemExit, match="refusing"):
         cuts.main()
 
@@ -142,7 +151,7 @@ def test_a_library_factor_that_looks_ahead_is_caught(ready, tmp_path, monkeypatc
         patch.setattr("sys.argv", ["x", "--families", "gtja191", "--panel", str(data / cuts.PANEL / SCORING)])
         assert cuts.library.main() == 0
     code, result, values = _run(data, tmp_path, monkeypatch)
-    assert (code, result["result"]) == (3, "FAIL") and _different(result) == expected
+    assert (code, result["result"], _proof(tmp_path)["passed"]) == (3, "FAIL", False) and _different(result) == expected
     assert len(values) == 28                     # kept all the same: the ranks decide
     if change is _tomorrow:
         found = [day["factors"]["factors_gtja191"]["different"]["gtja088"] for day in result["cuts"].values()]
@@ -195,12 +204,23 @@ def test_the_smallest_difference_a_hole_and_a_lost_row_are_named(ready, tmp_path
     frame.drop(index=at).to_parquet(path, index=False)
     code, result, _ = _run(data, tmp_path, monkeypatch)
     early, late = (result["cuts"][day]["factors"] for day in DAYS)
-    assert code == 3 and not any(x["different"] for x in early.values())
+    assert code == 3 and _proof(tmp_path)["passed"] is False and not any(x["different"] for x in early.values())
     one, hole = late["factors_alpha101"]["different"].pop("alpha101"), late["factors_alpha101"]["different"].pop("alpha042")
     assert late["factors_alpha101"]["different"] == {} and one["first_cells"][0][:2] == ["600003.SH", "2025-03-28"] and 0 < one["largest"] < 1e-14
     assert (one["cells"], one["on_the_day"]) == (1, 0) and (hole["cells"], hole["on_the_day"], hole["missing_only_stored"]) == (1, 1, 1)
     assert late["factors_gtja191"]["only_rebuilt"] == {"rows": 1, "first": [["600003.SH", "2025-03-28"]]}
     assert set(late["factors_gtja191"]["different"]) == set(cuts.GTJA_FEATURES)
+
+
+@pytest.mark.parametrize("change,passed", [
+    ({}, True), ({"identical": False}, False), ({"cells": {"a": 5}}, False), ({"cells": {"a": 5, "b": 4}}, False), ({"cells": {"a": 5, "b": 5, "c": 5}}, False),
+    ({"cells": {}, "planned": {}}, False), ({"cells": {"a": 5, "b": 0}, "planned": {"a": 5, "b": 0}}, False), ({"days": [DAYS[0]]}, False), ({"outputs": {}}, False)])
+def test_a_missing_column_cell_or_day_makes_the_proof_fail(tmp_path, monkeypatch, change, passed):
+    monkeypatch.setattr(cuts.items, "CUTS", DAYS)
+    (tmp_path / cuts.REBUILT).write_bytes(b"values")
+    right = {"identical": True, "cells": {"a": 5, "b": 5}, "planned": {"a": 5, "b": 5}, "days": list(DAYS), "inputs": {}, "outputs": {"x": "0"}}
+    assert cuts.items.write_proof(tmp_path, **{**right, **change}) is passed
+    assert json.loads((tmp_path / cuts.items.PROOF).read_text())["passed"] is passed
 
 
 def test_a_row_that_became_known_after_22_o_clock_is_not_read(tmp_path):
