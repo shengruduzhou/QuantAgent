@@ -118,7 +118,7 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 | `scripts/fund_forward.py` sha256 | `730b6c594d20f018471f68a84d76c4aca64eff893ddfc1cb7582031f268acd78` |
 | 同一性证明 | PASS：最后 24 个信号日（2023-09-28 → 2025-08-28）两本书逐只相同，0 处不同；提交 `5fe49ea1`，账本 `proof:2`，record_hash `5d9c9b2492b2af2d05e73c4e2c686ae1d7ed630da1730187864a5feb07cabce5` |
 | 账本 | `runtime/paper/fund_forward/ledger.jsonl` |
-| 400 行读数的核对 | 抽取：账本 `check.draw:1`，seed 3，总体 81,882，表 `fwd_20261225` 的 `first_reported_values.parquet` sha256 `db8317b40fb53c042f7466f7805a346d41e2d1e8fb770c1b33267ab883b13766`；结果待填 |
+| 400 行读数的核对 | 抽取：账本 `check.draw:1`，seed 3，总体 81,882，表 `fwd_20261225` 的 `first_reported_values.parquet` sha256 `db8317b40fb53c042f7466f7805a346d41e2d1e8fb770c1b33267ab883b13766`。**PASS：400 行错 1 行（允许 2），读不清 0 行**；账本 `check.count:1`，record_hash `af45f5333501396c304ccddc595379d86d1f25d39c50d89be463180353bf5f62`。错的是 002589.SZ 2025 年净利润，漏了小数（印 16,071,175.45，读作 16,071,175）。核对者：Sonnet 5.6 与 Haiku 5.5，400 行全部一致；第三名 Opus 5.6 重查 10 行，也一致。计数之前逐份查过 16 份工作记录：400 个印出的数都由核对者自己打出，没有用程序挑数 |
 | 统计审计 / 代码审计 | 待填 |
 
 修订记录：登记前的草案按 2026-12-26 两方审计（对 `1c34f3e2`，都是 APPROVE WITH CONDITIONS）修改，登记之后才在此记修订。
