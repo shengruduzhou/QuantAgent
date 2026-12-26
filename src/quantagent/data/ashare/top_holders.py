@@ -1081,6 +1081,24 @@ _TAIL_FIRST = re.compile(r"^(?:(?:交易型开放式指数|[票混合]*型)?证�
 _NATURE_AND_CLASS = re.compile(r"(?<=[公司合伙金）)])(?P<n>国有法人|境外法人|境内法人|其他)?\s*[-－]\s*[ABH]\s*股$|(?<=[公司合伙金）)])(?P<o>[国境][有内外]法人)股$|(?<=.{4})/$|(?<=[司会])\d?,\d{1,2}$|(?<=^[\u4e00-\u9fff]{2})[ABH]股$|(?<=^[\u4e00-\u9fff]{3})[ABH]股$")
 
 
+_SHORT_NAME = re.compile(r"[(（](?P<said>(?:以下)?(?:简称|称)[:：]?)?[“”\"‘’']*(?P<n>[^()（）“”\"‘’']{2,40})[“”\"‘’']*[)）]\d?$")
+_NO_SHORT_NAME = re.compile(r"合伙|有限(?:公司|伙)|险$|型$|[户期]$|融资融券|LOF|QDII|FOF|\d$")
+
+
+def without_short_name(name: str) -> str:
+    """The name without the short name that the report adds behind it for its own use: "兖矿集团有限公司（兖矿集团）".
+
+    It is one where the report says so (以下简称), or where its characters stand in the name in the same order. A bracket that belongs
+    to the name stays: （有限合伙）, （集团）, （香港）, （LOF）.
+    """
+    found = _SHORT_NAME.search(name)
+    if not found or not name[:found.start()]:
+        return name
+    rest = iter(name[:found.start()])
+    short = re.fullmatch(r"[\u4e00-\u9fff]{3,14}", found["n"]) and not _NO_SHORT_NAME.search(plain(found["n"])) and all(c in rest for c in found["n"])
+    return name[:found.start()].rstrip() if found["said"] or short else name
+
+
 _DIGITS_OF_A_CELL = re.compile(r"(?<=[\u4e00-\u9fff)）]),\d{1,3}\.?(?=[\u4e00-\u9fff])")
 
 
@@ -1096,7 +1114,7 @@ def clean_name(row: Holder) -> None:
         if (m := _NATURE_AND_CLASS.search(row.name) or _BACK.search(row.name)) and m.start() >= 2:
             row.nature = row.nature or m["n"] or next((m.groupdict().get(k) for k in "opq" if m.groupdict().get(k)), None)
             row.name = row.name[:m.start()]
-        row.name = _TWICE.sub(r"\1", row.name)
+        row.name = _TWICE.sub(r"\1", without_short_name(row.name))
 
 
 def name_doubt(name: str) -> bool:
@@ -1434,4 +1452,4 @@ def agree_names(one: Reading, two: Reading) -> None:
 
 __all__ = ["LISTS", "LIST_QUALITY", "ROW_QUALITY", "STATES", "Holder", "Reading", "Table", "agree_names", "find_tables",
            "join_name", "name_doubt", "name_key", "plain", "read_all", "read_free", "read_top_holders",
-           "without_running_lines"]
+           "without_running_lines", "without_short_name"]
