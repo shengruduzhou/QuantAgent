@@ -96,11 +96,49 @@ def test_only_a_known_word_is_a_result(shown, word, state) -> None:
     assert (source["checks"][0]["figure"] is None) == (state == "unmeasured")  # a figure beside "not measured" would look like a measurement
 
 
+EARLY = {"label": "没有早于公布", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "unmade": "从来没有数过"}
+
+
+@pytest.mark.parametrize(("written", "count", "state"), [
+    ("2026-12-22T11:08:34Z", 0, "unmeasured"), ("2026-12-22T18:12:14Z", 0, "unmeasured"), ("2026-12-22T18:12:15Z", 0, "passed"), ("2026-12-23T03:12:15+09:00", 0, "passed"),
+    ("2026-12-25T18:50:57Z", None, "unmeasured"), (None, 0, "unmeasured"), ("2026-12-25T18:50:57", 0, "unmeasured"),
+    ("2026-12-22T11:08:34Z", 3, "failed"), (None, 3, "failed"),
+])
+def test_a_zero_that_a_manifest_got_because_nobody_counted_is_no_measurement(shown, written, count, state) -> None:
+    """Until commit 8ff847f8 the writer of the manifests put 0 where its caller had not counted; since then it says null.
+    Two tables were green because of it. Any other number was counted, and a failure stays one."""
+    source = shown({**TABLE, "data/x/manifest.json": {**MANIFEST, "fetch_time": written, "pit_violation_count": count}}, checks=[EARLY])
+    assert (source["result"], source["checks"][0]["state"], source["checks"][0]["unmade"]) == (state, state, "从来没有数过" if state == "unmeasured" else None)
+    assert shown({"data/x/manifest.json": "{"}, checks=[EARLY])["checks"][0]["unmade"] is None  # of a manifest that cannot be read nobody knows it
+
+
+def test_the_writer_of_the_manifests_puts_no_zero_where_nobody_counted(tmp_path, shown) -> None:
+    from quantagent.data.manifest import build_manifest_for_frame
+
+    (table := tmp_path / "table.parquet").write_bytes(b"")
+    for count, state in ((None, "unmeasured"), (0, "passed"), (2, "failed")):
+        manifest = build_manifest_for_frame(dataset_name="x", vendor="x", frame=pl.DataFrame({"symbol": ["600519.SH"]}).to_pandas(), output_paths=[table], pit_violation_count=count)
+        assert shown({**TABLE, "data/x/manifest.json": Path(manifest.write(tmp_path / f"{count}.json")).read_text(encoding="utf-8")}, checks=[EARLY])["checks"][0]["state"] == state
+
+
+def test_that_nothing_differs_says_nothing_where_nothing_was_compared(shown) -> None:
+    check = {"label": "重建后相同", "at": ["cuts", "*", "differences"], "passes": 0, "needs": {"at": ["cuts", "*", "rows"]}, "figure": "不同 {0:,} 处", "values": [["differences"]]}
+    held = lambda *rows, wrong=0: {**NAMED, "differences": wrong, "cuts": {f"cut {n}": {"rows": count, "differences": wrong} for n, count in enumerate(rows)}}  # noqa: E731
+    assert [shown({**TABLE, "data/x/checks.json": held(*rows, wrong=wrong)}, checks=[check])["result"] for rows, wrong in (((9, 5), 0), ((9, 0), 0), ((9, None), 0), ((), 0), ((9, 0), 1))] == [
+        "passed", "unmeasured", "unmeasured", "unmeasured", "failed"]
+    # Every check of the list that asks for "nothing" has to say how much was looked at. A count of early rows is asked of its manifest.
+    for name, source in CONFIGURED.items():
+        for told in source["checks"]:
+            if told.get("passes") in (0, []) and told["passes"] is not False and told["at"] != ["pit_violation_count"]:
+                assert {"needs", "compared"} & set(told), (name, told["label"])
+            assert (told["at"] == ["pit_violation_count"]) == ("unmade" in told), (name, told["label"])
+
+
 def test_nothing_measured_is_never_passed(shown) -> None:
     checks = [{"label": "够全", "at": ["gates", "complete", "passed"], "figure": "{0:,} 行", "values": [["gates", "complete", "rows"]]}]
     gone = shown({}, checks=checks)
     assert (gone["result"], gone["problem"]) == ("unmeasured", "missing")
-    assert gone["checks"][0] == {"label": "够全", "state": "unmeasured", "by": None, "parts": 1, "apart": [], "figure": None, "inPart": False, "unnamed": False, "minor": None}
+    assert gone["checks"][0] == {"label": "够全", "state": "unmeasured", "by": None, "parts": 1, "apart": [], "figure": None, "inPart": False, "reached": None, "unnamed": False, "unmade": None, "minor": None}
     assert {gone[field] for field in ("rows", "stocks", "dateStart", "dateEnd")} == {None}
     for content in ("", '{"gates": {"comp', {}, {"gates": {"complete": {}}}, {"gates": []}, "[1, 2]", "null"):
         assert shown({**TABLE, "data/x/checks.json": content}, checks=checks)["result"] == "unmeasured", content
@@ -198,7 +236,10 @@ def test_a_manifest_may_name_the_check_file_instead(shown) -> None:
 def test_a_comparison_that_did_not_reach_every_row_is_not_passed(shown, rule, held, in_part) -> None:
     """"The same as the second source" was shown as passed where the second source had only some of the rows."""
     source = shown({**TABLE, "data/x/checks.json": {**NAMED, "passed": True, **held}}, checks=[{**CHECK, "compared": rule}])
-    assert (source["checks"][0]["inPart"], source["checks"][0]["state"], source["result"]) == (in_part, *["limited" if in_part else "passed"] * 2)
+    found = source["checks"][0]
+    assert (found["inPart"], found["state"], source["result"]) == (in_part, *["limited" if in_part else "passed"] * 2)
+    parts = [held.get(name) for name in ("compared", "rows", "only_there")]
+    assert found["reached"] == {(.927, None, None): .927, (999, 1000, None): .999, (1000, None, 1): 1000 / 1001, (1199, None, None): 1199 / 1200}.get(tuple(parts))  # None too where nobody knows it
     failed = shown({"data/x/checks.json": {**NAMED, "passed": False, **held}}, checks=[{**CHECK, "compared": rule}])
     assert failed["checks"][0]["state"] == "failed"
 
@@ -333,12 +374,28 @@ def test_a_day_that_failed_stays_failed_and_a_full_pass_replaces_one_that_was_no
     half = {"register": {"SH": ["600180.SH"]}}
     prices, shenzhen = "开高低收四个价格相同到分", "停牌的股票和深交所的登记相同"
     source = closings((MONDAY, TUESDAY), _entry(MONDAY, price_mismatch=["600519.SH"]), _entry(TUESDAY, **half), _entry(MONDAY), _entry(TUESDAY))
-    assert _found(source)[prices] == ("limited", [("failed", [[MONDAY, MONDAY]])]) and _found(source)[shenzhen] == ("passed", [])
+    assert _found(source)[prices] == ("failed", [("failed", [[MONDAY, MONDAY]])]) and _found(source)[shenzhen] == ("passed", [])
     source = closings((MONDAY, TUESDAY), _entry(MONDAY), _entry(MONDAY, **half), _entry(TUESDAY), _entry(TUESDAY, price_mismatch=["600519.SH"]))
-    assert _found(source)[prices] == ("limited", [("failed", [[TUESDAY, TUESDAY]])]) and _found(source)[shenzhen] == ("passed", [])
-    # One wrong price on one of two days: the source names the day. On both of them it has failed.
-    assert source["result"] == "limited"
+    assert _found(source)[prices] == ("failed", [("failed", [[TUESDAY, TUESDAY]])]) and _found(source)[shenzhen] == ("passed", [])
+    # One wrong price on one of two days fails the check and names the day; the source, whose other checks passed, is partly passed.
+    assert [check["state"] for check in source["checks"]] == ["failed", *["passed"] * 7] and source["result"] == "limited"
+    assert (source["by"], source["apart"]) == ("day", [{"state": "failed", "count": 1, "of": 2, "runs": [[TUESDAY, TUESDAY]]}])
+    # On both of them it has failed, and so has the source.
     assert closings((MONDAY, TUESDAY), *(_entry(day, price_mismatch=["600519.SH"]) for day in (MONDAY, TUESDAY)))["result"] == "failed"
+    # A day that failed and one that nobody compared: nothing passed.
+    assert closings((MONDAY, TUESDAY), _entry(MONDAY, price_mismatch=["600519.SH"]))["result"] == "failed"
+
+
+@pytest.mark.parametrize(("by", "state"), [("year", "limited"), ("time", "limited"), ("day", "failed")])
+def test_a_year_that_failed_is_left_out_but_a_day_that_failed_fails_the_check(shown, by, state) -> None:
+    """What failed in 2016 is not used and the other years are. A day stays in its series for ever (ENG_EOD4)."""
+    held = {**NAMED, "passed": True, "years": {"2016": "FAIL", "2017": "PASS", "2018": None}}
+    source = shown({**TABLE, "data/x/checks.json": held}, checks=[CHECK, {**YEARS, "by": by}])
+    assert (source["checks"][1]["state"], source["result"], [row["state"] for row in source["apart"]]) == (state, "limited", ["failed", "unmeasured"])
+    held["years"].pop("2016")
+    assert shown({"data/x/checks.json": held}, checks=[CHECK, {**YEARS, "by": by}])["checks"][1]["state"] == "limited"  # only a gap
+    alone = shown({"data/x/checks.json": {**held, "years": {"2016": "FAIL", "2017": "PASS"}}}, checks=[{**YEARS, "by": by}])
+    assert alone["result"] == state  # not one of its checks passed
 
 
 def test_what_the_registers_of_the_exchanges_say_is_told_apart(closings) -> None:
@@ -398,7 +455,7 @@ def test_the_later_panel_is_only_as_good_as_the_days_that_were_compared(shown) -
         days = {day: {f"{name}_{end}": number for name in ("previous_close", "limit_up", "limit_down", "halt", "st", "only_one_side") for end, number in (("compared", 5583), ("differ", 0))} for day in (MONDAY, TUESDAY)}
         for name in ("halt", "st", "only_one_side"):
             days[MONDAY] |= {f"{name}_differ": None, f"{name}_compared": None}  # that comparison was made on one of the two
-        days[TUESDAY]["only_one_side_differ"] = other.pop("extra", 0)
+        days[TUESDAY] |= {"only_one_side_differ": other.pop("extra", 0), "previous_close_differ": other.pop("before", 0), "limit_up_compared": other.pop("seen", 5573)}
         manifest = {**MANIFEST, "rows": 1000, "status": "COMPLETE", "missing": {"st_unknown": {"rows": 0}, "no_bar_and_no_halt": {"rows": 0}}, "against_published": days, "not_compared": ["2026-12-17", "2026-12-18"], **other}
         manifest.pop("row_count")
         root = "data/u0/panel/extended/2026-12-25/execution_v1"
@@ -411,6 +468,10 @@ def test_the_later_panel_is_only_as_good_as_the_days_that_were_compared(shown) -
     gaps["missing"]["st_unknown"]["rows"] = 16
     assert view(**gaps)["result"] == "failed"
     assert (view(extra=5)["result"], view(extra=6)["result"]) == ("limited", "failed")
+    wrong, unseen = view(before=1), view(seen=0)
+    assert (_found(wrong)["昨收和交易所公布的相同"], wrong["result"]) == (("failed", [("failed", [[TUESDAY, TUESDAY]]), ("unmeasured", [["2026-12-17", "2026-12-18"]])]), "limited")
+    # That no limit differs on a day on which none was compared is not "the same".
+    assert _found(unseen)["涨停价相同"] == ("limited", [("unmeasured", [["2026-12-17", "2026-12-18"], [TUESDAY, TUESDAY]])])
 
 
 @pytest.mark.parametrize(("source", "now", "next_day", "until"), [
@@ -441,21 +502,77 @@ def test_minutes_that_are_already_gone_do_not_move_the_date() -> None:
     assert schedule.month_due(days, days[-1], "2026-12-26") is None and schedule.snapshot_due(days, days[-1], "2026-12-26") is None
 
 
+PAGES = {**{name: value for name, value in MANIFEST.items() if name != "row_count"}, "rows": 70_000, "universe": 5954, "symbols_with_data": 5810, "empty": 144, "failed": 0}
+
+
 def test_a_new_run_of_the_dividends_gets_a_folder_of_its_own(shown, calendar) -> None:
     configured = CONFIGURED["dividends-factors"]
-    whole = lambda name: {f"data/u0/pit_{name}/{table['manifest']}": MANIFEST for table in configured["tables"]}  # noqa: E731
+    whole = lambda name: {f"data/u0/pit_{name}/{table['manifest']}": PAGES for table in configured["tables"]}  # noqa: E731
 
     def folders(files: dict, day: str) -> list[str]:
-        hand = shown(files, datetime.fromisoformat(f"{day} 21:00").replace(tzinfo=CHINA), **configured)["byHand"]
-        return [step["command"].split("--out-dir ")[1] for step in hand["steps"]]
+        step, = shown(files, datetime.fromisoformat(f"{day} 21:00").replace(tzinfo=CHINA), **configured)["byHand"]["steps"]
+        # One line for both tables: copied one by one around midnight, two commands would have made two folders.
+        assert step["command"].count("&& ") == 2 and [kind for kind in ("factors", "dividends") if f"u0_pit_intervals.py {kind} --allow-network" in step["command"]] == ["factors", "dividends"]
+        return [part.split()[0] for part in step["command"].split("--out-dir ")[1:]]
     assert folders({}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26"] * 2
     assert folders({**whole("2026-12-25_fund_forward"), **whole("2026-12-26")}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26b"] * 2
     assert folders(whole("2026-12-26b"), "2026-12-26") == ["runtime/data/u0/pit_2026-12-26c"] * 2
     assert folders({}, "2026-12-28") == ["runtime/data/u0/pit_2026-12-28"] * 2
     first = "adjust_factors_manifest.json"
-    assert folders({f"data/u0/pit_2026-12-28/{first}": MANIFEST}, "2026-12-28") == ["runtime/data/u0/pit_2026-12-28"] * 2  # both tables of one run in one folder
+    assert folders({f"data/u0/pit_2026-12-28/{first}": PAGES}, "2026-12-28") == ["runtime/data/u0/pit_2026-12-28"] * 2  # both tables of one run in one folder
     assert folders({}, "2027-01-05") == ["runtime/data/u0/pit_2027-01-05"] * 2  # what was given up in December is not continued
-    assert folders({f"data/u0/pit_2027-01-05/{first}": MANIFEST}, "2027-01-06") == ["runtime/data/u0/pit_2027-01-05"] * 2  # but the run that is due is, on the day after too
+    assert folders({f"data/u0/pit_2027-01-05/{first}": PAGES}, "2027-01-06") == ["runtime/data/u0/pit_2027-01-05"] * 2  # but the run that is due is, on the day after too
+    # A run that ran out of time writes its manifests too, with no failed page: it goes on in its folder until every page was read.
+    stopped = {name: {**PAGES, "symbols_with_data": 4000} for name in whole("2027-01-05")}
+    assert folders(stopped, "2027-01-06") == ["runtime/data/u0/pit_2027-01-05"] * 2
+    assert folders(whole("2027-01-05"), "2027-01-05") == ["runtime/data/u0/pit_2027-01-05b"] * 2
+
+
+def test_a_run_of_the_dividends_that_was_stopped_is_not_every_page(shown, calendar) -> None:
+    configured = CONFIGURED["dividends-factors"]
+    folder = lambda name, **other: {f"data/u0/pit_{name}/{file}": content for table in configured["tables"] for file, content in ((table["table"], ""), (table["manifest"], {**PAGES, **other}))}  # noqa: E731
+    stopped = shown(folder("2026-12-26", symbols_with_data=4000), **configured)
+    assert (stopped["checks"][0]["state"], stopped["checks"][0]["figure"], stopped["checks"][0]["reached"]) == ("limited", "5,954 只股票里，4,000 只有记录，144 只的页面是空的", 4144 / 5954)
+    assert shown(folder("2026-12-26", symbols_with_data=5809, failed=1), **configured)["result"] == "failed"
+    # The last run that read every page stays the source until the new one has.
+    assert shown(folder("2026-12-24"), **configured)["tables"][0]["tablePath"] == "runtime/data/u0/pit_2026-12-24/adjust_factors.parquet"
+    assert shown(folder("2026-12-26"), **configured)["tables"][0]["tablePath"] == "runtime/data/u0/pit_2026-12-26/adjust_factors.parquet"
+
+
+@pytest.mark.parametrize(("now", "saved", "lost", "next_day"), [
+    ("2026-12-28 23:59", (), [], "2026-12-28"), ("2026-12-29 00:01", (), ["2026-12-28"], "2026-12-29"), ("2026-12-31 09:00", (), ["2026-12-28", "2026-12-29", "2026-12-30"], "2026-12-31"),
+    ("2026-12-29 21:00", ("2026-12-29",), ["2026-12-28"], "2026-12-30"), ("2026-12-29 21:00", ("2026-12-28", "2026-12-29"), [], "2026-12-30"),
+])
+def test_a_missed_closing_snapshot_is_named_for_good(shown, calendar, now, saved, lost, next_day) -> None:
+    days = ("2026-12-24", "2026-12-25", *saved)
+    files = {f"data/u0/eod_snapshots/published/{day}/{file}": content for day in days for file, content in (("daily_bars.parquet", ""), ("manifest.json", {"session": day, "generated_at": f"{day}T08:31:06+00:00"}))}
+    source = shown(files, datetime.fromisoformat(now).replace(tzinfo=CHINA), **CLOSINGS)
+    assert (source["lost"], source["byHand"]["next"], source["byHand"]["through"]) == (lost, next_day, days[-1])
+
+
+def test_minutes_older_than_the_source_keeps_are_lost_and_what_can_be_made_up_is_not(shown, calendar) -> None:
+    def lost(source: str, now: str, *days: str) -> list[str]:
+        folder = CONFIGURED[source]["folder"].replace("{date}", days[-1]).replace("{n}", "1")
+        manifest = {**PAGES, "covered": dict.fromkeys(days, .99), "start_date": days[0], "end_date": days[-1]}
+        return shown({f"{folder}/{table['manifest']}": manifest for table in CONFIGURED[source]["tables"]}, datetime.fromisoformat(now).replace(tzinfo=CHINA), **CONFIGURED[source])["lost"]
+    # On 5 January it still has 29 to 31 December, 4 and 5 January.
+    assert lost("live-minutes", "2027-01-05 20:00", "2026-12-24", "2026-12-25") == ["2026-12-28"]
+    assert lost("live-minutes", "2027-01-04 20:00", "2026-12-24", "2026-12-25") == []
+    for source in ("continued-panel", "dividends-factors"):
+        assert lost(source, "2027-03-05 20:00", "2026-12-24", "2026-12-25") == []
+
+
+@pytest.mark.parametrize("held", [True, False, None])
+def test_the_dividend_pages_belong_to_the_evening_only_while_stocks_are_held(shown, calendar, empty_quant_ui_settings, held) -> None:
+    shown({}, **CLOSINGS)  # writes the list
+    asked: list[str] = []
+    service = DataSourcesService(empty_quant_ui_settings, holding=lambda session: asked.append(session) or held)
+    steps = service.view(datetime(2026, 12, 26, 12, tzinfo=CHINA))["sources"][0]["byHand"]["steps"]
+    assert asked == ["2026-12-28"]  # of the session whose evening it is
+    first, *second = [step["command"].split("python3 ")[-1] for step in steps]
+    # Where nobody can tell, the step stays: its words say when it is needed.
+    assert first == "scripts/u0_eod_snapshot.py capture --allow-network" and second == ([] if held is False else ["scripts/u0_pit_intervals.py dividends --held --allow-network"])
+    assert held is False or steps[1]["does"].startswith("纸面账户持有股票时")
 
 
 def test_what_a_job_does_by_itself_is_nobodys_work_and_without_a_calendar_no_day_is_named(shown, monkeypatch) -> None:
@@ -523,8 +640,8 @@ def test_the_configuration_holds_words_and_no_figures() -> None:
         places = [source["folder"], source.get("check_file", "data/"), *(check["file"] for check in source["checks"] if "file" in check), *(place for table in source["tables"] for place in (table["table"], table["manifest"]))]
         assert places[0].startswith("data/") and all(".." not in place and place.startswith("data/") >= ("/" in place) for place in places), name
         for check in source["checks"]:
-            assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor", "compared"}, (name, check["label"])
-            assert check.get("by", "day") in {"year", "day", "time"} and ("by" in check or not {"rest", "needs"} & set(check)), (name, check["label"])
+            assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor", "compared", "unmade"}, (name, check["label"])
+            assert check.get("by", "day") in {"year", "day", "time"} and ("by" in check or "rest" not in check), (name, check["label"])
             assert ("values" in check) == ("{0" in check.get("figure", "")) and ("take" in check) <= ("values" in check), (name, check["label"])
         assert len({check["by"] for check in source["checks"] if "by" in check}) < 2, name  # years and days do not go into one list
         for check in source["checks"]:
@@ -532,7 +649,7 @@ def test_the_configuration_holds_words_and_no_figures() -> None:
                 assert check["minor"]["why"].endswith("。") and len({"least", "most"} & set(check["minor"])) == 1, (name, check["label"])
         if (hand := source.get("by_hand")) is not None:
             assert hand["due"] in schedule.DUE and "{date}" in source["folder"] and hand["note"].endswith("。"), name
-            assert all((ROOT / step["run"].split()[0]).is_file() for step in hand["steps"]), name
+            assert all((ROOT / run.split()[0]).is_file() and step.get("while", "holding") == "holding" for step in hand["steps"] for run in step["run"]), name
     subjects = [source["subject"] for source in CONFIGURED.values()]
     assert subjects == sorted(subjects, key=subjects.index)
 
@@ -549,8 +666,8 @@ def test_every_source_is_in_the_documents_and_every_question_in_the_register() -
 def test_the_commands_are_those_of_the_manual() -> None:
     manual = (ROOT / "docs/OPERATIONS.md").read_text(encoding="utf-8")
     for source in CONFIGURED.values():
-        for step in source.get("by_hand", {}).get("steps", []):
-            command = step["run"].replace("{due}", "<日>").replace("{unused}", "runtime/data/u0/pit_<今>")
+        for run in (run for step in source.get("by_hand", {}).get("steps", []) for run in step["run"]):
+            command = run.replace("{due}", "<日>").replace("{unused}", "runtime/data/u0/pit_<今>")
             assert command in re.sub(r" +", " ", manual), command
 
 
@@ -569,7 +686,7 @@ def test_the_whole_answer_is_english_on_request_and_claims_nothing_without_the_f
     assert {(source["result"], source["problem"]) for source in answer["sources"]} == {("unmeasured", "missing")} and answer["returnsUntil"] is None
     assert {check["state"] for source in answer["sources"] for check in source["checks"]} == {"unmeasured"}
     commands = [step["command"] for source in answer["sources"] if source["byHand"] for step in source["byHand"]["steps"]]
-    assert len(commands) == 7 and all(command.startswith(f"cd {ROOT} && ") and "{" not in command for command in commands)
+    assert len(commands) == 6 and all(command.startswith(f"cd {ROOT} && ") and "{" not in command for command in commands)
 
 
 def test_a_configuration_that_cannot_be_read_is_not_an_empty_list(empty_quant_ui_settings) -> None:
@@ -581,7 +698,9 @@ def test_every_configured_place_exists_in_the_real_files() -> None:
     settings = ApiSettings(project_root=ROOT, runtime_root=Path(os.environ.get("QUANTAGENT_HOME", ROOT / "runtime")))
     answer = DataSourcesService(settings).view()
     sources = {source["id"]: source for source in answer["sources"]}
-    assert [name for name, source in sources.items() if source["problem"] or source["result"] == "unmeasured"] == []
+    assert [name for name, source in sources.items() if source["problem"]] == []
+    # Nothing is measured only where nobody ever counted, and the page says so.
+    assert all(check["unmade"] for source in sources.values() if source["result"] == "unmeasured" for check in source["checks"])
     for name, source in sources.items():
         for check, words in zip(source["checks"], CONFIGURED[name]["checks"]):
             assert check["parts"], (name, check["label"])

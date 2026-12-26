@@ -25,7 +25,7 @@ from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import ApiSettings
 from services.quant_api.services.governance import BLIND_START
 from services.quant_api.services.jobs import shell_prefix
-from services.quant_api.services.schedule import DUE, scheduled
+from services.quant_api.services.schedule import DUE, KEPT_FROM, scheduled
 
 SOURCES = Path("configs/data_sources.json")
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -34,6 +34,11 @@ LARGEST_JSON = 4 << 20
 _CHANGING = {r"\{date\}": r"(\d{4}-?\d\d-?\d\d)([a-z]?)", r"\{n\}": r"(\d+)"}
 #: What the check files write for a result. Any other word, and none, is not a measurement.
 _VERDICTS = {"True": "passed", "PASS": "passed", "COMPLETE": "passed", "False": "failed", "FAIL": "failed", "INCOMPLETE": "failed"}
+#: What some parts of a check may be while it is still partly passed. A year or a weekly copy that failed is left out and the others
+#: are used; a day that failed stays in its series for ever, so one of them fails the check of all days (ENG_EOD4).
+_ONLY_LIMITS = {"year": {"failed", "unmeasured"}, "time": {"failed", "unmeasured"}, "day": {"unmeasured"}}
+#: From commit 8ff847f8 on a manifest says null where nobody counted the rows that were known too early. Until then its writer put 0.
+COUNTED_SINCE = datetime.fromisoformat("2026-12-23T03:12:15+09:00")
 
 
 @dataclass(frozen=True)
@@ -48,8 +53,10 @@ class _Checked:
 
 
 class DataSourcesService:
-    def __init__(self, settings: ApiSettings) -> None:
+    def __init__(self, settings: ApiSettings, holding: Callable[[str], bool | None] = lambda session: None) -> None:
         self.settings = settings
+        #: Whether the paper account holds stocks when a session opens; None where nobody can tell.
+        self._holding = holding
         #: What each file held when it was read and its fingerprint, with the time and size it had then.
         self._known: dict[Path, tuple[tuple[int, int], Any, str]] = {}
 
@@ -79,7 +86,7 @@ class DataSourcesService:
         checks = [_check(check, file, its, size) for (check, file), its in zip(made, parts)]
         #: Why the table itself is not measured, whatever its checks say.
         problem = "missing" if not all(row["found"] for row in tables) else "unreadable" if not all(row["readable"] for row in tables) else None
-        days = [day for row in tables for day in (row["dateStart"], row["dateEnd"]) if day]
+        days = {day for row in tables for day in row.pop("days")}
         answer = {
             **{field: source.get(field) for field in ("id", "subject", "label", "version", "row", "holds", "supplier", "terms", "limits", "renewal")},
             "usedBy": source["used_by"],
@@ -88,12 +95,14 @@ class DataSourcesService:
             "stocks": max((count for count in stocks if count is not None), default=None),
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
-            "result": "unmeasured" if problem else _result(checks),
+            #: The sessions since its first day that it does not have and that nobody can save any more.
+            "lost": _lost(source.get("by_hand", {}).get("due"), days, sessions, now.date().isoformat()),
+            "result": "unmeasured" if problem else _result(checks, parts),
             "problem": problem or ("otherVersion" if any(file.other for file in read.values()) else None),
             #: The years or days that a check, passed in others, did not pass or could not be made in. One that failed or is missing
-            #: as a whole has no year of its own: it counts among the checks.
+            #: in all of them has no year of its own: it counts among the checks.
             "by": next((check["by"] for check in checks if check["by"]), None),
-            "apart": _apart([its for check, its in zip(checks, parts) if check["by"] and check["state"] == "limited"]),
+            "apart": _apart([its for check, its in zip(checks, parts) if check["state"] != "passed" and _passed_elsewhere(check, its)]),
             "checks": checks,
             #: Every file that a result was read from: a check may name another one than the check file of the source.
             "checksPaths": [self._shown(self._path(folders[-1], name)) for name in files],
@@ -110,8 +119,16 @@ class DataSourcesService:
         due, until = DUE[told["due"]](sessions, answer["dateEnd"] or done, today)
         # The command names the day that is due, however late it is run; without a calendar the reader has to fill it in.
         names = {"due": due or "<YYYY-MM-DD>", "unused": self._unused(source, today, due)}
+        # What is only needed while the paper account holds stocks is left out where it is known to hold none.
+        steps = [step for step in told["steps"] if step.get("while") != "holding" or self._holding(due or today) is not False]
         return {"often": told["often"], "note": told["note"], "done": done, "through": answer["dateEnd"], "next": due, "until": until,
-                "steps": [{"does": step.get("does"), "command": f"{shell_prefix(self.settings.project_root)} {step['run'].format(**names)}"} for step in told["steps"]]}
+                "steps": [{"does": step.get("does"), "command": self._command([run.format(**names) for run in step["run"]])} for step in steps]}
+
+    def _command(self, runs: list[str]) -> str:
+        """One line for the shell that starts these programs one after the other, each if the one before it ended well."""
+        prefix = shell_prefix(self.settings.project_root)
+        python = prefix.rpartition(" && ")[2]
+        return f"{prefix} " + f" && {python} ".join(runs)
 
     def _table(self, table: dict[str, Any], folders: list[Path]) -> dict[str, Any]:
         """One table as its manifests describe it: the newest one, and the rows and the period of all where there is one a day."""
@@ -129,6 +146,7 @@ class DataSourcesService:
             "found": all(self._inside(path) and path.exists() for path in paths),
             "readable": all(isinstance(manifest, dict) for manifest in manifests),
             "rows": None if None in rows else sum(rows),
+            "days": days,
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
             #: How the SHA-256 of the file, or its first digits, can be compared; without it the manifest has the fingerprint of the content.
@@ -197,8 +215,10 @@ class DataSourcesService:
         return sorted(found)
 
     def _finished(self, folder: Path, source: dict[str, Any]) -> bool:
-        """The manifest is written last: a folder without one is still being filled."""
-        return all(self._path(folder, table["manifest"]).exists() for table in source["tables"])
+        """The manifest is written last: a folder without one is still being filled, and so is one whose manifest says that pages
+        are missing ("whole")."""
+        manifests = [(table, self._path(folder, table["manifest"])) for table in source["tables"]]
+        return all(path.exists() and ("whole" not in table or _share(self._json(path), table["whole"], {}) == 1) for table, path in manifests)
 
     def _unused(self, source: dict[str, Any], today: str, due: str | None) -> str:
         """The folder the next run fills: today's, with the next letter after a finished one. One that is still being filled goes
@@ -234,10 +254,18 @@ class DataSourcesService:
             version = (now.st_mtime_ns, now.st_size)
             if self._known.get(path, (None,))[0] != version:
                 content = path.read_bytes()
-                self._known[path] = (version, _closings(content.splitlines()) if path.suffix == ".jsonl" else json.loads(content), hashlib.sha256(content).hexdigest())
+                self._known[path] = (version, _closings(content.splitlines()) if path.suffix == ".jsonl" else _counted(json.loads(content)), hashlib.sha256(content).hexdigest())
             return self._known[path][1:]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None, None
+
+
+def _counted(record: Any) -> Any:
+    """A manifest without the number of rows that were known too early where that may be the 0 its writer put in for "nobody counted".
+    Any other number was counted."""
+    if isinstance(record, dict) and record.get("pit_violation_count") == 0 and not ((written := _moment(record.get("fetch_time"))) and datetime.fromisoformat(written) >= COUNTED_SINCE):
+        return {**record, "pit_violation_count": None}
+    return record
 
 
 def _closings(lines: Iterable[bytes]) -> dict[str, Any]:
@@ -340,10 +368,11 @@ def _state(value: Any, check: dict[str, Any]) -> str:
 
 
 def _in_full(record: Any, needs: dict[str, Any]) -> set[str]:
-    """The parts that were compared in full: something stands there, as much as at "all", and no word of "without"."""
+    """The parts that were compared in full: something stands there that is not 0, as much as at "all", and no word of "without".
+    That nothing differs says nothing where nothing was compared."""
     whole = dict(_each(record, needs["all"])) if "all" in needs else None
     return {name for name, value in _each(record, needs["at"])
-            if value is not None and (whole is None or value == whole[name]) and not (isinstance(value, list) and {*needs.get("without", ())} & {*value})}
+            if value not in (None, 0) and (whole is None or value == whole[name]) and not (isinstance(value, list) and {*needs.get("without", ())} & {*value})}
 
 
 def _apart(made: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -372,7 +401,8 @@ def _check(check: dict[str, Any], read: _Checked, parts: dict[str, str], rows: i
     """What one check found. Made year by year, day by day or part by part ("by") it can pass in some and not in others; any
     other check passes as a whole or not at all. A comparison with another table reaches only the rows that both have ("compared")."""
     found = set(parts.values())
-    state = "limited" if "by" in check and "passed" in found and len(found) > 1 else next((worst for worst in ("failed", "unmeasured") if worst in found), "passed" if found else "unmeasured")
+    only_limits = {"passed"} < found <= {"passed", *_ONLY_LIMITS.get(check.get("by"), ())}
+    state = "limited" if only_limits else next((worst for worst in ("failed", "unmeasured") if worst in found), "passed" if found else "unmeasured")
     values = [_numbers(read.held, place, check) for place in check.get("values", [])]
     reached = _share(read.held, check["compared"], check, rows) if "compared" in check else 1
     in_part = reached is None or reached < 1
@@ -384,9 +414,12 @@ def _check(check: dict[str, Any], read: _Checked, parts: dict[str, str], rows: i
         "parts": len(parts),
         "apart": _apart([parts]) if "by" in check else [],
         "figure": check["figure"].format(*map(take, values), parts=len(parts)) if "figure" in check and None not in values and found - {"unmeasured"} else None,
-        #: Not every row could be compared, or nobody knows of how many it was.
+        #: Not every row could be compared, or nobody knows of how many it was; and the share that was.
         "inPart": in_part,
+        "reached": reached if in_part else None,
         "unnamed": not read.named,
+        #: Why it was not made, where the list knows what is missing in a file that is there.
+        "unmade": check.get("unmade") if state == "unmeasured" and read.held is not None else None,
         #: Why a failure limits the table without making it useless; None where it does, or goes further than that reason.
         "minor": _excuse(check, read.held) if state == "failed" else None,
     }
@@ -399,9 +432,21 @@ def _excuse(check: dict[str, Any], record: Any) -> str | None:
     return minor["why"] if value is not None and minor.get("least", value) <= value <= minor.get("most", value) else None
 
 
-def _result(checks: list[dict[str, Any]]) -> str:
-    """One word for all checks of a source. Only what is known to do little harm lets a failure pass for a limit."""
+def _passed_elsewhere(check: dict[str, Any], parts: dict[str, str]) -> bool:
+    """Whether a check that is made year by year or day by day passed in one of them."""
+    return check["by"] is not None and "passed" in parts.values()
+
+
+def _result(checks: list[dict[str, Any]], parts: list[dict[str, str]]) -> str:
+    """One word for all checks of a source. A failure lets it pass for limited only if it is known to do little harm, or if the
+    check passed on other days."""
     states = {check["state"] for check in checks}
-    if any(check["state"] == "failed" and check["minor"] is None for check in checks) or ("failed" in states and states <= {"failed", "unmeasured"}):
+    if any(check["state"] == "failed" and check["minor"] is None and not _passed_elsewhere(check, its) for check, its in zip(checks, parts)) or ("failed" in states and states <= {"failed", "unmeasured"}):
         return "failed"
     return "passed" if states == {"passed"} else "limited" if states & {"passed", "limited"} else "unmeasured"
+
+
+def _lost(rule: str | None, days: set[str], sessions: list[str], today: str) -> list[str]:
+    """The sessions since the first of these days that are missing among them and cannot be made up."""
+    kept = KEPT_FROM[rule](sessions, today) if rule in KEPT_FROM else None
+    return [day for day in sessions if min(days) < day < kept and day not in days] if days and kept else []

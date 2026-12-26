@@ -4,7 +4,7 @@ import { useRegister } from "../../api/register";
 import { useDataSources, type Apart, type DataSource, type DataSources, type PartKind, type SourceCheck, type SourceState, type SourceTable } from "../../api/sources";
 import { StateView } from "../../components/StateView";
 import { useOperationsHealth } from "../../hooks/useOperationsHealth";
-import { beijingTime, chinaToday, formatNumber, weekday, withWeekday } from "../../utils/format";
+import { beijingTime, chinaToday, formatNumber, formatPercent, weekday, withWeekday } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { panelFollows } from "../operations/prices";
 import { StateIcon } from "../operations/StateIcon";
@@ -43,6 +43,12 @@ const SNAPSHOTS = "closing-snapshots";
 
 const count = (value: number): string => formatNumber(value, 0);
 const listed = (names: ReactNode[]): ReactNode => names.map((name, index) => <Fragment key={index}>{index ? t("、") : null}{name}</Fragment>);
+
+/** The trading days that were missed and cannot be made up. */
+function Lost({ days }: { days: string[] }): JSX.Element {
+  const at = (day: string): JSX.Element => <time>{day}</time>;
+  return <>{tx("漏了 {0} 天，补不回来：{1}", days.length, days.length > FEW ? tx("{0} 至 {1}", at(days[0]), at(days[days.length - 1])) : listed(days.map(at)))}</>;
+}
 
 function Period({ of: { dateStart, dateEnd } }: { of: Pick<DataSource, "dateStart" | "dateEnd"> }): JSX.Element {
   return dateStart && dateEnd ? <span className="period">{tx("{0} 至 {1}", <time>{dateStart}</time>, <time>{dateEnd}</time>)}</span> : <>{t("未记录")}</>;
@@ -110,19 +116,22 @@ function Next({ day }: { day: string | null }): JSX.Element {
 
 /** What no job does: how often, when it was last done, when it is due, and the commands. */
 function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
-  const work = sources.flatMap(({ id, label, byHand }) => (byHand ? [{ id, label, ...byHand }] : [])).sort((left, right) => (left.next ?? "").localeCompare(right.next ?? ""));
+  // What was missed since the last time stands here until the next time; from then on it is a fact of the source.
+  const work = sources.flatMap(({ id, label, lost, byHand }) => (byHand ? [{ id, label, ...byHand, lost: lost.filter((day) => day > (byHand.through ?? "")) }] : []))
+    .sort((left, right) => (left.next ?? "").localeCompare(right.next ?? ""));
   if (!work.length) return null;
   return (
     <section id="by-hand" className="atlas-surface" aria-labelledby="by-hand-title">
       <header className="atlas-surface-header"><h2 id="by-hand-title">{t("要你做的")}</h2><small>{t("没有定时任务替你做这些。日期是北京时间")}</small></header>
       <div className="source-work">
-        {work.map(({ id, label, often, note, done, through, next, until, steps }, index) => (
+        {work.map(({ id, label, often, note, done, through, next, until, steps, lost }, index) => (
           <details key={id} open={!index}>
             <summary>
               <strong>{label}</strong>
               <Next day={next} />
               <span>{done ? t("上一次 {0}", done) : t("还没有做过")}</span>
               <span>{often}{until ? <> <small>{t("最迟 {0}开盘前", withWeekday(until))}</small></> : null}</span>
+              {lost.length ? <span className="ops-state" data-tone="danger"><StateIcon tone="danger" /><span><Lost days={lost} /></span></span> : null}
             </summary>
             <p>{note}{gap}{through ? t("现在的数据到 {0}。", through) : null}</p>
             {steps.length > 1 ? <ol>{steps.map(({ does, command }) => <li key={command}>{does}<Command>{command}</Command></li>)}</ol> : steps.map(({ does, command }) => <div key={command}>{does}<Command>{command}</Command></div>)}
@@ -198,7 +207,9 @@ function Found({ check }: { check: SourceCheck }): JSX.Element {
     stateOf(check),
     ...check.apart.map((some) => <Missed key={some.state} of={some} by={check.by} dates />),
     check.figure,
-    check.inPart && check.state !== "unmeasured" ? t("没有比到每一行") : null,
+    check.unmade,
+    // What is not the whole never reads 100 %.
+    !check.inPart || check.state === "unmeasured" ? null : check.reached === null ? t("没有比到每一行") : t("只比了 {0} 的行", formatPercent(Math.min(check.reached, 0.999), 1)),
     check.unnamed && check.state !== "unmeasured" ? t("检查文件没有写明查的是哪一版") : null,
   ].filter(Boolean);
   return <small>{parts.map((words, index) => <Fragment key={index}>{index ? " · " : null}{words}</Fragment>)}{check.minor ? <span>{t("为什么整个来源不算没通过：{0}", check.minor)}</span> : null}</small>;
@@ -251,7 +262,7 @@ function SourceDetail({ source }: { source: DataSource }): JSX.Element {
         <p>{source.holds}</p>
         <dl className="atlas-facts">
           <Fact label={t("一行是")}>{source.row}</Fact>
-          <Fact label={t("日期")}><Period of={source} /></Fact>
+          <Fact label={t("日期")}><Period of={source} />{source.lost.length ? <small><Lost days={source.lost} /></small> : null}</Fact>
           <Fact label={t("规模")}>{size(source)}</Fact>
           <Fact label={t("来源")}>{source.supplier}<small>{source.terms ?? t("使用条件没有记录：不要转给别人")}</small></Fact>
           <Fact label={t("更新")}>{source.renewal}{source.byHand ? <small>{t("日子和命令在上面的“要你做的”里")}</small> : null}{source.id === SNAPSHOTS && prices?.panel && follows ? <small><Days>{t("比日线主表新：主表到 {0}，{1}", prices.panel, follows)}</Days></small> : null}</Fact>

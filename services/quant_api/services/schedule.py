@@ -114,6 +114,13 @@ DUE: dict[str, Callable[[list[str], str | None, str], tuple[str | None, str | No
 }
 
 
+#: What cannot be made up: the first session that a source renewed like this can still get.
+KEPT_FROM: dict[str, Callable[[list[str], str], str | None]] = {
+    "session": lambda sessions, today: today,
+    "week": lambda sessions, today: next(iter(sessions[max(bisect_right(sessions, today) - KEPT, 0):]), None),
+}
+
+
 def next_start(job_id: str, now: datetime) -> datetime:
     """When a job starts next, Beijing time."""
     return _neighbour(next(job.at for job in JOBS if job.id == job_id), now.astimezone(BEIJING), 1)

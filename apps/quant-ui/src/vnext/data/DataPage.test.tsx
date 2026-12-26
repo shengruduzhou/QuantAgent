@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../../api/data";
+import type { DataSources, SourceCheck } from "../../api/sources";
 import type { JobSummary } from "../../api/types";
 import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
@@ -362,7 +363,7 @@ describe("sources", () => {
     await show();
     expect(line("研究面板")).toHaveTextContent("研究面板部分通过3 项里 1 项通过，1 项部分通过，1 项未通过2016-01-04 至 2025-08-2934 只股票，1,200 行3 项里 1 项通过，1 项部分通过，1 项未通过没有通过：“ST 有证据”有的检查没有比到每一行有的检查文件没有写明查的是哪一版");
     expect(line("收盘快照")).toHaveTextContent("2 项里 1 项部分通过，1 项没有做没有比全：4 天里的 2 天（2026-12-22、2026-12-25）没有做：“停牌和深交所的登记相同”");
-    expect(line("之后的行情面板")).toHaveTextContent("没有通过：105 天里的 7 天；没有比全：105 天里的 81 天（2026-07-24 至 2026-11-23）"); // too many stretches to name them
+    expect(line("之后的行情面板")).toHaveTextContent("2 项里 1 项通过，1 项未通过没有通过：105 天里的 7 天；没有比全：105 天里的 81 天（2026-07-24 至 2026-11-23）没有通过：“昨收相同”"); // too many stretches to name them
     expect(line("新闻文字稿")).toHaveTextContent("2 项里 2 项部分通过没有通过：2016、2021 年；没有比全：2017–2020 年");
     expect(line("历史股本")).toHaveTextContent(/全部通过1 项里 1 项通过.*1 项里 1 项通过$/);
     expect(line("公告标题")).toHaveTextContent("公告标题没有测量1 项里 0 项通过，1 项没有做起止日期没有记录未记录未记录1 项里 0 项通过，1 项没有做检查时用的是另一版文件，对现在这一版什么也没说");
@@ -418,7 +419,7 @@ describe("sources", () => {
     const inspector = await show();
     expect(within(inspector).getByRole("heading", { level: 2 })).toHaveTextContent("研究面板 r33");
     expect(inspector).toHaveTextContent("3 项里 1 项通过，1 项部分通过，1 项未通过回到上面的图研究面板里有什么。一行是一只股票的一个交易日日期2016-01-04 至 2025-08-29规模34 只股票，1,200 行来源交易所只供个人研究，不得再分发更新已经完成，不再改动检查结果");
-    expect(within(inspector).getByRole("list", { name: "检查结果" })).toHaveTextContent("ST 有证据未通过 · 7 行不知道为什么整个来源不算没通过：这些行不买入。和第二来源相同部分通过 · 比了 1,100 行 · 没有比到每一行 · 检查文件没有写明查的是哪一版没有重复通过 · 重复 0 行");
+    expect(within(inspector).getByRole("list", { name: "检查结果" })).toHaveTextContent("ST 有证据未通过 · 7 行不知道为什么整个来源不算没通过：这些行不买入。和第二来源相同部分通过 · 比了 1,100 行 · 只比了 99.6% 的行 · 检查文件没有写明查的是哪一版没有重复通过 · 重复 0 行");
     expect(inspector).toHaveTextContent("结果读自 runtime/data/panel.checks.json、runtime/data/panel.json");
     expect(inspector).toHaveTextContent("限制有一处不全。");
     expect(await within(inspector).findByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/runs#E1");
@@ -428,6 +429,15 @@ describe("sources", () => {
     // Only the fingerprint of a file can be computed on the shell; the other one must not look as if it could.
     expect(train).toHaveTextContent("内容指纹ccc333它由表里的内容算出，不是文件的 SHA-256，不能用 sha256sum 核对。");
     expect(panel).toHaveTextContent("路径runtime/data/panel.parquet生成时间2026-12-26 02:50（北京时间）数字读自runtime/data/panel.jsonSHA-256sha256sum /srv/quant/runtime/data/panel.parquet复制输出必须以这一串开头：aaa111");
+  });
+
+  test("a check that was never made says why, and a comparison of nearly every row does not say 100 %", async () => {
+    const only = (...checks: Array<Partial<SourceCheck>>): DataSources => ({ ...SOURCES, sources: [{ ...SOURCES.sources![0], result: "limited", checks: checks.map((change) => ({ ...SOURCES.sources![0].checks[0], figure: null, ...change })) }] });
+    const never = await show(undefined, only({ label: "公布之后才可用", state: "unmeasured", unmade: "从来没有数过有多少行不符" }));
+    expect(within(never).getByRole("list", { name: "检查结果" }).textContent).toBe("公布之后才可用没有测量 · 从来没有数过有多少行不符");
+    cleanup();
+    const nearly = await show(undefined, only({ label: "甲", state: "limited", inPart: true, reached: 0.99971 }, { label: "乙", state: "limited", inPart: true }, { label: "丙", state: "failed", inPart: true, reached: 0.927 }));
+    expect(within(nearly).getByRole("list", { name: "检查结果" }).textContent).toBe("丙未通过 · 只比了 92.7% 的行甲部分通过 · 只比了 99.9% 的行乙部分通过 · 没有比到每一行");
   });
 
   test("the days of a check are named, or counted where they are many; a line never breaks inside one", async () => {
@@ -488,6 +498,22 @@ describe("sources", () => {
     cleanup();
     await show("/runtime?view=sources", { ...SOURCES, sources: sources.map((source) => ({ ...source, byHand: null })) });
     expect(screen.queryByRole("region", { name: "要你做的" })).toBeNull();
+  });
+
+  test("a missed closing snapshot is named in the box until the next one is saved, and with the source for good", async () => {
+    const missed = (lost: string[], through: string): DataSources => ({ ...SOURCES, sources: SOURCES.sources!.map((source) => (source.id === "closing-snapshots" ? { ...source, lost, byHand: { ...source.byHand!, through, done: through, next: "2026-12-30" } } : source)) });
+    const box = async (lost: string[], through: string): Promise<[string | null | undefined, HTMLElement]> => {
+      const inspector = await show("/runtime?view=sources&source=closing-snapshots", missed(lost, through), "2026-12-30T04:00:00Z");
+      const row = within(screen.getByRole("region", { name: "要你做的" })).getAllByRole("group").find((group) => group.textContent?.startsWith("收盘快照"));
+      return [row?.querySelector("summary")?.textContent, inspector];
+    };
+    const [said, inspector] = await box(["2026-12-23", "2026-12-28", "2026-12-29"], "2026-12-25");
+    expect(said).toBe("收盘快照今天要做上一次 2026-12-25每个交易日，北京时间 16:20 到 24 点漏了 2 天，补不回来：2026-12-28、2026-12-29");
+    expect(inspector).toHaveTextContent("日期2026-12-22 至 2026-12-25漏了 3 天，补不回来：2026-12-23、2026-12-28、2026-12-29规模");
+    cleanup();
+    const [after, facts] = await box(["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28"], "2026-12-29");
+    expect(after).toBe("收盘快照今天要做上一次 2026-12-29每个交易日，北京时间 16:20 到 24 点");
+    expect(facts).toHaveTextContent("漏了 4 天，补不回来：2026-12-23 至 2026-12-28");
   });
 
   test("a pressed source is in the address and comes into view, from the picture and from the table, and a button leads back", async () => {

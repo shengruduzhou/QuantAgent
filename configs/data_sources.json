@@ -35,8 +35,8 @@
         {"label": "收盘价都大于零", "at": ["quality", "checks", {"check": "close_positive"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "close_positive"}, "evidence", "rows"]]},
         {"label": "没有成交的日子不算一行", "at": ["quality", "checks", {"check": "no_zero_volume_rows"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_zero_volume_rows"}, "evidence", "rows"]]},
         {"label": "每一行在下一个交易日都买得到", "at": ["quality", "checks", {"check": "no_infeasible_entries"}, "verdict"], "figure": "不符 {0:,} 行", "values": [["quality", "checks", {"check": "no_infeasible_entries"}, "evidence", "rows"]]},
-        {"label": "之后的收益从下一个交易日买入算起", "at": ["quality", "checks", {"check": "labels_present"}, "verdict"]},
-        {"label": "停牌、涨跌停和 ST 都有标记", "at": ["quality", "checks", {"check": "masks_present"}, "verdict"]},
+        {"label": "表里有之后的收益", "at": ["quality", "checks", {"check": "labels_present"}, "verdict"], "figure": "{0:,} 种持有期", "values": [["quality", "checks", {"check": "labels_present"}, "evidence", "labels"]]},
+        {"label": "停牌、涨跌停和 ST 都有标记", "at": ["quality", "checks", {"check": "masks_present"}, "verdict"], "figure": "{0:,} 种标记", "values": [["quality", "checks", {"check": "masks_present"}, "evidence", "masks"]]},
         {"label": "ST 逐个交易所核对，没有证据的写成不知道", "at": ["quality", "checks", {"check": "st_mask_measured_per_exchange"}, "verdict"]},
         {"label": "三个交易所的 ST 都有带日期的证据", "file": "manifest.json", "at": ["st_pit_complete"], "minor": {"why": "这些行不拿来训练，也从不买入。", "values": [["mask_rows_by_exchange_before_label_drop", "mask_is_st", "*", "UNKNOWN"]], "of": [["mask_rows_by_exchange_before_label_drop", "mask_is_st", "*", "*"]], "most": 0.05}, "figure": "不知道是不是 ST：北交所 {0:,} 行，沪市 {1:,} 行", "values": [["mask_rows_by_exchange_before_label_drop", "mask_is_st", "BJ", "UNKNOWN"], ["mask_rows_by_exchange_before_label_drop", "mask_is_st", "SH", "UNKNOWN"]]}
       ]
@@ -83,7 +83,7 @@
         "due": "week",
         "often": "每个周末，约一个半小时",
         "note": "接口只留最近五个交易日，隔一个周末不取就补不回来。",
-        "steps": [{"run": "scripts/u0_minute_bars.py capture --allow-network"}]
+        "steps": [{"run": ["scripts/u0_minute_bars.py capture --allow-network"]}]
       },
       "folder": "data/u0/minute_1m/live/{date}",
       "every_folder": true,
@@ -113,7 +113,10 @@
         "due": "session",
         "often": "每个交易日，北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）",
         "note": "漏了一天就补不回来。",
-        "steps": [{"run": "scripts/u0_eod_snapshot.py capture --allow-network"}]
+        "steps": [
+          {"does": "取当天的收盘快照。", "run": ["scripts/u0_eod_snapshot.py capture --allow-network"]},
+          {"does": "纸面账户持有股票时接着运行：读当天除权除息的那几只的分红页面。多数日子没有，马上结束。", "run": ["scripts/u0_pit_intervals.py dividends --held --allow-network"], "while": "holding"}
+        ]
       },
       "folder": "data/u0/eod_snapshots/published/{date}",
       "every_folder": true,
@@ -152,9 +155,9 @@
         "often": "每月一次，从月初第一个交易日收盘以后开始",
         "note": "三步依次做。第一步要有环境变量 TICKFLOW_API_KEY。",
         "steps": [
-          {"does": "取日线，约十二小时。工作日北京时间 4:45 到 12:10（日本时间 5:45 到 13:10）它会停下，之后原样再运行就接着取。", "run": "scripts/u0_extend_panel.py fetch --allow-network --through {due}"},
-          {"does": "接成一张表。", "run": "scripts/u0_extend_panel.py assemble --through {due}"},
-          {"does": "加上停牌、涨跌停、ST 和分红。等分红送转和复权因子取好、次日早上的行情更新跑完以后再做。", "run": "scripts/u0_extend_panel.py execution"}
+          {"does": "取日线，约十二小时。工作日北京时间 4:45 到 12:10（日本时间 5:45 到 13:10）它会停下，之后原样再运行就接着取。", "run": ["scripts/u0_extend_panel.py fetch --allow-network --through {due}"]},
+          {"does": "接成一张表。", "run": ["scripts/u0_extend_panel.py assemble --through {due}"]},
+          {"does": "加上停牌、涨跌停、ST 和分红。等分红送转和复权因子取好、次日早上的行情更新跑完以后再做。", "run": ["scripts/u0_extend_panel.py execution"]}
         ]
       },
       "folder": "data/u0/panel/extended/{date}/execution_v{n}",
@@ -162,12 +165,12 @@
       "check_file": "execution_panel_manifest.json",
       "checks": [
         {"label": "每一行都有行情或停牌记录，也都知道是不是 ST", "at": ["status"], "figure": "{0:,} 行不知道是不是 ST，{1:,} 行既没有行情也没有停牌记录", "values": [["missing", "st_unknown", "rows"], ["missing", "no_bar_and_no_halt", "rows"]], "minor": {"why": "缺了什么都逐行写在清单里，这些行不买入。", "values": [["missing", "*", "rows"]], "of": [["rows"]], "most": 0.02}},
-        {"label": "昨收和交易所公布的相同", "at": ["against_published", "*", "previous_close_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "previous_close_differ"]], "take": "max"},
-        {"label": "涨停价相同", "at": ["against_published", "*", "limit_up_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "limit_up_compared"]], "take": "min"},
-        {"label": "跌停价相同", "at": ["against_published", "*", "limit_down_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "limit_down_compared"]], "take": "min"},
-        {"label": "停牌和收盘快照相同", "at": ["against_published", "*", "halt_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "halt_compared"]], "take": "min"},
-        {"label": "ST 和收盘快照相同", "at": ["against_published", "*", "st_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "st_differ"]], "take": "max"},
-        {"label": "股票名单和收盘快照相同", "at": ["against_published", "*", "only_one_side_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "only_one_side_differ"]], "take": "max", "minor": {"why": "多出来的是已经退市、又没有带日期证据的股票，它没有行情，不会买入。", "values": [["against_published", "*", "only_one_side_differ"]], "of": [["against_published", "*", "halt_compared"]], "most": 0.001}}
+        {"label": "昨收和交易所公布的相同", "at": ["against_published", "*", "previous_close_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "previous_close_compared"]}, "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "previous_close_differ"]], "take": "max"},
+        {"label": "涨停价相同", "at": ["against_published", "*", "limit_up_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "limit_up_compared"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "limit_up_compared"]], "take": "min"},
+        {"label": "跌停价相同", "at": ["against_published", "*", "limit_down_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "limit_down_compared"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "limit_down_compared"]], "take": "min"},
+        {"label": "停牌和收盘快照相同", "at": ["against_published", "*", "halt_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "halt_compared"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["against_published", "*", "halt_compared"]], "take": "min"},
+        {"label": "ST 和收盘快照相同", "at": ["against_published", "*", "st_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "st_compared"]}, "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "st_differ"]], "take": "max"},
+        {"label": "股票名单和收盘快照相同", "at": ["against_published", "*", "only_one_side_differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "needs": {"at": ["against_published", "*", "halt_compared"]}, "figure": "相差最多的一天 {0:,} 只", "values": [["against_published", "*", "only_one_side_differ"]], "take": "max", "minor": {"why": "多出来的是已经退市、又没有带日期证据的股票，它没有行情，不会买入。", "values": [["against_published", "*", "only_one_side_differ"]], "of": [["against_published", "*", "halt_compared"]], "most": 0.001}}
       ]
     },
     {
@@ -232,7 +235,7 @@
         {"label": "日线的成交额相同", "at": ["certified", "limits", "amount", "pass"], "figure": "不同 {0:,} 行；最多允许 {1:.2%}", "values": [["certified", "differing", "amount_measured_rows"], ["certified", "limits", "amount", "limit"]],
          "compared": {"values": [["certified", "rows_in_both"]], "of": [["certified", "rows_in_both"], ["certified", "absent", "*"]]}},
         {"label": "补上的日线各处一致", "file": "check_holes.json", "at": ["accepted"], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["wanted"], ["agree"]]},
-        {"label": "600636.SH 退市整理期补上的日线也各处一致", "at": ["600636.SH", "left_out"], "file": "check_holes.json", "passes": [], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["600636.SH", "wanted"], ["600636.SH", "agree"]]},
+        {"label": "600636.SH 退市整理期补上的日线也各处一致", "at": ["600636.SH", "left_out"], "file": "check_holes.json", "passes": [], "figure": "{0:,} 根里 {1:,} 根一致", "values": [["600636.SH", "wanted"], ["600636.SH", "agree"]], "compared": {"values": [["600636.SH", "agree"]], "of": [["600636.SH", "wanted"]]}},
         {"label": "复权因子相同", "file": "check_factors.json", "at": ["limits", "equal_in_both", "pass"], "minor": {"why": "只拿来对照：我们的复权因子没有换成它们的。", "values": [["limits", "equal_in_both", "value"]], "least": 0.9}, "figure": "{0:.1%} 的除权日相同，要求 {1:.1%}", "values": [["limits", "equal_in_both", "value"], ["limits", "equal_in_both", "limit"]]}
       ]
     },
@@ -255,8 +258,8 @@
       "tables": [{"table": "first_reported_values.parquet", "manifest": "first_reported_values.manifest.json", "checked": {"at": ["tables", "first_reported_values", "sha256"]}}],
       "check_file": "truncation_report_v1.json",
       "checks": [
-        {"label": "只用当时已有的公告重建，结果相同", "at": ["differences"], "passes": 0, "figure": "不同 {0:,} 处", "values": [["differences"]]},
-        {"label": "每一行都在公布之后才可用", "file": "first_reported_values.manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["tables", "*", "cuts", "*", "differences"], "passes": 0, "needs": {"at": ["tables", "*", "cuts", "*", "rows"]}, "figure": "不同 {0:,} 处", "values": [["differences"]]},
+        {"label": "每一行都在公布之后才可用", "file": "first_reported_values.manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]], "unmade": "从来没有数过有多少行不符"}
       ]
     },
     {
@@ -281,7 +284,7 @@
       "checks": [
         {"label": "两名读者对照公告原文，读数都对", "at": ["status"], "figure": "{0:,} 个读数", "values": [["rows"]]},
         {"label": "和登记检验用过的月度表相同", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G1", "passed"], "figure": "比了 {0:,} 个月度日期，不同 {1:,} 处", "values": [["extra", "gates", "G1", "days"], ["extra", "gates", "G1", "differences"]]},
-        {"label": "只用当时已有的公告重建，结果相同", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G2", "cuts", "*", "differences"], "figure": "从 {parts} 个日期重建", "passes": 0},
+        {"label": "只用当时已有的公告重建，结果相同", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G2", "cuts", "*", "differences"], "passes": 0, "needs": {"at": ["extra", "gates", "G2", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"},
         {"label": "每个交易日都有足够多的股票有数", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G3", ["2014-2015", "2016-2025"], "passed"], "by": "year", "figure": "最低的一天 {0:.1%}", "values": [["extra", "gates", "G3", ["2014-2015", "2016-2025"], "lowest_session", 1]], "take": "min"},
         {"label": "只有新报告或逾期才会改变一家公司的数", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G4", "passed"]},
         {"label": "和上一版的每处不同都有原因", "file": "company_fields.manifest.json", "at": ["extra", "gates", "G6", "passed"]}
@@ -333,8 +336,8 @@
       "check_file": "gates.json",
       "checks": [
         {"label": "原文都取到了", "file": "earnings_notices.manifest.json", "at": ["extra", "rehearsal"], "passes": false, "figure": "存下了 {0:.1%} 的公告原文", "values": [["extra", "stored_share"]]},
-        {"label": "每一行都在公布之后才可用", "at": ["G3", "available_not_after_announcement"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["G3", "available_not_after_announcement"]]},
-        {"label": "只用当时已有的公告重建，结果相同", "at": ["G3", "cuts", "*", "differences"], "passes": 0, "figure": "从 {parts} 个日期重建"}
+        {"label": "每一行都在公布之后才可用", "at": ["G3", "available_not_after_announcement"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["G3", "available_not_after_announcement"]], "compared": {"values": [["notices"]], "of": "table"}},
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["G3", "cuts", "*", "differences"], "passes": 0, "needs": {"at": ["G3", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"}
       ]
     },
     {
@@ -354,7 +357,7 @@
       "folder": "data/u0/pit/share_capital",
       "tables": [{"table": "share_capital.parquet", "manifest": "manifest.json"}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]], "unmade": "从来没有数过有多少行不符"}
       ]
     },
     {
@@ -376,7 +379,7 @@
       "folder": "data/u0/pit/industry_sw",
       "tables": [{"table": "industry_sw.parquet", "manifest": "manifest.json"}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]]}
+        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]], "unmade": "从来没有数过有多少行不符"}
       ]
     },
     {
@@ -465,18 +468,17 @@
         "often": "每月一次，从月初第一个交易日的次日开始",
         "note": "页面只算到读取的前一天。中断了，原样再运行就接着取。",
         "steps": [
-          {"does": "复权因子，最多五小时。", "run": "scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir {unused}"},
-          {"does": "分红送转，最多五小时。", "run": "scripts/u0_pit_intervals.py dividends --allow-network --max-minutes 300 --out-dir {unused}"}
+          {"does": "先取复权因子，再取分红送转，写进同一个文件夹，各最多五小时。", "run": ["scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir {unused}", "scripts/u0_pit_intervals.py dividends --allow-network --max-minutes 300 --out-dir {unused}"]}
         ]
       },
       "folder": "data/u0/pit_{date}",
       "tables": [
-        {"label": "复权因子", "table": "adjust_factors.parquet", "manifest": "adjust_factors_manifest.json"},
-        {"label": "分红送转", "table": "corporate_actions.parquet", "manifest": "corporate_actions_manifest.json"}
+        {"label": "复权因子", "table": "adjust_factors.parquet", "manifest": "adjust_factors_manifest.json", "whole": {"values": [["symbols_with_data"], ["empty"]], "of": [["universe"]]}},
+        {"label": "分红送转", "table": "corporate_actions.parquet", "manifest": "corporate_actions_manifest.json", "whole": {"values": [["symbols_with_data"], ["empty"]], "of": [["universe"]]}}
       ],
       "checks": [
-        {"label": "复权因子：每只股票的页面都取到了", "file": "adjust_factors_manifest.json", "at": ["failed"], "passes": 0, "figure": "问了 {0:,} 只股票，{1:,} 只没有取到", "values": [["universe"], ["failed"]]},
-        {"label": "分红送转：每只股票的页面都取到了", "file": "corporate_actions_manifest.json", "at": ["failed"], "passes": 0, "figure": "问了 {0:,} 只股票，{1:,} 只没有取到", "values": [["universe"], ["failed"]]}
+        {"label": "复权因子：每只股票的页面都取到了", "file": "adjust_factors_manifest.json", "at": ["failed"], "passes": 0, "figure": "{0:,} 只股票里，{1:,} 只有记录，{2:,} 只的页面是空的", "values": [["universe"], ["symbols_with_data"], ["empty"]], "compared": {"values": [["symbols_with_data"], ["empty"]], "of": [["universe"]]}},
+        {"label": "分红送转：每只股票的页面都取到了", "file": "corporate_actions_manifest.json", "at": ["failed"], "passes": 0, "figure": "{0:,} 只股票里，{1:,} 只有记录，{2:,} 只的页面是空的", "values": [["universe"], ["symbols_with_data"], ["empty"]], "compared": {"values": [["symbols_with_data"], ["empty"]], "of": [["universe"]]}}
       ]
     },
     {

@@ -25,8 +25,12 @@ export interface SourceCheck {
   figure: string | null;
   /** Not every row could be compared. */
   inPart: boolean;
+  /** The share of the rows that could; null where nobody knows of how many it was. */
+  reached: number | null;
   /** The check file does not say on which version of the table it was made. */
   unnamed: boolean;
+  /** Why it was never made, where that is known. */
+  unmade: string | null;
   /** Why this failure limits the table without making it useless. */
   minor: string | null;
 }
@@ -90,6 +94,8 @@ export interface DataSource {
   stocks: number | null;
   dateStart: string | null;
   dateEnd: string | null;
+  /** The trading days since its first one that it lacks and nobody can save any more. */
+  lost: string[];
   result: SourceState;
   /** Why nothing is known, or not everything: a file is gone, a manifest cannot be read, the checks were made on another version. */
   problem: "missing" | "unreadable" | "otherVersion" | null;

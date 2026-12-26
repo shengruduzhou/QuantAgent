@@ -294,6 +294,8 @@ def test_the_page_knows_what_the_last_session_still_needs(world):
     with _holding(world) as service:
         said = lambda: service.account()["progress"]["evidence"]
         world.clock = f"{TUE} 08:00"
+        # The data page adds the dividend pages to the evening's work; a second process that only reads does not know.
+        assert service.holding(TUE) is True and world.service(acquire_writer_lock=False).holding(TUE) is None
         assert said()["booked"] and said()["exDatesKnown"] and (said()["session"], said()["lastSnapshot"], said()["nextSnapshot"]) == (MON, None, TUE)
         world.clock = f"{TUE} 20:00"
         assert said() == {"session": TUE, "unbooked": None, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
@@ -314,6 +316,7 @@ def test_a_purchase_that_waits_for_late_prices_needs_the_snapshots_after_it(worl
     for clock in (f"{FRI} 20:00", f"{MON} 14:00", f"{MON} 20:00", f"{TUE} 09:00"):
         world.clock = clock
         assert said() is None and awaits() == {MON: False}  # nothing was held when Monday opened
+        assert (service.holding(MON), service.holding(TUE)) == (False, True)
     service.submit(order("tue", quantity=100))
     world.clock = f"{TUE} 20:00"
     needs = said()
@@ -334,7 +337,7 @@ def test_a_sale_whose_purchase_was_taken_back_needs_no_snapshot(world, service):
     service.submit(order("sell", side="SELL"))
     service.cancel("buy", "web")
     world.clock = f"{WED} 20:00"
-    assert service.account()["progress"]["evidence"] is None  # nothing is held, and nothing will be
+    assert service.account()["progress"]["evidence"] is None and service.holding(WED) is False  # nothing is held, and nothing will be
 
 
 def test_every_check_of_the_risk_engine_has_words():

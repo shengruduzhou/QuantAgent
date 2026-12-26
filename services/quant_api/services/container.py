@@ -87,6 +87,15 @@ class ServiceContainer:
                 daemon=True,
             ).start()
 
+        # The single-writer lock is held for the API process's lifetime. Two
+        # API processes against one paper account would each size orders from
+        # their own in-memory portfolio, so the second is refused at startup
+        # rather than allowed to over-commit the same cash.
+        paper_orders = PaperOrderService(
+            resolved.runtime_root / "paper_orders",
+            market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
+            sector_map_path=resolved.paper_sector_map,
+        )
         return cls(
             settings=resolved,
             indexer=indexer,
@@ -98,7 +107,7 @@ class ServiceContainer:
             events=events,
             connections=connections,
             data_manager=DataManagerService(resolved, securities.name),
-            data_sources=DataSourcesService(resolved),
+            data_sources=DataSourcesService(resolved, holding=paper_orders.holding),
             market=MarketDataService(connections),
             strategies=StrategyService(resolved),
             jobs=JobManager(
@@ -115,15 +124,7 @@ class ServiceContainer:
             schedule=ScheduleService(resolved),
             market_day=market_day,
             feedback=FeedbackService(resolved.runtime_root),
-            # The single-writer lock is held for the API process's lifetime. Two
-            # API processes against one paper account would each size orders from
-            # their own in-memory portfolio, so the second is refused at startup
-            # rather than allowed to over-commit the same cash.
-            paper_orders=PaperOrderService(
-                resolved.runtime_root / "paper_orders",
-                market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
-                sector_map_path=resolved.paper_sector_map,
-            ),
+            paper_orders=paper_orders,
         )
 
     def start(self) -> None:
