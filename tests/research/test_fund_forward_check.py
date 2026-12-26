@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import socket
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,12 @@ from scripts import fund_forward_check as check
 
 app = check.app
 PERIODS = pd.to_datetime(["2025-06-30", "2025-09-30", "2025-12-31"])
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """No test reaches the network, also when the guard it is about has been removed."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail(f"the test asked the network for {a[0]}"))
 
 
 @pytest.fixture

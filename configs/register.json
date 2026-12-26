@@ -208,6 +208,15 @@
       "source": "docs/ROADMAP.md"
     },
     {
+      "id": "FUND_F33",
+      "kind": "edge",
+      "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",
+      "status": "preparing",
+      "result": "登记草案已按两次独立审计修改。程序重做了以前的名单，与登记检验一致；第一份计数的名单之前，还要由看不到我们读数的两个独立模型核对 400 个财报数字。没有计算任何收益；头几年能检验的是流程，不是收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/FUND_F33_preregistration.md"
+    },
+    {
       "id": "ENG_FV33",
       "kind": "engineering",
       "question": "数据供应商的财务数字，能不能当作公司第一次公布的数字用？",

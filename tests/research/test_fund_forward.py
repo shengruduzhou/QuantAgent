@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import socket
 import subprocess
 import sys
 from datetime import datetime
@@ -98,6 +99,12 @@ CALENDAR = pd.DatetimeIndex([*pd.bdate_range("2026-11-02", "2026-12-31"), *pd.bd
 def test_month_ends_and_the_deadline():
     assert [str(d.date()) for d in F.month_ends(CALENDAR)] == ["2026-11-30", "2026-12-31", "2027-01-29"]
     assert F.deadline(pd.Timestamp("2026-12-31"), CALENDAR) == pd.Timestamp("2027-01-04 09:15", tz="Asia/Shanghai")
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """No test reaches the network, also when the guard it is about has been removed."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail(f"the test asked the network for {a[0]}"))
 
 
 @pytest.fixture
