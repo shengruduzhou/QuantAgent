@@ -128,6 +128,11 @@ def test_a_code_nobody_knows_is_named_so(client, runtime):
     assert (asked("G.SZ")["data"], asked("G.SZ")["issues"]) == (None, [])  # known, but without prices on this machine
     assert (asked("Q.SZ")["data"], asked("Q.SZ")["issues"]) == (None, [])  # in the snapshot, and it did not trade that day
     assert asked("N.SZ")["data"]["snapshot"]["lastPrice"] == 9.0  # listed after the list was made
+    # The snapshot's codes are no security list: a delisted stock is in none of them.
+    (runtime / "data/u0/security_master.parquet").unlink()
+    _snapshot(runtime, "2026-05-25", [("600519.SH", 1500.0, 1490.0, 4e9)])
+    assert client.get("/api/search", params={"q": "600519"}).json()["data"]["groups"][0]["items"][0]["id"] == "600519.SH"
+    assert asked("123456.SH")["issues"] == []
 
 
 @pytest.mark.parametrize("groups,read", [

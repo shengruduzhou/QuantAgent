@@ -1,7 +1,7 @@
 """What the paper account may know of the market, all of it read and nothing invented.
 
 An order fills, a holding is valued and a session refuses by the raw bars of the local daily panel and nothing else.
-The closing snapshots are not accepted as prices yet (ENG_EOD4). Here they say whether the exchange moved a stock's
+The closing snapshots are not accepted as prices yet (ENG_EOD5). Here they say whether the exchange moved a stock's
 previous close, that is, whether it went ex, and they give the estimate of an order its last close until the panel has it."""
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ from quantagent.data.ashare.session_gaps import (
 from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
+from services.quant_api.adapters.closing_snapshots import SNAPSHOTS, published_days, read_published
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
+from services.quant_api.services.market_day import INDUSTRY, PANEL, _last_bars
 from services.quant_api.services.schedule import snapshot_due
 
 BEIJING = ZoneInfo("Asia/Shanghai")

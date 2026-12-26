@@ -283,6 +283,11 @@ def test_halts_must_agree_with_an_exchange_register_that_covers_the_day():
     assert "only register ['300750.SZ']" in text
     # the register keeps an open halt after the delisting; the date removes it
     assert build(status=known(register={"SZ": HALTED_SZ | {"000016.SZ"}})).report["states"]["HALTED"] == 4
+    # the registers list B shares, which no capture asks for
+    b_too = known(register={"SH": HALTED_SH | {"900915.SH"}, "SZ": HALTED_SZ | {"200018.SZ"}})
+    assert build(status=b_too).report["halts_checked_against_register"] == ["SH", "SZ"]
+    text = reasons(body=flag(["sh600519"], "S"), status=b_too)
+    assert "only quotes ['600519.SH'], only register []" in text
 
 
 def test_a_halt_no_register_confirms_is_published_as_suspect():
@@ -750,7 +755,7 @@ def test_non_sessions_do_nothing_and_network_needs_confirmation(script, monkeypa
     assert not (script._root() / "published").exists()
 
 
-# -- ENG_EOD4 ---------------------------------------------------------------
+# -- ENG_EOD5 ---------------------------------------------------------------
 @pytest.fixture
 def pair():
     """(snapshot, TickFlow window, keyword evidence) that agree completely."""
@@ -945,7 +950,7 @@ def _entries(pair, days, sha="h", **overrides):
 
 
 def test_acceptance_needs_twenty_consecutive_full_sessions_and_ends_with_the_first_failure(pair):
-    days = list(pd.bdate_range("2026-12-01", periods=42))
+    days = list(pd.bdate_range("2026-12-28", periods=42))
     disk = {d: "h" for d in days}
     broken = {"price_mismatch": ["600519.SH"]}
 
@@ -970,7 +975,7 @@ def test_acceptance_needs_twenty_consecutive_full_sessions_and_ends_with_the_fir
 
 
 def test_a_ledger_line_counts_only_if_the_files_give_it_again(pair):
-    days = list(pd.bdate_range("2026-12-01", periods=20))
+    days = list(pd.bdate_range("2026-12-28", periods=20))
     disk = {d: "h" for d in days}
     good = _entries(pair, days)
 
@@ -992,7 +997,7 @@ def test_a_ledger_line_counts_only_if_the_files_give_it_again(pair):
 
 
 def test_a_later_full_pass_replaces_an_earlier_one_but_never_a_failure(pair):
-    days = list(pd.bdate_range("2026-12-01", periods=20))
+    days = list(pd.bdate_range("2026-12-28", periods=20))
     disk = {d: "h" for d in days}
     good = _entries(pair, days)
     now = {**good[3], "not_fetched": []}
@@ -1157,8 +1162,8 @@ def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, 
 
 
 @pytest.mark.parametrize("line", ["[]", "{}", "null", '"x"', '{"rule": "ENG_OTHER"}', "another rule", "no price list", "no session",
-                                  '{"rule": "ENG_EOD4", "refused": "x", "at": "y"}',
-                                  '{"rule": "ENG_EOD4", "refused": "x", "session": "2026-12-22"}'])
+                                  '{"rule": "ENG_EOD5", "refused": "x", "at": "y"}',
+                                  '{"rule": "ENG_EOD5", "refused": "x", "session": "2026-12-22"}'])
 def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsys, pair, line):
     _reconciled(script, monkeypatch, pair)
     path = script._ledger_path()
@@ -1451,3 +1456,99 @@ def test_the_closing_list_is_the_one_taken_after_the_session(script):
         assert script.closing_instrument_list(SESSION, sessions) == (None, None)
     base.assign(retrieved_at="2026-12-22T21:00:50+00:00").to_parquet(lists / "instruments_20261223T050050.parquet")
     assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T050050.parquet"
+
+
+# -- ENG_EOD5: what counts, B shares, and a session whose Shenzhen halts come from cninfo's list ----
+def test_a_session_before_the_first_counted_one_never_counts(pair):
+    early, later = [pd.Timestamp("2026-12-25")], list(pd.bdate_range("2026-12-28", periods=20))
+    disk = {d: "h" for d in early + later}
+
+    def state(days):
+        return rec.acceptance(_entries(pair, days), early + later, disk, dict)
+
+    assert rec.judge(_entries(pair, early)[0])[1] == []                             # a full pass by itself
+    assert (state(early)["state"], state(early)["streak"]) == ("NOT_ACCEPTED", 0)
+    assert (state(early + later[:19])["state"], state(early + later[:19])["streak"]) == ("NOT_ACCEPTED", 19)
+    assert (state(early + later)["state"], state(early + later)["streak_start"]) == ("ACCEPTED", "2026-12-28")
+
+
+def test_halted_b_shares_are_named_and_not_compared(pair):
+    register = pair[2]["register"]
+    with_b = {"SH": sorted([*register["SH"], "900901.SH"]), "SZ": sorted([*register["SZ"], "200018.SZ"])}
+    result = compare(pair, register=with_b)
+    assert result["b_shares_halted"] == ["200018.SZ", "900901.SH"] and result["register"] == register
+    assert result["passed"] and result["full"], result
+    assert compare(pair)["b_shares_halted"] == []
+
+
+def test_a_session_read_from_cninfos_list_is_recorded_and_measured_again_from_the_same_readings(
+        script, monkeypatch, pair):
+    from quantagent.data.ashare import cninfo_halts
+
+    session, u0 = pd.Timestamp("2026-12-28"), script.U0
+    lists = u0 / "pit/_st_forward/instrument_snapshots"
+    listed = pair[2]["instruments"].assign(instrument_type="stock")
+    listed.assign(retrieved_at="2026-12-24T21:00:50+00:00").to_parquet(lists / "instruments_20261225T050050.parquet")
+    listed.assign(retrieved_at="2026-12-28T21:00:50+00:00").to_parquet(lists / "instruments_20261229T050050.parquet")
+
+    def sse(end, b_shares=("900901.SH",)):
+        folder = u0 / "pit/suspension_exchange"
+        folder.mkdir(exist_ok=True)
+        pd.DataFrame([{"symbol": s, "effective_start": pd.Timestamp("2026-12-01"), "effective_end": pd.Timestamp(end),
+                       "source": "sse.GW_PL_JYTS_TFPXX"} for s in ("600491.SH", "603360.SH", "688311.SH", *b_shares)]
+                     ).to_parquet(folder / "suspension_intervals.parquet")
+        (folder / "suspension_manifest.json").write_text(json.dumps({"last_read": {"SSE": end}}))
+
+    sse("2026-12-28", b_shares=())            # the capture's own check still compares B shares, so none that evening
+    store = cninfo_halts.Store(u0 / "pit/halts_cninfo")
+    store.base.mkdir(parents=True)
+    files = {}
+    for month in cninfo_halts.BASE_MONTHS:
+        (store.base / f"szse_{month}.json").write_text('{"records": []}')
+        files[f"szse_{month}.json"] = cninfo_halts.sha256(b'{"records": []}')
+    (store.base / "manifest.json").write_text(json.dumps({"files": files}))
+
+    def answer(day, *codes, hours=0):
+        rows = [{"obSeccode0111": code, "f001d0111": int(pd.Timestamp("2026-12-01 01:30", tz="UTC").timestamp() * 1000),
+                 "f002d0111": None, "f004v0111": "停牌", "f005v0111": "x", "f006v0111": "A股"} for code in codes]
+        rows.append({"obSeccode0111": "159501", "f001d0111": rows[0]["f001d0111"] if rows else 1, "f002d0111": None,
+                     "f004v0111": "停牌1小时", "f005v0111": "x", "f006v0111": "基金"})
+        body = {"date": day, "error": None, **dict.fromkeys(cninfo_halts.GROUPS),
+                "szSRTbTrade0111": {"suspensionTbTrades": rows}}
+        at = pd.Timestamp(f"{day}T09:00:00+00:00") + pd.Timedelta(hours=hours)
+        store.append(day, json.dumps(body).encode(), retrieved_at=at.isoformat(), http_status=200, origin="test")
+
+    for day in pd.bdate_range("2026-12-01", "2026-12-28"):
+        answer(str(day.date()), *(["301073"] if day == pd.Timestamp("2026-12-01") else []))
+
+    body = BODY.replace(b"~20261222", b"~20261228")
+    raw = script.write_raw([eod.RawPart(body, CODES, "2026-12-28T08:40:00+00:00")], session)
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-28", "--from-raw", raw) == 0
+    bars = pair[1].assign(trade_date=pair[1]["trade_date"].map(
+        {SESSION: session, pd.Timestamp("2026-12-21"): pd.Timestamp("2026-12-25")}), retrieved_at="2026-12-29T06:00:00+00:00")
+    staging = u0 / "bars/tickflow_ext_20260720_20261228"
+    staging.mkdir(parents=True)
+    for symbol, frame in bars.groupby("symbol"):
+        frame.to_parquet(staging / f"sym_{symbol.replace('.', '_')}.parquet")
+    pd.DataFrame({"symbol": list(EXPECTED), "retry_class": "OK", "recorded_at": "2026-12-29T06:00:00+00:00"}).to_csv(
+        staging.with_name(f"{staging.name}_ledger.csv"), index=False)
+    staging.with_name(f"{staging.name}_run_manifest.json").write_text('{"remaining": 0}')
+
+    sse("2026-12-28")
+    assert run(script, monkeypatch, "reconcile", "--session", "2026-12-28", "--bars", staging) == 0
+    entry = script._ledger()[0][0]
+    assert script._ledger_path().name == "ENG_EOD5_ledger.jsonl" and entry["rule"] == "ENG_EOD5"
+    assert entry["passed"] and entry["full"], entry["not_full"]
+    assert entry["register"] == {"SH": ["600491.SH", "603360.SH", "688311.SH"], "SZ": ["301073.SZ"]}
+    assert entry["b_shares_halted"] == ["900901.SH"]
+    used = entry["register_source"]
+    assert used["SZ"]["source"] == cninfo_halts.SOURCE and used["SH"]["source"] == "sse.GW_PL_JYTS_TFPXX"
+    assert used["SZ"]["sha256"] == rec.register_sha256(["301073.SZ"])
+    assert used["SH"]["sha256"] == rec.register_sha256(entry["register"]["SH"])
+    assert script.acceptance_state()["streak"] == 1
+    # Afterwards the day is answered with one more halt, and Shanghai's open halts get an end date.
+    answer("2026-12-28", "000001", hours=30)
+    sse("2026-12-31")
+    assert set(script.passing_sessions([session])) == {session}
+    # Without the readings it recorded, the entry would not come out again.
+    assert script.measure(session, staging)["register"]["SZ"] == ["000001.SZ", "301073.SZ"]

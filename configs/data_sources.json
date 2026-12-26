@@ -101,12 +101,12 @@
       "holds": "每个交易日收盘后存下的价格、成交、涨跌停价和当天的简称。第二来源的日线到了以后逐项比对。",
       "supplier": "腾讯的行情；用 TickFlow 的日线比对",
       "limits": [
-        "连续二十个交易日全部比对通过之前，不放进任何面板。",
+        "连续二十个交易日全部比对通过之前，不放进任何面板。2026-12-28 以前的交易日只作比对，不计入这二十个。",
         "两家一致只说明抄得对，不说明它们共同的上游是对的。",
-        "没有读到深交所停牌登记的日子，不算比对齐全。",
+        "深市的停牌登记没读到的日子不算比对齐全；2026-12-28 起，登记和巨潮名单都没读到才是如此。",
         "这些日子在盲测期里，不得用来挑选因子。"
       ],
-      "used_by": ["ENG_EOD4", "ENG_ST33", "FUND_F33"],
+      "used_by": ["ENG_EOD5", "ENG_ST33", "FUND_F33"],
       "renewal": "每个交易日收盘后",
       "by_hand": {
         "job": "closing_snapshot",
@@ -121,16 +121,40 @@
       "folder": "data/u0/eod_snapshots/published/{date}",
       "every_folder": true,
       "tables": [{"table": "daily_bars.parquet", "manifest": "manifest.json", "checked": {"at": ["snapshot_sha256"], "files": ["daily_bars.parquet", "security_evidence.parquet"]}}],
-      "check_file": "data/u0/eod_snapshots/reconciliation/ENG_EOD4_ledger.jsonl",
+      "check_file": "data/u0/eod_snapshots/reconciliation/ENG_EOD5_ledger.jsonl",
       "checks": [
         {"label": "开高低收四个价格相同到分", "at": ["*", "checks", "E1_prices"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "names not fetched", "a board without a comparison"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "compared"]], "take": "min"},
         {"label": "成交量和成交额相同，每天至多三只例外", "at": ["*", "checks", "E2_quantities"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "names not fetched", "a board without a comparison"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "compared"]], "take": "min"},
         {"label": "两边有行情的股票相同，快照里至多多出三只", "at": ["*", "checks", "E3_presence"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "no closing list", "names not fetched", "a name the capture lost was not fetched", "a name the capture lost may have traded", "a new listing unaccounted for"]}},
         {"label": "停牌的股票和上交所的登记相同", "at": ["*", "halts", "SH"], "by": "day", "needs": {"at": ["*", "register", "SH"]}},
-        {"label": "停牌的股票和深交所的登记相同", "at": ["*", "halts", "SZ"], "by": "day", "needs": {"at": ["*", "register", "SZ"]}},
+        {"label": "停牌的股票和深交所的停牌名单相同", "at": ["*", "halts", "SZ"], "by": "day", "needs": {"at": ["*", "register", "SZ"]}},
         {"label": "昨收对得上", "at": ["*", "checks", "E5_previous_close"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "no closing list", "names not fetched", "previous close unproven"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "prev_close_compared"]], "take": "min"},
         {"label": "涨跌停价相同", "at": ["*", "checks", "E6_limits"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["no closing list", "too few limits compared"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "limits_compared"]], "take": "min"},
         {"label": "简称里的 ST 标记相同", "at": ["*", "checks", "E7_risk_marks"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["no closing list", "too few limits compared"]}}
+      ]
+    },
+    {
+      "id": "halts-cninfo",
+      "subject": "行情",
+      "label": "巨潮停复牌名单",
+      "row": "一只证券的一条停牌或复牌记录",
+      "holds": "深交所停牌登记读不到时，收盘快照用它核对深市哪些股票停牌。",
+      "supplier": "巨潮资讯网的停复牌页面",
+      "limits": [
+        "名单只列当天新停牌和复牌的，停着的要逐日接起来算。",
+        "中间有一个交易日没读到，之后的日子都算不出来。",
+        "它会漏掉个别复牌。当天有盘中停牌的按复牌算；快照与 TickFlow 都有成交的，从下一交易日起不再算停牌。",
+        "过去的日子是事后读的，不能当作当时就知道。"
+      ],
+      "used_by": ["ENG_EOD5"],
+      "renewal": "对账之前由助手运行，不用你处理",
+      "folder": "data/u0/pit/halts_cninfo",
+      "tables": [{"table": "halts.parquet", "manifest": "manifest.json"}],
+      "check_file": "manifest.json",
+      "checks": [
+        {"label": "停牌登记读全的月份以后，每个交易日都读到了", "at": ["checks", "gapless_since_2026_07"]},
+        {"label": "沪市照样接起来的停牌和上交所的登记相同", "at": ["checks", "shanghai_against_sse", "verdict"], "figure": "比了 {0:,} 天，{1:,} 天相同", "values": [["checks", "shanghai_against_sse", "sessions"], ["checks", "shanghai_against_sse", "equal"]]},
+        {"label": "深市接起来的停牌和收盘快照相同", "at": ["checks", "shenzhen_against_captures", "verdict"], "figure": "比了 {0:,} 天，{1:,} 天相同", "values": [["checks", "shenzhen_against_captures", "sessions"], ["checks", "shenzhen_against_captures", "equal"]]}
       ]
     },
     {
@@ -351,6 +375,39 @@
       ]
     },
     {
+      "id": "top-shareholders",
+      "subject": "公司",
+      "label": "前十名股东",
+      "row": "一份报告里的一名股东",
+      "holds": "每份定期报告第一次公布时印的前十名股东：名称、股数、比例、质押和冻结，退市的公司也在里面。",
+      "supplier": "巨潮资讯网的公告原文；东方财富的名单只用来核对",
+      "limits": [
+        "上一版没有通过照着原文重读的检验；这一版没有重读过，不得用于研究。",
+        "要用于研究，先另行登记，再按路线图里写好的条件重新检验。",
+        "没有写质押、只写冻结的，质押是空的，不是零。",
+        "股东的类别由规则判断，不是报告里印的，有判断错的。",
+        "可以拿来看报告里印了什么，要紧的数请对照原文。"
+      ],
+      "used_by": [],
+      "renewal": "暂不更新，不用你处理",
+      "folder": "data/u0/fundamentals/top_holders_v7",
+      "tables": [
+        {"label": "每名股东一行", "table": "holders.parquet", "manifest": "holders.manifest.json", "checked": {"at": ["table_sha256", "holders.parquet"]}},
+        {"label": "每份报告一行", "table": "summary.parquet", "manifest": "summary.manifest.json", "checked": {"at": ["table_sha256", "summary.parquet"]}}
+      ],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "上一版：不看表格、照着原文重读，读数都对", "file": "data/u0/fundamentals/top_holders_v6/checks.json", "at": ["gates", "G5_blind_reading_of_chosen_lists", "status"], "figure": "股数或比例错 {0:,} 行，名称错 {1:,} 行，质押或冻结错 {2:,} 行", "values": [["gates", "G5_blind_reading_of_chosen_lists", "wrong", "numbers"], ["gates", "G5_blind_reading_of_chosen_lists", "wrong", "names"], ["gates", "G5_blind_reading_of_chosen_lists", "wrong", "states"]]},
+        {"label": "这一版：不看表格、照着原文重读，读数都对", "at": ["gates", "G5_blind_reading_of_chosen_lists", "status"]},
+        {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_one_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_one_row", "without_a_row"]]},
+        {"label": "已上市公司的报告几乎都读全了十名股东", "at": ["gates", "G2_complete_lists_by_year_and_type", "status"], "figure": "{0:.1%} 读全", "values": [["gates", "G2_complete_lists_by_year_and_type", "complete_overall"]]},
+        {"label": "股数和比例互相对得上", "at": ["gates", "G3_arithmetic", "status"], "figure": "算过 {0:,} 行", "values": [["gates", "G3_arithmetic", "rows"]]},
+        {"label": "抽查的报告和东方财富的名单相同", "at": ["gates", "G4_second_source", "status"], "figure": "{0:.2%} 的股数相同，{1:.2%} 的名称相同", "values": [["gates", "G4_second_source", "all_shares_equal"], ["gates", "G4_second_source", "all_names_equal"]]},
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows_that_differ"], "passes": 0, "needs": {"at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"},
+        {"label": "缺的报告不集中在某一类公司", "at": ["gates", "G7_missing_is_not_concentrated", "status"]}
+      ]
+    },
+    {
       "id": "profit-previews",
       "subject": "公司",
       "label": "业绩预告和业绩快报",
@@ -386,14 +443,18 @@
       "limits": [
         "供应商改正旧行时不留旧版本，改过没有看不出来。",
         "里面有未上市公司的占位代码，只能按证券主表的代码取用。",
-        "689009.SH 不在里面。"
+        "689009.SH 不在里面。",
+        "报告期末前后刚变动过的，报告和表里的总股本可能差一次变动。"
       ],
       "used_by": ["FUND_C33", "FUND_F33", "ALPHA_C33", "ALPHA_C34", "ENG_RISK33"],
       "renewal": "需要时由助手运行，不用你处理",
       "folder": "data/u0/pit/share_capital",
-      "tables": [{"table": "share_capital.parquet", "manifest": "manifest.json"}],
+      "check_file": "checks.json",
+      "tables": [{"table": "share_capital.parquet", "manifest": "manifest.json", "checked": {"at": ["table_sha256"]}}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]], "unmade": "从来没有数过有多少行不符"}
+        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行；另有 {1:,} 行送股或拆股按规则早于公告日期可用", "values": [["too_early", "rows"], ["too_early", "by_rule_before_the_notice"]]},
+        {"label": "和公司报告里印的总股本对得上", "at": ["against_reports", "passed"], "figure": "比了 {0:,} 份报告，{1:,} 份相差超过 {2:.0%}", "values": [["against_reports", "reports"], ["against_reports", "wrong"], ["against_reports", "wrong_means_more_than"]],
+         "compared": {"values": [["against_reports", "stored_rows_seen"]], "of": [["against_reports", "stored_rows"]]}}
       ]
     },
     {
@@ -413,9 +474,11 @@
       "used_by": ["FUND_C33", "FUND_F33", "ALPHA_C33", "ALPHA_C34", "POLICY_C33", "ENG_RISK33"],
       "renewal": "需要时由助手运行，不用你处理",
       "folder": "data/u0/pit/industry_sw",
-      "tables": [{"table": "industry_sw.parquet", "manifest": "manifest.json"}],
+      "check_file": "checks.json",
+      "tables": [{"table": "industry_sw.parquet", "manifest": "manifest.json", "checked": {"at": ["table_sha256"]}}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["pit_violation_count"]], "unmade": "从来没有数过有多少行不符"}
+        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行；{1:,} 行的公布时间是估计的", "values": [["too_early", "rows"], ["too_early", "by_assumption"]]},
+        {"label": "同一只股票的各段时间不重叠", "at": ["too_early", "overlapping"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "重叠 {0:,} 处", "values": [["too_early", "overlapping"]]}
       ]
     },
     {

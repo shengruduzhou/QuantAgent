@@ -95,8 +95,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
                 "没有定时任务，每月手工取一次（scripts/u0_pit_intervals.py），哪天做和命令在“数据来源”里。纸面账户另外读持有股票的分红页面"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
                 (("data/u0/security_master_manifest.json", "generated"),), "reference",
-                "没有定时任务，由助手重建（scripts/u0_security_master.py），不用你处理。它旧了，之后上市的股票在搜索里没有名字，也进不了下一版研究集；"
-                "盲测和纸面账户的股票名单早已固定，不受影响"),
+                "没有定时任务，由助手重建（scripts/u0_security_master.py），不用你处理。它旧了，之后上市的股票进不了下一版研究集；"
+                "搜索里的名称和新股取自最新的收盘快照，盲测和纸面账户的股票名单早已固定，都不受影响"),
     DatasetSpec("share_capital", "股本变动", "市值与换手率",
                 (("data/u0/pit/share_capital/manifest.json", "end_date"),), "snapshot",
                 "止于隔离窗之前，不日更。重建：scripts/u0_share_capital.py"),

@@ -583,7 +583,7 @@ def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30
 def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "NOT_ACCEPTED")
-    with pytest.raises(SystemExit, match="ENG_EOD4"):
+    with pytest.raises(SystemExit, match="ENG_EOD5"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
     with pytest.raises(SystemExit, match="go together"):
         assemble(lake, monkeypatch, "--snapshot-through", "2026-07-30")
@@ -595,7 +595,7 @@ def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, mo
 def test_acceptance_does_not_admit_a_session_without_its_own_pass(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "ACCEPTED", passed=("2026-07-30",), days=("2026-07-30", "2026-07-31"))
-    with pytest.raises(SystemExit, match=r"no full ENG_EOD4 pass for \['2026-07-31'\]"):
+    with pytest.raises(SystemExit, match=r"no full ENG_EOD5 pass for \['2026-07-31'\]"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-31")
 
 

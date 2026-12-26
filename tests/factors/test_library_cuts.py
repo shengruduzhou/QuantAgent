@@ -1,0 +1,226 @@
+"""The cut-day proof of the 158 library factors, on made-up stocks: it passes for the builders as they are and sees a planted look-ahead."""
+from __future__ import annotations
+
+import json
+import shutil
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from scripts import u0_library_cuts as cuts
+from tests.data.test_panel_build import _build, store  # noqa: F401  the raw store and the panel builder's own run
+from tests.test_label_end_dates import register_inputs
+
+DAYS = ("2024-11-29", "2025-03-31")
+SCORING, ALPHA, GTJA = (f"{name}.parquet" for name in cuts.STORED)
+
+
+def _library(folder, patch) -> None:
+    patch.setattr("sys.argv", ["x", "--panel", str(folder / SCORING)])
+    assert cuts.library.main() == 0
+
+
+@pytest.fixture(scope="module")
+def data(store, tmp_path_factory):  # noqa: F811
+    """Raw files with the time each row became known, and the three stored files, made from all of them by the real commands."""
+    root = tmp_path_factory.mktemp("cuts") / "data"
+    shutil.copytree(store, root / "u0")
+    for name, day in (("panel", "trade_date"), ("measured_turnover", "trade_date"), ("adjust_factors", "effective_date"), ("security_master", "listing_date")):
+        path = root / "u0" / cuts.gold.INPUT_FILES[name]
+        frame = pd.read_parquet(path)
+        if name == "panel":                      # an average price beside the close, inside the day's range
+            average = frame["close"] * np.random.default_rng(5).uniform(0.996, 1.004, len(frame))
+            frame["amount"] = (average.clip(frame["low"], frame["high"]) * frame["volume"]).where(frame["amount"].notna())
+        times = frame[day] + pd.Timedelta(hours=15 if day == "trade_date" else 0)
+        frame.assign(available_at=times if name in ("measured_turnover", "security_master") else times.astype(str)).to_parquet(path, index=False)
+    with pytest.MonkeyPatch.context() as patch:
+        assert _build(root / "u0", root / cuts.PANEL, patch) == 0
+        _library(root / cuts.PANEL, patch)
+    return root
+
+
+@pytest.fixture
+def ready(data, monkeypatch):
+    register_inputs(data / "u0", monkeypatch)
+    monkeypatch.setattr(cuts, "START", "2023-07-03")
+    monkeypatch.setattr(cuts, "CUTS", DAYS)
+    monkeypatch.setattr(cuts, "code_state", lambda: {"commit": "none"})
+    return data
+
+
+def _copy(data, tmp_path, *changed):
+    """The same folder with files of its own where they will be changed."""
+    root = tmp_path / "data"
+    (root / cuts.PANEL).mkdir(parents=True)
+    (root / "u0").symlink_to(data / "u0")
+    for name in (SCORING, ALPHA, GTJA):
+        (shutil.copy if name in changed else lambda a, b: b.symlink_to(a))(data / cuts.PANEL / name, root / cuts.PANEL / name)
+    return root
+
+
+def _run(data, tmp_path, monkeypatch) -> tuple[int, dict, pd.DataFrame]:
+    monkeypatch.setattr(cuts, "STORED", {name: cuts.hash_file(data / cuts.PANEL / f"{name}.parquet") for name in cuts.STORED})
+    out, work = tmp_path / "out", tmp_path / "work"
+    monkeypatch.setattr("sys.argv", ["x", "--data", str(data), "--out", str(out), "--work", str(work)])
+    code = 0
+    try:
+        cuts.main()
+    except SystemExit as stopped:
+        code = stopped.code
+    assert not work.exists()
+    return code, json.loads((out / cuts.RESULT).read_text()), pd.read_parquet(out / cuts.REBUILT)
+
+
+def _different(result, name="factors") -> dict[str, int]:
+    """Factor -> number of cells that differ, over the days."""
+    found: dict[str, int] = {}
+    for day in result["cuts"].values():
+        for file in (day[name].values() if name == "factors" else (day[name],)):
+            for factor, x in file["different"].items():
+                found[factor] = found.get(factor, 0) + x["cells"]
+    return found
+
+
+def test_the_factors_are_the_158_of_the_first_round():
+    names = [n for some in cuts.FACTORS.values() for n in some]
+    assert len(names) == len(set(names)) == 158 and [len(x) for x in cuts.FACTORS.values()] == [15, 83, 60]
+    assert set(cuts.BASE_FEATURES) == set(cuts.gold.FEATURE_COLUMNS)
+    assert all(set(cuts.FACTORS[f"factors_{family}"]) <= set(everything) for family, (_, everything) in cuts.library.FAMILIES.items())
+
+
+def test_the_builders_as_they_are_pass(ready, tmp_path, monkeypatch):
+    # alpha096 needs the ranks of many stocks; fourteen are too few to give it a value.
+    monkeypatch.setitem(cuts.FACTORS, "factors_alpha101", [n for n in cuts.ALPHA_FEATURES if n != "alpha096"])
+    code, result, values = _run(ready, tmp_path, monkeypatch)
+    assert result["different_factors"] == [] and _different(result, "read_by_the_libraries") == {}
+    assert all(day["passed"] for day in result["cuts"].values())
+    assert (code, result["result"], result["columns_without_any_value"]) == (0, "PASS", [])
+    assert result["cells_compared"] == 2 * 60 * 14 * 157 and len(values) == 28 and values.columns.tolist() == ["symbol", "trade_date", *result["columns"]]
+    assert result["rebuilt_values"]["sha256"] == cuts.hash_file(tmp_path / "out" / cuts.REBUILT) and list(result)[-1] == "limit"
+    keys = ["symbol", "trade_date"]
+    for file, factors in zip((SCORING, ALPHA, GTJA), cuts.FACTORS.values()):
+        stored = values[keys].merge(pd.read_parquet(ready / cuts.PANEL / file, columns=[*keys, *factors]), how="left")
+        pd.testing.assert_frame_equal(stored, values[[*keys, *factors]], check_exact=True)
+    assert result["cuts"][DAYS[0]]["input_rows"]["panel"]["kept"] < result["cuts"][DAYS[1]]["input_rows"]["panel"]["kept"] < result["cuts"][DAYS[1]]["input_rows"]["panel"]["rows"]
+    assert set(result["inputs"]["raw_inputs"]) == set(cuts.gold.INPUT_FILES) and {"src/quantagent/factors/alpha101.py", "scripts/build_u0_full_universe_gold.py"} <= set(result["code_sha256"])
+    with pytest.raises(SystemExit, match="refusing"):
+        cuts.main()
+
+
+def test_a_factor_without_any_value_proves_nothing(ready, tmp_path, monkeypatch):
+    code, result, _ = _run(ready, tmp_path, monkeypatch)
+    assert (code, result["result"], result["columns_without_any_value"], result["different_factors"]) == (3, "FAIL", ["alpha096"], [])
+
+
+def _gtja_with(change):
+    compute, names = cuts.library.FAMILIES["gtja191"]
+
+    def faulty(frame, names, wide):
+        out = compute(frame, names=names, wide=wide)
+        change(frame, out)
+        return out
+    return faulty, names
+
+
+def _tomorrow(frame, out):
+    close = frame.groupby("symbol")["close"]
+    out["gtja088"] = close.shift(-1) / close.shift(19) - 1
+
+
+def _whole_sample(frame, out):
+    out["gtja014"] = out["gtja014"] / out["gtja014"].std()
+
+
+@pytest.mark.parametrize("change,expected", [(_tomorrow, {"gtja088": 28}), (_whole_sample, {"gtja014": 2 * 60 * 14})])
+def test_a_library_factor_that_looks_ahead_is_caught(ready, tmp_path, monkeypatch, change, expected):
+    monkeypatch.setitem(cuts.library.FAMILIES, "gtja191", _gtja_with(change))
+    data = _copy(ready, tmp_path)
+    (data / cuts.PANEL / GTJA).unlink()
+    (data / cuts.PANEL / "price_factor_build_report.json").unlink(missing_ok=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sys.argv", ["x", "--families", "gtja191", "--panel", str(data / cuts.PANEL / SCORING)])
+        assert cuts.library.main() == 0
+    code, result, values = _run(data, tmp_path, monkeypatch)
+    assert (code, result["result"]) == (3, "FAIL") and _different(result) == expected
+    assert len(values) == 28                     # kept all the same: the ranks decide
+    if change is _tomorrow:
+        found = [day["factors"]["factors_gtja191"]["different"]["gtja088"] for day in result["cuts"].values()]
+        assert [(x["on_the_day"], x["missing_only_rebuilt"]) for x in found] == [(14, 14), (14, 14)]
+
+
+def test_a_base_feature_that_looks_ahead_is_caught(ready, tmp_path, monkeypatch):
+    honest = cuts.gold.build_features
+
+    def faulty(panel):
+        out = honest(panel)
+        return out.assign(gap_open=out.groupby("symbol")["open"].shift(-1) / out["close"] - 1)
+    monkeypatch.setattr(cuts.gold, "build_features", faulty)
+    data = _copy(ready, tmp_path, SCORING)
+    path = data / cuts.PANEL / SCORING
+    stored = pd.read_parquet(path)
+    faulty(stored).to_parquet(path, index=False)
+    code, result, _ = _run(data, tmp_path, monkeypatch)
+    assert code == 3 and _different(result) == {"gap_open": 28}
+
+
+def test_a_price_scale_that_knows_the_last_factor_is_caught(ready, tmp_path, monkeypatch):
+    """Volumes over the newest factor: the panel to the end and the panel of the day have another one."""
+    honest = cuts.gold.scoring_rows
+
+    def faulty(featured):
+        rows = honest(featured)
+        return rows.assign(adjusted_volume=rows["volume"] / rows.groupby("symbol")["adjust_factor"].transform("last"))
+    monkeypatch.setattr(cuts.gold, "scoring_rows", faulty)
+    data = _copy(ready, tmp_path, SCORING)
+    path = data / cuts.PANEL / SCORING
+    stored = pd.read_parquet(path)
+    last = stored.groupby("symbol")["adjust_factor"].transform("last") * np.where(stored["symbol"] == "600004.SH", 2.0, 1.0)   # an ex-day after the last cut
+    stored.assign(adjusted_volume=stored["volume"] / last).to_parquet(path, index=False)
+    code, result, _ = _run(data, tmp_path, monkeypatch)
+    assert code == 3 and set(_different(result, "read_by_the_libraries")) == {"adjusted_volume"}
+    assert not result["cuts"][DAYS[0]]["passed"]
+
+
+def test_the_smallest_difference_a_hole_and_a_lost_row_are_named(ready, tmp_path, monkeypatch):
+    data = _copy(ready, tmp_path, ALPHA, GTJA)
+    path = data / cuts.PANEL / ALPHA
+    frame = pd.read_parquet(path)
+    at = frame.index[(frame["symbol"] == "600003.SH") & (frame["trade_date"] == "2025-03-28")][0]
+    frame.loc[at, "alpha101"] = np.nextafter(frame.loc[at, "alpha101"], 1.0)
+    frame.loc[at + 1, "alpha042"] = np.nan
+    frame.to_parquet(path, index=False)
+    path = data / cuts.PANEL / GTJA
+    frame = pd.read_parquet(path)
+    frame.drop(index=at).to_parquet(path, index=False)
+    code, result, _ = _run(data, tmp_path, monkeypatch)
+    early, late = (result["cuts"][day]["factors"] for day in DAYS)
+    assert code == 3 and not any(x["different"] for x in early.values())
+    one, hole = late["factors_alpha101"]["different"].pop("alpha101"), late["factors_alpha101"]["different"].pop("alpha042")
+    assert late["factors_alpha101"]["different"] == {} and one["first_cells"][0][:2] == ["600003.SH", "2025-03-28"] and 0 < one["largest"] < 1e-14
+    assert (one["cells"], one["on_the_day"]) == (1, 0) and (hole["cells"], hole["on_the_day"], hole["missing_only_stored"]) == (1, 1, 1)
+    assert late["factors_gtja191"]["only_rebuilt"] == {"rows": 1, "first": [["600003.SH", "2025-03-28"]]}
+    assert set(late["factors_gtja191"]["different"]) == set(cuts.GTJA_FEATURES)
+
+
+def test_a_row_that_became_known_after_22_o_clock_is_not_read(tmp_path):
+    day = pd.Timestamp("2024-05-06")
+    for times in ([day, day + pd.Timedelta(hours=22), day + pd.Timedelta(hours=22, seconds=1), pd.NaT], ["2024-05-06", "2024-05-06 22:00:00", "2024-05-06 22:00:01", None]):
+        pd.DataFrame({"available_at": times, "x": range(4)}).to_parquet(tmp_path / "all.parquet")
+        assert cuts.cut_file(tmp_path / "all.parquet", tmp_path / "cut.parquet", day + cuts.DECISION) == {"rows": 4, "kept": 2}
+        assert pd.read_parquet(tmp_path / "cut.parquet")["x"].tolist() == [0, 1]
+
+
+def test_the_builders_get_nothing_later_than_the_day(ready, tmp_path):
+    day = pd.Timestamp(DAYS[0])
+    cuts.cut_inputs(ready / "u0", tmp_path / "u0", day)
+    read = {name: pd.read_parquet(tmp_path / "u0" / cuts.gold.INPUT_FILES[name]) for name in cuts.CUT_FILES}
+    assert read["panel"]["trade_date"].max() == day and read["adjust_factors"]["effective_date"].max() <= day
+    assert read["security_master"]["delisting_date"].isna().all()                      # one stock is delisted seven months later
+
+
+def test_other_files_than_the_registered_ones_stop_it(ready, tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["x", "--data", str(ready), "--out", str(tmp_path / "out"), "--work", str(tmp_path / "work")])
+    with pytest.raises(SystemExit, match="not the registered files"):
+        cuts.main()
+    assert not (tmp_path / "out").exists() and not (tmp_path / "work").exists()

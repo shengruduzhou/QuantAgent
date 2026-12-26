@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import shutil
 from pathlib import Path
 
 import httpx
+import pandas as pd
 
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -82,6 +85,16 @@ def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> N
 
     delisted = request(app, "GET", "/api/search", params={"q": "000003"}).json()["data"]["groups"][0]["items"][0]
     assert (delisted["id"], delisted["detail"]) == ("000003.SZ", "已退市")
+
+    # Renamed since the security master was made: the newest closing snapshot has the name, and the old one still finds the stock.
+    folder = quant_ui_settings.runtime_root / "data/u0/eod_snapshots/published/2026-12-25"
+    folder.mkdir(parents=True)
+    pd.DataFrame({"symbol": ["000001.SZ"], "security_name": ["平安控股"]}).to_parquet(folder / "security_evidence.parquet")
+    digest = hashlib.sha256((folder / "security_evidence.parquet").read_bytes()).hexdigest()
+    (folder / "manifest.json").write_text(json.dumps({"files": {"security_evidence.parquet": {"sha256": digest}}}))
+    for needle, detail in (("平安银行", "A 股，原名 平安银行"), ("平安控股", "A 股")):
+        stock = request(app, "GET", "/api/search", params={"q": needle}).json()["data"]["groups"][0]["items"][0]
+        assert (stock["label"], stock["detail"]) == ("平安控股 000001.SZ", detail)
 
     groups = {group["type"]: group["items"] for group in request(app, "GET", "/api/search", params={"q": "fixture"}).json()["data"]["groups"]}
     assert {"model", "backtest", "artifact"} <= set(groups)
