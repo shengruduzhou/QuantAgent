@@ -66,6 +66,22 @@ def test_open_decisions_come_by_deadline_then_by_age_and_answers_newest_first(re
     assert len(ids) == len(set(ids))
 
 
+def test_an_answer_names_what_it_costs(real) -> None:
+    """The first wordings said "it takes until 2028", "the list makes itself" and "the data are complete from then on"."""
+    waiting = {row["id"]: row for row in real["decisions"]["open"]}  # an answered question needs none of this
+    effects = {(row["id"], choice["answer"]): choice["effect"] for row in waiting.values() for choice in row["choices"]}
+    if sealed := effects.get(("blind-test-opening", "先不揭盲")):
+        chances = re.search(r"到第二次约为 (.+?)，", (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8"))[1].split(" / ")
+        assert len(chances) == 3 and all(text in sealed for text in (*chances, "草案", "扣除成本后", "每日流程和这些模型都不能改"))
+    if scheduled := effects.get(("evening-capture-schedule", "同意")):
+        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-01-04", "Claude"))
+    if corrected := effects.get(("second-source-repair", "同意")):
+        assert "完整性检查" in corrected and "揭盲还缺分红数据和评估程序" in corrected and "255 根日线没有这样的对照" in corrected
+        # The health check on the same page counts 240 holes and one stock that stopped; the two add up to what the question says.
+        total, *parts = map(int, re.findall(r"(\d+) 根", waiting["second-source-repair"]["why"]))
+        assert total == sum(parts) == 255 and len(parts) == 2
+
+
 def test_the_goal_and_what_is_not_registered_yet_are_written_down(real) -> None:
     goal = real["goal"]
     assert goal["comparison"] in goal["text"]
