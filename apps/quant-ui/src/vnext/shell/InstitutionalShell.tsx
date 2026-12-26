@@ -12,6 +12,7 @@ import { ModuleRail } from "./ModuleRail";
 import { useAnchor } from "./useAnchor";
 import { useDialog } from "./useDialog";
 import { OperationsDock } from "./OperationsDock";
+import { SecondPane } from "./SecondPane";
 import { WorkspaceRoutes } from "./WorkspaceRoutes";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { VNextThemeContext } from "../theme";
@@ -115,10 +116,10 @@ export function InstitutionalShell(): JSX.Element {
           <WorkspaceRoutes location={workspace.activeTab.path} />
         </section>
         {workspace.splitTab && workspace.state.split ? (
-          <section className="vnext-workspace-pane secondary" tabIndex={0} aria-label={t("{0} 分屏工作区", workspace.splitTab.title)}>
+          <SecondPane path={workspace.splitTab.path} open={workspace.openInSplit} label={t("{0} 分屏工作区", workspace.splitTab.title)}>
             <header className="vnext-split-header"><span>{workspace.splitTab.title}</span><code>{workspace.splitTab.path}</code><button type="button" onClick={workspace.clearSplit} aria-label={t("关闭分屏")}><X size={14} /></button></header>
             <WorkspaceRoutes location={workspace.splitTab.path} />
-          </section>
+          </SecondPane>
         ) : null}
       </main>
       <OperationsDock

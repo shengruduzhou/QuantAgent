@@ -248,12 +248,12 @@ describe("files", () => {
       "/system/runtime-index/": TABLE,
     });
     expect(await screen.findByText("还没有匹配的文件，列表正在更新，约几秒。")).toBeInTheDocument();
-    expect(await screen.findByRole("complementary", { name: "选中的文件" }, { timeout: 3_000 })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
+    expect(await screen.findByRole("complementary", { name: "选中的文件" })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
     expect(screen.getByText(/列表更新于/)).toBeInTheDocument();
   });
 
   test("after an attempt to read the folder again that failed, the list says from when it is", async () => {
-    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }) });
+    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }), "/system/runtime-index/": TABLE });
     expect(await screen.findByText("上一次更新失败，列表停在 2026-12-23 09:00（北京时间），可能缺最新的文件")).toBeInTheDocument();
     expect(screen.queryByText(/列表更新于/)).toBeNull();
   });

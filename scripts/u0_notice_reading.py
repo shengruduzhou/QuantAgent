@@ -135,7 +135,7 @@ def parts_of(row: dict) -> dict[tuple[str, str], dict]:
     if not row["parts"]:
         raise SystemExit(f"notice {row['number']}: no part; a notice without a result has one part of the kind neither")
     for part in row["parts"]:
-        dated = part["kind"] == "neither" or part["period_end"] == UNCLEAR or re.fullmatch(r"\d{4}-\d\d-\d\d", part["period_end"])
+        dated = part["kind"] == "neither" or part["period_end"] == UNCLEAR or (re.fullmatch(r"\d{4}-\d\d-\d\d", part["period_end"]) and pd.notna(pd.to_datetime(part["period_end"], errors="coerce")))
         if part["kind"] not in KINDS or part["change_of"] not in ("profit", "loss", "none") or not dated:
             raise SystemExit(f"notice {row['number']}: {part['kind']!r}, {part['period_end']!r}, {part['change_of']!r}")
         key = (part["kind"], "" if part["kind"] == "neither" else part["period_end"])
@@ -253,12 +253,32 @@ def sample(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
 
 
-def both(paths: list[Path]) -> tuple[dict[int, dict], dict[int, dict]]:
-    """The two readers' answers, each with every notice of the sample."""
+def both(paths: list[Path], size: int) -> tuple[dict[int, dict], dict[int, dict]]:
+    """The two readers' answers, each with every one of the ``size`` notices."""
     one, other = (answers(path) for path in paths)
-    if not one.keys() == other.keys() == set(range(1, SIZE + 1)):
-        raise SystemExit(f"each of the two readers answers all {SIZE} notices")
+    if not one.keys() == other.keys() == set(range(1, size + 1)):
+        raise SystemExit(f"each of the two readers answers all {size} notices")
     return one, other
+
+
+def settled_answers(paths: list[Path], size: int) -> tuple[dict[int, dict], dict[str, int]]:
+    """What two of the three readers have, notice by notice, and how often they were apart."""
+    (one, other), third = both(paths[:2], size), answers(paths[2])
+    apart = {number for number in one if disputed(one[number], other[number])}
+    if not apart <= third.keys() <= one.keys():
+        raise SystemExit(f"the third reader has not read {sorted(apart - third.keys())}, or something else: {sorted(third.keys() - one.keys())}")
+    settled = {number: settle(one[number], other[number], third[number] if number in apart else None) for number in one}
+    return settled, {"notices_apart": len(apart), "undisputed_read_by_the_third": len(third.keys() - apart),
+                     "third_reader_differs_on_undisputed": sum(disputed(settled[number], third[number]) for number in third.keys() - apart)}
+
+
+def named_answers(paths: list[Path]) -> dict[str, str]:
+    """The sha256 of three different answers; each has to stand in the text before anything is counted."""
+    text, given = TEXT.read_text("utf-8"), {path.name: hash_file(path) for path in paths}
+    unnamed = [name for name, sha256 in given.items() if sha256 not in text]
+    if len(set(given.values())) != 3 or len(paths) != 3 or unnamed:
+        raise SystemExit(f"three different answers whose sha256 stand in {TEXT.name}; missing there: {unnamed}")
+    return given
 
 
 def write_sheets(notices: list[dict], folder: Path, each: int) -> None:
@@ -276,12 +296,12 @@ def cmd_sheets(args) -> None:
 
 
 def cmd_third(args) -> None:
-    one, other = both(args.answers)
+    notices = {row["number"]: row for row in sample(args.sample)}
+    one, other = both(args.answers, len(notices))
     apart = [number for number in one if disputed(one[number], other[number])]
     draw = random.Random(SEED)
     wanted = [*apart, *draw.sample(sorted(set(one) - set(apart)), min(UNDISPUTED, len(one) - len(apart)))]
     draw.shuffle(wanted)
-    notices = {row["number"]: row for row in sample(args.sample)}
     write_sheets([notices[number] for number in wanted], args.out, args.each)
     print(f"the two readers differ on {len(apart)} of {len(one)} notices")
 
@@ -329,27 +349,19 @@ def cmd_judge(args) -> None:
         raise SystemExit(f"{out} exists: the sample is counted once")
     if uncommitted(TEXT, Path(__file__)):
         raise SystemExit("the rules or this program are not committed")
-    text, given = TEXT.read_text("utf-8"), {path.name: hash_file(path) for path in args.answers}
-    unnamed = [name for name, sha256 in given.items() if sha256 not in text]
-    if len(set(given.values())) != 3 or len(args.answers) != 3 or unnamed:
-        raise SystemExit(f"three different answers whose sha256 stand in {TEXT.name}; missing there: {unnamed}")
+    given = named_answers(args.answers)
     drawn = json.loads(key_file.with_suffix(".manifest.json").read_text("utf-8"))["extra"]
     if drawn["readers_file_sha256"] != hash_file(args.sample):
         raise SystemExit("the readers' notices are not the sample that was drawn")
-    (one, other), third = both(args.answers[:2]), answers(args.answers[2])
-    apart = {number for number in one if disputed(one[number], other[number])}
-    if not apart <= third.keys() <= one.keys():
-        raise SystemExit(f"the third reader has not read {sorted(apart - third.keys())}, or something else: {sorted(third.keys() - one.keys())}")
-    settled = {number: settle(one[number], other[number], third[number] if number in apart else None) for number in one}
+    settled, agreement = settled_answers(args.answers, SIZE)
     reported = pd.read_parquet(args.reported, columns=["symbol", "report_period", "available_at", "net_profit_parent"])
     passed_over = pd.read_parquet(args.table / "earnings_notices.parquet", columns=["ann_date", "quality_status"])
     key = pd.read_parquet(key_file).reset_index(drop=True)  # its n-th row is the n-th notice of the sheets
     if [str(name) for name in key["document_id"]] != [str(row["document_id"]) for row in sample(args.sample)]:
         raise SystemExit("the key and the readers' notices are not one sample")
     result = count(key, settled, reported)
-    result |= {"notices_apart": len(apart), "third_reader_differs_on_undisputed": sum(disputed(settled[number], third[number]) for number in third.keys() - apart),
-               "undisputed_read_by_the_third": len(third.keys() - apart),
-               "called_no_result_and_not_sampled": int((passed_over["quality_status"].eq("NOT_A_RESULT") & (passed_over["ann_date"] >= drawn["from"])).sum()), "answers_sha256": given,
+    result |= {**agreement, "answers_sha256": given,
+               "called_no_result_and_not_sampled": int((passed_over["quality_status"].eq("NOT_A_RESULT") & (passed_over["ann_date"] >= drawn["from"])).sum()),
                "program_sha256": hash_file(Path(__file__)), "sample_key_sha256": hash_file(key_file)}
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=1), "utf-8")
@@ -357,14 +369,18 @@ def cmd_judge(args) -> None:
     raise SystemExit(0 if result["passed"] else 4)
 
 
+def year_before(reported: pd.DataFrame, symbol: str, period: pd.Timestamp, day: pd.Timestamp) -> list[Figure]:
+    """The profit of the same period one year earlier as first published, if it was known on ``day``."""
+    its = reported[reported["symbol"].eq(symbol) & reported["report_period"].eq(period - pd.DateOffset(years=1)) & reported["available_at"].le(day)]
+    its = its.dropna(subset=["net_profit_parent"]).sort_values("available_at", kind="stable")["net_profit_parent"]
+    return [Figure(Decimal(str(its.iloc[0])), Decimal(1), "元")] if len(its) else []
+
+
 def count(key: pd.DataFrame, settled: dict[int, dict], reported: pd.DataFrame) -> dict:
     """The gate: how many notices the program got wrong, each at most once, against what is allowed for as many as it read."""
-    known = reported.dropna(subset=["net_profit_parent"]).sort_values("available_at", kind="stable")
     wrong, printed, other_parts, only_reported, no_prior = {}, 0, 0, 0, 0
     for number, (_, row) in enumerate(key.iterrows(), 1):
-        parts, year_before = settled[number], row["report_period"] - pd.DateOffset(years=1)
-        its = known.loc[known["symbol"].eq(row["symbol"]) & known["report_period"].eq(year_before) & known["available_at"].le(row["ann_date"]), "net_profit_parent"]
-        first = [Figure(Decimal(str(its.iloc[0])), Decimal(1), "元")] if len(its) else []
+        parts, first = settled[number], year_before(reported, row["symbol"], row["report_period"], row["ann_date"])
         if why := fault(row, parts, first):
             wrong[number] = {"document_id": str(row["document_id"]), "why": why, "status": row["quality_status"]}
         own = parts.get(named(row))

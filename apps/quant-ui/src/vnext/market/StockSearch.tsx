@@ -20,6 +20,7 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
     setInput(symbol);
     setTerm(unresolved(symbol));
   }
+  const short = term.length === 1; // the search needs two characters: nothing was asked
   const matches = useApi<GlobalSearchResult>(["stock-search", term], term.length > 1 ? "/search" : null, { q: term, limit: MOST + 1 }, { staleTime: 60_000 });
   const found = (term && matches.data?.data?.groups?.find((group) => group.type === "stock")?.items) || [];
   const [only] = found;
@@ -47,6 +48,7 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
       <p className="sr-only" role="status">{found.length > MOST ? more : found.length ? t("找到 {0} 只股票。", found.length) : !term && chosen ? t("已选择 {0}。", chosen) : ""}</p>
       {!term ? null : found.length
         ? <div className="atlas-row" role="group" aria-label={t("匹配的股票")}>{found.slice(0, MOST).map((item) => <button type="button" className="atlas-action" key={item.id} onClick={() => open(item.id, item.label)}>{item.label}{item.delisted ? <small>{t("已退市")}</small> : null}</button>)}{found.length > MOST ? <small>{more}</small> : null}</div>
+        : short ? <p className="market-note" role="status"><span>{t("至少输入两个字符再查。")}</span>{FULL_CODE.test(symbol) ? <span>{t("下面显示的仍是 {0}。", symbol)}</span> : null}</p>
         : matches.error ? <p role="alert">{matches.error.message}</p>
         : matches.isFetching ? <p role="status">{t("正在搜索。")}</p>
           : <p className="market-note" role="status"><span>{t("没有找到「{0}」。", term)}</span>{FULL_CODE.test(symbol) ? <span>{t("下面显示的仍是 {0}。", symbol)}</span> : null}</p>}

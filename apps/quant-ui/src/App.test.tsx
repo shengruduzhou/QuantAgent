@@ -24,7 +24,9 @@ function installFetchMock(found: unknown[] = [], served: Record<string, unknown>
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const known = Object.keys(served).find((path) => url.split("?")[0].endsWith(path));
-    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
+    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : url.includes("/jobs") ? [] : undefined;
+    // An answer in the wrong shape breaks a page a moment after its heading is there. What a test does not serve stays unanswered.
+    if (data === undefined) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -119,7 +121,7 @@ test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");
 
-  expect(await screen.findByRole("heading", { name: "今日总览" }, { timeout: 3_000 })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "今日总览" })).toBeInTheDocument();
 });
 
 test("opens QuantAgent help internally from the VNext command bar", async () => {
