@@ -52,7 +52,7 @@ function Entry({ label, hint, wrong, value, whole, input, onType, onDone }: {
 }
 
 /** What became of a press of a button. The latest one takes the focus. */
-export function Notice({ tone, latest, children }: { tone: "success" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
+export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
   return <p ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</p>;
 }
 
@@ -176,7 +176,13 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
           const row = rowOf(sent);
           const latest = id === send.variables?.order.key ? result : undefined;
           if (row && row.state !== "waiting") return null;
-          if (row || !failed) return <Notice key={id} tone="success" latest={latest}>{t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}</Notice>;
+          if (row || !failed) {
+            const against = row?.expected?.map(({ text }) => text).join(t("；"));
+            return (
+              <Notice key={id} tone={against ? "warning" : "success"} latest={latest}>
+                {t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}{against ? gap + t("按最近的收盘价会被拒绝：{0}。", against) : null}
+              </Notice>);
+          }
           return (
             <Notice key={id} tone="danger" latest={latest}>
               {unknown(sent) ? t("没有收到服务的回答，不知道收到了这笔委托没有：{0}，委托日期 {1}。再提交这一笔也不会重复下单。", words, tradeDate)

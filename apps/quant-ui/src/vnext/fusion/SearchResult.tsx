@@ -14,6 +14,7 @@ import { StandingChip } from "../research/standing";
 import { useVNextChartPalette } from "../theme";
 import { DataTable } from "../workbench/DataTable";
 import { Fact } from "../workbench/parts";
+import { Term } from "../workbench/Term";
 import { t, tx } from "../../i18n";
 
 const PREFERENCE: Record<string, string> = { excessReturn: t("超额"), annualReturn: t("年化"), maxDrawdown: t("回撤"), drawdownControl: t("回撤"), robustness: t("稳健") };
@@ -183,8 +184,8 @@ function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; se
           <p className="atlas-note">{t("由下面四项加权得出。每项都在 0 到 1 之间，没有合格线。")}</p>
           <dl className="atlas-facts" data-columns="2" data-labels="wide">
             <Fact label={t("折间一致性")}>{formatNumber(parts.foldConsistency)}<small>{t("超额为正的折越多、波动越小，分数越高")}</small></Fact>
-            <Fact label={t("不过拟合的概率")}>{formatNumber(parts.overfittingResistance)}<small>{t("1 减 PBO，全部方案共用一个值")}</small></Fact>
-            <Fact label="DSR">{formatNumber(parts.deflatedSharpeProbability)}<small>{t("按累计试验次数校正后的 Sharpe 概率")}</small></Fact>
+            <Fact label={<Term id="pbo">{t("不过拟合的概率")}</Term>}>{formatNumber(parts.overfittingResistance)}<small>{t("1 减 PBO，全部方案共用一个值")}</small></Fact>
+            <Fact label={<Term id="dsr">DSR</Term>}>{formatNumber(parts.deflatedSharpeProbability)}<small>{t("按累计试验次数校正后的 Sharpe 概率")}</small></Fact>
             <Fact label={t("最差一折")}>{formatNumber(parts.regimeConsistency)}<small>{t("最低的 Sharpe 换算到 0 到 1，0.5 表示 Sharpe 为 0")}</small></Fact>
           </dl>
         </div>

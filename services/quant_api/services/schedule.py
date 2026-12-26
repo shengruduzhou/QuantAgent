@@ -29,7 +29,7 @@ class ScheduledJob:
 
 #: Weekdays, Beijing time; `crontab -l` holds the same times one hour later (Japan). See docs/OPERATIONS.md.
 JOBS = (
-    ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分", time(5), _BLIND / "catchup_supervisor.log"),
+    ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分。12:00 左右写完", time(5), _BLIND / "catchup_supervisor.log"),
     ScheduledJob("coverage_guard", "覆盖检查", "行情还缺时再启动一次更新", time(7), _BLIND / "coverage_guard.log"),
     ScheduledJob("blind_test", "盲测记录", "三个候选策略各自选股，写入防篡改的记录", time(15, 30), _BLIND / "daily/cron.log"),
     ScheduledJob("money_flow", "资金流监控", "为日内做 T 读资金流，从未运行成功", time(15, 40)),

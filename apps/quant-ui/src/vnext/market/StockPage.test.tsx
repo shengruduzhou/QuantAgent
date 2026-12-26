@@ -82,21 +82,33 @@ test("a stock this machine has no prices of, and no vendor key: the reason, no n
 });
 
 test("without a vendor key the machine's own daily prices are drawn, and what they lack is said", async () => {
-  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-21", adjustment: "none", valuation: {} } });
+  const bank = { name: "银行", label: "银行", stocks: 42, up: 7, median: -0.0125, valueTraded: 1e9, date: "2026-12-21" };
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-21", barsThrough: "2026-12-21", adjustment: "none", valuation: {}, flags: { st: false, limit: "none" }, industry: bank } });
   const strip = await screen.findByLabelText("决策指标");
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
   expect(screen.getByText("截至 2026-12-21")).toBeInTheDocument();
-  expect(screen.getByText(/本机的日行情，截至 2026-12-21，不复权/)).toBeInTheDocument();
+  expect(screen.getByText(/本机的日行情，截至 2026-12-21。不复权/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "行业：银行，12-21 涨跌幅中位数 −1.25%，42 只里 7 只上涨" })).toHaveAttribute("href", "/?industry=%E9%93%B6%E8%A1%8C#market");
   expect(screen.getByRole("link", { name: "填写同花顺密钥" })).toHaveAttribute("href", "/settings");
   expect(screen.queryByText("市盈率 TTM")).toBeNull();
   expect(screen.queryByText(REASON)).toBeNull();
 });
 
 test.each([
-  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘", null],
-  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘", "up"],
-  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘", "down"],
-  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘", null],
+  ["2026-12-24", overview.bars, /^日线截至 2026-12-24；最新价来自 2026-12-25 的收盘快照，图里还没有这一天。不复权/],
+  [null, [], /^本机没有这只股票的历史日线，只有 2026-12-25 的收盘快照。不复权/],
+])("a price that is newer than the stored bars says where it is from: %s", async (barsThrough, bars, said) => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-25", barsThrough, bars, adjustment: "none", valuation: {} } });
+  await screen.findByLabelText("决策指标");
+  expect(screen.getByText((_, element) => element?.tagName === "SPAN" && said.test(element.textContent ?? ""))).toBeInTheDocument();
+  if (!barsThrough) expect(screen.getByText("本机的日行情不跟踪这只股票。")).toBeInTheDocument();
+});
+
+test.each([
+  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘行业：没有归属", null],
+  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘行业：没有归属", "up"],
+  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘行业：没有归属", "down"],
+  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘行业：没有归属", null],
   [undefined, "本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。", null],
 ])("ST and price limit of the last local bar are said with its date, with or without a key: %#", async (flags, shown, market) => {
   open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags }, "600519.SH/overview": overview });

@@ -2,6 +2,9 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useApi } from "../hooks/useApi";
 import type { ApiResponse } from "./types";
 
+/** One answer the owner can give, in the words to give it with. */
+export interface Choice { answer: string; effect: string; advised?: boolean }
+
 export interface Decision {
   id: string;
   asked: string;
@@ -9,6 +12,9 @@ export interface Decision {
   neededBy?: string;
   question: string;
   why: string;
+  /** On every open question: what each answer does, and what happens as long as there is none. */
+  choices?: Choice[];
+  silence?: string;
   /** What the question is about, by name. */
   files?: string[];
   answered: string | null;
@@ -24,7 +30,11 @@ export interface ResearchQuestion {
   kind: "edge" | "engineering";
   question: string;
   status: QuestionStatus;
+  /** The day a verdict is expected, on a question that runs by the calendar or right now. */
+  expected?: string;
   result: string | null;
+  /** What holds the result back, the weightiest first. */
+  limits?: string[];
   /** Percentage points per year over the benchmark, with the 95% interval, where a run measured it. */
   excess?: { point: number; low: number; high: number };
   /** What the excess was measured against; there whenever `excess` is. */

@@ -52,7 +52,7 @@ test("the shell shows the pipeline state on every page", async () => {
   expect(await screen.findByRole("button", { name: /流水线失败 · 已 91 个交易日/ })).toBeInTheDocument();
   expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
   fireEvent.click(screen.getByRole("button", { name: /告警/ }));
-  expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();
+  expect(await screen.findByText("每日流水线：失败")).toBeInTheDocument();
 });
 
 test("the browser tab says which page it is, and nothing moves the place where the first Tab starts", async () => {
@@ -73,7 +73,7 @@ test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown
   renderApp("/help");
 
   expect(await screen.findByRole("button", { name: /流水线状态未知/ })).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: /熔断未知/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /纸面熔断：未知/ })).toBeInTheDocument();
   expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
   expect(screen.getByText("行情截至").parentElement).toHaveTextContent("未知");
 });

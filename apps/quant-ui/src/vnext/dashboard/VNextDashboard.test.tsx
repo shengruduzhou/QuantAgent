@@ -129,7 +129,7 @@ describe("landing page", () => {
     expect(screen.getByText("2 个文件").closest("details")).toHaveTextContent("runtime/data/old_a.parquetruntime/data/old_b.parquet"); // the answer is about these and no others
     const region = screen.getByRole("region", { name: "等你决定" });
     expect(region).toContainElement(waiting);
-    expect(region).toHaveTextContent("1 项，在和 Claude 的对话里答复");
+    expect(region).toHaveTextContent("1 项。点一个答复就会复制，粘贴到和 Claude 的对话里");
     expect(region).not.toHaveTextContent("是否启用备用名单？"); // answered already
     expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标 每年比等权组合多赚至少 10 个百分点。");
     cleanup();
@@ -210,7 +210,7 @@ test("a method that passed is not counted among the tests of return", async () =
 test("the measured excess says that it proves nothing, and leads to its backtest", async () => {
   const excess = { point: 2.26, low: -6.9, high: 10.63 };
   serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
-  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
+  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
   await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
@@ -219,10 +219,44 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   expect(region).not.toHaveTextContent("这次的对照");
 });
 
+test("each answer says what it does, and a press copies it with its question", async () => {
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  serve({ "/register": REGISTER });
+  const region = within(await screen.findByRole("region", { name: "等你决定" }));
+  expect(await region.findByText("每晚自动抓。")).toBeInTheDocument();
+  expect(region.getByText("不答复").closest("div")).toHaveTextContent("不答复对话结束后就没有人抓。");
+  expect(region.getByRole("button", { name: "同意设置" }).parentElement).toHaveTextContent("同意设置建议");
+  fireEvent.click(region.getByRole("button", { name: "先不设" }));
+  expect(await region.findByText("已复制“先不设”，粘贴到和 Claude 的对话里才算答复。")).toBeInTheDocument();
+  expect(writeText).toHaveBeenCalledWith("关于“是否每晚自动抓收盘快照？”，我的决定是：先不设");
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  fireEvent.click(region.getByRole("button", { name: "同意设置" }));
+  expect(await region.findByText("浏览器不让复制。请在和 Claude 的对话里写明是哪个问题，以及“同意设置”。")).toBeInTheDocument();
+});
+
+test("what limits a passed test stands beside its number, and a running one says when its verdict is due", async () => {
+  const [first, second] = REGISTER.questions!;
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "running", expected: "2099-12-27" }, { ...second, status: "passed", result: "通过。", excess: { point: 4.52, low: 1.73, high: 7.31 }, limits: ["2021 年以来只有 2.2。", "没有过多重检验。"] }] } });
+  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52通过，有限制：2021 年以来只有 2.2。"));
+  const region = screen.getByRole("region", { name: "研究结论" });
+  expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
+  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中，预计 2099-12-27 有结论");
+});
+
+test("counts made while the result files are being read again say so", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: { refreshing: String(input).includes("/models") } }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+  const counts = await screen.findByRole("table", { name: "各结论的数量" });
+  await waitFor(() => expect(within(counts).getByRole("row", { name: /^模型/ })).toHaveTextContent("正在重新读取结果文件，数字可能还会变"));
+  expect(within(counts).getByRole("row", { name: /^回测/ })).not.toHaveTextContent("正在重新读取");
+});
+
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
-  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
+  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
   await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52通过。95% 区间 \+1\.73 至 \+7\.31$/));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
   const region = screen.getByRole("region", { name: "研究结论" });

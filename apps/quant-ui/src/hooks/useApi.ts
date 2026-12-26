@@ -10,6 +10,9 @@ interface ApiQueryOptions<T> {
   keepPrevious?: boolean;
 }
 
+/** For a list made from the index of result files: while the API still reads the folder again, the list may lack the newest. */
+export const untilIndexed = { refetchInterval: (last: ApiResponse<unknown> | undefined): number | false => (last?.provenance?.refreshing ? 2_000 : false) };
+
 export function useApi<T>(
   key: readonly unknown[],
   path: string | null,

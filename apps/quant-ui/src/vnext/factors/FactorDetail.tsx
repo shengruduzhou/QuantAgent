@@ -9,6 +9,7 @@ import { beijingTime, formatNumber } from "../../utils/format";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact, Path } from "../workbench/parts";
+import { Term } from "../workbench/Term";
 import { t, tx } from "../../i18n";
 
 const ACTION: Record<FactorReview["action"], string> = { approve: t("赞成使用"), revise: t("要修改"), reject: t("反对使用"), deprecate: t("建议停用") };
@@ -75,8 +76,8 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
           {factor.state === "measured" ? (
             <>
               {factor.note ? <Fact label={t("读数有误")}>{factor.note}</Fact> : null}
-              <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>
-              <Fact label="ICIR">{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
+              <Fact label={<Term id="rank-ic">rank IC</Term>}><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>
+              <Fact label={<Term id="icir">ICIR</Term>}>{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
               <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
             </>
           ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("无法计算") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}

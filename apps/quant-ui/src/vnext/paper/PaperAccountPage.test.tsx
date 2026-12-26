@@ -55,9 +55,9 @@ afterEach(() => {
 describe("the account", () => {
   test("shows net value, limits and holdings, with nothing to handle when nothing blocks it", async () => {
     open(paperAccount());
-    expect(await screen.findByText("熔断已就位，没有触发")).toBeInTheDocument();
+    expect(await screen.findByText("纸面熔断：未触发")).toBeInTheDocument();
     expect(screen.getByText("实盘已禁用")).toBeInTheDocument();
-    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。");
+    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。");
     await waitFor(() => expect(screen.getByRole("region", { name: "下一笔纸面委托" })).toHaveTextContent("能下单的股票有 3,639 只，其中 7 只在 2026-09-30 没有成交。还不能下单：科创板、北交所。"));
     expect(orders()).not.toHaveAttribute("data-rail");
     expect(await limit(/^当日亏损/)).toHaveTextContent("5%1.96%已用 39%2026-09-30");
@@ -121,13 +121,13 @@ describe("the account", () => {
 
   test("the figures say what they leave out", async () => {
     open(paperAccount({ latentDividendTax: 480 }));
-    await screen.findByText("熔断已就位，没有触发");
+    await screen.findByText("纸面熔断：未触发");
     expect(metric("净值（元）")).toHaveTextContent("没有扣除全部卖出时要交的红利税 480.00");
     expect(metric("现金（元）")).toHaveTextContent("累计另付费用 12.50；累计滑点 87.50，已经算在成交价里");
     expect(metric("净值（元）")).toHaveTextContent("按 2026-09-30 的收盘价估值，其中 306,000.00 元按更早的收盘价");
     cleanup();
     open(paperAccount({}, { nav: 1_004_450 }));
-    await screen.findByText("熔断已就位，没有触发");
+    await screen.findByText("纸面熔断：未触发");
     expect(metric("开户以来的盈亏（元）")).toHaveTextContent("+4,450.00+0.45%，截至 2026-09-30 收盘。已实现 −1,250.00，浮动 +5,700.00");
   });
 
@@ -136,7 +136,7 @@ describe("the account", () => {
       drawdownFromPeak: 0.231,
       killSwitch: { active: true, scope: "PORTFOLIO", reason: "drawdown 23.10% exceeds 20.00%", triggeredAt: "2026-09-30T06:58:12+00:00", reduceOnly: true, switches: [] },
     }));
-    expect(await screen.findByText("熔断已触发（整个账户）")).toBeInTheDocument();
+    expect(await screen.findByText("纸面熔断：已触发（整个账户）")).toBeInTheDocument();
     const blockers = orders();
     expect(blockers).toHaveAttribute("data-rail", "danger");
     expect(blockers).toHaveTextContent("drawdown 23.10% exceeds 20.00%，2026-09-30 14:58（北京时间） 触发");
@@ -147,7 +147,7 @@ describe("the account", () => {
 
   test("a daily-loss halt is a one-session stop, not the kill switch", async () => {
     open(paperAccount({}, { dailyLossHalt: { active: true, session: "2026-09-30", limitCny: 51_000 } }));
-    expect(await screen.findByText("熔断已就位，没有触发")).toBeInTheDocument();
+    expect(await screen.findByText("纸面熔断：未触发")).toBeInTheDocument();
     expect(orders()).toHaveTextContent("2026-09-30 的亏损超过上限，那天停止了买入。只影响那一天，下一个交易日照常。");
   });
 
@@ -156,8 +156,8 @@ describe("the account", () => {
       riskEngineAttached: false, limits: null, peakEquity: null, drawdownFromPeak: null, sessionTurnover: null, sessionStartEquity: null, industryLimit: null, lastPortfolioCheck: null,
       reasons: { riskEngine: "no_risk_engine_attached: no portfolio limit is applied" },
     }));
-    expect(await screen.findByText("熔断未接入")).toBeInTheDocument();
-    expect(screen.queryByText(/熔断已就位/)).toBeNull();
+    expect(await screen.findByText("纸面熔断：没有接入")).toBeInTheDocument();
+    expect(screen.queryByText(/未触发/)).toBeNull();
     for (const label of [/^回撤熔断/, /^当日亏损/, /^当日换手/]) {
       expect(await limit(label)).toHaveTextContent("没有执行风险引擎没有接入");
       expect((await limit(label)).textContent?.match(/%/g)).toHaveLength(1); // the limit itself
@@ -196,9 +196,9 @@ describe("the account", () => {
   test("an unreadable account is unknown, not clear", async () => {
     open(null);
     expect(await screen.findByRole("alert")).toHaveTextContent("不能当作没有触发");
-    expect(screen.getByText("熔断未知")).toBeInTheDocument();
+    expect(screen.getByText("纸面熔断：未知")).toBeInTheDocument();
     expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
-    expect(screen.queryByText(/熔断已就位/)).toBeNull();
+    expect(screen.queryByText(/未触发/)).toBeNull();
   });
 });
 
@@ -487,13 +487,29 @@ describe("an order", () => {
     expect(within(form()).getByLabelText("股数")).toHaveValue(""); // there is nothing left to send again
   });
 
+  test("an order that will probably be refused is not reported as a success", async () => {
+    const rows: PaperSubmission[] = [];
+    const fetch = open(paperAccount(), NEVER_RUN, rows, PREVIEW, new TypeError("Failed to fetch"));
+    await fill();
+    const send = within(form()).getByRole("button", { name: "提交买入委托" });
+    await waitFor(() => expect(send).toBeEnabled());
+    const answer = fetch.getMockImplementation() as typeof globalThis.fetch;
+    fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") rows.push({ ...WAITING, idempotencyKey: JSON.parse(String(init.body)).idempotencyKey, expected: [{ code: "cash_available", text: "现金不够" }] });
+      return answer(url, init);
+    });
+    fireEvent.click(send);
+    const notice = await screen.findByText(/^已提交：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。.*按最近的收盘价会被拒绝：现金不够。$/);
+    expect(notice).toHaveAttribute("data-tone", "warning");
+  });
+
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
     const against = { ...WAITING, idempotencyKey: "c", expected: [{ code: "cash_available", text: "现金不够" }] };
     open(paperAccount(), NEVER_RUN, [against, { ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30" }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null }]);
     const [, refused, over, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     expect(refused).toHaveTextContent("按最近的收盘价会被拒绝：现金不够。");
     expect(unknown).toHaveTextContent("要用的数据现在读不出来，不知道会不会被拒绝。");
-    expect(over).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日早上（北京时间 5 点，日本时间 6 点左右）。");
+    expect(over).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。");
     expect(auction).toHaveTextContent("收盘集合竞价已经开始，不能再撤回。");
     expect([refused, over, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 1]);
   });

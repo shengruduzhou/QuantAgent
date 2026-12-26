@@ -116,7 +116,7 @@ function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
             <Fact label={t("揭盲")}>{firstReadLine(data.firstRead.conditions)}</Fact>
             <Fact label={t("每日记录")}>{recordState(data.ledgerChainValid).label}<small>{t("截至 {0} 的 {1}", written?.slice(0, 10), count(data.ledgerRecords, t("条记录")))}</small></Fact>
             <Fact label={t("打分一致性")}>{verdict(data.scoringCertificatePasses, t("证书通过"), t("证书没有通过"))}</Fact>
-            <Fact label={t("登记在案的提前读取")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
+            <Fact label={t("登记在案的提前揭盲")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
           </> : null}
           <Fact label={t("记录")}><Path>{data.sourcePath}</Path>{data.status === "ready" ? <><br /><Path>{data.certificate.sourcePath}</Path></> : null}</Fact>
         </dl>

@@ -187,12 +187,26 @@ test("a run on other data is hidden until asked for", async () => {
   expect(screen.getByRole("region", { name: "候选因子" })).toHaveAttribute("data-withdrawn", "true");
 });
 
-test("a reading that is known to be wrong is marked in the list and explained beside it", async () => {
-  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0201, icir: 0.2, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
-  open({ library: { ...LIBRARY, factors: [...LIBRARY.factors, wrong] }, path: "/factors?factor=alpha042" });
-  const list = await screen.findByRole("region", { name: "因子列表" });
-  expect(within(list).getByText("0.0201 †")).toBeInTheDocument();
-  expect(within(list).getByText("0.0673")).toBeInTheDocument();
-  expect(within(list).getByText(/† 读数要重新评估/)).toBeInTheDocument();
+test("a reading that is known to be wrong is never ranked among the others: a group of its own, and last in a search", async () => {
+  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0901, icir: 0.9, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
+  open({ library: { ...LIBRARY, factors: [wrong, ...LIBRARY.factors] }, path: "/factors?factor=alpha042" });
+  const list = within(await screen.findByRole("region", { name: "因子列表" }));
+  const names = (): Array<string | null> => list.getAllByRole("rowheader").map((cell) => cell.textContent);
+  expect(names()).toEqual(["alpha042"]); // the link opens its group
+  expect(list.getByText("0.0901 †")).toBeInTheDocument();
+  expect(list.getByText("均价没有复权，要重新评估。")).toBeInTheDocument();
   expect(screen.getByRole("complementary", { name: "选中的因子" })).toHaveTextContent("均价没有复权，要重新评估。");
+  fireEvent.click(list.getByRole("button", { name: /已评估/ }));
+  expect(names()).toEqual(["alpha040", "alpha002"]);
+  expect(list.queryByText("均价没有复权，要重新评估。")).toBeNull();
+  fireEvent.change(list.getByRole("searchbox"), { target: { value: "alpha04" } });
+  expect(names()).toEqual(["alpha040", "alpha048", "alpha042"]);
+  expect(list.getByText("† 的因子：均价没有复权，要重新评估。")).toBeInTheDocument();
+});
+
+test("without such a reading there is no such group, and an abbreviation leads to what it means", async () => {
+  open();
+  const list = within(await screen.findByRole("region", { name: "因子列表" }));
+  expect(list.queryByRole("button", { name: /读数要重新评估/ })).toBeNull();
+  expect(list.getByRole("link", { name: "rank IC" })).toHaveAttribute("href", "/help#rank-ic");
 });

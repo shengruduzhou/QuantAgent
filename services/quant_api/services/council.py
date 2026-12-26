@@ -43,7 +43,7 @@ COUNCIL_PROTOCOL_EFFECTIVE_AT = "2026-08-27"
 COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_acquisition",
-        "label": "数据采购",
+        "label": "输入文件",
         "domain": "输入文件是否存在、有内容，声明的方案是否都有记录",
         "vetoScope": "数据来源",
         "veto": True,
@@ -1238,6 +1238,8 @@ def _run_governance(
         "promotable": promotable,
         "upstreamVerdicts": {item["roleId"]: item["verdict"] for item in prior_findings},
     }
+    if result.get("standing") == "withdrawn":
+        return _finding("governance", "blocked", "这次运行已经作废", "它的结论不能引用，也不能晋级。", evidence, RERUN)
     if outcome == "blocked":
         return _finding(
             "governance", "unknown", "这次运行没有跑成",

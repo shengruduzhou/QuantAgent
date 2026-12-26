@@ -57,6 +57,15 @@ class FeedbackService:
         self._write(note)
         return note
 
+    def withdraw(self, note_id: str) -> None:
+        """Takes back a note while it is open. One that was planned or answered stays: somebody decided on it."""
+        path = self.folder / f"{note_id}.json"
+        if not _ID.fullmatch(note_id) or not path.is_file():
+            raise KeyError(note_id)
+        if json.loads(path.read_text(encoding="utf-8"))["state"] != "open":
+            raise ValueError("这条反馈已经有人处理，不能收回")
+        path.unlink()
+
     def _write(self, note: dict[str, Any]) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         final = self.folder / f"{note['id']}.json"

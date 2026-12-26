@@ -219,7 +219,7 @@ def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service:
                  _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)", since="2026-12-18", days=9))
     pipeline = service.view(NOW)["pipeline"]
     assert (pipeline["status"], pipeline["reason"]) == ("failed", "运行跑完了，但 1 项检查失败：行情完整性")
-    assert pipeline["todo"].startswith("每日流水线不用你马上处理") and "由你" in pipeline["todo"]
+    assert pipeline["todo"].startswith("现在不用处理") and "由你" in pipeline["todo"]
     (finding,) = pipeline["healthcheck"]["findings"]
     assert finding["details"][0]["text"] == "5 只股票共有 240 个无法解释的缺失交易日"
     assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day
@@ -292,6 +292,8 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("EVIDENCE_STALE delistings as of 2026-12-01", "退市登记只更新到 2026-12-01"),
     ("EVIDENCE_READ_FAILED halts SZSE 2026-04: ConnectionError: SZSE page 1: HTTPConnectionPool(host='x')",
      "深市停复牌登记 2026-04 读取失败（ConnectionError）"),
+    ("EVIDENCE_READ_FAILED halts SZSE 2026-07: TimeoutError: the read operation timed out", "深市停复牌登记 2026-07 那一段读取超时"),
+    ("EVIDENCE_READ_FAILED halts SSE 2026-07: ConnectTimeout: SSE page 1", "沪市停复牌登记 2026-07 那一段读取超时"),
     ("EVIDENCE_READ_FAILED halts SSE refused: the read lacks 3 known halts: 600000.SH@2026-06-01",
      "沪市停复牌登记的新结果少了 3 条已知停牌，没有采用"),
     ("PANEL_FRESHNESS_UNKNOWN FileNotFoundError: x", "这项检查没有做成（FileNotFoundError）"),
@@ -653,5 +655,5 @@ def test_every_clock_time_names_its_zone(service: OperationsHealthService) -> No
 
 def test_each_dataset_names_a_script_that_exists(service) -> None:
     for item in service.view(NOW)["datasets"]:
-        named = re.findall(r"scripts/\w+\.(?:py|sh)", item["updatedBy"])
+        named = re.findall(r"scripts/\w+\.(?:py|sh)", f"{item['updatedBy']} {item['command']}")
         assert named and all((ROOT / name).is_file() for name in named), item

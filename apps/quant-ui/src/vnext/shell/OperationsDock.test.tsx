@@ -52,9 +52,9 @@ test("a job whose run is not registered offers no page, but its cause and the en
   expect(within(failure).getByText(/^fold 1/)).toBeVisible();
 });
 
-test("a job whose result was withdrawn does not read as done", () => {
+test("a job whose result was withdrawn says how it ended and that its result is void", () => {
   renderDock([job({ status: "succeeded", standing: "withdrawn" })]);
-  expect(screen.getByRole("listitem")).toHaveTextContent(/^作废策略全流程/);
+  expect(screen.getByRole("listitem")).toHaveTextContent(/^完成，结果已作废策略全流程/);
 });
 
 test("a finished job says how long it took, not the worker's internal note", () => {

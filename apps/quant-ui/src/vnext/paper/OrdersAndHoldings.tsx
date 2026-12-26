@@ -24,7 +24,7 @@ function Outcome({ row, children }: { row: PaperSubmission; children?: ReactNode
       <span className="atlas-chip" data-tone={against ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
       {children}
       {against ? <small>{t("按最近的收盘价会被拒绝：{0}。", against)}</small> : against === undefined ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
-      {row.sessionOver ? <small>{t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日早上（北京时间 5 点，日本时间 6 点左右）。", row.session)}</small>
+      {row.sessionOver ? <small>{t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。", row.session)}</small>
         : row.state === "waiting" && !row.cancellable ? <small>{t("收盘集合竞价已经开始，不能再撤回。")}</small> : null}
       {row.fill ? <small>{t("{0} 股，每股 {1}，已含滑点，整笔合计 {2}", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
       {row.fill ? <small>{t("另付费用 {0}：{1}", formatNumber(paid(row.fill.costs)), paidKinds(row.fill.costs))}</small> : null}

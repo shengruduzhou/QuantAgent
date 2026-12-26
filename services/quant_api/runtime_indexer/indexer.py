@@ -21,6 +21,7 @@ EXCLUDED_SUBTREES = frozenset({
     # Vendor binary stores with one directory per symbol.
     "data/raw/qlib/cn_data",
     "data/raw/qlib/cn_data_1min",
+    "data/u0/second_source/unpacked",
 })
 _EXCLUDED_NAMES = frozenset({"node_modules", "__pycache__", "feature_cache", "outcome_cache"})
 #: Left by running processes: locks and SQLite's working files hold no result.

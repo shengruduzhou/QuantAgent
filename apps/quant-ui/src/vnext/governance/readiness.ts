@@ -69,7 +69,7 @@ const NEXT: Record<string, string> = {
   killSwitch: t("工程：演练一次熔断，留下记录。"),
   targetRisk: t("工程：演练一次超限组合，留下拦截记录。"),
   orderRisk: t("工程：演练一次超限委托，留下拦截记录。"),
-  productArming: t("按规定关闭。其余各项都满足之后，才轮到你决定。"),
+  productArming: t("这个版本没有实盘功能，页面上打不开。要做，需要你决定，再单独开发和审核。"),
 };
 
 export function readinessNext(card: ReadinessCard): string {

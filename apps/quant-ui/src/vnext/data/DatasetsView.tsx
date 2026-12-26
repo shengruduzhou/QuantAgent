@@ -3,7 +3,7 @@ import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import type { DatasetHealth } from "../../api/operations";
 import { DatasetFreshness, worstFirst } from "../dashboard/DataTimeliness";
 import { DATASET } from "../operations/labels";
-import { Fact, Path } from "../workbench/parts";
+import { Command, Fact, Path } from "../workbench/parts";
 import { Coverage } from "./Coverage";
 import { t } from "../../i18n";
 
@@ -17,7 +17,7 @@ function DatasetDetail({ dataset }: { dataset: DatasetHealth }): JSX.Element {
         <dl className="atlas-facts">
           <Fact label={t("用于")}>{dataset.feeds}</Fact>
           <Fact label={dataset.cadence === "reference" ? t("刷新于") : t("覆盖到")}>{dataset.coveredThrough ?? t("未知")}{detail ? <small>{detail}</small> : null}</Fact>
-          <Fact label={t("更新")}>{dataset.updatedBy}</Fact>
+          <Fact label={t("更新")}>{dataset.updatedBy}{dataset.command ? <Command>{dataset.command}</Command> : null}</Fact>
           <Fact label={t("文件")}>{path ? <Path>{path}</Path> : t("没有找到")}</Fact>
         </dl>
         {path?.endsWith(".parquet") ? <Coverage key={path} path={path} dateColumn="trade_date" symbolColumn="symbol" /> : null}

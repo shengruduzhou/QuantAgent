@@ -158,6 +158,17 @@ def add_feedback(request: Request, body: FeedbackNote) -> dict:
         raise HTTPException(422, str(exc))
 
 
+@router.delete("/feedback/{note_id}")
+def withdraw_feedback(request: Request, note_id: str) -> dict:
+    try:
+        services(request).feedback.withdraw(note_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条反馈，可能已经收回")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return response({"id": note_id})
+
+
 @router.get("/system/resources")
 def system_resources(request: Request) -> dict:
     """Return bounded host telemetry; never expose arbitrary shell execution."""
@@ -289,7 +300,7 @@ def runtime_cleanup_execute(request: Request, body: CleanupRequest) -> dict:
 @router.get("/backtests")
 def list_backtests(request: Request) -> dict:
     items = services(request).backtests.list()
-    return response(items, status="ready" if items else "empty")
+    return response(items, status="ready" if items else "empty", provenance={"refreshing": services(request).indexer.refreshing})
 
 
 @router.get("/backtests/{backtest_id}/equity")
@@ -497,7 +508,7 @@ def list_models(request: Request) -> dict:
     adapter = services(request).models
     data = adapter.list()
     missing = adapter.registrations_without_artifact
-    return response(data, status="ready" if data else "empty", issues=[{
+    return response(data, status="ready" if data else "empty", provenance={"refreshing": services(request).indexer.refreshing}, issues=[{
         "code": "model_registrations_without_artifact",
         "message": f"{missing} 条登记指向已删除或项目外的目录，没有可查看的模型，未列出。",
         "path": "runtime/models/**/registry",

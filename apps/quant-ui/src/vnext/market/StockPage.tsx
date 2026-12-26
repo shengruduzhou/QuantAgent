@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { ChartLine } from "@phosphor-icons/react";
 import { Link, useSearchParams } from "react-router-dom";
+import type { IndustryDay } from "../../api/dashboard";
 import type { KlineBar } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
@@ -20,15 +21,18 @@ interface StockOverview {
   snapshot: Partial<Record<"lastPrice" | "changePercent" | "open" | "high" | "low" | "prevClose" | "volume" | "amount", number | null>>;
   valuation: Partial<Record<"peTtm" | "peMrq" | "pbMrq" | "psTtm" | "pcfTtm", number | null>>;
   bars: KlineBar[];
-  /** From the local daily panel only. Null: no dated evidence. */
+  /** What this machine holds says these: of the newest session. Null: no dated evidence. */
   flags?: { st: boolean | null; limit: "up" | "down" | "none" | null };
+  /** The last of its stored bars; the newest price may be a session ahead of it. Null: a stock without stored bars. */
+  barsThrough?: string | null;
+  industry?: (IndustryDay & { date: string }) | null;
 }
 
 const ADJUSTMENT = { forward: t("前复权"), backward: t("后复权"), none: t("不复权") } as const;
 
 const LIMIT = { up: t("涨停"), down: t("跌停"), none: t("没有涨停或跌停") } as const;
 
-/** What the exchange said of the last bar this machine holds: whether it is an ST stock, and at a price limit. */
+/** What the exchange said of the newest session this machine holds: whether it is an ST stock, and at a price limit. */
 function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Element {
   if (!stock?.flags) return <p>{t("本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。")}</p>;
   const { st, limit } = stock.flags;
@@ -37,8 +41,16 @@ function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Elem
       <span className="atlas-chip" data-tone={st === false ? undefined : "warning"}>{st === null ? t("ST：没有带日期的证据") : st ? t("ST：是") : t("ST：否")}</span>
       <span className="atlas-chip" data-market={limit === "none" ? undefined : limit}>{limit ? LIMIT[limit] : t("涨停或跌停：未知")}</span>
       <small>{t("{0} 收盘", stock.asOf)}</small>
+      <Industry industry={stock.industry} />
     </>
   );
+}
+
+/** The stock's industry on the newest session, with the way to its other stocks. */
+function Industry({ industry }: { industry: StockOverview["industry"] }): JSX.Element {
+  if (!industry) return <small>{t("行业：没有归属")}</small>;
+  const { name, label, date, median, up, stocks } = industry;
+  return <Link className="ops-link" to={`/?industry=${encodeURIComponent(name)}#market`}>{t("行业：{0}，{1} 涨跌幅中位数 {2}，{4} 只里 {3} 只上涨", label, date.slice(5), median === null ? t("未知") : percentPoints(median * 100), up, stocks)}</Link>;
 }
 
 function Facts({ title, note, rows }: { title: string; note?: string; rows: Array<[string, string]> }): JSX.Element {
@@ -68,7 +80,9 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   return (
     <>
       <div className="stock-head"><h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>{local.isPending ? null : <Flags stock={local.data?.data} />}</div>
-      {keyless ? <TruthNotice>{tx("本机的日行情，截至 {0}，不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。", stock.asOf, <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
+      {keyless ? <TruthNotice>{tx("{0}不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。",
+        !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
+        <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
         { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaTime(new Date().toISOString())?.slice(0, 10) ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
         { label: t("近 20 日涨跌"), value: move(history.return20), detail: t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20)) },
@@ -80,7 +94,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
       <div className="atlas-split">
         <section className="atlas-surface" aria-labelledby="kline-title">
           <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{ADJUSTMENT[stock.adjustment]}</small></header>
-          <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title={t("没有历史日线")} detail={t("数据方没有返回这只股票的日线。")} />}</div>
+          <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}</div>
         </section>
         <aside className="atlas-stack" aria-label={t("行情与估值")}>
           <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[

@@ -171,6 +171,15 @@
 .vnext-shell .ops-deadlines .atlas-action { align-self: flex-start; }
 .vnext-shell .ops-deadlines .ops-state { margin-right: var(--vnx-space-1); }
 
+/* What each answer to an open question does: the answers in one column, so that they can be compared. */
+.vnext-shell .ops-choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--vnx-space-2) var(--vnx-space-3); margin: var(--vnx-space-1) 0 0; }
+.vnext-shell .ops-choices > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
+.vnext-shell .ops-choices dt { display: flex; align-items: center; gap: var(--vnx-space-2); color: var(--vnx-text); }
+.vnext-shell .ops-choices dt small { color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
+.vnext-shell .ops-choices dd { margin: 0; }
+.vnext-shell .ops-deadlines li > [role="status"] { margin: 0; color: var(--vnx-text); }
+.vnext-shell .ops-deadlines li > [role="status"]:empty { display: none; }
+
 .vnext-shell .ops-research { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
 .vnext-shell .ops-research p strong { margin-right: var(--vnx-space-1); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research p code { display: block; }
@@ -189,6 +198,8 @@
 }
 
 @container pane (max-width: 640px) {
+  .vnext-shell .ops-choices { grid-template-columns: minmax(0, 1fr); }
+  .vnext-shell .ops-choices > div { gap: var(--vnx-space-1); }
   .vnext-shell .ops-dashboard { padding: var(--vnx-space-3); }
   .vnext-shell .ops-kpis, .vnext-shell .ops-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vnext-shell .ops-kpis strong { font-size: var(--vnx-text-lead); }

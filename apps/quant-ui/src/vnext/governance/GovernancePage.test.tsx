@@ -126,19 +126,19 @@ test.each([
 
 test("an unreadable ledger line is a possible access, not a clean zero", async () => {
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, possibleAccesses: 2 } });
-  expect(await fact("登记在案的提前读取")).toMatch(/^可能有 2 次账本有 2 行读不出来/);
+  expect(await fact("登记在案的提前揭盲")).toMatch(/^可能有 2 次账本有 2 行读不出来/);
   cleanup();
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: 1, possibleAccesses: 2 } });
-  expect(await fact("登记在案的提前读取")).toMatch(/^至少 1 次账本有 2 行读不出来/);
+  expect(await fact("登记在案的提前揭盲")).toMatch(/^至少 1 次账本有 2 行读不出来/);
   cleanup();
   show();
   // nothing records a read of the key by itself, so a zero is only what was registered
-  expect(await fact("登记在案的提前读取")).toMatch(/^登记了 0 次.*不能证明没人看过$/);
+  expect(await fact("登记在案的提前揭盲")).toMatch(/^登记了 0 次.*不能证明没人看过$/);
 });
 
 test("what was not recorded is not shown as zero or as passed", async () => {
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: null, possibleAccesses: null, ledgerChainValid: null, validDays: null } });
-  expect(await fact("登记在案的提前读取")).toBe("没有审计");
+  expect(await fact("登记在案的提前揭盲")).toBe("没有审计");
   expect(screen.getByText("每日记录").nextSibling?.textContent).toMatch(/^未知/);
   expect(screen.getByText("流水线全部正常的日子").nextSibling?.textContent).toMatch(/^未记录/);
 });

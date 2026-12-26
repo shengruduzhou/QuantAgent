@@ -10,15 +10,18 @@ export interface MarketSession {
 
 export interface StockDay { symbol: string; name: string | null; close: number; change: number | null; valueTraded: number | null }
 
+export interface IndustryDay { /** What a request needs. */ name: string; /** The same in the reader's language. */ label: string; stocks: number; up: number; median: number | null; valueTraded: number | null }
+
 export interface MarketDay {
+  /** The newest session, of `wholeMarket`, `industries` and `mostTraded`. */
   date: string;
-  /** Every stock that traded on `date`; null without a closing snapshot of that day. */
+  /** Every stock that traded on `date`; null without a closing snapshot of it: the industries then hold the tracked stocks only. */
   wholeMarket: (MarketSession & { /** null when the day before has no snapshot. */ valueTradedBefore: number | null; sourcePath: string }) | null;
-  /** Whom everything below describes, and what is missing from the market there, in words. */
-  tracked: { stocks: number; without: string[] };
+  /** The stocks of the local daily panel, which `sessions` count: its last session, a working day behind, and what it lacks, in words. */
+  tracked: { date: string; stocks: number; without: string[] };
   sessions: MarketSession[];
-  /** null when the classification cannot be read. `name` is what a request needs, `label` is the same in the reader's language. */
-  industries: { rows: Array<{ name: string; label: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number; asOf: string | null } | null;
+  /** null when the classification cannot be read. */
+  industries: { rows: IndustryDay[]; unclassified: number; asOf: string | null } | null;
   mostTraded: StockDay[];
   sourcePath: string;
 }
