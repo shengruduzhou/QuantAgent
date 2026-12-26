@@ -303,6 +303,9 @@ class Fill:
     transfer_fee: float = 0.0
     filled_at: str = field(default_factory=_now)
     lineage: Lineage = field(default_factory=Lineage)
+    #: Market impact and holding-period dividend tax, where the venue charges them in cash.
+    impact_cost: float = 0.0
+    dividend_tax: float = 0.0
 
     @property
     def gross(self) -> float:
@@ -310,7 +313,8 @@ class Fill:
 
     @property
     def fees(self) -> float:
-        return self.commission + self.stamp_duty + self.transfer_fee
+        return (self.commission + self.stamp_duty + self.transfer_fee
+                + self.impact_cost + self.dividend_tax)
 
     @property
     def slippage(self) -> float:

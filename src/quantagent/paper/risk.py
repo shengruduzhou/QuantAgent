@@ -38,6 +38,15 @@ SCOPE_GLOBAL = "GLOBAL"
 SCOPES: tuple[str, ...] = (SCOPE_ORDER, SCOPE_STRATEGY, SCOPE_PORTFOLIO, SCOPE_GLOBAL)
 
 
+#: An order of exactly the allowed size passes: 4,500 shares held and 2,300 bought at 23.42 are 10%
+#: of an account with 1,487,170 in cash, and measure 0.10000000000000002. Relative: 0.0002 CNY on 200,000.
+ROUNDING = 1e-9
+
+
+def _within(value: float, limit: float) -> bool:
+    return value <= limit * (1.0 + ROUNDING)
+
+
 def _finite(value: Any) -> bool:
     try:
         return math.isfinite(float(value))
@@ -438,6 +447,7 @@ class RiskEngine:
         industry_weights: Mapping[str, float] | None = None,
         model_approved: bool | None = None,
         dataset_approved: bool | None = None,
+        record: bool = True,
     ) -> RiskDecision:
         """Pre-trade decision. Never raises for a book it cannot value.
 
@@ -450,6 +460,8 @@ class RiskEngine:
         ``model_approved`` / ``dataset_approved`` / ``quote_age_seconds`` left
         as None mean "not measured by this caller": the check is omitted from
         the decision record rather than recorded as passed.
+
+        ``record=False`` answers what the decision would be and changes nothing.
         """
         checks: list[RiskCheck] = []
         prices = dict(prices or {})
@@ -495,7 +507,7 @@ class RiskEngine:
                 self.limits.max_quote_age_seconds, quote_age_seconds))
 
         checks.append(RiskCheck(
-            "order_notional", notional <= self.limits.max_order_notional,
+            "order_notional", _within(notional, self.limits.max_order_notional),
             "order notional within limit", self.limits.max_order_notional, notional))
 
         checks.append(RiskCheck(
@@ -539,7 +551,7 @@ class RiskEngine:
                 )
                 weight = position_value / equity
                 checks.append(RiskCheck(
-                    "single_name_weight", weight <= self.limits.max_single_name_weight,
+                    "single_name_weight", _within(weight, self.limits.max_single_name_weight),
                     "single-name weight within limit",
                     self.limits.max_single_name_weight, weight))
                 checks.extend(self._industry_checks(
@@ -563,6 +575,8 @@ class RiskEngine:
             verdict=APPROVED if all(c.passed for c in checks) else REJECTED,
             checks=checks,
         )
+        if not record:
+            return decision
         if decision.approved:
             self._seen_orders.add(order.order_id)
             self.session_turnover += notional
@@ -601,7 +615,7 @@ class RiskEngine:
             )]
         projected_industry = industry_weights.get(industry, 0.0) + notional / equity
         return [RiskCheck(
-            "industry_weight", projected_industry <= limit,
+            "industry_weight", _within(projected_industry, limit),
             "industry weight within limit", limit, projected_industry)]
 
     # -- portfolio ---------------------------------------------------------

@@ -38,6 +38,9 @@ from quantagent.domain.orders import (
     Signal,
 )
 from quantagent.data.microstructure import contracts as mc
+from quantagent.execution.broker_base import Order as WireOrder, OrderSide, OrderType
+from quantagent.execution.cost_model import AShareCostModel
+from quantagent.execution.fill_simulator import FillSimulator
 from quantagent.paper import ledger as lg
 from quantagent.paper.orders import (
     ACCEPTED,
@@ -115,6 +118,9 @@ class MarketSnapshot:
     sessions_since_listing: int | None = None
     high: float | None = None
     low: float | None = None
+    #: The panel's own limit flags; None: derived from the band and the previous close.
+    is_limit_up: bool | None = None
+    is_limit_down: bool | None = None
 
     def __post_init__(self) -> None:
         reason = self.invalid_reason()
@@ -139,11 +145,15 @@ class MarketSnapshot:
 
     @property
     def at_limit_up(self) -> bool:
+        if self.is_limit_up is not None:
+            return self.is_limit_up
         limits = self.limits()
         return limits.limit_up is not None and self.last_price >= limits.limit_up - 1e-9
 
     @property
     def at_limit_down(self) -> bool:
+        if self.is_limit_down is not None:
+            return self.is_limit_down
         limits = self.limits()
         return limits.limit_down is not None and self.last_price <= limits.limit_down + 1e-9
 
@@ -172,6 +182,22 @@ class BrokerConfig:
     #: Square-root impact coefficient, applied to the participation fraction.
     impact_coefficient: float = 0.10
     allow_st_buy: bool = False
+    #: The evaluator's fills and costs instead of the law above (`like_the_evaluator`).
+    fill_simulator: FillSimulator | None = None
+    cost_model: AShareCostModel | None = None
+
+    @classmethod
+    def like_the_evaluator(cls) -> "BrokerConfig":
+        """An order fills and costs here what it does in the strict simulator behind variant C.
+
+        The law above differs from it: its impact is 100 times as large and sits in the price,
+        and a limit at the close caps it away. The replay and the continuous loop still use that one.
+        """
+        from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig
+
+        law = AShareExecutionSimulationConfig()
+        return cls(allow_st_buy=not law.block_st_buy, cost_model=AShareCostModel(), fill_simulator=FillSimulator(
+            participation_rate=law.volume_participation_cap, slippage_bps=law.slippage_bps))
 
 
 class PaperBroker:
@@ -350,9 +376,10 @@ class PaperBroker:
         economic = CanonicalFill(
             execution_id=fill.fill_id, order_id=canonical_id, symbol=fill.symbol,
             side=CanonicalSide(fill.side), quantity=int(fill.quantity), price=float(fill.price),
-            reference_price=float(order.limit_price or fill.price),
+            reference_price=float(fill.reference_price or order.limit_price or fill.price),
             commission=float(fill.commission), stamp_duty=float(fill.stamp_duty),
             transfer_fee=float(fill.transfer_fee), filled_at=session,
+            impact_cost=float(fill.impact_cost), dividend_tax=float(fill.dividend_tax),
             lineage=canonical.lineage.derive(execution_id=fill.fill_id),
         )
         total = canonical.filled_quantity + economic.quantity
@@ -443,7 +470,10 @@ class PaperBroker:
         order.quantity = float(sized)
 
         limits = market.limits()
-        if order.limit_price is not None and not limits.unlimited:
+        # Under the evaluator's law an order without a limit carries that session's own price as
+        # its worst one; it is no limit somebody could have set outside the band.
+        priceless = self.config.cost_model is not None and order.order_type == MARKETABLE_LIMIT
+        if order.limit_price is not None and not limits.unlimited and not priceless:
             if limits.limit_up is not None and order.limit_price > limits.limit_up + 1e-9:
                 return (f"limit {order.limit_price} exceeds the price ceiling "
                         f"{limits.limit_up}")
@@ -630,7 +660,53 @@ class PaperBroker:
                               trade_date=getattr(market, 'trade_date', None))
         return self._attempt_fill(order, market)
 
+    def quote(self, order: Order, market: MarketSnapshot) -> Fill | None:
+        """The execution of ``order`` on this bar under the evaluator's law; None without liquidity."""
+        side = OrderSide(order.side.lower())
+        wire = WireOrder(order.order_id, order.symbol, side, int(order.quantity), OrderType.MARKET,
+                         price=market.last_price)
+        decision = self.config.fill_simulator.simulate(wire, available_volume=market.session_volume)
+        if decision.quantity <= 0:
+            return None
+        costs = self.config.cost_model.calculate(
+            side, decision.quantity, decision.price, trade_date=market.trade_date,
+            participation_rate=decision.quantity / market.session_volume)
+        return Fill(
+            order_id=order.order_id, symbol=order.symbol, side=order.side,
+            quantity=float(decision.quantity), price=decision.price,
+            notional=decision.quantity * decision.price, reference_price=market.last_price,
+            commission=costs["commission"], stamp_duty=costs["stamp_duty"],
+            transfer_fee=costs["transfer_fee"], impact_cost=costs["impact_cost"],
+            dividend_tax=self.dividend_tax_due(order.symbol, decision.quantity, market.trade_date)
+            if order.side == SELL else 0.0,
+            market_time=market.clock, partial=decision.quantity < order.remaining,
+        )
+
+    def dividend_tax_due(self, symbol: str, shares: float, session: str) -> float:
+        """Holding-period tax on selling ``shares`` now, from the lots and dividends on the chain.
+
+        Cash in lieu of a fraction of a share is taxed like the dividend it was booked with.
+        """
+        from quantagent.backtest.dividend_tax import DividendTaxLots
+
+        lots = DividendTaxLots()
+        for record in self.canonical.read():
+            action = record.corporate_action
+            if action and action.get("symbol") == symbol:
+                lots.dividend(symbol, float(action.get("cashPerShare") or 0.0))
+                lots.bonus(symbol, float(action.get("shareRatio") or 1.0) - 1.0)
+            fill = record.event.fill if record.event else None
+            if fill is None or fill.symbol != symbol:
+                continue
+            if fill.side is CanonicalSide.BUY:
+                lots.buy(symbol, fill.filled_at, fill.quantity)
+            else:
+                lots.sell(symbol, fill.filled_at, fill.quantity)
+        return lots.sell(symbol, session, shares)
+
     def _attempt_fill(self, order: Order, market: MarketSnapshot) -> Order:
+        if self.config.cost_model is not None:
+            return self._book(order, self.quote(order, market), market)
         available = market.session_volume * self.config.participation_cap
         quantity = min(order.remaining, available)
 
@@ -661,7 +737,14 @@ class PaperBroker:
             transfer_fee=costs.transfer_fee, market_time=market.clock,
             partial=quantity < order.remaining,
         )
+        return self._book(order, fill, market)
 
+    def _book(self, order: Order, fill: Fill | None, market: MarketSnapshot) -> Order:
+        if fill is None:
+            return order
+        if (self.config.cost_model is not None and order.order_type == LIMIT
+                and (fill.price > order.limit_price if order.side == BUY else fill.price < order.limit_price)):
+            return order  # worse than the limit: the order goes on waiting
         try:
             self.apply_execution_report(order, fill, trade_date=market.trade_date)
         except (InsufficientCash, InsufficientSellable) as exc:
@@ -710,7 +793,8 @@ class PaperBroker:
                 for child, market in zip(children, markets)]
 
     # -- cancellation ------------------------------------------------------
-    def cancel(self, order_id: str, market: MarketSnapshot | None = None) -> Order:
+    def cancel(self, order_id: str, market: MarketSnapshot | None = None,
+               *, reason: str = "operator_cancel") -> Order:
         order = self.orders[order_id]
         if not order.is_open:
             return order
@@ -721,13 +805,17 @@ class PaperBroker:
         )
         order.transition(CANCELLED)
         self._canonical_event(
-            order, CanonicalEventType.CANCELLED, reason='operator_cancel', trade_date=session
+            order, CanonicalEventType.CANCELLED, reason=reason, trade_date=session
         )
         return order
 
     # -- session -----------------------------------------------------------
     def mark_to_market(self, prices: Mapping[str, float], *, market_time: str | None = None) -> dict[str, Any]:
-        snapshot = self.portfolio.to_dict(prices)
+        # Each held price with the time it was observed, so a restart knows what the book was valued at.
+        snapshot = self.portfolio.to_dict(prices) | {"marks": {
+            symbol: [float(prices[symbol]), stamp.isoformat() if (stamp := self._mark_times.get(symbol)) else None]
+            for symbol, position in self.portfolio.positions.items()
+            if not position.is_flat and symbol in prices}}
         self._emit(lg.MARK_TO_MARKET, snapshot, market_time=market_time)
         return snapshot
 

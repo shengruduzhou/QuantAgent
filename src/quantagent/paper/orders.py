@@ -241,10 +241,15 @@ class Fill:
     market_time: str | None = None
     fill_id: str = field(default_factory=lambda: str(uuid4()))
     partial: bool = False
+    #: The market's price before slippage, where the venue knows it.
+    reference_price: float | None = None
+    impact_cost: float = 0.0
+    dividend_tax: float = 0.0
 
     @property
     def fees(self) -> float:
-        return self.commission + self.stamp_duty + self.transfer_fee
+        return (self.commission + self.stamp_duty + self.transfer_fee
+                + self.impact_cost + self.dividend_tax)
 
     @property
     def cash_delta(self) -> float:
