@@ -174,6 +174,21 @@ def local_stock(request: Request, symbol: str) -> dict:
     return response(stock, issues=[{"code": "unknown_symbol", "message": nowhere, "recoverable": True}] if nowhere else None)
 
 
+@router.get("/market/formulas")
+def market_formulas(request: Request) -> dict:
+    """The owner's chart formulas of ``metric/``: what each draws and whether it can be computed."""
+    return response(services(request).chart_formulas.catalogue())
+
+
+@router.get("/market/stocks/{symbol}/formula")
+def market_stock_formula(request: Request, symbol: str, name: str) -> dict:
+    """One formula on one stock's whole history. ``name`` is a file of the folder, never a path."""
+    try:
+        return response(services(request).chart_formulas.of(symbol.strip().upper(), name))
+    except KeyError:
+        raise HTTPException(404, "没有这个公式")
+
+
 @router.get("/market/industries/{name}")
 def market_industry(request: Request, name: str) -> dict:
     return response(services(request).market_day.industry(name))

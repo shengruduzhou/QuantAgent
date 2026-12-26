@@ -77,6 +77,16 @@
   --viz-2: #d98324;
   --viz-3: #25b3a0;
 
+  /* The hues of the owner's chart formulas on the stock page; each stands out 3:1 from the panel. */
+  --formula-red: #f2646f;
+  --formula-green: #22b889;
+  --formula-yellow: #e5c454;
+  --formula-cyan: #45cfe0;
+  --formula-magenta: #e779d4;
+  --formula-blue: #569aff;
+  --formula-orange: #ee9433;
+  --formula-purple: #a98bff;
+
   /* ------------------------------------------------------------- type --- */
   --vnx-font-sans: "Inter Variable", "Noto Sans SC Variable", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   --vnx-font-mono: "JetBrains Mono Variable", "Noto Sans SC Variable", "Microsoft YaHei", ui-monospace, monospace;
@@ -149,6 +159,14 @@
   --viz-1: #1a5fae;
   --viz-2: #b35a0c;
   --viz-3: #078a7a;
+  --formula-red: #ad2b36;
+  --formula-green: #12684e;
+  --formula-yellow: #80650a;
+  --formula-cyan: #08707f;
+  --formula-magenta: #9c2590;
+  --formula-blue: #1a5fae;
+  --formula-orange: #a8500a;
+  --formula-purple: #5b3fb0;
   color-scheme: light;
 }
 
@@ -193,6 +211,14 @@
   --viz-1: #1566c4;
   --viz-2: #b8600b;
   --viz-3: #0b8a7a;
+  --formula-red: #bb2d39;
+  --formula-green: #0d7056;
+  --formula-yellow: #836800;
+  --formula-cyan: #057282;
+  --formula-magenta: #a22896;
+  --formula-blue: #1566c4;
+  --formula-orange: #a8540a;
+  --formula-purple: #5f42b8;
   color-scheme: light;
 }
 

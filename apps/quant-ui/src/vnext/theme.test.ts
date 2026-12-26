@@ -18,6 +18,8 @@ const contrast = (one: string, other: string): number => {
 /** What color-mix(in srgb, <over> 14%, <under>) gives: the ground of a chip. */
 const tint = (over: string, under: string): string => `#${channels(over).map((value, index) => Math.round(value * 0.14 + channels(under)[index] * 0.86).toString(16).padStart(2, "0")).join("")}`;
 
+const FORMULA = ["red", "green", "yellow", "cyan", "magenta", "blue", "orange", "purple"];
+
 describe.each(Object.entries(themes))("the %s theme", (name, token) => {
   const faint = (inks: string[], grounds: string[], least: number): string[] =>
     inks.flatMap((ink) => grounds.filter((ground) => contrast(token[ink], token[ground]) < least).map((ground) => `${ink} on ${ground}`));
@@ -30,6 +32,7 @@ describe.each(Object.entries(themes))("the %s theme", (name, token) => {
       surface: token["vnx-surface-1"], ink: token["vnx-text"], text: token["vnx-text-soft"], muted: token["vnx-muted"], grid: token["vnx-line-soft"], axis: token["vnx-line-strong"],
       selected: token["vnx-surface-selected"], positive: token["market-up"], negative: token["market-down"], primary: token["vnx-primary"], danger: token["vnx-danger"],
       series: [token["viz-1"], token["viz-2"], token["viz-3"]],
+      formula: Object.fromEntries(FORMULA.map((hue) => [hue, token[`formula-${hue}`]])),
     });
   });
 
@@ -40,7 +43,7 @@ describe.each(Object.entries(themes))("the %s theme", (name, token) => {
 
   it("shows where to type and what is drawn: 3:1", () => {
     expect(faint(["vnx-line-field"], surfaces.filter((surface) => !/3|selected|code/.test(surface)), 3)).toEqual([]);
-    expect(faint(["viz-1", "viz-2", "viz-3"], ["vnx-surface-1"], 3)).toEqual([]);
+    expect(faint(["viz-1", "viz-2", "viz-3", ...FORMULA.map((hue) => `formula-${hue}`)], ["vnx-surface-1"], 3)).toEqual([]);
   });
 });
 

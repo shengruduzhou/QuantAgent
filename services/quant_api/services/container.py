@@ -12,6 +12,7 @@ from services.quant_api.config import ApiSettings, default_settings
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer import RuntimeIndexer
 from services.quant_api.services.connections import ConnectionManager
+from services.quant_api.services.chart_formulas import ChartFormulas
 from services.quant_api.services.council import CouncilService
 from services.quant_api.services.data_manager import DataManagerService
 from services.quant_api.services.data_sources import DataSourcesService
@@ -25,6 +26,7 @@ from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.register import RegisterService
 from services.quant_api.services.schedule import ScheduleService
+from services.quant_api.services.stock_history import StockHistories
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
 
@@ -60,6 +62,7 @@ class ServiceContainer:
     register: RegisterService
     schedule: ScheduleService
     market_day: MarketDayService
+    chart_formulas: ChartFormulas
     feedback: FeedbackService
     paper_orders: PaperOrderService
 
@@ -69,7 +72,8 @@ class ServiceContainer:
         indexer = RuntimeIndexer(resolved)
         securities = SecurityDirectory(resolved)
         backtests = BacktestAdapter(resolved, indexer, securities)
-        market_day = MarketDayService(resolved, securities)
+        histories = StockHistories(resolved.runtime_root)
+        market_day = MarketDayService(resolved, securities, histories)
         operations = OperationsHealthService(resolved)
         events = EventBroker()
         connections = ConnectionManager()
@@ -123,6 +127,7 @@ class ServiceContainer:
             register=RegisterService(resolved, backtests),
             schedule=ScheduleService(resolved),
             market_day=market_day,
+            chart_formulas=ChartFormulas(resolved.project_root, resolved.runtime_root, histories, securities),
             feedback=FeedbackService(resolved.runtime_root),
             paper_orders=paper_orders,
         )
