@@ -29,6 +29,10 @@ CLOSE = pd.Timedelta(hours=15)
 SHANGHAI = "Asia/Shanghai"
 #: The exchanges opened on 1990-12-19. The vendor prints 1970-01-01 for a name that is not listed yet.
 FIRST_LISTING = pd.Timestamp("1990-12-19")
+#: Section 4. The first two are those of gate 2 of FUND_C33; they look at coverage, never at the names chosen.
+MIN_SCORED, MIN_SCORED_THIRD, EXPLAIN_BELOW = 0.85, 0.70, 0.97
+MIN_SESSION_ROWS = 0.95                        # of the names listed on a session, in the rows used for it
+MAX_SHARE_GAP = 0.01                           # share table of another day against the evening's capture
 
 
 # -- the calendar ----------------------------------------------------------------------------
@@ -92,6 +96,32 @@ def listing_dates(master: pd.DataFrame, instruments: pd.DataFrame) -> pd.DataFra
             .drop(columns="unknown").reset_index(drop=True))
 
 
+def rows_per_session(rows: pd.DataFrame, listing: pd.DataFrame, delisted: dict[str, pd.Timestamp]) -> dict[pd.Timestamp, float]:
+    """Share of the names listed on each session that have a row for it: half a market is not a session."""
+    since = pd.to_datetime(listing.loc[listing["symbol"].str.fullmatch(rules.A_SHARE)].set_index("symbol")["listing_date"]).dropna()
+    until = pd.to_datetime(since.index.to_series().map(delisted))
+    out = {}
+    for day, names in rows.groupby("trade_date")["symbol"]:
+        expected = since.index[(since <= day) & ~(until <= day)]
+        out[day] = float(expected.isin(names).mean()) if len(expected) else 0.0
+    return out
+
+
+def unlike_the_capture(shares: pd.DataFrame, evidence: pd.DataFrame, signal: pd.Timestamp) -> list[str]:
+    """Names whose total shares in the table differ by more than ``MAX_SHARE_GAP`` from the evening's."""
+    seen = evidence.set_index("symbol")["total_shares"].dropna()
+    ours = shares_asof(shares, pd.DatetimeIndex([signal]), seen.index, "total_shares")[0]
+    return seen.index[np.abs(ours / seen.to_numpy(float) - 1) > MAX_SHARE_GAP].tolist()
+
+
+def without_industry_row(market: rules.Market, listing: pd.DataFrame, industry: pd.DataFrame, vendor_codes: Iterable[str]) -> list[str]:
+    """Listed names old enough for the book that the vendor classifies and our table does not know: a lost mapping."""
+    since = pd.to_datetime(market.symbols.to_series().map(listing.set_index("symbol")["listing_date"]))
+    old = (market.signals[0] - since).dt.days.ge(rules.MIN_AGE_DAYS).to_numpy()
+    lost = market.symbols.str[:6].isin(list(vendor_codes)) & ~market.symbols.isin(industry["symbol"])
+    return market.symbols[market.listed[0] & old & lost].tolist()
+
+
 # -- one signal day ----------------------------------------------------------------------------
 def day_market(rows: pd.DataFrame, signal: pd.Timestamp, execution: pd.Timestamp, listing: pd.DataFrame,
                industry: pd.DataFrame, shares: pd.DataFrame) -> rules.Market:
@@ -136,36 +166,64 @@ def day_items(market: rules.Market, reports: pd.DataFrame, readings: pd.DataFram
     return rules.on_grid(market, panel, rules.ITEMS)
 
 
+def scored(market: rules.Market, items: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """(names with a score, number of characteristics) before anything is chosen."""
+    count = np.isfinite(np.stack([items[name][0] for name in rules.ITEMS])).sum(axis=0)
+    use = market.eligible[0] & (count >= rules.MIN_ITEMS)
+    return use, np.where(use, count, 0)
+
+
 def day_books(market: rules.Market, items: dict[str, np.ndarray], held: Iterable[str]) -> rules.Books:
     """Sections 2 and 4 of FUND_C33 for one day; ``held`` names the previous list."""
-    stack = np.stack([items[name][0] for name in rules.ITEMS])
-    count = np.isfinite(stack).sum(axis=0)
-    use = market.eligible[0] & (count >= rules.MIN_ITEMS)
+    use, count = scored(market, items)
     if not use.any():
         raise ValueError(f"no scored name on {market.signals[0].date()}")
     cell = rules.cells(market.industry[0], market.cap[0], use)
-    score = rules.composite(stack, cell)
+    score = rules.composite(np.stack([items[name][0] for name in rules.ITEMS]), cell)
     chosen = np.zeros(len(use), bool)
     chosen[rules.select(cell, score, market.symbols.isin(list(held)))] = True
-    return rules.Books(use[None], cell[None], score[None], chosen[None], np.where(use, count, 0)[None])
+    return rules.Books(use[None], cell[None], score[None], chosen[None], count[None])
 
 
-def coverage(market: rules.Market, items: dict[str, np.ndarray], books: rules.Books) -> dict:
-    """What the list rests on; counts and shares only."""
-    eligible, use, chosen, count = market.eligible[0], books.use[0], books.chosen[0], books.items_held[0]
+def _share(part: np.ndarray) -> float | None:
+    return round(float(part.mean()), 4) if part.size else None
+
+
+def coverage(market: rules.Market, items: dict[str, np.ndarray]) -> dict:
+    """What a list of this day would rest on: counts and shares only, before any name is chosen."""
+    eligible, (use, count) = market.eligible[0], scored(market, items)
+    if eligible.sum() < 3:
+        raise ValueError(f"only {int(eligible.sum())} eligible names on {market.signals[0].date()}")
     third = pd.qcut(market.cap[0, eligible], 3, labels=False)
+    industry = np.array(market.industries)[market.industry[0, eligible]]
+    by_industry = pd.Series(use[eligible]).groupby(industry).mean()
+    out = {"listed": int(market.listed[0].sum()), "eligible": int(eligible.sum()), "scored": int(use.sum()),
+           "scored_share": _share(use[eligible]), "scored_share_by_size_third": [_share(use[eligible][third == k]) for k in range(3)],
+           "lowest_industry": [by_industry.idxmin(), round(float(by_industry.min()), 4)],
+           "item_share": {name: _share(np.isfinite(items[name][0, eligible])) for name in rules.ITEMS},
+           "two_items_only_share": _share(count[use] == 2)}
+    if out["scored_share"] < EXPLAIN_BELOW:
+        out["why_below_97_percent"] = {
+            "without_a_score": int((eligible & ~use).sum()), "by_industry": pd.Series(industry[~use[eligible]]).value_counts().head(5).to_dict(),
+            "lacking": {name: int((eligible & ~use & ~np.isfinite(items[name][0])).sum()) for name in rules.ITEMS}}
+    return out
 
-    def share(part: np.ndarray) -> float | None:
-        return round(float(part.mean()), 4) if part.size else None
 
-    by_industry = pd.Series(use[eligible]).groupby(np.array(market.industries)[market.industry[0, eligible]]).mean()
-    return {"listed": int(market.listed[0].sum()), "eligible": int(eligible.sum()), "scored": int(use.sum()), "selected": int(chosen.sum()),
-            "cells": int(books.cell[0].max() + 1), "scored_share": share(use[eligible]),
-            "scored_share_by_size_third": [share(use[eligible][third == k]) for k in range(3)],
-            "lowest_industry": [by_industry.idxmin(), round(float(by_industry.min()), 4)],
-            "item_share": {name: share(np.isfinite(items[name][0, eligible])) for name in rules.ITEMS},
-            "two_items_only_share": share(count[use] == 2), "two_items_only_share_selected": share(count[chosen] == 2)}
+def too_thin(found: dict) -> list[str]:
+    """Why no list may be made from this coverage (section 4); empty when it may."""
+    problems = []
+    if found["scored_share"] < MIN_SCORED:
+        problems.append(f"{found['scored_share']:.1%} of the eligible names have a score; the floor is {MIN_SCORED:.0%}")
+    problems += [f"size third {k + 1}: {share:.1%} have a score; the floor is {MIN_SCORED_THIRD:.0%}"
+                 for k, share in enumerate(found["scored_share_by_size_third"]) if share < MIN_SCORED_THIRD]
+    return problems
 
 
-__all__ = ["PRICE_COLUMNS", "WINDOW", "coverage", "day_books", "day_items", "day_market", "deadline", "listing_dates", "month_ends",
-           "next_session", "rows_of_bars", "rows_of_capture", "window"]
+def chosen_facts(books: rules.Books) -> dict:
+    count, chosen = books.items_held[0], books.chosen[0]
+    return {"selected": int(chosen.sum()), "cells": int(books.cell[0].max() + 1), "two_items_only_share_selected": _share(count[chosen] == 2)}
+
+
+__all__ = ["MIN_SESSION_ROWS", "PRICE_COLUMNS", "WINDOW", "chosen_facts", "coverage", "day_books", "day_items", "day_market", "deadline",
+           "listing_dates", "month_ends", "next_session", "rows_of_bars", "rows_of_capture", "rows_per_session", "scored", "too_thin",
+           "unlike_the_capture", "window", "without_industry_row"]

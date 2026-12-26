@@ -1,12 +1,20 @@
 """FUND_F33: the forward program gives the registered lists, and no late, unregistered or altered list counts."""
 from __future__ import annotations
 
+import io
 import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from quantagent.data.ashare import fetch_window
+from quantagent.data.ashare.http import FetchOutcome
 from quantagent.research import fund_c33 as rules
 from quantagent.research import fund_forward as F
 from scripts import fund_forward as app
@@ -101,7 +109,8 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "DOC", doc)
     monkeypatch.setattr(app, "uncommitted", lambda: "")
     monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2026-12-31 21:00", tz="Asia/Shanghai"))
-    app.record("proof", "1", app.config_hash(app.fingerprint()), {}, {}, "PASS")
+    app.record("proof", "1", app.config_hash(app.fingerprint()), {}, app.fingerprint(), "PASS")
+    app.record("check.count", "1", "c", {}, {}, "PASS")
     return doc
 
 
@@ -114,7 +123,7 @@ def test_a_list_counts_only_when_everything_holds(desk):
 
 @pytest.mark.parametrize(("change", "reason"), [
     ("draft", "not REGISTERED"), ("other code", "sha256"), ("dirty", "not committed"), ("no proof", "prove"), ("late", "opened"),
-    ("mid-month", "last session of a month"), ("second", "holds a list")])
+    ("mid-month", "last session of a month"), ("second", "holds a list"), ("no check", "400 readings"), ("failed check", "FAIL")])
 def test_what_keeps_a_list_from_counting(desk, monkeypatch, change, reason):
     day = DAY
     if change == "draft":
@@ -122,9 +131,13 @@ def test_what_keeps_a_list_from_counting(desk, monkeypatch, change, reason):
     if change == "other code":
         desk.write_text("**状态：REGISTERED**\n")
     if change == "dirty":
-        monkeypatch.setattr(app, "uncommitted", lambda: " M src/x.py")
+        monkeypatch.setattr(app, "uncommitted", lambda: " M src/x.py\n?? scripts/y.py")
     if change == "no proof":
-        monkeypatch.setattr(app, "fingerprint", lambda: {"code": "another"})
+        monkeypatch.setattr(app, "fingerprint", lambda: {"code": {"src/x.py": "another"}, "versions": {"numpy": "9"}})
+    if change == "failed check":
+        app.record("check.count", "2", "c", {}, {}, "FAIL")
+    if change == "no check":
+        monkeypatch.setattr(app, "entries", lambda kind, practice=False, read=app.entries: [] if kind == "check.count" else read(kind, practice))
     if change == "late":
         monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2027-01-04 09:15", tz="Asia/Shanghai"))
     if change == "mid-month":
@@ -133,7 +146,9 @@ def test_what_keeps_a_list_from_counting(desk, monkeypatch, change, reason):
     if change == "second":
         app.record("list", "2026-12-31", "c", {"signal": "2026-12-31"}, {}, "MADE ON TIME")
     problems = app.may_count(day, CALENDAR)
-    assert len(problems) == (3 if change == "other code" else 1) and reason in problems[0]
+    assert len(problems) == 1 and reason in problems[0]
+    named = {"other code": "scripts/fund_forward.py", "dirty": "src/x.py, scripts/y.py", "no proof": "src/x.py, numpy (", "second": "2026-12-31"}
+    assert named.get(change, "") in problems[0]
 
 
 def test_the_real_document_is_a_draft_and_nothing_counts_yet_or_it_names_this_code():
@@ -195,6 +210,7 @@ def store(desk, tmp_path, monkeypatch, panel):
     """Everything ``list`` reads for one signal day: 18 sessions of vendor bars, two evening captures, dated tables."""
     u0 = tmp_path / "u0"
     monkeypatch.setattr(app, "U0", u0)
+    monkeypatch.setattr(app.industry_sw, "parse_history", lambda content: pd.read_parquet(io.BytesIO(content)))
     monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-07-31 21:00", tz="Asia/Shanghai"))
     days = pd.DatetimeIndex(np.sort(panel["trade_date"].unique()))
     span = F.window(SIGNAL, days)
@@ -221,7 +237,7 @@ def store(desk, tmp_path, monkeypatch, panel):
     periods, g = pd.date_range("2023-12-31", "2025-03-31", freq="QE"), np.random.default_rng(1)
     reports = pd.DataFrame([(s, p, p + pd.Timedelta(days=45)) for s in D.NAMES for p in periods], columns=["symbol", "report_period", "available_at"])
     readings = reports.assign(net_profit_parent=g.normal(1e7, 5e7, len(reports)), equity_parent=1e9, total_assets=2e9)
-    folder, root = app.input_folders(SIGNAL)
+    folder, root = app.input_folder(SIGNAL), app.statement_root(SIGNAL)
     for where, name, tables in (
             (folder, "listing", {"listing_dates": D.master()}), (folder, "st", {"st_pit_evidence": register}),
             (folder, "industry", {"industry_sw": D.industry()}), (folder, "shares", {"share_capital": D.shares()}),
@@ -229,7 +245,10 @@ def store(desk, tmp_path, monkeypatch, panel):
         def build(out, tables=tables):
             for file, table in tables.items():
                 table.to_parquet(out / f"{file}.parquet", index=False)
-            return {"base": "v", "covered_to": "2025-07-30", "reports_added": 0, "with_a_net_profit": 0, "documents_of_another_company": []}
+            if "industry_sw" in tables:
+                (out / "_raw").mkdir()
+                pd.DataFrame({"code": [n[:6] for n in D.NAMES]}).to_parquet(out / "_raw" / app.industry_sw.FILES["history"])
+            return {"base": f"fundamentals/{app.BASE_TABLES}", "covered_to": "2025-07-30", "reports_added": 0, "with_a_net_profit": 0, "documents_of_another_company": []}
         app.step(where, name, build)
     return u0
 
@@ -239,7 +258,7 @@ def test_a_list_on_disk_equals_the_registered_way_and_is_written_once(store, pan
     entry = app.entries("list")[0]
     folder = app.BOOK / entry["metrics"]["folder"]
     made = {w: pd.read_parquet(folder / f"{w}.parquet") for w in app.BOOKS}
-    whole, tables = D.market(panel), app.input_folders(SIGNAL)[1] / "tables"
+    whole, tables = D.market(panel), app.statement_root(SIGNAL) / "tables"
     reports, readings = (pd.read_parquet(tables / f"{n}.parquet") for n in ("periodic_reports", "first_reported_values"))
     from quantagent.data.ashare.slow_characteristics import signal_panel
     items = rules.on_grid(whole, signal_panel(rules.panel_keys(whole), reports, readings), rules.ITEMS)
@@ -273,74 +292,451 @@ def test_no_network_without_the_switch(store, capsys):
     assert stop.value.code == 2
 
 
-def test_new_reports_are_added_and_old_rows_stay(store, tmp_path, monkeypatch):
-    """A report announced since the last tables is read once; nothing older changes; a missing document stops the step."""
-    signal, build = pd.Timestamp("2025-08-29"), app.fundamentals_build
-    base = app.input_folders(SIGNAL)[1] / "tables"
-    kept = ["announcementId", "symbol", "secCode", "orgId", "secName", "category", "ann_date", "title", "doc_kind", "is_revised", "is_cancelled",
-            "adjunctUrl", "adjunctSize", "retrieved_at"]
+NEXT = pd.Timestamp("2025-08-29")
+KEPT = ["announcementId", "symbol", "secCode", "orgId", "secName", "category", "ann_date", "title", "doc_kind", "is_revised", "is_cancelled",
+        "adjunctUrl", "adjunctSize", "retrieved_at"]
 
-    def announcement(number: int, name: str, title: str, day: str, category: str) -> dict:
-        return {"announcementId": str(number), "secCode": name[:6], "orgId": f"org{name[:6]}", "secName": name, "announcementTitle": title,
-                "announcementTime": int(pd.Timestamp(day, tz="Asia/Shanghai").timestamp() * 1000), "adjunctUrl": f"{number}.PDF",
-                "adjunctSize": 1, "adjunctType": "PDF"}
 
-    def normal(rows: list[dict], category: str) -> pd.DataFrame:
-        return app.disclosures.normalise_announcements(rows, category).assign(retrieved_at="2025-08-01T00:00:00+00:00")
+def announcement(number: int, name: str, title: str, day: str) -> dict:
+    return {"announcementId": str(number), "secCode": name[:6], "orgId": f"org{name[:6]}", "secName": name, "announcementTitle": title,
+            "announcementTime": int(pd.Timestamp(day, tz="Asia/Shanghai").timestamp() * 1000), "adjunctUrl": f"{number}.PDF", "adjunctSize": 1,
+            "adjunctType": "PDF"}
 
-    old = normal([announcement(1, D.NAMES[0], "2025年第一季度报告", "2025-04-25", "q1")], "q1").assign(symbol=D.NAMES[0])
-    old[kept].to_parquet(base / "announcements.parquet", index=False)
-    calendar = app.sessions()
-    first = build.first_reports(old, calendar)[1]
-    first.to_parquet(base / "periodic_reports.parquet", index=False)
-    values = first[["symbol", "report_period", "available_at"]].assign(announcementId="1", net_profit_parent=5.0)
-    values.to_parquet(base / "first_reported_values.parquet", index=False)
-    manifest = json.loads((base / "manifest.json").read_text())
-    manifest["files"] = {n.name: app.hash_file(n) for n in base.glob("*.parquet")}
-    (base / "manifest.json").write_text(json.dumps(manifest))
 
-    asked, stored = [], []
+def write_base(folder, value: float) -> None:
+    """Statement tables that know one report, announced on 2025-07-25."""
+    folder.mkdir(parents=True, exist_ok=True)
+    old = app.disclosures.normalise_announcements([STORED], "semiannual").assign(symbol=D.NAMES[0], retrieved_at="2025-08-01T00:00:00+00:00")
+    old[KEPT].to_parquet(folder / "announcements.parquet", index=False)
+    first = app.fundamentals_build.first_reports(old, app.sessions())[1]
+    first.to_parquet(folder / "periodic_reports.parquet", index=False)
+    first[["symbol", "report_period", "available_at"]].assign(announcementId="1", net_profit_parent=value).to_parquet(
+        folder / "first_reported_values.parquet", index=False)
 
-    def window(source, out, tag, query, start, end):
-        asked.append((tag, start, end))
-        rows = [announcement(2, D.NAMES[1], "2025年半年度报告", "2025-08-27", "semiannual"),
-                announcement(1, D.NAMES[0], "2025年第一季度报告", "2025-04-25", "q1")] if tag == "semiannual" else []
-        out.mkdir(parents=True, exist_ok=True)
-        u0_fundamentals_write(out / f"{tag}_{start}_{end}.json.gz", {"complete": True, "announcements": rows, "retrieved_at": "2025-08-29T00:00:00+00:00"})
 
-    u0_fundamentals_write = app.u0_fundamentals._write_gz
-    monkeypatch.setattr(app.u0_fundamentals, "_announcement_window", window)
-    monkeypatch.setattr(app, "paused_reason", lambda moment: None)
-    monkeypatch.setattr(build, "guarded_fetch", lambda args, jobs, path: stored.extend(jobs))
-    monkeypatch.setattr(build, "read_documents", lambda args, need, by_hand: (
-        need[["symbol", "report_period", "available_at", "announcementId"]].assign(net_profit_parent=7.0)[:len(stored)], []))
-    listing = D.master().assign(code=[n[:6] for n in D.NAMES])
-    root = app.input_folders(signal)[1]
-    app.step(root, "tables", app.fetch_statements(signal, root, listing, 1))
-    assert {(a, b) for _, a, b in asked} == {("2025-07-20", "2025-08-28")} and len(asked) == 4
-    assert [j[0] for j in stored] == ["2"]
-    after = pd.read_parquet(root / "tables/first_reported_values.parquet")
-    assert after["net_profit_parent"].tolist() == [5.0, 7.0]
+STORED = announcement(1, D.NAMES[0], "2025年半年度报告", "2025-07-25")
+NEW = announcement(2, D.NAMES[1], "2025年半年度报告", "2025-08-27")
+
+
+@pytest.fixture
+def cninfo(store, monkeypatch):
+    """The vendor: ``rows`` per category are what it lists, ``total`` what it declares; every PDF arrives unless ``pdf`` is off."""
+    vendor = SimpleNamespace(rows={"semiannual": [STORED, NEW]}, total=None, pdf=True, asked=[])
+    monkeypatch.setattr(app, "BASE_COVERED", "2025-07-30")
+    monkeypatch.setattr(app, "paused_reason", lambda moment, stop_at: None)
+    write_base(store / "fundamentals" / app.BASE_TABLES, 5.0)
+    shutil.rmtree(app.statement_root(SIGNAL))                   # start from the base, not from the tables of the month before
+    kinds, stored = {code: name for name, code in app.CNINFO_CATEGORIES.items()}, []
+
+    def query_page(self, *, category="", keyword="", start, end, page=1, stock=""):
+        vendor.asked.append((kinds[category], start, end))
+        rows = vendor.rows.get(kinds[category], [])
+        return FetchOutcome(True, "query", "OK", payload={"totalAnnouncement": len(rows) if vendor.total is None else vendor.total, "announcements": rows or None})
+
+    monkeypatch.setattr(app.CninfoDisclosureSource, "query_page", query_page)
+    monkeypatch.setattr(app.fundamentals_build, "guarded_fetch", lambda args, jobs, path: stored.extend(jobs if vendor.pdf else []))
+    monkeypatch.setattr(app.fundamentals_build, "read_documents", lambda args, need, by_hand: (
+        need[need["announcementId"].isin([j[0] for j in stored])][["symbol", "report_period", "available_at", "announcementId"]].assign(net_profit_parent=7.0), []))
+    vendor.read = lambda: app.step(app.statement_root(NEXT), "tables", app.fetch_statements(NEXT, app.statement_root(NEXT), listing(), 1))
+    return vendor
+
+
+def listing() -> pd.DataFrame:
+    return D.master().assign(code=[n[:6] for n in D.NAMES])
+
+
+def test_new_reports_are_added_and_old_rows_stay(cninfo):
+    cninfo.read()
+    root = app.statement_root(NEXT)
+    assert set(cninfo.asked) == {(name, "2025-05-21", "2025-08-28") for name in app.PERIODIC}
+    assert pd.read_parquet(root / "tables/first_reported_values.parquet")["net_profit_parent"].tolist() == [5.0, 7.0]
     reports = pd.read_parquet(root / "tables/periodic_reports.parquet")
     assert reports["symbol"].tolist() == D.NAMES[:2] and reports["available_at"].iloc[1] == pd.Timestamp("2025-08-28")
-    # the same step when a document did not arrive
-    (root / "tables").rename(tmp_path / "elsewhere")
-    stored.clear()
-    monkeypatch.setattr(build, "guarded_fetch", lambda args, jobs, path: None)
+
+
+def test_a_report_that_cannot_be_downloaded_is_named(cninfo, capsys):
+    cninfo.pdf = False
     with pytest.raises(SystemExit):
-        app.step(root, "tables", app.fetch_statements(signal, root, listing, 1))
-    assert not (root / "tables").exists()
+        cninfo.read()
+    assert not app.finished(app.statement_root(NEXT)) and f"{D.NAMES[1]} 2025-06-30 2.PDF" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("wrong", "edited", "verdict"), [(False, False, "PASS"), (True, False, "NOT A PROOF"), (False, True, None)])
-def test_a_proof_needs_the_same_names_and_code_that_did_not_change(desk, tmp_path, monkeypatch, wrong, edited, verdict):
-    """24 signal days whose lists are stubbed: one wrong name fails it, and an edit during the run voids it."""
-    days = pd.bdate_range("2025-01-02", periods=24)
+def test_no_new_report_is_an_answer_only_when_the_source_counts_zero(cninfo, capsys):
+    cninfo.rows = {"semiannual": [STORED]}                      # the other three categories: an explicit zero
+    cninfo.read()
+    assert json.loads((app.statement_root(NEXT) / "tables/manifest.json").read_text())["reports_added"] == 0
+    shutil.rmtree(app.statement_root(NEXT))
+    for total, said in (("0", "not a count"), (9, "fewer announcements than it declared")):       # neither leaves a window behind
+        cninfo.total = total
+        with pytest.raises((SystemExit, RuntimeError), match=said):
+            cninfo.read()
+        assert not list((app.statement_root(NEXT) / "_raw/announcements").glob("*"))
+    cninfo.total = None
+    cninfo.read()                                               # and the next try goes through
+
+
+def test_an_answer_without_what_is_stored_is_not_believed(cninfo, capsys):
+    cninfo.rows = {}
+    with pytest.raises(SystemExit):
+        cninfo.read()
+    assert "1 of the 1 stored announcements" in (out := capsys.readouterr().out) and f"1 {D.NAMES[0][:6]} 2025年半年度报告" in out
+    cninfo.rows = {"semiannual": [STORED, NEW]}
+    cninfo.read()
+
+
+def test_an_incomplete_window_of_an_earlier_try_is_asked_again(cninfo):
+    raw = app.statement_root(NEXT) / "_raw/announcements"
+    raw.mkdir(parents=True)
+    path = raw / "semiannual_2025-05-21_2025-08-28.json.gz"
+    app.u0_fundamentals._write_gz(path, {"complete": False, "announcements": [], "retrieved_at": "x"})
+    cninfo.read()
+    assert app.fundamentals_build.read_gz(path)["complete"]
+
+
+def test_a_corrected_base_changes_the_next_tables(cninfo, store, monkeypatch):
+    cninfo.read()
+    before = app.statement_root(NEXT)
+    write_base(store / "fundamentals/v7", 6.0)
+    monkeypatch.setattr(app, "BASE_TABLES", "v7")
+    after = app.statement_root(NEXT)                             # the tables of the old base are not used and not touched
+    assert after.name == before.name + "b" and not app.finished(after)
+    assert app.statements_base(app.statement_root(pd.Timestamp("2025-09-30")))[0] == store / "fundamentals/v7"
+    cninfo.read()
+    assert app.statement_root(NEXT) == after
+    assert [pd.read_parquet(r / "tables/first_reported_values.parquet")["net_profit_parent"].tolist() for r in (before, after)] == [[5.0, 7.0], [6.0, 7.0]]
+    assert app.statements_base(app.statement_root(pd.Timestamp("2025-09-30")))[0] == after / "tables"
+
+
+# -- the guards: each of these fails when its guard is taken out --------------------------------
+def make(*more: str) -> None:
+    app.main(["list", "--signal", "2025-07-31", *more])
+
+
+def no_list_was_made() -> bool:
+    return not app.entries("list") and not (app.BOOK / "lists").exists()
+
+
+def replace(store, day: str, change) -> None:
+    """Another content of a published capture, with its hashes."""
+    folder = store / f"eod_snapshots/published/{day}"
+    for name in ("daily_bars.parquet", "security_evidence.parquet"):
+        change(pd.read_parquet(folder / name)).to_parquet(folder / name, index=False)
+    files = {n: {"sha256": app.hash_file(folder / n)} for n in ("daily_bars.parquet", "security_evidence.parquet")}
+    (folder / "manifest.json").write_text(json.dumps({"files": files}))
+
+
+def test_the_second_check_before_writing(store, monkeypatch):
+    """The next session opens while the list is being made."""
+    times = iter([pd.Timestamp("2025-07-31 23:59", tz="Asia/Shanghai")])
+    monkeypatch.setattr(app, "now", lambda: next(times, pd.Timestamp("2025-08-01 09:15", tz="Asia/Shanghai")))
+    with pytest.raises(SystemExit):
+        make()
+    assert no_list_was_made()
+
+
+def test_only_one_run_at_a_time(store):
+    with app.alone(), pytest.raises(SystemExit) as stop:
+        make()
+    assert stop.value.code == 73 and no_list_was_made()
+
+
+def test_the_capture_of_the_signal_day_is_required(store, capsys):
+    shutil.rmtree(store / "eod_snapshots/published/2025-07-31")
+    with pytest.raises(SystemExit):
+        make()
+    assert no_list_was_made() and "no published capture of 2025-07-31" in capsys.readouterr().out
+
+
+def test_no_practice_list_of_a_month_end_before_its_counted_one(store):
+    with pytest.raises(SystemExit):
+        make("--practice")
+    assert not app.entries("practice", True)
+
+
+def test_half_a_market_is_not_a_session(store, capsys):
+    replace(store, "2025-07-30", lambda f: f[f["symbol"].str.endswith(".SZ")])
+    with pytest.raises(SystemExit):
+        make()
+    assert no_list_was_made() and "2025-07-30" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("lost", "said"), [(0.5, "the floor is 85%"), (0.05, None)])
+def test_the_floor_of_the_scored_share(store, capsys, lost, said):
+    tables = app.statement_root(SIGNAL) / "tables"
+    readings = pd.read_parquet(tables / "first_reported_values.parquet")
+    names = np.random.default_rng(0).permutation(D.NAMES)[:int(lost * len(D.NAMES))]
+    readings[~readings["symbol"].isin(names)].to_parquet(tables / "first_reported_values.parquet", index=False)
+    manifest = json.loads((tables / "manifest.json").read_text())
+    manifest["files"]["first_reported_values.parquet"] = app.hash_file(tables / "first_reported_values.parquet")
+    (tables / "manifest.json").write_text(json.dumps(manifest))
+    if said:
+        with pytest.raises(SystemExit):
+            make()
+        assert no_list_was_made() and said in capsys.readouterr().out
+    else:                                                          # between 85% and 97%: made, with the reason
+        make()
+        why = app.entries("list")[0]["metrics"]["facts"]["why_below_97_percent"]
+        assert why["without_a_score"] > 0 and sum(why["by_industry"].values()) == why["without_a_score"]
+
+
+def test_one_thin_size_third_is_enough_to_refuse():
+    fine = {"scored_share": 0.9, "scored_share_by_size_third": [0.7, 1.0, 1.0]}
+    assert F.too_thin(fine) == []
+    assert len(F.too_thin(fine | {"scored_share_by_size_third": [0.69, 1.0, 1.0]})) == len(F.too_thin(fine | {"scored_share": 0.849})) == 1
+
+
+def test_a_share_table_of_another_day_is_held_against_the_capture(store):
+    wrong = D.NAMES[-3:]
+    replace(store, "2025-07-31", lambda f: f.assign(total_shares=f["total_shares"].mask(f["symbol"].isin(wrong), f["total_shares"] * 1.02))
+            if "total_shares" in f else f)
+    folder = app.input_folder(SIGNAL) / "shares"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    for taken, unknown in (("2025-07-31T07:00:00+00:00", None), ("2025-07-31T06:59:59+00:00", wrong)):      # 15:00 in Shanghai
+        (folder / "manifest.json").write_text(json.dumps(manifest | {"retrieved_at": taken}))
+        market, *_, facts, _ = app.prepared(SIGNAL, app.sessions(), app.statement_root(SIGNAL))
+        assert facts.get("shares_unknown_because_unlike_the_capture") == (sorted(unknown) if unknown else None)
+        assert np.isnan(market.cap[0, market.symbols.isin(wrong)]).all() == bool(unknown)
+
+
+def test_a_name_the_vendor_classifies_and_our_table_lost_stops_the_list(store, capsys):
+    folder = app.input_folder(SIGNAL) / "industry"
+    D.industry()[1:].to_parquet(folder / "industry_sw.parquet", index=False)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["files"]["industry_sw.parquet"] = app.hash_file(folder / "industry_sw.parquet")
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit):
+        make()
+    assert no_list_was_made() and D.NAMES[0] in capsys.readouterr().out
+
+
+def test_a_new_name_gets_its_industry_from_the_listing_dates_of_the_day(store, tmp_path, monkeypatch):
+    """The security master ends in July 2026; a name listed later is mapped all the same."""
+    run = tmp_path / "run"
+    run.mkdir()
+    pd.DataFrame({"trade_date": [SIGNAL], "symbol": D.NAMES[0]}).to_parquet(run / "main_benchmark.parquet")
+    old = store / "pit/industry_sw"
+    old.mkdir()
+    D.industry().to_parquet(old / "industry_sw.parquet")
+    (old / "manifest.json").write_text(json.dumps({"extra": {"vendor_rows": 2}}))
+    rows = pd.DataFrame({"code": ["600000", "601999"], "inclusion": pd.Timestamp("2021-08-02"), "industry_code": "1", "updated": pd.Timestamp("2021-08-02")})
+    monkeypatch.setattr(app, "REGISTERED_RUN", run)
+    monkeypatch.setattr(app, "network_free", lambda: None)
+    monkeypatch.setattr(app.industry_sw, "download", lambda client, name: (b"x", "2025-08-29T12:00:00+00:00"))
+    monkeypatch.setattr(app.industry_sw, "parse_history", lambda content: rows)
+    monkeypatch.setattr(app.industry_sw, "parse_level1", lambda content: {"1": "A"})
+    folder = app.input_folder(NEXT)
+    app.step(folder, "listing", lambda out: pd.DataFrame({"symbol": ["600000.SH", "601999.SH"]}).to_parquet(out / "listing_dates.parquet") or {})
+    app.step(folder, "industry", app.fetch_industry)
+    assert set(pd.read_parquet(folder / "industry/industry_sw.parquet")["symbol"]) == {"600000.SH", "601999.SH"}
+    (old / "manifest.json").write_text(json.dumps({"extra": {"vendor_rows": 3}}))
+    shutil.rmtree(folder / "industry")
+    with pytest.raises(SystemExit):                                # fewer rows than the vendor had before
+        app.step(folder, "industry", app.fetch_industry)
+
+
+def test_fewer_share_records_than_before_are_refused_and_the_pause_is_seen_between_the_years(store, tmp_path, monkeypatch):
+    folder = store / "pit/share_capital"
+    folder.mkdir()
+    D.shares().to_parquet(folder / "share_capital.parquet")
+    asked, free = [], [None] * 5 + ["the morning job"] * 99
+    monkeypatch.setattr(app, "paused_reason", lambda moment, stop_at: free.pop(0))
+    monkeypatch.setattr(app.share_capital, "fetch_window", lambda client, start, end: asked.append(start) or D.shares()[:1])
+    with pytest.raises(SystemExit):
+        app.fetch_shares(NEXT)(tmp_path)
+    assert len(asked) == 5
+    monkeypatch.setattr(app, "paused_reason", lambda moment, stop_at: None)
+    with pytest.raises(SystemExit):                                # 27 rows after 120
+        app.fetch_shares(NEXT)(tmp_path)
+
+
+def test_the_pause_of_the_morning_stops_every_network_step(cninfo, monkeypatch, capsys):
+    monkeypatch.setattr(app, "paused_reason", lambda moment, stop_at: "the morning job")
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-08-29 21:00", tz="Asia/Shanghai"))
+    monkeypatch.setattr(app, "copy_listing", lambda out: listing().to_parquet(out / "listing_dates.parquet") or {})
+    monkeypatch.setattr(app, "copy_st", lambda out: {})
+    with pytest.raises(SystemExit):
+        app.main(["inputs", "--signal", "2025-08-29", "--allow-network"])
+    out = capsys.readouterr().out
+    assert "no result for ['industry', 'shares', 'statements']" in out and out.count("REFUSED: the network belongs") == 3
+    assert not cninfo.asked and app.missing_inputs(NEXT) == ["industry", "shares", "statements"]
+
+
+@pytest.mark.parametrize(("hour", "ended", "locked", "free"), [
+    (6, "ABORT", False, False), (12, "ABORT", False, False), (12, "end", False, True), (21, "ABORT", False, True), (21, None, True, False), (3, None, False, True)])
+def test_when_the_network_is_free(tmp_path, monkeypatch, hour, ended, locked, free):
+    """In the evening a morning run that broke off does not count, one that still holds its lock does."""
+    moment = datetime(2026, 12, 31, hour, tzinfo=app.JST)
+    (tmp_path / "catchup_supervisor.log").write_text(
+        "=== catchup supervisor start 2026-12-31T06:00:01+09:00 (x) ===\n--- iter 1 x\n" * (ended is not None)
+        + (f"=== catchup supervisor {ended} 2026-12-31T06:05:00+09:00 ===\n" if ended else "=== catchup supervisor start 2026-12-31T17:03:00+09:00 (x) ===\n"))
+    monkeypatch.setattr(fetch_window, "lock_is_held", lambda lock, table: locked)
+    monkeypatch.setattr(app, "datetime", SimpleNamespace(now=lambda zone: moment))
+    assert (app.paused_reason(moment, stop_at=app.pause_from(), folder=tmp_path) is None) == free
+    assert app.Download(root=tmp_path).stop_at == app.pause_from()
+
+
+def test_before_the_close_only_listing_dates_and_reports(store, monkeypatch):
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-08-29 14:59", tz="Asia/Shanghai"))
+    with pytest.raises(SystemExit):
+        app.main(["inputs", "--signal", "2025-08-29", "--allow-network"])
+    assert not app.input_folder(NEXT).exists()
+
+
+def test_a_source_that_fails_does_not_stop_the_others(cninfo, monkeypatch):
+    def broken(out):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-08-29 21:00", tz="Asia/Shanghai"))
+    monkeypatch.setattr(app, "copy_listing", lambda out: listing().to_parquet(out / "listing_dates.parquet") or {})
+    monkeypatch.setattr(app, "copy_st", lambda out: {})
+    monkeypatch.setattr(app, "fetch_industry", broken)
+    monkeypatch.setattr(app, "fetch_shares", lambda signal: lambda out: {})
+    with pytest.raises(SystemExit):
+        app.main(["inputs", "--signal", "2025-08-29", "--allow-network"])
+    assert app.missing_inputs(NEXT) == ["industry"]
+
+
+def test_a_full_disk_is_seen_first(store, monkeypatch):
+    monkeypatch.setattr(app.shutil, "disk_usage", lambda path: SimpleNamespace(free=4e9))
+    for command in (["list", "--signal", "2025-07-31"], ["inputs", "--signal", "2025-07-31", "--allow-network"]):
+        with pytest.raises(SystemExit):
+            app.main(command)
+    assert no_list_was_made()
+
+
+def test_the_files_are_on_the_disk_before_the_ledger_names_them(store, monkeypatch):
+    done, record = [], app.record
+    monkeypatch.setattr(app, "settle", lambda folder: done.append(sorted(p.name for p in folder.iterdir())))
+    monkeypatch.setattr(app, "record", lambda *a, **k: done.append("entry") or record(*a, **k))
+    make()
+    assert done[:2] == [["benchmark.parquet", "scores.parquet", "strategy.parquet"], "entry"]
+
+
+def test_a_torn_ledger_line_is_refused_with_the_way_out(store, capsys):
+    path = app.BOOK / "ledger.jsonl"
+    path.write_text(path.read_text() + '{"half')
+    with pytest.raises(SystemExit):
+        app.main(["status"])
+    assert "docs/OPERATIONS.md" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("wrong", ["twice", "both", "no evidence"])
+def test_a_capture_that_contradicts_itself_is_refused(wrong):
+    bars, evidence = capture()
+    if wrong == "twice":
+        bars = pd.concat([bars, bars[:1]])
+    if wrong == "both":
+        bars.loc[len(bars)] = ["C", bars["trade_date"][0], 7.0, 1.0]
+    if wrong == "no evidence":
+        evidence = evidence[1:]
+    with pytest.raises(ValueError):
+        F.rows_of_capture(bars, evidence)
+
+
+def test_two_rows_for_one_name_and_day_and_a_reading_of_tomorrow(panel):
+    calendar = pd.DatetimeIndex(np.sort(panel["trade_date"].unique()))
+    rows, others = panel[panel["trade_date"].isin(F.window(SIGNAL, calendar))], (pd.Timestamp("2025-08-01"), D.master(), D.industry(), D.shares())
+    with pytest.raises(ValueError, match="two rows"):
+        F.day_market(pd.concat([rows, rows[-1:]]), SIGNAL, *others)
+    market = F.day_market(rows, SIGNAL, *others)
+    reports = pd.DataFrame([(s, p, p + pd.Timedelta(days=45)) for s in D.NAMES for p in pd.date_range("2023-12-31", "2025-03-31", freq="QE")],
+                           columns=["symbol", "report_period", "available_at"])
+    late = pd.DataFrame({"symbol": D.NAMES, "report_period": pd.Timestamp("2025-06-30"), "available_at": pd.Timestamp("2025-08-01")})
+    values = {"net_profit_parent": 1e7, "equity_parent": 1e9, "total_assets": 2e9}
+    known = F.day_items(market, reports, reports.assign(**values))
+    more = F.day_items(market, pd.concat([reports, late]), pd.concat([reports.assign(**values), late.assign(**dict.fromkeys(values, 9e12))]))
+    assert all(np.array_equal(known[n], more[n], equal_nan=True) for n in known)
+
+
+# -- the evening in one command, and the outside time -------------------------------------------
+@pytest.mark.parametrize("moment", ["2025-07-30 21:00", "2025-07-31 14:59", "2025-08-01 02:00"])
+def test_month_end_does_nothing_on_any_other_evening(store, monkeypatch, capsys, moment):
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp(moment, tz="Asia/Shanghai"))
+    assert app.main(["month-end", "--allow-network"]) == 0
+    out = capsys.readouterr().out
+    assert "nothing to do" in out and no_list_was_made() and ("no counted list yet" in out) == (moment[5:7] == "08")
+
+
+def test_month_end_runs_inputs_list_and_status_in_order_and_stops_at_a_failure(store, monkeypatch, capsys):
+    steps, make_list = [], app.cmd_list
+    monkeypatch.setattr(app, "cmd_status", lambda args: steps.append("status"))
+    monkeypatch.setattr(app, "cmd_list", lambda args: steps.append("list") or make_list(args))
+    monkeypatch.setattr(app, "cmd_inputs", lambda args: steps.append(args.only))
+    monkeypatch.setattr(app, "missing_inputs", lambda signal: ["shares"])
+    monkeypatch.setattr(app, "standing", lambda: ["the document is not REGISTERED"])
+    with pytest.raises(SystemExit):
+        app.main(["month-end", "--allow-network"])
+    assert steps == [["shares"], "list"] and no_list_was_made()
+    monkeypatch.setattr(app, "standing", lambda: [])
+    monkeypatch.setattr(app, "missing_inputs", lambda signal: [])
+    steps.clear()
+    app.main(["month-end", "--allow-network"])
+    assert steps == ["list", "status"] and len(app.entries("list")) == 1
+    app.main(["month-end", "--allow-network"])                       # a second time: already made
+    assert len(app.entries("list")) == 1
+
+
+def test_month_end_names_a_missing_capture_of_the_evening(store, capsys):
+    shutil.rmtree(store / "eod_snapshots/published/2025-07-31")
+    with pytest.raises(SystemExit) as stop:
+        app.main(["month-end", "--allow-network"])
+    assert stop.value.code == 3 and "this evening's capture (2025-07-31) is missing" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stop:
+        app.main(["month-end"])
+    assert stop.value.code == 2
+
+
+def test_the_remote_time_of_a_push_goes_into_the_next_entry(store, monkeypatch):
+    make()
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2099-01-01", tz="Asia/Shanghai"))
+    entry = app.entries("list")[0]
+    push = ["pushed", "--signal", "2025-07-31", "--run-id", "77", "--created-at"]
+    for wrong in ("2000-01-01T00:00:00Z", "2098-01-01T00:00:00"):       # before the list; without a zone
+        with pytest.raises(SystemExit):
+            app.main([*push, wrong])
+    app.main([*push, "2098-01-01T00:00:00Z"])
+    told = app.entries("pushed")[0]
+    assert told["metrics"]["list_hash"] == entry["record_hash"] and told["verdict"] == "OUTSIDE TIME AFTER THE OPENING"
+    with pytest.raises(SystemExit):
+        app.main([*push, "2098-01-01T00:00:00Z"])
+
+
+def test_status_names_everything_that_would_stop_the_next_list(store, monkeypatch, capsys):
+    monkeypatch.setattr(app, "uncommitted", lambda: "?? scripts/stray.py")
+    monkeypatch.setattr(app, "paused_reason", lambda moment, stop_at: "the morning job")
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-08-20 21:00", tz="Asia/Shanghai"))
+    monkeypatch.setattr(app, "sessions", lambda days=app.sessions(): days.append(pd.bdate_range("2025-09-01", "2025-10-31")))
+    write_base(store / "fundamentals" / app.BASE_TABLES, 5.0)
+    root = app.statement_root(NEXT)
+    (root / "_raw").mkdir(parents=True)
+    (root / "_raw/HOST_REFUSED.json").write_text(json.dumps({"at": "x", "reason": "403"}))
+    app.main(["status"])
+    out = capsys.readouterr().out
+    for part in ("next signal 2025-08-29", "scripts/stray.py", "no turnover for 2025-08-04", "HOST_REFUSED.json", "the morning job",
+                 "evening captures of 2025-08-20", "coverage of the inputs at the last captured session 2025-07-31"):
+        assert part in out, part
+
+
+def test_the_program_ends_with_its_exit_code(tmp_path):
+    done = subprocess.run([sys.executable, str(app.REPO / "scripts/fund_forward.py"), "inputs", "--signal", "1990-01-01"],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 3 and "REFUSED" in done.stdout
+
+
+@pytest.mark.parametrize(("case", "verdict"), [("", "PASS"), ("wrong name", "NOT A PROOF"), ("23 days", "NOT A PROOF"), ("edited", None), ("dirty", None), ("lists", None)])
+def test_a_proof_needs_the_same_names_and_code_that_did_not_change(desk, tmp_path, monkeypatch, case, verdict):
+    """Signal days whose lists are stubbed. A wrong name or too few days are no proof; with an edit during the run, changes
+    that are not committed, or other lists than the registered ones nothing is written."""
+    wrong, edited, days = case == "wrong name", case == "edited", pd.bdate_range("2025-01-02", periods=23 if case == "23 days" else 24)
     run = tmp_path / "run"
     run.mkdir()
     for which in app.BOOKS:
         pd.DataFrame({"trade_date": days, "symbol": "A"}).to_parquet(run / f"main_{which}.parquet")
     (run / "lists.json").write_text(json.dumps({"files": {f"main_{w}.parquet": app.hash_file(run / f"main_{w}.parquet") for w in app.BOOKS}}))
+    if case == "lists":
+        pd.DataFrame({"trade_date": days, "symbol": "B"}).to_parquet(run / "main_strategy.parquet")
+    if case == "dirty":
+        monkeypatch.setattr(app, "uncommitted", lambda: " M src/x.py")
     empty = tmp_path / "data/u0"
     for name in ("pit/industry_sw/industry_sw", "pit/share_capital/share_capital", "security_master",
                  f"fundamentals/{rules.TABLES}/periodic_reports", f"fundamentals/{rules.TABLES}/first_reported_values"):

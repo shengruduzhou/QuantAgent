@@ -4,13 +4,16 @@
   prove    rebuild the last registered lists of FUND_C33 with this program; every name must be the same
   inputs   the dated inputs of one signal day, each in a new folder (industry, shares, reports, listing dates, ST)
   list     both lists of one signal day, written once into the hash-chained ledger
-  status   which lists exist, when they were made, what they rest on, what is missing for the next one
+  month-end  the evening's work in one command: inputs, list, status; does nothing on any other day
+  pushed   records the time a remote gave to the push of a list's hash
+  status   which lists exist and when they were made; everything that would stop the next one; its coverage
 
-A list counts only if the document is REGISTERED, this code passed ``prove``, the day is a month's last
-session and the next session has not opened. ``list --practice`` needs none of that; it goes to a ledger
-of its own and never counts. No return is computed here, and no price after the signal day is read.
+A list counts only if the document is REGISTERED, this code passed ``prove``, the readings passed their
+check, the day is a month's last session and the next session has not opened. ``list --practice`` needs none
+of that; it goes to a ledger of its own, never counts, and is refused for a month end without its counted
+list. No return is computed here, and no price after the signal day is read.
 
-Exit codes: 0 done; 2 network not allowed; 3 refused; 73 another run holds the lock.
+Exit codes: 0 done; 1 a program error; 2 network not allowed; 3 refused; 5 the host refused us; 73 another run holds the lock.
 """
 from __future__ import annotations
 
@@ -18,14 +21,16 @@ import argparse
 import fcntl
 import functools
 import json
+import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
 import time
+import traceback
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, time as clock
 from importlib.metadata import version
 from pathlib import Path
 
@@ -40,13 +45,14 @@ import u0_eod_snapshot  # noqa: E402
 import u0_fundamentals  # noqa: E402
 import u0_fundamentals_build as fundamentals_build  # noqa: E402
 from quantagent.data.ashare import disclosures, industry_sw, share_capital  # noqa: E402
-from quantagent.data.ashare.fetch_window import JST, paused_reason  # noqa: E402
+from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES  # noqa: E402
+from quantagent.data.ashare.fetch_window import DEFAULT_STOP_AT, JST, paused_reason, refusal  # noqa: E402
 from quantagent.data.ashare.fundamental_sources import CNINFO_CATEGORIES, CninfoDisclosureSource  # noqa: E402
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_OK, HttpClient, utc_now  # noqa: E402
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_OK, RETRY_PERMANENT, HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research import fund_c33 as rules  # noqa: E402
 from quantagent.research import fund_forward as forward  # noqa: E402
-from quantagent.research.trial_ledger import TrialLedger, config_hash, current_git_hash  # noqa: E402
+from quantagent.research.trial_ledger import TrialLedger, TrialLedgerCorruption, config_hash, current_git_hash  # noqa: E402
 
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
 DATA = RUNTIME / "data"
@@ -62,15 +68,24 @@ CODE = [REPO / p for p in (
 RUN_ID, FAMILY = "FUND_F33", "fund_forward_book"
 BOOKS = ("strategy", "benchmark")
 MAX_AGE_DAYS = 35                              # section 4: an older industry or share table gives no list
-BASE_COVERED = {rules.TABLES: "2026-12-22"}    # last day of the announcement windows behind the registered tables
-OVERLAP_DAYS = 10                              # asked again, in case a filing appeared late in cninfo's index
+#: The statement tables every forward table is built on, and the last announcement day they cover. After a repair the new
+#: version is named here: tables that began at another base are then no longer used.
+BASE_TABLES, BASE_COVERED = "v6_20261226a", "2026-12-22"
+OVERLAP_DAYS = 70                              # asked again: what is stored of these days must come back
 PERIODIC = ("annual", "semiannual", "q1", "q3")
+EVENING = clock(17, 0)                         # Japan time; the morning job of the day is over, or holds its lock
+MIN_FREE_GB = 5
+INPUTS = ("listing", "st", "industry", "shares", "statements")
 
 
 class Refused(SystemExit):
     def __init__(self, reason: str):
         print(f"REFUSED: {reason}", flush=True)
         super().__init__(3)
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return self.reason
 
 
 def now() -> pd.Timestamp:
@@ -92,7 +107,10 @@ def ledger(practice: bool = False) -> TrialLedger:
 
 
 def entries(kind: str, practice: bool = False) -> list[dict]:
-    return [r for r in ledger(practice).read(FAMILY) if r["trial_id"].startswith(f"{RUN_ID}:{kind}")]
+    try:
+        return [r for r in ledger(practice).read(FAMILY) if r["trial_id"].startswith(f"{RUN_ID}:{kind}:")]
+    except TrialLedgerCorruption as error:
+        raise Refused(f"the ledger is damaged: {error}; the repair is in docs/OPERATIONS.md section 1") from error
 
 
 def record(kind: str, name: str, config: str, window: dict, metrics: dict, verdict: str, practice: bool = False) -> dict:
@@ -105,9 +123,36 @@ def fingerprint() -> dict:
             "versions": {"python": platform.python_version(), **{n: version(n) for n in ("numpy", "pandas", "pyarrow")}}}
 
 
+def settle(folder: Path) -> None:
+    """On the disk, not only in memory: the ledger must never name a file that a power cut can still take away."""
+    for path in (*(p for p in folder.rglob("*") if p.is_file()), *(p for p in folder.rglob("*") if p.is_dir()), folder, folder.parent):
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
+def crowded() -> str | None:
+    BOOK.mkdir(parents=True, exist_ok=True)
+    free = {p: shutil.disk_usage(p).free / 1e9 for p in (BOOK, U0)}
+    return next((f"only {gb:.1f} GB are free under {p}; {MIN_FREE_GB} are needed" for p, gb in free.items() if gb < MIN_FREE_GB), None)
+
+
+def pause_from() -> clock:
+    """From which time of a weekday today's morning run must be done. In the evening only its lock counts: a morning run
+    that broke off must not cost the month (the supervisor's log shows this on two days of the week of 2026-12-21)."""
+    return clock.max if datetime.now(JST).time() >= EVENING else DEFAULT_STOP_AT
+
+
+def network_free() -> None:
+    if reason := paused_reason(datetime.now(JST), stop_at=pause_from()):
+        raise Refused(f"the network belongs to the morning job: {reason}")
+
+
 def uncommitted() -> str:
     return subprocess.run(["git", "status", "--porcelain", "--", "docs/research", "src", "scripts", "configs"], cwd=REPO,
-                          capture_output=True, text=True, check=True).stdout.strip()
+                          capture_output=True, text=True, check=True).stdout.rstrip()
 
 
 @contextmanager
@@ -170,9 +215,30 @@ def cmd_prove(args) -> None:
 
 
 # -- inputs ----------------------------------------------------------------------------------------
-def input_folders(signal: pd.Timestamp) -> tuple[Path, Path]:
-    """(industry, shares, listing dates, ST), (statements); one pair per signal day."""
-    return U0 / f"pit_{signal.date()}_fund_forward", U0 / "fundamentals" / f"fwd_{signal:%Y%m%d}"
+def input_folder(signal: pd.Timestamp) -> Path:
+    """Industry, shares, listing dates and ST of one signal day."""
+    return U0 / f"pit_{signal.date()}_fund_forward"
+
+
+def finished(root: Path) -> bool:
+    return (root / "tables/manifest.json").exists()
+
+
+def begins_at_the_base(tables: Path) -> bool:
+    """Whether the tables were extended, step by step, from ``BASE_TABLES`` and from nothing else."""
+    while tables.name == "tables":
+        tables = U0 / json.loads((tables / "manifest.json").read_text())["base"]
+    return tables == U0 / "fundamentals" / BASE_TABLES
+
+
+def statement_root(signal: pd.Timestamp) -> Path:
+    """Folder of the signal day's statement tables. Tables that began at another base keep their name; new ones get the next."""
+    first = U0 / "fundamentals" / f"fwd_{signal:%Y%m%d}"
+    for n in range(26):
+        root = first.with_name(first.name + (chr(ord("a") + n) if n else ""))
+        if not finished(root) or begins_at_the_base(root / "tables"):
+            return root
+    raise Refused(f"{first}: no name left")
 
 
 def step(folder: Path, name: str, build) -> None:
@@ -190,16 +256,22 @@ def step(folder: Path, name: str, build) -> None:
         raise
     write_new(partial / "manifest.json", {"input": name, "retrieved_at": utc_now(), "seconds": round(time.monotonic() - begun, 1), **notes,
               "files": {p.relative_to(partial).as_posix(): hash_file(p) for p in sorted(partial.rglob("*")) if p.is_file()}})
+    settle(partial)
     partial.rename(target)
+    settle(target)
     print(f"{name}: {json.dumps(notes, ensure_ascii=False, default=str)} ({time.monotonic() - begun:.0f} s)", flush=True)
+
+
+def damaged(folder: Path) -> list[str]:
+    files = json.loads((folder / "manifest.json").read_text())["files"]
+    return [n for n, digest in files.items() if not (folder / n).exists() or hash_file(folder / n) != digest]
 
 
 def checked(folder: Path) -> dict:
     """The manifest of a finished input whose files are the ones it names."""
-    manifest = json.loads((folder / "manifest.json").read_text())
-    if damaged := [n for n, digest in manifest["files"].items() if not (folder / n).exists() or hash_file(folder / n) != digest]:
-        raise Refused(f"{folder} was changed after it was written: {damaged[:3]}")
-    return manifest
+    if wrong := damaged(folder):
+        raise Refused(f"{folder} was changed after it was written: {wrong[:3]}; move it aside and run `inputs` again")
+    return json.loads((folder / "manifest.json").read_text())
 
 
 def registered_days() -> tuple[pd.DatetimeIndex, pd.Index]:
@@ -208,7 +280,12 @@ def registered_days() -> tuple[pd.DatetimeIndex, pd.Index]:
 
 
 def fetch_industry(folder: Path) -> dict:
-    """Shenwan's whole change list as of today; rules of ``scripts/u0_industry_sw.py``, without its cut-off."""
+    """Shenwan's whole change list as of today; rules of ``scripts/u0_industry_sw.py``, without its cut-off.
+
+    Codes are mapped with the listing dates of the same signal day: the security master ends in July 2026.
+    """
+    listing = pd.read_parquet(folder.parent / "listing/listing_dates.parquet")
+    network_free()
     client = HttpClient(timeout=60, max_attempts=8, follow_redirects=False, max_bytes=industry_sw.MAX_FILE_BYTES)
     raw = {name: industry_sw.download(client, name) for name in industry_sw.FILES}
     (folder / "_raw").mkdir()
@@ -218,7 +295,9 @@ def fetch_industry(folder: Path) -> dict:
     history = industry_sw.parse_history(raw["history"][0])
     if len(history) < before:
         raise Refused(f"the vendor served {len(history)} industry rows, fewer than the {before} it had before")
-    codes = dict(zip((s := pd.read_parquet(U0 / "security_master.parquet")["symbol"]).str[:6], s))
+    codes = dict(zip(listing["symbol"].str[:6], listing["symbol"]))
+    if len(codes) != len(listing):
+        raise Refused("two listed names share a code")
     table = industry_sw.build_intervals(history.assign(symbol=history["code"].map(codes)).dropna(subset=["symbol"]),
                                         {k: industry_sw.parse_level1(raw[k][0]) for k in ("SW2014", "SW2021")})
     table = table.assign(source="swsresearch", source_endpoint=industry_sw.BASE_URL + industry_sw.FILES["history"],
@@ -227,18 +306,19 @@ def fetch_industry(folder: Path) -> dict:
     days, names = registered_days()
     old = pd.read_parquet(U0 / "pit/industry_sw/industry_sw.parquet")
     then, now_ = (np.array([*labels, "unknown"])[code] for code, labels in (industry_sw.industry_codes(t, days, names) for t in (old, table)))
-    return {"vendor_rows": len(history), "newest_inclusion": history["inclusion"].max(),
+    return {"vendor_rows": len(history), "names": int(table["symbol"].nunique()), "newest_inclusion": history["inclusion"].max(),
             "name_days_changed_in_the_last_24_registered_months": int((then != now_).sum())}
 
 
 def fetch_shares(signal: pd.Timestamp):
     def build(folder: Path) -> dict:
         """The vendor's whole history, some weeks ahead: rows count from their own ``available_at``."""
-        client = HttpClient(timeout=30, max_attempts=4, follow_redirects=False, max_bytes=share_capital.MAX_PAGE_BYTES)
+        client = HttpClient(timeout=30, max_attempts=4, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
         ends = [("1984-01-01", "1999-12-31"), *((f"{y}-01-01", f"{y}-12-31") for y in range(2000, signal.year)),
                 (f"{signal.year}-01-01", str((signal + pd.Timedelta(days=MAX_AGE_DAYS)).date()))]
         parts = []
         for start, end in ends:
+            network_free()
             parts.append(share_capital.fetch_window(client, start, end))
             print(f"shares {start}..{end}: {len(parts[-1])} rows", flush=True)
         table = pd.concat(parts, ignore_index=True)
@@ -267,58 +347,111 @@ def copy_st(folder: Path) -> dict:
     return {"rows": len(table), "register_ends": pd.to_datetime(table["end_date"]).max()}
 
 
-def statements_base(before: Path) -> tuple[Path, pd.Timestamp]:
-    """The newest finished statement tables older than ``before``, and the last announcement day they cover."""
-    done = sorted(p for p in (U0 / "fundamentals").glob("fwd_*") if (p / "tables/manifest.json").exists() and p.name < before.name)
-    if done:
+def finished_statements(before: str) -> list[Path]:
+    """Finished statement folders that began at the base, oldest first, up to the name ``before``."""
+    return sorted(p for p in (U0 / "fundamentals").glob("fwd_[0-9]*") if p.name < before and finished(p) and begins_at_the_base(p / "tables"))
+
+
+def statements_base(root: Path) -> tuple[Path, pd.Timestamp]:
+    """The newest finished statement tables before ``root`` that began at the base, and the last announcement day they cover."""
+    if done := finished_statements(root.name):
         return done[-1] / "tables", pd.Timestamp(checked(done[-1] / "tables")["covered_to"])
-    return U0 / "fundamentals" / rules.TABLES, pd.Timestamp(BASE_COVERED[rules.TABLES])
+    return U0 / "fundamentals" / BASE_TABLES, pd.Timestamp(BASE_COVERED)
+
+
+class CountedDisclosures(CninfoDisclosureSource):
+    """No announcement is an answer only when the source says so with the number zero."""
+
+    def query_page(self, **query):
+        outcome = super().query_page(**query)
+        count = (outcome.payload or {}).get("totalAnnouncement") if outcome.ok else 0
+        if type(count) is not int:
+            outcome.ok, outcome.retry_class, outcome.error = False, RETRY_PERMANENT, f"totalAnnouncement is {count!r}, not a count"
+        return outcome
+
+
+def incomplete_windows(raw: Path) -> list[Path]:
+    return [p for p in sorted(raw.glob("*.json.gz")) if not fundamentals_build.read_gz(p)["complete"]]
+
+
+def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Every periodic report cninfo lists for the window. What is ``stored`` for these days must be among them:
+    a wrong "nothing found" would otherwise pass for a month without reports."""
+    raw, source = root / "_raw/announcements", CountedDisclosures()
+    for path in incomplete_windows(raw):                     # of an earlier try; a file that exists is not asked for again
+        path.unlink()
+    for name in PERIODIC:
+        network_free()
+        u0_fundamentals._announcement_window(source, raw, name, {"category": CNINFO_CATEGORIES[name]}, str(start.date()), str(end.date()))
+    if short := incomplete_windows(raw):
+        for path in short:
+            path.unlink()
+        raise Refused(f"cninfo served fewer announcements than it declared: {[p.name for p in short]}; run this again")
+    if any(fundamentals_build.read_gz(p)["announcements"] for p in raw.glob("*.json.gz")):
+        found = fundamentals_build.load_announcements(root).astype({"announcementId": str}).drop_duplicates("announcementId")
+    else:
+        found = stored.iloc[:0]
+    days = pd.to_datetime(stored["ann_date"])
+    due = stored[stored["category"].isin(PERIODIC) & (days >= start) & (days <= end)]
+    if len(lost := due[~due["announcementId"].astype(str).isin(found["announcementId"])]):
+        for path in raw.glob("*.json.gz"):                   # the answer is not to be trusted: ask again next time
+            path.unlink()
+        raise Refused(f"cninfo no longer lists {len(lost)} of the {len(due)} stored announcements of {start.date()}..{end.date()}: "
+                      + "; ".join(f"{r.announcementId} {r.secCode} {r.title}" for r in lost.head(10).itertuples()))
+    return found
+
+
+class Download(argparse.Namespace):
+    """What the reader's downloader asks for; it looks at ``stop_at`` again and again while it runs."""
+
+    @property
+    def stop_at(self) -> clock:
+        return pause_from()
 
 
 def fetch_statements(signal: pd.Timestamp, root: Path, listing: pd.DataFrame, workers: int):
     """Reports announced since the tables of the last time, read by the same reader; older rows do not change."""
     def build(folder: Path) -> dict:
-        if reason := paused_reason(datetime.now(JST)):
-            raise Refused(f"cninfo belongs to the morning job: {reason}")
         base, covered = statements_base(root)
         to = signal - pd.Timedelta(days=1)                 # a report of the signal day itself is usable from the next session
-        if to <= covered:
-            raise Refused(f"{base} covers announcements up to {covered.date()} already")
-        source, window = CninfoDisclosureSource(), ((covered - pd.Timedelta(days=OVERLAP_DAYS)).strftime("%Y-%m-%d"), to.strftime("%Y-%m-%d"))
-        for name in PERIODIC:
-            u0_fundamentals._announcement_window(source, root / "_raw/announcements", name, {"category": CNINFO_CATEGORIES[name]}, *window)
         old = pd.read_parquet(base / "announcements.parquet")
-        found = fundamentals_build.load_announcements(root)
-        found["announcementId"] = found["announcementId"].astype(str)
-        found = found[~found["announcementId"].isin(old["announcementId"].astype(str))].drop_duplicates("announcementId")
+        start = min(covered, to) - pd.Timedelta(days=OVERLAP_DAYS)
+        found = announced(root, old, start, to)
+        found = found[~found["announcementId"].isin(old["announcementId"].astype(str))]
         both = pd.concat([old, found], ignore_index=True)
         both["symbol"] = both["symbol"].fillna(disclosures.map_symbols(both, listing))
         both[old.columns].to_parquet(folder / "announcements.parquet", index=False)
-        calendar = sessions()
-        first = fundamentals_build.first_reports(both, calendar)[1]
+        first = fundamentals_build.first_reports(both, sessions())[1]
         previous = pd.read_parquet(base / "periodic_reports.parquet")
         keys = ["symbol", "report_period"]
         fresh = first.merge(previous[keys], on=keys, how="left", indicator=True).query("_merge == 'left_only'").drop(columns="_merge")
         reports = pd.concat([previous, fresh[previous.columns]], ignore_index=True)
         reports.to_parquet(folder / "periodic_reports.parquet", index=False)
         readings, needed = pd.read_parquet(base / "first_reported_values.parquet"), fresh[fresh["symbol"].str.endswith((".SH", ".SZ"))]
+        needed = needed.assign(announcementId=needed["announcementId"].astype(str))
         others: list = []
         if len(needed):
-            args = argparse.Namespace(root=root, version=folder.relative_to(root), threads=4, workers=workers, per_second=2.0,
-                                      stop_at=fundamentals_build.time(5, 45))
-            jobs = list(zip(needed["announcementId"].astype(str), needed["document_url"], needed["report_type"]))
+            args = Download(root=root, version=folder.relative_to(root), threads=4, workers=workers, per_second=2.0)
+            jobs = list(zip(needed["announcementId"], needed["document_url"], needed["report_type"]))
+            network_free()
             fundamentals_build.guarded_fetch(args, jobs, root / "_raw/filings.sqlite")
             by_hand = fundamentals_build.load_corrections()
-            new, others = fundamentals_build.read_documents(args, needed, by_hand[by_hand["announcement_id"].isin(needed["announcementId"].astype(str))])
-            if missing := len(needed) - len(new):
-                raise Refused(f"{missing} of {len(needed)} new reports could not be downloaded; run this again")
+            new, others = fundamentals_build.read_documents(args, needed, by_hand[by_hand["announcement_id"].isin(needed["announcementId"])])
+            if len(missing := needed[~needed["announcementId"].isin(new["announcementId"])]):
+                raise Refused(f"{len(missing)} of {len(needed)} new reports could not be downloaded; run this again: " + "; ".join(
+                    f"{r.symbol} {r.report_period:%Y-%m-%d} {r.document_url}" for r in missing.head(10).itertuples()))
             readings = pd.concat([readings, new[readings.columns]], ignore_index=True)
         readings.to_parquet(folder / "first_reported_values.parquet", index=False)
         value = readings.merge(fresh[keys], on=keys)["net_profit_parent"]
-        return {"base": base.relative_to(U0).as_posix(), "covered_to": to, "announcements_added": len(found), "reports_added": len(fresh),
-                "of_them_shanghai_and_shenzhen": len(needed), "with_a_net_profit": int(value.notna().sum()),
+        return {"base": base.relative_to(U0).as_posix(), "covered_to": max(covered, to), "asked_from": start, "announcements_added": len(found),
+                "reports_added": len(fresh), "of_them_shanghai_and_shenzhen": len(needed), "with_a_net_profit": int(value.notna().sum()),
                 "documents_of_another_company": others}
     return build
+
+
+def missing_inputs(signal: pd.Timestamp) -> list[str]:
+    folder = input_folder(signal)
+    return [n for n in INPUTS if not (finished(statement_root(signal)) if n == "statements" else (folder / n / "manifest.json").exists())]
 
 
 def cmd_inputs(args) -> None:
@@ -330,7 +463,10 @@ def cmd_inputs(args) -> None:
         raise SystemExit(2)
     if moment < (signal + forward.CLOSE).tz_localize(forward.SHANGHAI) and set(args.only) & {"industry", "shares", "st"}:
         raise Refused("before the close only --only listing statements may be fetched")
-    folder, root = input_folders(signal)
+    if full := crowded():
+        raise Refused(full)
+    folder, root = input_folder(signal), statement_root(signal)
+    wanted = {*args.only, *(["listing"] if {"industry", "statements"} & set(args.only) else [])}       # both map codes with it
     HOST_MIN_INTERVAL.update({"static.cninfo.com.cn": 0.5, "www.cninfo.com.cn": 0.5})       # other jobs use cninfo too
     with alone():
         failed = []
@@ -339,12 +475,12 @@ def cmd_inputs(args) -> None:
                 ("shares", folder, fetch_shares(signal)),
                 ("tables", root, lambda out: fetch_statements(signal, root, pd.read_parquet(folder / "listing/listing_dates.parquet"),
                                                               args.workers)(out))):
-            if name not in args.only and not (name == "tables" and "statements" in args.only):
+            if ("statements" if name == "tables" else name) not in wanted:
                 continue
             try:                                # one source that does not answer must not cost the others
                 step(where, name, build)
             except (Exception, SystemExit) as error:  # noqa: BLE001 - reported and returned as a failure
-                failed.append(name)
+                failed.append("statements" if name == "tables" else name)
                 print(f"{name}: FAILED {type(error).__name__}: {error}", flush=True)
     if failed:
         raise Refused(f"no result for {failed}; run the same command again, what is finished stays")
@@ -395,66 +531,108 @@ def previous_list(signal: pd.Timestamp) -> tuple[str | None, set[str]]:
     return entry["window"]["signal"], set(pd.read_parquet(path)["symbol"])
 
 
-def may_count(signal: pd.Timestamp, calendar: pd.DatetimeIndex) -> list[str]:
-    """What keeps a list of this day from counting; empty when nothing does."""
-    problems, text = [], DOC.read_text()
+def standing() -> list[str]:
+    """What keeps any list from counting, whatever its day: document, code, proof, readings."""
+    problems, text, code = [], DOC.read_text(), fingerprint()
     if not re.search(r"^\*\*状态：REGISTERED\*\*", text, re.M):
         problems.append("the document is not REGISTERED")
-    for path in CODE[:3]:
-        if hash_file(path) not in text:
-            problems.append(f"the document does not give the sha256 of {path.relative_to(REPO)}")
-    if uncommitted():
-        problems.append("the text or the code has changes that are not committed")
-    proofs = [e for e in entries("proof") if e["verdict"] == "PASS" and e["config_hash"] == config_hash(fingerprint())]
-    if not proofs:
-        problems.append("this code has not passed `prove`")
+    if absent := [str(path.relative_to(REPO)) for path in CODE[:3] if hash_file(path) not in text]:
+        problems.append(f"the document does not give the sha256 of {', '.join(absent)}")
+    if dirty := uncommitted().splitlines():
+        problems.append(f"{len(dirty)} files with changes that are not committed: {', '.join(line[3:] for line in dirty[:10])}")
+    proofs = [e for e in entries("proof") if e["verdict"] == "PASS"]
+    if not any(e["config_hash"] == config_hash(code) for e in proofs):
+        last = proofs[-1]["metrics"] if proofs else {}
+        moved = [f"{name} ({last.get(part, {}).get(name)} -> {value})" if part == "versions" else name
+                 for part in ("code", "versions") for name, value in code[part].items() if last.get(part, {}).get(name) != value]
+        problems.append("this code has not passed `prove`" + (f"; different from the last proof: {', '.join(moved)}" if proofs else ""))
+    counts = entries("check.count")
+    if not counts or counts[-1]["verdict"] != "PASS":
+        problems.append("the check of 400 readings has not passed" + (f": {counts[-1]['verdict']}" if counts else ""))
+    return problems
+
+
+def may_count(signal: pd.Timestamp, calendar: pd.DatetimeIndex) -> list[str]:
+    """What keeps a list of this day from counting; empty when nothing does."""
+    problems = standing()
     if signal not in forward.month_ends(calendar):
         problems.append(f"{signal.date()} is not the last session of a month")
     if now() >= forward.deadline(signal, calendar):
         problems.append(f"the next session has opened ({forward.deadline(signal, calendar)})")
-    if [e for e in entries("list") if e["window"]["signal"] >= str(signal.date())]:
-        problems.append("the ledger holds a list of this day or a later one")
+    if later := [e["window"]["signal"] for e in entries("list") if e["window"]["signal"] >= str(signal.date())]:
+        problems.append(f"the ledger holds a list of this day or a later one: {later}")
     return problems
+
+
+def counted_days() -> set[str]:
+    return {e["window"]["signal"] for e in entries("list")}
 
 
 def cmd_list(args) -> None:
     signal, calendar = pd.Timestamp(args.signal), sessions()
     if not args.practice and (problems := may_count(signal, calendar)):
         raise Refused("; ".join(problems))
+    if args.practice and signal in forward.month_ends(calendar) and str(signal.date()) not in counted_days():
+        raise Refused(f"{signal.date()} is a month end without its counted list: no practice list of such a day; `status` shows the coverage")
     if signal not in u0_eod_snapshot.published_sessions():
         raise Refused(f"no published capture of {signal.date()}; run: u0_eod_snapshot.py capture --allow-network")
+    if full := crowded():
+        raise Refused(full)
     with alone():
         make_list(signal, calendar, args.practice)
 
 
-def make_list(signal: pd.Timestamp, calendar: pd.DatetimeIndex, practice: bool) -> None:
+def prepared(signal: pd.Timestamp, calendar: pd.DatetimeIndex, root: Path) -> tuple[rules.Market, dict, pd.DataFrame, dict, dict, dict]:
+    """(market, characteristics, evidence of the evening, tables, facts, inputs with their hashes) of one captured day.
+
+    Refuses inputs that are not whole. Everything is decided on coverage; no name has been chosen yet.
+    """
     files: dict[str, str] = {}
-    span = forward.window(signal, calendar)
-    parts = {day: bars_of(day, files) for day in span}
+    parts = {day: bars_of(day, files) for day in forward.window(signal, calendar)}
     if gone := [str(d.date()) for d, rows in parts.items() if rows is None]:
         raise Refused(f"no turnover for {gone}: neither a capture nor vendor bars")
-    bars, evidence = u0_eod_snapshot.load_published(signal)
-    ages, tables = {}, {}
+    evidence, facts, tables = u0_eod_snapshot.load_published(signal)[1], {"input_age_days": {}}, {}
     for name, file in (("industry", "industry_sw"), ("shares", "share_capital"), ("listing", "listing_dates"), ("st", "st_pit_evidence")):
-        folder, manifest, ages[name] = newest(name, signal)
+        folder, manifest, facts["input_age_days"][name] = newest(name, signal)
         tables[name] = pd.read_parquet(folder / f"{file}.parquet")
         files[name] = f"{folder.relative_to(U0)} {manifest['files'][f'{file}.parquet']}"
-    root = input_folders(signal)[1] / "tables"
-    if not root.exists():
-        raise Refused(f"the reports announced up to the day before are not there; run: inputs --signal {signal.date()} --allow-network")
-    statements = checked(root)
+        if name == "industry":
+            vendor_codes = industry_sw.parse_history((folder / "_raw" / industry_sw.FILES["history"]).read_bytes())["code"].unique()
+        if name == "shares":
+            of_the_evening = pd.Timestamp(manifest["retrieved_at"]) >= (signal + forward.CLOSE).tz_localize(forward.SHANGHAI)
+    rows = pd.concat(parts.values(), ignore_index=True)
+    held = forward.rows_per_session(rows, tables["listing"], u0_eod_snapshot.delisting_dates())
+    if half := {str(d.date()): round(v, 4) for d, v in held.items() if v < forward.MIN_SESSION_ROWS}:
+        raise Refused(f"sessions with rows for less than {forward.MIN_SESSION_ROWS:.0%} of the listed names: {half}")
+    facts["lowest_session_rows"] = round(min(held.values()), 4)
+    if not of_the_evening:
+        facts["shares_unknown_because_unlike_the_capture"] = strange = forward.unlike_the_capture(tables["shares"], evidence, signal)
+        tables["shares"] = tables["shares"][~tables["shares"]["symbol"].isin(strange)]
+    statements = checked(root / "tables")
     for name in ("periodic_reports", "first_reported_values"):
-        files[name] = f"{root.relative_to(U0)} {statements['files'][f'{name}.parquet']}"
-    market = forward.day_market(pd.concat(parts.values(), ignore_index=True), signal, forward.next_session(signal, calendar),
-                                tables["listing"], tables["industry"], tables["shares"])
-    items = forward.day_items(market, *(pd.read_parquet(root / f"{n}.parquet") for n in ("periodic_reports", "first_reported_values")))
+        files[name] = f"{root.relative_to(U0)}/tables {statements['files'][f'{name}.parquet']}"
+    market = forward.day_market(rows, signal, forward.next_session(signal, calendar), tables["listing"], tables["industry"], tables["shares"])
+    if lost := forward.without_industry_row(market, tables["listing"], tables["industry"], vendor_codes):
+        raise Refused(f"the vendor has an industry for these names and our table has no row: {lost}")
+    items = forward.day_items(market, *(pd.read_parquet(root / f"tables/{n}.parquet") for n in ("periodic_reports", "first_reported_values")))
+    facts = {**forward.coverage(market, items), **facts,
+             "statements": {k: statements[k] for k in ("base", "covered_to", "reports_added", "with_a_net_profit", "documents_of_another_company")},
+             "sessions_from_captures": sum(v.startswith("capture") for v in files.values())}
+    return market, items, evidence, tables, facts, files
+
+
+def make_list(signal: pd.Timestamp, calendar: pd.DatetimeIndex, practice: bool) -> None:
+    root = statement_root(signal)
+    if not finished(root):
+        raise Refused(f"the reports announced up to the day before are not there; run: inputs --signal {signal.date()} --allow-network")
+    market, items, evidence, tables, found, files = prepared(signal, calendar, root)
+    if thin := forward.too_thin(found):
+        raise Refused(f"no list from this coverage, only the inputs may be repaired: {'; '.join(thin)}")
     since, held = previous_list(signal)
     books = forward.day_books(market, items, held)
     chosen = set(books.names(market, "strategy")["symbol"])
-    facts = {**forward.coverage(market, items, books), "held_from": since, "entered": len(chosen - held), "left": len(held - chosen),
-             **checks(market, books, evidence, tables, signal), "input_age_days": ages,
-             "statements": {k: statements[k] for k in ("base", "covered_to", "reports_added", "with_a_net_profit", "documents_of_another_company")},
-             "sessions_from_captures": sum(v.startswith("capture") for v in files.values())}
+    facts = {**found, **forward.chosen_facts(books), "held_from": since, "entered": len(chosen - held), "left": len(held - chosen),
+             **checks(market, books, evidence, tables, signal)}
     moment = now()
     if not practice and (problems := may_count(signal, calendar)):
         raise Refused("; ".join(problems))
@@ -466,6 +644,8 @@ def make_list(signal: pd.Timestamp, calendar: pd.DatetimeIndex, practice: bool) 
     pd.DataFrame({"symbol": market.symbols[use], "industry": np.array(market.industries)[market.industry[0, use]], "cell": books.cell[0, use],
                   "market_value": market.cap[0, use], **{n: items[n][0, use] for n in rules.ITEMS}, "score": books.score[0, use],
                   "selected": books.chosen[0, use]}).to_parquet(folder / "scores.parquet", index=False)
+    settle(folder)
+    span = forward.window(signal, calendar)
     metrics = {"folder": folder.relative_to(BOOK).as_posix(), "practice": practice, "facts": facts, "inputs": files,
                "sha256": {n: hash_file(folder / f"{n}.parquet") for n in (*BOOKS, "scores")},
                "execution": str(market.executions[0].date()), "deadline": str(forward.deadline(signal, calendar)),
@@ -474,8 +654,14 @@ def make_list(signal: pd.Timestamp, calendar: pd.DatetimeIndex, practice: bool) 
                    config_hash({**fingerprint(), "inputs": files}), {"signal": str(signal.date())}, metrics,
                    "PRACTICE, NEVER COUNTED" if practice else "MADE ON TIME", practice)
     write_new(folder / "list.json", entry)
+    settle(folder)
     print(json.dumps({"folder": str(folder), "facts": facts, "recorded_at": entry["recorded_at"], "record_hash": entry["record_hash"],
                       "verdict": entry["verdict"]}, indent=1, ensure_ascii=False, default=str))
+    if "why_below_97_percent" in facts:
+        print("fewer than 97% of the eligible names have a score: the reason must be written into EXPERIMENT_LEDGER with this list")
+    if not practice:
+        print(f"now write {entry['record_hash']} into docs/research/ledgers/EXPERIMENT_LEDGER.md and push before {metrics['deadline']}; "
+              "then record the remote's time with `pushed`")
     if practice and (counted := [e for e in entries("list") if e["window"]["signal"] == str(signal.date())]):
         was = set(pd.read_parquet(BOOK / counted[0]["metrics"]["folder"] / "strategy.parquet")["symbol"])
         print(f"beside the counted list of this day: {len(chosen - was)} names more, {len(was - chosen)} fewer; the counted list stands")
@@ -503,6 +689,54 @@ def checks(market: rules.Market, books: rules.Books, evidence: pd.DataFrame, tab
             "suspect_rows_among_scored": int((facts["quality_status"].ne("OK").to_numpy() & books.use[0]).sum())}
 
 
+def cmd_pushed(args) -> None:
+    """The time a remote gave to the push of a list's hash, into the next entry of the ledger (section 3)."""
+    entry = next((e for e in entries("list") if e["window"]["signal"] == args.signal), None)
+    created = pd.Timestamp(args.created_at)
+    if entry is None or created.tzinfo is None or [e for e in entries("pushed") if e["window"]["signal"] == args.signal]:
+        raise Refused(f"no counted list of {args.signal}, its push is recorded already, or --created-at has no time zone")
+    if not pd.Timestamp(entry["recorded_at"]) <= created <= now():
+        raise Refused(f"{created} is before the list was made ({entry['recorded_at']}) or in the future")
+    on_time = created < pd.Timestamp(entry["metrics"]["deadline"])
+    with alone():
+        record("pushed", args.signal, entry["config_hash"], {"signal": args.signal},
+               {"list_hash": entry["record_hash"], "run_id": args.run_id, "created_at": args.created_at, "deadline": entry["metrics"]["deadline"]},
+               "OUTSIDE TIME BEFORE THE OPENING" if on_time else "OUTSIDE TIME AFTER THE OPENING")
+    print("recorded" if on_time else "recorded; it is after the opening: the list has no outside evidence of its time")
+
+
+def cmd_month_end(args) -> None:
+    """Inputs, list and status of this evening. It adds no rule: each step refuses by its own."""
+    calendar, moment = sessions(), now()
+    today = moment.tz_localize(None).normalize()
+    if today not in forward.month_ends(calendar) or moment < (today + forward.CLOSE).tz_localize(forward.SHANGHAI):
+        print(f"{moment:%Y-%m-%d %H:%M} Shanghai: not after the close of a month's last session; nothing to do")
+        before = [d for d in forward.month_ends(calendar) if d < today]
+        if before and str(before[-1].date()) not in counted_days() and moment < forward.deadline(before[-1], calendar):
+            print(f"{before[-1].date()} has no counted list yet; until {forward.deadline(before[-1], calendar)}: list --signal {before[-1].date()}")
+        return
+    if str(today.date()) in counted_days():
+        print(f"the list of {today.date()} is made; nothing to do")
+        return cmd_status(args)
+    if not args.allow_network:
+        print("refusing to touch the network without --allow-network")
+        raise SystemExit(2)
+    if today not in u0_eod_snapshot.published_sessions():
+        raise Refused(f"this evening's capture ({today.date()}) is missing, and without it there is no list; before midnight in Shanghai run: "
+                      "u0_eod_snapshot.py capture --allow-network")
+    args.signal, args.practice = str(today.date()), False
+    if missing := missing_inputs(today):
+        args.only = missing
+        try:
+            cmd_inputs(args)
+        except SystemExit:
+            print(f"stopped at the inputs. If only the industry or share table is missing, `list --signal {args.signal}` may use one that is "
+                  f"at most {MAX_AGE_DAYS} days old")
+            raise
+    cmd_list(args)
+    cmd_status(args)
+
+
 # -- status ----------------------------------------------------------------------------------------
 def cmd_status(args) -> None:
     calendar, moment = sessions(), now()
@@ -522,21 +756,57 @@ def cmd_status(args) -> None:
         have = {e["window"]["signal"] for e in made}
         missed = [str(d.date()) for d in ends if d > first and str(d.date()) not in have and moment >= forward.deadline(d, calendar)]
         print(f"months without a list, lost for good: {missed or 'none'}")
-    signal = next(d for d in ends if moment < forward.deadline(d, calendar))
+    print(f"lists whose push has no outside time yet: {sorted(counted_days() - {e['window']['signal'] for e in entries('pushed')}) or 'none'}")
+    signal = next((d for d in ends if moment < forward.deadline(d, calendar) and str(d.date()) not in counted_days()), None)
+    if signal is None:
+        print(f"\nno next signal: the calendar ends on {calendar[-1].date()} and has to be extended")
+        return
+    print(f"\nnext signal {signal.date()}, to be made by {forward.deadline(signal, calendar).tz_convert(JST):%Y-%m-%d %H:%M} JST")
+    stops, steps = blockers(signal, calendar, moment)
+    print("  would stop it now:" + ("".join(f"\n    - {x}" for x in stops) or " nothing"))
+    print("  still to do:" + ("".join(f"\n    - {x}" for x in steps) or " nothing but the list"), flush=True)
+    captured = [d for d in u0_eod_snapshot.published_sessions() if d <= signal]
+    if captured and (done := finished_statements(f"fwd_{signal:%Y%m%d}~")):
+        try:
+            facts = prepared(captured[-1], calendar, done[-1])[4]
+            print(f"coverage of the inputs at the last captured session {captured[-1].date()} (no name is chosen): "
+                  + json.dumps(facts, ensure_ascii=False, default=str))
+            print("  below the floors: " + ("; ".join(forward.too_thin(facts)) or "nothing"))
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - the page above must be seen in any case
+            print(f"coverage cannot be measured: {type(error).__name__}: {error}")
+
+
+def blockers(signal: pd.Timestamp, calendar: pd.DatetimeIndex, moment: pd.Timestamp) -> tuple[list[str], list[str]]:
+    """(what would stop the list of ``signal`` as things stand, what its evening still has to bring)."""
+    stops, steps, today = standing(), [], moment.tz_localize(None).normalize()
     span, have = forward.window(signal, calendar), set(u0_eod_snapshot.published_sessions())
     vendor = pd.DatetimeIndex([])
     if panels := sorted((U0 / "panel/extended").glob("????-??-??/forward_holdout_bars_raw.parquet")):
-        column = pd.read_parquet(panels[-1], columns=["trade_date"], filters=[("trade_date", ">=", span[0])])
-        vendor = pd.DatetimeIndex(column["trade_date"].unique())
-    print(f"\nnext signal {signal.date()}, to be made by {forward.deadline(signal, calendar).tz_convert(JST):%Y-%m-%d %H:%M} JST")
-    past = [d for d in span if d not in have and d not in vendor and d < moment.tz_localize(None).normalize()]
-    print(f"  turnover: missing {[str(d.date()) for d in past] or 'nothing so far'}; "
-          f"evening captures still to take: {[str(d.date()) for d in span if d >= moment.tz_localize(None).normalize() and d not in have]}")
-    folder, root = input_folders(signal)
-    for name in ("industry", "shares", "listing", "st"):
-        found = sorted(U0.glob(f"pit_????-??-??_fund_forward/{name}/manifest.json"))
-        print(f"  {name}: {'this signal day' if (folder / name).exists() else f'newest of {found[-1].parts[-3][4:14]}' if found else 'none'}")
-    print(f"  reports: {'read' if (root / 'tables').exists() else 'not read yet for this signal day'}")
+        vendor = pd.DatetimeIndex(pd.read_parquet(panels[-1], columns=["trade_date"], filters=[("trade_date", ">=", span[0])])["trade_date"].unique())
+    if gone := [str(d.date()) for d in span[:-1] if d not in have and d not in vendor and d < today]:
+        stops.append(f"no turnover for {', '.join(gone)}: neither a capture nor vendor bars")
+    if signal not in have and today > signal:
+        stops.append(f"the capture of {signal.date()} was not taken; it cannot be taken any more")
+    if later := [str(d.date()) for d in span if d not in have and d >= today]:
+        steps.append(f"evening captures of {', '.join(later)}")
+    root, base = statement_root(signal), statements_base(statement_root(signal))[0]
+    folders = [f for f in (*(input_folder(signal) / n for n in INPUTS[:-1]), root / "tables") if (f / "manifest.json").exists()]
+    stops += [f"{f} was changed after it was written: {wrong[:3]}" for f in folders if (wrong := damaged(f))]
+    if marker := refusal(root / "_raw/HOST_REFUSED.json"):
+        stops.append(f"cninfo refused us at {marker['at']} ({marker['reason']}): {root / '_raw/HOST_REFUSED.json'} has to be looked at and removed by hand")
+    if full := crowded():
+        stops.append(full)
+    if missing := missing_inputs(signal):
+        steps.append(f"inputs: {', '.join(missing)} (statements will start from {base.relative_to(U0)})")
+        if reason := paused_reason(datetime.now(JST), stop_at=pause_from()):
+            stops.append(f"the network is not free now: {reason}")
+        for name in {"industry", "shares"} & set(missing):
+            found = sorted(U0.glob(f"pit_????-??-??_fund_forward/{name}/manifest.json"))
+            taken = pd.Timestamp(json.loads(found[-1].read_text())["retrieved_at"]).tz_convert(forward.SHANGHAI) if found else None
+            steps.append(f"{name}: " + (f"if the source does not answer, the table of {taken:%Y-%m-%d} "
+                                        f"{'may be used' if (signal - taken.tz_localize(None).normalize()).days <= MAX_AGE_DAYS else 'is too old'}"
+                                        if found else "no older table to fall back on"))
+    return stops, steps
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -547,17 +817,40 @@ def main(argv: list[str] | None = None) -> int:
     inputs = sub.add_parser("inputs")
     inputs.add_argument("--signal", required=True)
     inputs.add_argument("--allow-network", action="store_true")
-    inputs.add_argument("--only", nargs="+", choices=("listing", "st", "industry", "shares", "statements"),
-                        default=["listing", "st", "industry", "shares", "statements"])
+    inputs.add_argument("--only", nargs="+", choices=INPUTS, default=list(INPUTS))
     inputs.add_argument("--workers", type=int, default=2)
     make = sub.add_parser("list")
     make.add_argument("--signal", required=True)
     make.add_argument("--practice", action="store_true")
+    evening = sub.add_parser("month-end")
+    evening.add_argument("--allow-network", action="store_true")
+    evening.add_argument("--workers", type=int, default=2)
+    pushed = sub.add_parser("pushed")
+    pushed.add_argument("--signal", required=True)
+    pushed.add_argument("--run-id", required=True, help="the CI run that the push started")
+    pushed.add_argument("--created-at", required=True, help="its created_at, with time zone, as the remote gives it")
     sub.add_parser("status")
     args = parser.parse_args(argv)
-    {"prove": cmd_prove, "inputs": cmd_inputs, "list": cmd_list, "status": cmd_status}[args.command](args)
+    {"prove": cmd_prove, "inputs": cmd_inputs, "list": cmd_list, "status": cmd_status, "month-end": cmd_month_end,
+     "pushed": cmd_pushed}[args.command](args)
     return 0
 
 
+def run() -> int:
+    try:
+        return main()
+    except SystemExit as stop:
+        if stop.code is None or isinstance(stop.code, int):
+            return stop.code or 0
+        print(stop.code, file=sys.stderr)
+        return 1
+    except Exception:  # noqa: BLE001 - shown in full, and an exit code that stops a chain of commands
+        traceback.print_exc()
+        return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = run()
+    sys.stdout.flush()                             # everything is on disk: a library thread that aborts at exit must not
+    sys.stderr.flush()                             # turn finished work into a crash
+    os._exit(code)
