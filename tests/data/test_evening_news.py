@@ -114,6 +114,8 @@ def test_the_gates(tmp_path):
 
 def test_too_many_pages_without_a_text_do_not_pass(tmp_path):
     days = pd.DatetimeIndex([DAY])
+    news.fetch(tmp_path / "whole", days, archive(a=served("<title>x</title>")))                       # the whole programme may lack one
+    assert news.build(tmp_path / "whole", tmp_path / "out", days, []) == 0
     news.fetch(tmp_path / "raw", days, archive(b=served("<title>x</title>")))
     assert news.build(tmp_path / "raw", tmp_path / "out", days, []) == 4
 

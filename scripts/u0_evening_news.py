@@ -128,11 +128,11 @@ def copied(folder: Path) -> dict[str, str]:
 
 
 def check(rows: pd.DataFrame, days: pd.DatetimeIndex, collections: list[Path]) -> dict:
-    """The gates; ``position`` 0 is the whole programme with its table of contents, the others are its items."""
-    items, year = rows[rows["position"] > 0], rows["date"].dt.year
-    count = items.groupby("date").size().reindex(days, fill_value=0)
-    usable = rows["quality_status"].eq("OK").groupby(year).mean()
-    late = rows["available_at"].gt(rows["date"] + KNOWN_FROM).groupby(year).mean()
+    """The gates, for the items: ``position`` 0 is the page of the whole programme, often without a text."""
+    items = rows[rows["position"] > 0]
+    year, count = items["date"].dt.year, items.groupby("date").size().reindex(days, fill_value=0)
+    usable = items["quality_status"].eq("OK").groupby(year).mean()
+    late = items["available_at"].gt(items["date"] + KNOWN_FROM).groupby(year).mean()
     report = {"days": len(days), "rows": len(rows), "days without the least number of items": [f"{d:%Y-%m-%d}" for d in count.index[count < MIN_ITEMS]],
               "usable by year": usable.round(4).to_dict(), "known later than 21:00 by year": late.round(4).to_dict(), "collections": {}}
     passed = len(rows) > 0 and count.min() >= MIN_ITEMS and usable.min() >= MIN_USABLE
