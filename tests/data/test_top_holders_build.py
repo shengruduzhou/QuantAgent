@@ -433,6 +433,7 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
     key = pd.read_csv(root / "top_holders_v2_reader_key" / "key.csv", dtype={"announcement_id": str})
     assert key.groupby("group")["announcement_id"].agg(set).to_dict() == {"changed": {"a2"}, "pledged_or_frozen": {"a1", "b1", "b0", "b2"} & set(key["announcement_id"])}
     assert "group" not in pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv")
+    assert [build.READERS_MORE in (root / f"top_holders_{v}_for_readers" / "README.txt").read_text() for v in ("v1", "v2")] == [False, True]
     filled = pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv", dtype=str)[["row_id", "rank"]].astype({"rank": int}).merge(
         key[["row_id", "rank", "name", "shares", "percent", "state", "pledged_shares"]], how="left", on=["row_id", "rank"]).rename(columns={"pledged_shares": "pledged"})
     filled = filled.assign(note="").astype({"shares": "Int64"})

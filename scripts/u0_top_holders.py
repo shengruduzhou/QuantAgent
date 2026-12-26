@@ -725,6 +725,12 @@ def sheet_folders(out: Path) -> tuple[Path, Path]:
 
 
 #: causes for which nothing changed that a reader of the report could see
+#: two forms that the first sheet did not mention and that the second one is drawn for
+READERS_MORE = """Where the same holder is printed again on another line only because of another state (one line for 质押, one for 冻结), it is one
+holder: write it in one row, once, with both states joined by "+", and go on with the next holder in the next row.
+Where 无 or 不适用 stands with a number that is neither 0 nor the whole holding, the state is contradictory and pledged stays empty.
+A pledged number larger than the holding is written as it is printed.
+"""
 _NOT_TO_BE_SEEN = ("nature", "class of the holder", "whether the name is sure")
 
 
@@ -758,7 +764,7 @@ def cmd_sheet(args) -> int:
         (partial_folder / f"{row.row_id}.txt").write_text(f"{row.report_type} {row.report_period.date()}\n\n{body}\n", encoding="utf-8")
     pd.DataFrame([{"row_id": r, "rank": k, "name": "", "shares": "", "percent": "", "state": "", "pledged": "", "note": ""}
                   for r in picked["row_id"] for k in range(1, 11)]).to_csv(partial_folder / "answers.csv", index=False, encoding="utf-8-sig")
-    (partial_folder / "README.txt").write_text(READERS, encoding="utf-8")
+    (partial_folder / "README.txt").write_text(READERS + (READERS_MORE if args.against else ""), encoding="utf-8")
     answers = picked[["row_id", "group", "announcement_id", "symbol", "report_period", "report_type"]].merge(
         rows[rows["list"].eq("all")].drop(columns=["symbol", "report_period", "report_type"]), on="announcement_id")
     answers.to_csv(partial_key / "key.csv", index=False, encoding="utf-8-sig")
