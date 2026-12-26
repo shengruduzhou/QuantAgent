@@ -35,7 +35,7 @@
 重取窗口内的空洞（`repair_panel_holes.py --apply`）→ 重打分、盲测、健康检查。退出码：6 = 日历不覆盖当天，不猜工作日；3 = 补数停止（带日期 ST 证据不足 93% 的名字时先看 `st_manifest_v2.json` 的 `eng_st31.status`）；4 = 没有补齐。
 `www.szse.cn` 拒绝连接时深市 ST 登记刷新不成，当天不合并新行情（限时后备见下）。
 
-**没有 cron 行、须手工运行的**（待所有者决定）：
+**没有 cron 行、须手工运行的**（待所有者决定；下一次是哪天、上一次是哪天，看工作站 `/runtime?view=sources` 的「要你做的」）：
 
 - 收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network`：交易日 17:20 之后、次日 01:00 之前。**错过不能补。** 网页账户持有股票时接着运行 `dividends --held`（§3）。
 - 一分钟行情 `scripts/u0_minute_bars.py capture --allow-network`：腾讯只留最近五个交易日，每个周末须运行一次（约 90 分钟）。建议的 cron 行：
