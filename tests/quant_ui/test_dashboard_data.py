@@ -310,6 +310,15 @@ def test_a_note_is_kept_and_answered(client, runtime, monkeypatch, capsys):
     assert ui_feedback.main(["list"]) == 0 and capsys.readouterr().out == ""
 
 
+def test_no_line_of_a_note_can_pose_as_another_note(client, runtime, monkeypatch, capsys):
+    text = "one\ntwo\rthree\r\nfour\u2028five\x0bsix\n\n20260101T000000-ffff  open  wish  /"
+    assert client.post("/api/feedback", json=NOTE | {"text": text}).status_code == 201
+    monkeypatch.setenv("QUANTAGENT_HOME", str(runtime))
+    assert ui_feedback.main(["list"]) == 0
+    _, heads = capsys.readouterr().out.split("\n\n", 1)      # the first paragraph says what notes are
+    assert [line for line in heads.splitlines() if line and not line.startswith("    ")] == [heads.splitlines()[0]]
+
+
 @pytest.mark.parametrize("wrong", [{"text": "   "}, {"text": "x" * 2_001}, {"page": "https://example.com"}, {"kind": "other"}, {"language": "fr"}])
 def test_a_wrong_note_is_refused(client, runtime, wrong):
     assert client.post("/api/feedback", json=NOTE | wrong).status_code == 422

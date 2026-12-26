@@ -259,7 +259,7 @@ class OperationsHealthService:
         base = {
             "expectedRunDate": expected.isoformat(), "runbook": RUNBOOK, "sourcePath": records_dir,
             "latestRun": None, "outage": None, "cause": None,
-            "healthcheck": self._healthcheck(check, _findings(check, None, sessions)),
+            "healthcheck": self._healthcheck(check, None, _findings(check, None, sessions)),
         }
         if not runs:
             return {**base, "status": "unknown", "reason": reason,
@@ -284,11 +284,12 @@ class OperationsHealthService:
             },
             "outage": _outage(runs, sessions),
             "cause": cause,
-            "healthcheck": self._healthcheck(check, findings),
+            "healthcheck": self._healthcheck(check, latest, findings),
         }
 
-    def _healthcheck(self, check: Healthcheck, findings: list[dict[str, Any]]) -> dict[str, Any]:
-        listed = {row["id"] for row in findings}
+    def _healthcheck(self, check: Healthcheck, latest: PipelineRun | None, findings: list[dict[str, Any]]) -> dict[str, Any]:
+        listed, older = {row["id"] for row in findings}, _about_an_older_run(check, latest)
+        unlisted = [row for row in check.checks if row["state"] != "ok" and row["id"] not in listed]
         return {
             "status": check.status,
             "reason": check.reason,
@@ -296,9 +297,11 @@ class OperationsHealthService:
             "lastWithoutFailures": check.last_without_failures,
             "checks": len(check.checks),
             "findings": findings,
-            # Every check is accounted for: the passed ones, and those that repeat what the run's stages already say.
+            # Every check is accounted for: the passed ones, those that repeat what the run's stages already say,
+            # and those about a run that is no longer the latest.
             "passed": [_check_words(row)[0] for row in check.checks if row["state"] == "ok"],
-            "statedAbove": [_check_words(row)[0] for row in check.checks if row["state"] != "ok" and row["id"] not in listed],
+            "statedAbove": [_check_words(row)[0] for row in unlisted if row["id"] not in older],
+            "runAgainSince": [_check_words(row)[0] for row in unlisted if row["id"] in older],
             "sourcePath": self._relative(self.health_record),
         }
 
@@ -423,16 +426,22 @@ def _check_words(row: dict[str, Any]) -> tuple[str, str, str]:
     return _CHECKS.get(row["id"], (row["title"], "需要处理：在当日日志里找到原因。", _AGAIN))
 
 
+def _about_an_older_run(check: Healthcheck, latest: PipelineRun | None) -> set[str]:
+    """The checks that judged a run which has been followed by another one since."""
+    if latest is None or check.generated_at is None or check.generated_at >= latest.recorded_at:
+        return set()
+    return {row["id"] for row in check.checks if row["id"] in _RUN_CHECKS or row["id"].startswith("candidate_")}
+
+
 def _findings(check: Healthcheck, latest: PipelineRun | None, sessions: list[date]) -> list[dict[str, Any]]:
     """What the healthcheck adds to the latest run's own record."""
-    superseded = latest is not None and check.generated_at is not None and check.generated_at < latest.recorded_at
+    older = _about_an_older_run(check, latest)
     rows = []
     for row in check.checks:
         check_id, state = row["id"], row["state"]
-        about_run, candidate = check_id in _RUN_CHECKS, check_id.startswith("candidate_")
-        if state == "ok" or (superseded and (about_run or candidate)):
+        if state == "ok" or check_id in older:
             continue
-        if about_run and latest is not None and not latest.completed:
+        if check_id in _RUN_CHECKS and latest is not None and not latest.completed:
             continue  # the stages and the outage already say it
         details = [in_words(text, _FINDINGS, _REGISTERS) for text in row["detail"]]
         if check_id == "daily_run" and latest is not None:

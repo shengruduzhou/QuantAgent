@@ -131,6 +131,7 @@
  "{0} 运行的各阶段": "Stages of the {0} run",
  "{0} 近五年营收、净利润和经营现金流": "{0} revenue, net profit and operating cash flow, last five years",
  "{0} 项": "{0} {0:item|items}",
+ "{0} 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：{1}。": "{0} had not passed at the last check. The pipeline has run again since, so the next check decides: {1}.",
  "{0} 项检查中 {1} 项没有通过：{2}": "{1} of {0} checks failed: {2}",
  "{0} 项没有通过，说的是运行本身，见上面各阶段：{1}。": "{0} did not pass and {0:is|are} about the run itself, see the stages above: {1}.",
  "{0} 项结构检查全部通过": "All {0} structural checks passed",

@@ -2,7 +2,7 @@ import type { Healthcheck, OperationsHealth, PipelineHealth } from "../api/opera
 
 export const cleanHealthcheck: Healthcheck = {
   status: "ok", reason: null, generatedAt: "2026-12-22T18:30:00+09:00", lastWithoutFailures: "2026-12-22",
-  checks: 2, findings: [], passed: ["账本哈希链", "当日是否运行"], statedAbove: [], sourcePath: "runtime/paper/fresh_blind/health.json",
+  checks: 2, findings: [], passed: ["账本哈希链", "当日是否运行"], statedAbove: [], runAgainSince: [], sourcePath: "runtime/paper/fresh_blind/health.json",
 };
 
 /** The shape `/api/operations/health` returns for the outage found on 2026-12-22. */
