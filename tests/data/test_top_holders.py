@@ -1,0 +1,209 @@
+"""The reader of the ten largest shareholders, on short pieces of the forms the reports print."""
+from __future__ import annotations
+
+import pytest
+
+from quantagent.data.ashare.holder_classes import CLASSES, classify
+from quantagent.data.ashare.top_holders import join_name, read_top_holders
+
+
+def table(rows: str, header: str = "股东名称 股东性质 持股比例 持股数量 持有有限售条件的股份数量 质押、标记或冻结情况 股份状态 数量",
+          title: str = "前 10 名股东持股情况") -> str:
+    return f"报告期末普通股股东总数 12,345\n{title}\n{header}\n{rows}\n上述股东关联关系或一致行动的说明 无\n"
+
+
+def people(first: int, count: int, line) -> str:
+    """Rows that all imply a total of 100,000,000 shares."""
+    names = "赵钱孙李周吴郑王冯陈"
+    return "\n".join(line(names[k] + "一鸣", 900_000 - 10_000 * k) for k in range(first, first + count))
+
+
+def shenzhen(name: str, shares: int) -> str:
+    return f"{name} 境内自然人 {shares / 1e6:.2f}% {shares:,} 0 不适用 0"
+
+
+SHENZHEN = table("北京某某控股\n有限公司 境内非国有法人 30.00% 30,000,000 1,000,000 质押 20,000,000 冻结 5,000,000 \n"
+                 "香港中央结算有限公司 境外法人 2.50% 2,500,000 0 不适用 0 \n" + people(0, 8, shenzhen))
+
+
+def test_shenzhen_with_two_states() -> None:
+    read = read_top_holders(SHENZHEN)["all"]
+    assert (read.quality, len(read.rows), read.order_kept) == ("complete", 10, True)
+    first = read.rows[0]
+    assert (first.name, first.nature, first.shares, first.percent, first.restricted) == (
+        "北京某某控股有限公司", "境内非国有法人", 30_000_000, 30.0, 1_000_000)
+    assert (first.state, first.pledged, first.frozen) == ("pledged+frozen", 20_000_000, 5_000_000)
+    assert (read.rows[1].state, read.rows[1].pledged) == ("none", None)
+    assert read.implied_total == pytest.approx(1e8, rel=1e-3)
+
+
+def test_blank_cells_are_not_zero() -> None:
+    rows = "张三丰 境内自然人 30.00% 30,000,000   \n" + people(0, 9, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,}   ")
+    read = read_top_holders(table(rows))["all"]
+    assert read.quality == "complete"
+    assert {(r.restricted, r.state, r.pledged) for r in read.rows} == {(None, "not_printed", None)}
+
+
+def test_shanghai_annual_with_change_first_and_nature_last() -> None:
+    rows = ("中国某某集团\n有限公司 -1,000,000 30,000,000 30.00 0 质押 9,000,000 国有法\n人 \n"
+            + people(0, 9, lambda n, s: f"{n} {s:,} {s:,} {s / 1e6:.2f} 0 无 0 境内自然\n人"))
+    read = read_top_holders(table(rows, "股东名称\n（全称） \n报告期内\n增减 \n期末持股数\n量 \n比例\n(%) \n持有有限售\n条件的股份\n数量 \n"
+                                        "质押、标记或冻结\n情况 股东\n性质 股份\n状态 数量"))["all"]
+    first = read.rows[0]
+    assert read.quality == "complete"
+    assert (first.name, first.nature, first.change, first.shares, first.pledged) == (
+        "中国某某集团有限公司", "国有法人", -1_000_000, 30_000_000, 9_000_000)
+    assert read.rows[1].change == read.rows[1].shares and read.rows[1].nature == "境内自然人"
+
+
+def test_shanghai_quarter_with_shares_before_percentage() -> None:
+    rows = ("某某（集团）有限公司 国有法人 30,000,000 30.00 0 无 0\n"
+            + people(0, 9, lambda n, s: f"{n} 未知 {s:,} {s / 1e6:.2f} 0 未知 0"))
+    read = read_top_holders(table(rows, "股东名称 股东性质 持股数量 持股比例(%) 持有有限售条件股份数量 质押、标记或冻结情况 股份状态 数量"))["all"]
+    assert read.quality == "complete" and read.rows[0].state == "none"
+    assert (read.rows[1].nature, read.rows[1].state) == ("未知", "unknown")
+
+
+def test_beijing_with_numbered_rows() -> None:
+    rows = ("1 某\n某\n科\n技\n有\n限\n公\n司\n境\n内\n非\n国\n有\n法\n人\n29,000,000 1,000,000 30,000,000 30.00% 30,000,000 0 9,000,000 0 \n"
+            + "\n".join(f"{k + 2} 赵{c}明 境内自然人 {s:,} 0 {s:,} {s / 1e6:.2f}% 0 {s:,} 0 0"
+                        for k, c in enumerate("一二三四五六七八九") for s in [900_000 - 10_000 * k]) + "\n合计 - 38,000,000 0")
+    read = read_top_holders(table(rows, "序\n号 股东名称 股东性质 期初持股数 持股变动 期末持股数 期末持股比例% 期末持有限售股份数量 "
+                                        "期末持有无限售股份数量 期末持有的质押股份数量 期末持有的司法冻结股份数量",
+                                  "持股5%以上的股东或前十名股东情况"))["all"]
+    first = read.rows[0]
+    assert (read.quality, read.rows_printed) == ("complete", 10)
+    assert (first.name, first.shares, first.change, first.restricted, first.pledged, first.frozen, first.state) == (
+        "某某科技有限公司", 30_000_000, 1_000_000, 30_000_000, 9_000_000, None, "pledged")
+    assert (read.rows[1].name, read.rows[1].state) == ("赵一明", "none")
+
+
+def test_a_row_that_fails_its_arithmetic_gives_no_numbers() -> None:
+    read = read_top_holders(SHENZHEN.replace("2.50% 2,500,000", "2.50% 25,000,000"))["all"]
+    row = read.rows[1]
+    assert read.quality == "partly"
+    assert (row.row_quality, row.shares, row.percent, row.name) == ("arithmetic_fails", None, None, "香港中央结算有限公司")
+    assert "25,000,000" in row.printed
+
+
+def test_the_total_comes_from_the_rows_that_say_most() -> None:
+    """Seven small percentages that agree with each other by rounding do not outvote three large ones."""
+    big = "甲乙丙 境内自然人 24.44% 652,805,330 0 不适用 0\n丁戊己 境内自然人 23.77% 635,042,264 0 不适用 0\n庚辛壬 境内自然人 2.38% 63,531,373 0 不适用 0\n"
+    small = "\n".join(f"赵{c}明 境内自然人 0.06% {s:,} 0 不适用 0" for c, s in zip("一二三四五六七", range(16_518_850, 15_000_000, -200_000)))
+    read = read_top_holders(table(big + small))["all"]
+    assert [r.shares is not None for r in read.rows] == [True] * 3 + [False] * 7
+
+
+def test_two_rows_prove_nothing() -> None:
+    read = read_top_holders(table("甲乙丙 境内自然人 24.44% 652,805,330 0 不适用 0\n丁戊己 境内自然人 9.10% 1,234,567 0 不适用 0"))["all"]
+    assert read.quality == "unreadable" and not read.rows
+
+
+def test_page_end_inside_a_name_and_a_number_broken_over_lines() -> None:
+    text = table("某某创业投资合伙企业（有\n\f某某股份有限公司 2024 年年度报告摘要\n3\n限合伙） 其他 30.00% 30,000,00\n0 0 不适用 0 \n" + people(0, 9, shenzhen))
+    first = read_top_holders(text)["all"].rows[0]
+    assert (first.name, first.shares) == ("某某创业投资合伙企业（有限合伙）", 30_000_000)
+
+
+def test_row_cut_after_its_numbers_goes_on_behind_the_page_end() -> None:
+    text = table("中冶某某集团 境内非国有 30.00% 30,000,000 0 冻结 30,000,000 \n\f某某股份有限公司 2023 年第三季度报告\n8 / 18\n有限公司 法人\n"
+                 + people(0, 9, shenzhen))
+    first, second = read_top_holders(text)["all"].rows[:2]
+    assert (first.name, first.nature, second.name) == ("中冶某某集团有限公司", "境内非国有法人", "赵一鸣")
+
+
+def test_name_and_nature_that_share_their_lines() -> None:
+    text = table("深圳市某某润资 境内非国\n产管理有限公司 有法人 30.00% 30,000,000 0 不适用 0\n" + people(0, 9, shenzhen))
+    first = read_top_holders(text)["all"].rows[0]
+    assert (first.name, first.nature) == ("深圳市某某润资产管理有限公司", "境内非国有法人")
+
+
+def test_two_classes_of_shares_of_one_holder_are_one_row() -> None:
+    rows = ("中国某某集团有限公司 国有法人\n20,000,000 A 股 20.00 - -\n10,000,000 H 股 10.00 - -\n"
+            + people(0, 9, lambda n, s: f"{n} 境内自然人 {s:,} A 股 {s / 1e6:.2f} - -"))
+    read = read_top_holders(table(rows, "股东名称 股东性质 持股数量 股份类别 持股比例 持有有限售条件股份数量 质押或冻结的股份数量"))["all"]
+    assert (len(read.rows), read.rows[0].shares, read.rows[0].percent) == (10, 30_000_000, 30.0)
+
+
+def test_units_of_ten_thousand_shares() -> None:
+    rows = "某某集团有限公司 3,000.5000 30.00 0 无 境内非国有法人\n" + people(
+        0, 9, lambda n, s: f"{n} {s / 1e4 + .0321:.4f} {s / 1e6:.2f} 0 无 境内自然人")
+    read = read_top_holders(table(rows, "股东名称（全称） 期末持股数量 比例(%) 持有有限售条件股份数量 质押或冻结情况 股东性质"))["all"]
+    assert (read.quality, read.rows[0].shares, read.rows[1].shares) == ("complete", 30_005_000, 900_321)
+
+
+def test_preferred_shares_are_not_the_list() -> None:
+    rows = "\n".join(f"境内优先股－某某信托{k}号 其他 {20_000_000 - k * 1_000_000:,} {20 - k}.00 0 无 0" for k in range(10))
+    assert read_top_holders(table(rows, "股东名称 股东性质 持股数量 持股比例(%) 所持股份类别 质押或冻结情况"))["all"].quality == "not_in_text"
+    text = table(rows.replace("境内优先股－", ""), title="前 10 名优先股股东持股情况表")
+    assert read_top_holders(text)["all"].quality == "not_in_text"
+
+
+def test_list_of_free_shares() -> None:
+    free = ("前 10 名无限售条件股东持股情况\n股东名称 持有无限售条件股份数量 股份种类及数量\n种类 数量\n"
+            "北京某某控股有限公司 29,000,000 人民币普通股 29,000,000 \n香港中央结算有限公司 2,600,000 人民币普通股 2,500,000 \n"
+            + people(0, 8, lambda n, s: f"{n} {s:,} 人民币普通股 {s:,}") + "\n上述股东关联关系的说明 无\n")
+    read = read_top_holders(SHENZHEN + free)
+    assert (read["all"].quality, read["free"].quality, len(read["free"].rows)) == ("complete", "partly", 10)
+    assert read["free"].rows[0].shares == 29_000_000 and read["free"].rows[0].share_classes == "人民币普通股"
+    assert (read["free"].rows[1].row_quality, read["free"].rows[1].shares) == ("arithmetic_fails", None)
+
+
+def test_free_shares_of_two_classes_with_the_name_printed_once() -> None:
+    free = ("前 10 名无限售条件股东持股情况\n股东名称 持有无限售条件股份数量 股份种类 数量\n"
+            "某某集团有限公司 4,000,000 人民币普通股 4,000,000\n3,000,000 境内上市外资股 3,000,000\n"
+            + people(0, 9, lambda n, s: f"{n} {s:,} 人民币普通股 {s:,}") + "\n上述股东关联关系的说明 无\n")
+    read = read_top_holders(free)["free"]
+    assert (read.quality, len(read.rows), read.rows[0].shares, read.rows[0].share_classes) == (
+        "complete", 10, 7_000_000, "人民币普通股+境内上市外资股")
+
+
+def test_absence_is_said_and_not_filled() -> None:
+    assert {r.quality for r in read_top_holders("").values()} == {"no_text"}
+    assert {r.quality for r in read_top_holders(None).values()} == {"no_text"}
+    read = read_top_holders("本报告摘要没有股东名册。")
+    assert {r.quality for r in read.values()} == {"not_in_text"} and not read["all"].rows
+
+
+def test_digits_apart_are_not_guessed() -> None:
+    rows = "\n".join(" ".join(f"股东{c}公司 境内法人股 3 2 . 8 8 % 1 , 0 2 5 , 6 1 9 , 7 2 9 -") for c in "甲乙丙丁戊己")
+    assert read_top_holders(table(rows))["all"].quality in ("unreadable", "not_in_text")
+
+
+def test_join_name() -> None:
+    assert join_name("中国银行股份有限公司－某某\n混合型证券投资基金") == "中国银行股份有限公司－某某混合型证券投资基金"
+    assert join_name("HKSCC NOMINEES\nLIMITED") == "HKSCC NOMINEES LIMITED"
+
+
+@pytest.mark.parametrize(("name", "nature", "expected"), [
+    ("香港中央结算有限公司", "境外法人", "northbound"),
+    ("香港中央结算（代理人）有限公司", "境外法人", "h_share_nominee"),
+    ("HKSCC NOMINEES LIMITED", None, "h_share_nominee"),
+    ("全国社保基金一零三组合", "其他", "social_security"),
+    ("基本养老保险基金八零二组合", "其他", "social_security"),
+    ("中国工商银行股份有限公司－华夏沪深300交易型开放式指数证券投资基金", "境内非国有法人", "mutual_fund"),
+    ("中国农业银行股份有限公司－摩根士丹利优享臻选六个月持有期混合型证券投资基金", "其他", "mutual_fund"),
+    ("上海阿杏投资管理有限公司－阿杏延安7号私募证券投资基金", "其他", "private_fund"),
+    ("深圳某某股权投资基金合伙企业（有限合伙）", "境内非国有法人", "private_fund"),
+    ("中国人寿保险股份有限公司－分红－个人分红－005L－FH002沪", "其他", "insurer"),
+    ("华宝信托有限责任公司－时节好雨11号集合资金信托", "其他", "trust_or_plan"),
+    ("易方达基金－工商银行－易方达基金臻选2号资产管理计划", "其他", "trust_or_plan"),
+    ("大成基金－农业银行－大成中证金融资产管理计划", "其他", "state"),
+    ("中央汇金资产管理有限责任公司", "国有法人", "state"),
+    ("安徽全柴集团有限公司", "国有法人", "state"),
+    ("中信证券股份有限公司客户信用交易担保证券账户", "其他", "broker"),
+    ("UBS AG", "境外法人", "foreign_institution"),
+    ("高盛公司有限责任公司", "其他", "foreign_institution"),
+    ("BARCLAYS BANK PLC", None, "foreign_institution"),
+    ("某某股份有限公司－第一期员工持股计划", "其他", "employee_plan"),
+    ("某某股份有限公司回购专用证券账户", "境内非国有法人", "treasury"),
+    ("浙江某某集团有限公司非公开发行2019年可交换公司债券（第二期）质押专户", "其他", "other_company"),
+    ("宁波某某投资合伙企业（有限合伙）", "境内非国有法人", "other_company"),
+    ("李国有", "境内自然人", "natural_person"),
+    ("#王建军", None, "natural_person"),
+    ("怡珀新能源", "其他", "unknown"),
+    (None, None, "unknown"),
+])
+def test_classes(name: str | None, nature: str | None, expected: str) -> None:
+    kind, _ = classify(name, nature)
+    assert kind == expected and kind in CLASSES
