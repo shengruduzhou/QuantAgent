@@ -10,7 +10,7 @@ import { useJobs } from "../../hooks/useJobs";
 import { chinaTime, formatBytes } from "../../utils/format";
 import { JobChip, LastJob } from "../operations/JobReport";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
-import { Field, NumberField, SelectField, TextField } from "../workbench/fields";
+import { Field, NumberField, SelectField, TextField, allRight } from "../workbench/fields";
 import { DataTable } from "../workbench/DataTable";
 import { Fact, Path } from "../workbench/parts";
 import { OPERATIONS, dataRequest, defaultDraft, obstacle, operationOf, outputOf, readSymbols, resultPath, type Draft } from "./operations";
@@ -38,15 +38,15 @@ function Settings({ draft, change }: { draft: Draft; change: (next: Partial<Draf
       {optional ? <TextField label={t("文件")} hint={t("runtime 里的 CSV 或 Parquet，可以从“文件”页复制位置")} wide code value={draft.source} placeholder="runtime/data/v7/silver/market_panel/market_panel.parquet" onCommit={(source) => change({ source })} /> : null}
       {operation === "import" || optional ? (
         <>
-          <TextField label={t("日期列")} code value={draft.dateColumn} parse={(text) => text || null} onCommit={(dateColumn) => change({ dateColumn })} />
-          <TextField label={t("代码列")} code value={draft.symbolColumn} parse={(text) => text || null} onCommit={(symbolColumn) => change({ symbolColumn })} />
+          <TextField label={t("日期列")} code value={draft.dateColumn} parse={(text) => text || null} refusal={t("不能留空。现在用的仍是 {0}。", draft.dateColumn)} onCommit={(dateColumn) => change({ dateColumn })} />
+          <TextField label={t("代码列")} code value={draft.symbolColumn} parse={(text) => text || null} refusal={t("不能留空。现在用的仍是 {0}。", draft.symbolColumn)} onCommit={(symbolColumn) => change({ symbolColumn })} />
         </>
       ) : null}
       {operation === "import" ? null : <Field label={optional ? t("股票（可不填）") : t("股票")} hint={optional ? t("不填就是全部") : t("已认出 {0} 只。用空格、逗号或换行隔开", readSymbols(draft.symbols).codes.length)} wide>{(control) => <textarea {...control} className="mono" rows={3} spellCheck={false} placeholder="600519.SH 000001.SZ" value={draft.symbols} onChange={(event) => change({ symbols: event.target.value })} />}</Field>}
       {operation === "record" ? (
         <>
-          <NumberField label={t("间隔（秒）")} value={draft.seconds} min={10} max={3_600} onCommit={(seconds) => change({ seconds })} />
-          <NumberField label={t("次数")} value={draft.snapshots} min={1} max={2_000} onCommit={(snapshots) => change({ snapshots })} />
+          <NumberField label={t("间隔（秒）")} value={draft.seconds} whole min={10} max={3_600} onCommit={(seconds) => change({ seconds })} />
+          <NumberField label={t("次数")} value={draft.snapshots} whole min={1} max={2_000} onCommit={(snapshots) => change({ snapshots })} />
         </>
       ) : operation === "import" ? null : (
         <>
@@ -110,7 +110,7 @@ export function FetchView(): JSX.Element {
               <Fact label={t("写到")}><Path>{outputOf(draft, t("<启动时间>"))}</Path></Fact>
             </dl>
             {operation.network ? <label className="atlas-check">{tx("{0}允许联网，向数据源发送上面的股票代码", <input type="checkbox" checked={draft.network} onChange={(event) => change({ network: event.target.checked })} />)}</label> : null}
-            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(blocked) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : operation.label.replace(/\s*[（(].*/, "")}</button></div>
+            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(blocked) || launch.isPending} onClick={(event) => { if (allRight(event.currentTarget)) launch.mutate(); }}>{launch.isPending ? t("正在启动") : operation.label.replace(/\s*[（(].*/, "")}</button></div>
             {blocked ? <p className="job-note">{blocked}</p> : null}
             {launch.error ? <TruthNotice tone="warning">{launch.error.message}</TruthNotice> : null}
           </div>

@@ -34,8 +34,8 @@ function Entry({ label, hint, wrong, value, whole, input, onType, onDone }: {
   label: string; hint: string; wrong: string | null; value: string; whole?: boolean; input?: Ref<HTMLInputElement>; onType: (text: string) => void; onDone: () => void;
 }): JSX.Element {
   return (
-    <Field label={label} hint={wrong ? <span className="paper-wrong">{wrong}</span> : hint}>
-      {(control) => <input {...control} ref={input} value={value} inputMode={whole ? "numeric" : "decimal"} autoComplete="off" aria-invalid={wrong ? true : undefined}
+    <Field label={label} hint={hint} wrong={wrong}>
+      {(control) => <input {...control} ref={input} value={value} inputMode={whole ? "numeric" : "decimal"} autoComplete="off"
         onChange={(event) => onType(event.target.value)} onBlur={onDone} onKeyDown={(event) => { if (event.key === "Enter") onDone(); }} />}
     </Field>
   );

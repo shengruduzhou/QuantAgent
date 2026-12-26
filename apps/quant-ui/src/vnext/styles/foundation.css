@@ -326,6 +326,9 @@
 
 .vnext-shell .atlas-field :is(input, select, textarea):hover { border-color: var(--vnx-primary); }
 
+.vnext-shell .atlas-field input[aria-invalid] { border-color: var(--vnx-danger); }
+.vnext-shell .atlas-wrong { color: var(--vnx-danger); }
+
 .vnext-shell .atlas-field ::placeholder { color: var(--vnx-muted); opacity: 1; }
 .vnext-shell .atlas-field textarea { resize: vertical; line-height: 1.6; }
 .vnext-shell .atlas-field input[type="range"] { width: 100%; padding: 0; accent-color: var(--vnx-primary); }

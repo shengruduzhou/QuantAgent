@@ -182,12 +182,34 @@ test("numbers reach the server only when they are complete and in range", async 
   fireEvent.change(limit, { target: { value: "9" } });
   fireEvent.change(limit, { target: { value: "90" } });
   fireEvent.blur(limit);
-  expect(limit).toHaveValue("6");
+  expect(limit).toBeInvalid();
   expect(calls).toHaveLength(checks);
   type("单票上限（%）", "8");
   await waitFor(() => expect(calls.at(-1)?.body.maxWeightPerName).toBe(0.08));
-  type("持仓数量候选", "50, 20 20，9999");
+  type("持仓数量候选", "50, 20 20");
   await waitFor(() => expect(calls.at(-1)?.body.topKCandidates).toEqual([20, 50]));
+});
+
+test("nothing is saved or launched while a field holds a number that does not count", async () => {
+  const calls = open();
+  await screen.findByRole("heading", { name: "可以启动" });
+  fireEvent.click(approval());
+  type("滚动折数", "50");
+  const checks = calls.length;
+  for (const name of ["启动", "保存"]) {
+    const [button, field] = [screen.getByRole("button", { name }), screen.getByLabelText("滚动折数")];
+    button.focus();
+    fireEvent.click(button);
+    expect(field).toHaveFocus();
+    expect(field.closest("details")).toHaveAttribute("open"); // it may be folded away
+    field.closest("details")?.removeAttribute("open");
+  }
+  expect(calls).toHaveLength(checks);
+  type("滚动折数", "9");
+  await waitFor(() => expect(approval()).toBeEnabled());
+  fireEvent.click(approval());
+  fireEvent.click(launchButton());
+  await waitFor(() => expect(calls.find((call) => call.url.endsWith("/strategies/launch"))?.body.nSplits).toBe(9));
 });
 
 test("the switch for intraday trading says that the research result was negative", async () => {

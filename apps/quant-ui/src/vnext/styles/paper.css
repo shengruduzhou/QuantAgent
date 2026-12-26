@@ -16,8 +16,6 @@
 .vnext-shell .paper-form > :is(.atlas-form, .atlas-facts, .paper-notice, details) { width: 100%; }
 .vnext-shell .paper-form :is(p, h3) { margin: 0; }
 .vnext-shell .paper-form h3 { font-size: var(--vnx-text-body); color: var(--vnx-text-bright); }
-.vnext-shell .paper-wrong { color: var(--vnx-danger); }
-.vnext-shell .paper-form input[aria-invalid] { border-color: var(--vnx-danger); }
 
 /* What was sent, taken back, refused, or will be: set apart from the text around it. */
 .vnext-shell .paper-notice {
