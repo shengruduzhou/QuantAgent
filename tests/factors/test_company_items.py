@@ -474,6 +474,9 @@ def test_a_jump_of_the_assets_takes_away_the_items_with_its_quarter(world):
     assert lost == TTM | long | {"asset_growth", "equity_growth",
                                   "equity_change_to_assets", "liability_growth", "liability_growth_3y", "revenue_growth_ttm",
                                   "revenue_growth_1q", "revenue_change_q_to_me", "sales_growth_rank"}
+    before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2017-12-31")}           # five quarters before the newest
+    lost = _missing(world, total_assets=before)
+    assert {"margin_change_ttm_ia", "asset_turnover_change_ttm_ia", "revenue_growth_ttm"} <= lost and lost.isdisjoint({"margin_ttm", "asset_turnover_ttm"})
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2016-03-31")}           # one long ago: thirteen quarters are left
     assert _missing(world, total_assets=before) == {"sales_growth_rank"}                                   # which looks back to the third quarter of 2015
     unread = _missing(world, total_assets={"2019-03-31": NONE})                                            # not known is not a quarter of one company
