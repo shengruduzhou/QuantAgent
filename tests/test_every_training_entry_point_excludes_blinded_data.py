@@ -95,6 +95,7 @@ NO_GUARD_NEEDED = {
     "scripts/build_u0_full_universe_gold.py": "writes labels, chooses nothing",
     "scripts/compare_gold_panels.py": "counts the cells in which two panel versions differ, chooses nothing",
     "scripts/fresh_blind_daily.py": "the blinded record itself; performance stays encrypted",
+    "scripts/fund_forward_value.py": "values two books whose lists are fixed, after the owner's yes or at a planned look; chooses nothing",
     "scripts/issue_label_end_dates.py": "writes the dates on which labels end, chooses nothing",
     "scripts/m5_leakage_audit.py": "checks label timing on synthetic panels",
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
