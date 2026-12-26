@@ -268,6 +268,17 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 所以持有的股票除权除息那天，候选与 S0 都记成亏损。须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。
 
 - 认证面板用的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，不得覆盖。续到 2026-12-25 的因子与分红送转在 `runtime/data/u0/pit_2026-12-26/`（DATA.md §1），评估程序还没有读它。
+- **续接执行面板**（每月重做一次；不联网，约 35 秒、4.6 GB 内存；内容与缺口见 DATA.md“续接执行面板”）：
+
+  ```bash
+  $PY scripts/u0_extend_panel.py execution            # 用最新的 panel/extended/<截止日>/ 与最新的 pit_<日期>/
+  ```
+
+  先后顺序：`fetch` 与 `assemble` 到最后交易日 → 因子与分红送转（下一条）→ 等平日 06:00 链续上沪市、北交所的 ST 证据 → 本命令。
+  每次写入新文件夹 `execution_v<n>/`，从不覆盖；所用输入的 sha256 在 `execution_panel_manifest.json`，生成期间输入有变动则拒绝写出。
+  退出码 4 = `INCOMPLETE`：看 manifest 的 `missing` 与 `published_differences`，缺什么补什么后再运行，得到下一版。
+  `--through <日>` 或 `--start <日>` 只供核对，必须同时用 `--out` 写到别处。
+  因子命令的股票范围取自 2026-07 的证券主表，其后上市的股票没有复权页面，补上之前面板不允许买入它们。
 - 再续时重取全市场，写入新的文件夹：`$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样；
   中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。
 

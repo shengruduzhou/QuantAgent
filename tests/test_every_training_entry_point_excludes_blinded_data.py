@@ -100,6 +100,7 @@ NO_GUARD_NEEDED = {
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
     "scripts/stage10_paper_trade.py": "live paper monitoring, no fit",
     "scripts/stage10_verify_orders.py": "live paper monitoring, no fit",
+    "scripts/u0_extend_panel.py": "writes bars and execution states after the certified end; found by the name of its module, computes no return",
 }
 
 
