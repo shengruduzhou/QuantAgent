@@ -1295,6 +1295,21 @@ def test_an_order_is_estimated_by_the_newest_close_and_filled_by_the_daily_price
     assert (done["state"], done["fill"]["price"]) == ("filled", pytest.approx(10.6 * 1.0008))
 
 
+@pytest.mark.parametrize("monday", [10.0, None])
+def test_the_close_before_a_fill_comes_from_the_daily_prices_where_the_snapshot_has_another(world, service, monday):
+    """By the snapshot of Monday, 10.4, a limit of 11.3 lies within the price limits of Tuesday. The daily prices have 10 for
+    Monday, or no trade at all and 10 for Friday, and by them it does not: the session itself goes by them."""
+    world.clock = f"{MON} 20:00"
+    world.snapshot(MON, {A: 10.0}, close=10.4)
+    service.submit(order("k", limit=11.3))
+    assert last(service)["expected"] == []
+    world.day(MON, {B: 20.0} | ({A: monday} if monday else {}))
+    world.day(TUE, {A: 10.6, B: 20.0})
+    world.clock = f"{WED} 12:30"
+    service.advance()
+    assert (last(service)["state"], last(service)["why"]["code"]) == ("refused", "limit_outside_band")
+
+
 @pytest.mark.parametrize("spoilt", ["halted", "without a trade", "damaged", "not published"])
 def test_a_snapshot_that_says_nothing_of_a_stock_leaves_the_estimate_at_its_last_bar(world, service, spoilt):
     world.clock = f"{MON} 20:00"

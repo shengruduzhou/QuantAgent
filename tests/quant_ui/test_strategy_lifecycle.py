@@ -194,13 +194,17 @@ def _finished_run(app, strategy_id: str, name: str, *, seen: bool = True):
     return file
 
 
-def test_a_run_whose_job_failed_gives_the_reason_of_the_job_everywhere(quant_ui_settings) -> None:
+@pytest.mark.parametrize(("wrote", "outcome"), [(True, "incomplete"), (False, "no_evidence")])
+def test_a_run_whose_job_failed_gives_the_reason_of_the_job_everywhere(quant_ui_settings, wrote, outcome) -> None:
     """One failure read "could not be classified", "too few stocks to choose from" and "full_pipeline_report.json is missing", each on its own page."""
     app = create_app(quant_ui_settings)
     _save(app, id="small", name="small")
     file = _finished_run(app, "small", "a1")
-    (file.parent / "dataset").mkdir()
-    (file.parent / "dataset/training_dataset.parquet").write_bytes(b"x")
+    if wrote:
+        (file.parent / "dataset").mkdir()
+        (file.parent / "dataset/training_dataset.parquet").write_bytes(b"x")
+    else:
+        file.unlink()
     said = "ValueError: every portfolio candidate failed: selection_pressure=2.400 is below min_selection_pressure=3.000"
     job = app.state.services.jobs._jobs["job_a1"]
     job.message, job.failure = "未归类失败", {**diagnose(["no clue"], exit_code=1).to_dict(), "logTail": [said]}  # as an older version left it
@@ -211,7 +215,7 @@ def test_a_run_whose_job_failed_gives_the_reason_of_the_job_everywhere(quant_ui_
     (run,) = request(app, "GET", "/api/strategies/runs").json()["data"]
     detail = request(app, "GET", "/api/strategies/runs/run_a1").json()["data"]
     for conclusion in (run["conclusion"], detail["result"]["conclusion"]):
-        assert (conclusion["outcome"], conclusion["headline"], conclusion["reasons"]) == ("incomplete", f"没有跑完：{reason}", [])
+        assert (conclusion["outcome"], conclusion["headline"], conclusion["reasons"]) == (outcome, f"没有跑完：{reason}", [])
         assert conclusion["remediation"] == shown["failure"]["remediation"]
 
 

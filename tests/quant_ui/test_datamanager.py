@@ -68,6 +68,20 @@ def test_coverage_finds_duplicates_gaps_and_days_the_exchange_was_closed(quant_u
     assert data["calendarIssue"] is None
 
 
+def _records(settings, days: list[str], traded: dict[str, list[str]], *, halted: dict[str, tuple[str, str]], delisted: dict[str, str] = {}, folder: str = "") -> pd.DataFrame:
+    """A daily panel with these days, the halts in one of the folders that hold any, and the delistings. The panel's rows."""
+    bars = pd.DataFrame([(symbol, pd.Timestamp(day)) for symbol, seen in traded.items() for day in seen], columns=["symbol", "trade_date"])
+    panel, pit = settings.runtime_root / PANEL, settings.runtime_root / "data/u0/pit"
+    (pit / folder).mkdir(parents=True, exist_ok=True)
+    panel.parent.mkdir(parents=True, exist_ok=True)
+    bars.to_parquet(panel)
+    pd.DataFrame([(symbol, pd.Timestamp(first), pd.Timestamp(last), "重大事项", "dated") for symbol, (first, last) in halted.items()],
+                 columns=["symbol", "effective_start", "effective_end", "suspension_reason", "evidence"]).to_parquet(pit / folder / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.to_datetime(days)}).to_parquet(pit / folder / "covered_sessions.parquet")
+    pd.DataFrame({"symbol": pd.Series(list(delisted), dtype=str), "effective_start": pd.to_datetime(list(delisted.values()))}).to_parquet(pit / "delisting_intervals.parquet")
+    return bars
+
+
 def test_the_missing_days_have_names_and_add_up_to_what_the_healthcheck_counts(quant_ui_settings) -> None:
     """"5 stocks miss 240 days, 1 stock stopped", and nowhere which ones."""
     ask = lambda: request(create_app(quant_ui_settings), "GET", "/api/data/unexplained-gaps")
@@ -75,26 +89,28 @@ def test_the_missing_days_have_names_and_add_up_to_what_the_healthcheck_counts(q
     days = ["2026-05-15", "2026-05-18", BLIND_START, "2026-05-20", "2026-05-21", "2026-05-22"]
     write_calendar(quant_ui_settings, days)
     traded = {"600001.SH": days, "600002.SH": days[:2] + days[4:], "600003.SH": days[:3], "600004.SH": days[:3], "600005.SH": days[:1] + days[2:]}
-    bars = pd.DataFrame([(symbol, pd.Timestamp(day)) for symbol, seen in traded.items() for day in seen], columns=["symbol", "trade_date"])
-    panel, pit = quant_ui_settings.runtime_root / PANEL, quant_ui_settings.runtime_root / "data/u0/pit"
-    panel.parent.mkdir(parents=True, exist_ok=True)
-    bars.to_parquet(panel)
-    halt = pd.DataFrame({"symbol": ["600004.SH"], "effective_start": [pd.Timestamp(days[3])], "effective_end": [pd.Timestamp(days[5])],
-                         "suspension_reason": "重大事项", "evidence": "dated"})
-    halt.to_parquet(pit / "suspension_intervals.parquet")
-    pd.DataFrame({"trade_date": pd.to_datetime(days)}).to_parquet(pit / "covered_sessions.parquet")
-    pd.DataFrame({"symbol": pd.Series(dtype=str), "effective_start": pd.Series(dtype="datetime64[ns]")}).to_parquet(pit / "delisting_intervals.parquet")
+    bars = _records(quant_ui_settings, days, traded, halted={"600004.SH": (days[3], days[5])})
 
     said = ask().json()["data"]
     assert (said["since"], said["through"], said["sourcePath"]) == (BLIND_START, days[-1], f"runtime/{PANEL}")
     assert [(row["symbol"], row["stopped"], row["days"], row["first"], row["last"]) for row in said["stocks"]] == [
         ("600002.SH", False, 2, BLIND_START, "2026-05-20"),  # goes on afterwards
         ("600003.SH", True, 3, "2026-05-20", days[-1])]      # the halted one has a reason, and 05-18 lies before the window
-    halts, covered = load_suspension_evidence([pit])
+    halts, covered = load_suspension_evidence([quant_ui_settings.runtime_root / "data/u0/pit"])
     counted = panel_integrity(bars, sessions=pd.to_datetime(days), suspension_intervals=halts, snapshot_dates=covered,
                               delisting_dates=None, start=BLIND_START, expected_universe=None)
     assert counted["interior_unexplained"] == sum(row["days"] for row in said["stocks"] if not row["stopped"])
     assert counted["trailing_unexplained_symbols"] == sum(row["stopped"] for row in said["stocks"])
+
+
+@pytest.mark.parametrize("folder", ["suspension_exchange", "", "suspension_fresh"])
+def test_a_halt_from_any_record_and_a_delisting_are_reasons_for_missing_days(quant_ui_settings, folder) -> None:
+    days = [BLIND_START, "2026-05-20", "2026-05-21", "2026-05-22"]
+    write_calendar(quant_ui_settings, days)
+    _records(quant_ui_settings, days, {"600001.SH": days, "600004.SH": days[:1] + days[3:], "600005.SH": days[:1], "600006.SH": days[:1]}, folder=folder,
+             halted={"600004.SH": (days[1], days[2])}, delisted={"600005.SH": days[1], "600006.SH": days[2]})
+    said = request(create_app(quant_ui_settings), "GET", "/api/data/unexplained-gaps").json()["data"]["stocks"]
+    assert [(row["symbol"], row["days"], row["last"]) for row in said] == [("600006.SH", 1, days[1])]  # the day before it left the market
 
 
 def test_period_and_stocks_are_read_from_two_columns_and_anew_when_the_file_changes(quant_ui_settings) -> None:
