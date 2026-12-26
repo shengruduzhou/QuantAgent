@@ -220,6 +220,9 @@ def test_a_second_state_on_a_line_of_its_own_belongs_to_the_row_above() -> None:
 
 @pytest.mark.parametrize("name, nature, wanted", [
     ("黄文", "境内非国有法人", "natural_person"), ("航发资产", "国有法人", "state"), ("刘明洋", "国内自然人", "natural_person"),
+    ("全国社保基金一一四组合", "境内自然人", "social_security"), ("中信证券资产管理（香港）有限公司－客户资金", "国有法人", "foreign_institution"),
+    ("招商证券香港有限公司", "国有法人", "foreign_institution"), ("招商证券股份有限公司", "国有法人", "broker"), ("锦江国际酒店集团（香港）投资管理有限公司", "国有法人", "state"), ("海拉提·阿不力米提", "境内自然人", "natural_person"),
+    ("中国国际金融香港资产管理有限公司－客户资金2", "其他", "foreign_institution"), ("香港中央结算有限公司", "境外法人", "northbound"),
 ])
 def test_class_of_short_names(name, nature, wanted) -> None:
     assert classify(name, nature)[0] == wanted

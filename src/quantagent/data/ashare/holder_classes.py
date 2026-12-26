@@ -77,14 +77,21 @@ def _is_latin(text: str) -> bool:
     return bool(letters) and sum(c.isascii() for c in letters) > 0.7 * len(letters)
 
 
+#: brokers and managers in Hong Kong and abroad that hold for their clients
+_FOR_CLIENTS_ABROAD = re.compile(r"(?:证券|證券|证劵|经纪|資產管理|资产管理|金融控股|国际金融).*(?:香港|客户资金|自有资金|人民币资金汇入).*|(?:香港|里昂).*(?:证券|證券|证劵|客户资金|自有资金)|"
+                                 r"(?:国际|國際).*(?:客户资金|自有资金)|不列颠|东方汇理银行")
+
+
 def classify(name: str | None, nature: str | None = None) -> tuple[str, str | None]:
     """(class, basis): the class of a holder and whether its ``name`` or its ``nature`` decided it."""
     if not name:
         return "unknown", None
     text = _clean(name)
-    if nature in _PERSON_NATURE and not _COMPANY_NAME.search(text):
-        return "natural_person", "nature"
     kind = next((kind for kind, rule in _NAME_RULES if rule.search(text)), None)
+    if nature in _PERSON_NATURE and not _COMPANY_NAME.search(text) and kind in (None, "foreign_institution"):
+        return "natural_person", "nature"           # else a misprint: "全国社保基金一一四组合, 境内自然人"
+    if kind in (None, "foreign_institution", "broker") and _FOR_CLIENTS_ABROAD.search(text):
+        return "foreign_institution", "name"        # whatever nature is printed: the reports do not agree on it
     if kind == "foreign_institution" and nature in _STATE_NATURE:
         kind = None                                 # a state company registered abroad
     if kind and kind != "exchangeable":

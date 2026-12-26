@@ -418,6 +418,7 @@ def cmd_build(args) -> int:
     if args.rehearse and not args.out:
         raise SystemExit("--rehearse needs --out: a rehearsal is not the table")
     code = {"commit": "rehearsal"} if args.rehearse else base.code_state()
+    code |= {"reader_sha256": hash_file(Path(top_holders.__file__)), "classes_sha256": hash_file(Path(holder_classes.__file__))}
     partial = base.unfinished_folder(out, "use a new --tag")
     rows, summary, first = tables(args)
     print(f"{utc_now()} read {len(summary)} reports, {len(rows)} rows", flush=True)
@@ -425,8 +426,7 @@ def cmd_build(args) -> int:
     reports = [args.root / folder / "first_reported_values.parquet" for folder in (args.version, base.ADDENDUM)]
     files = [*reports, base.DATA / "security_master.parquet", base.DATA / "pit" / "share_capital" / "share_capital.parquet", base.CORRECTIONS]
     pages_store = args.root / "_raw" / base.HOLDERS_PAGES
-    extra = {**code, "built_by": base.BUILDER, "reader_sha256": hash_file(Path(top_holders.__file__)),
-             "classes_sha256": hash_file(Path(holder_classes.__file__)),
+    extra = {**code, "built_by": "scripts/u0_top_holders.py",
              "inputs": {"files": {str(path): hash_file(path) for path in files},
                         "text_stores": {str(store): base.store_digest(store, list(part["announcement_id"]))
                                         for store, part in base.holder_documents(args)} if not args.rehearse else None,
