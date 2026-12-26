@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import re
 from pathlib import Path
 
@@ -126,6 +127,7 @@ def book(monkeypatch, tmp_path):
     ("行情：做T；一次检查没有通过", "Prices: T trading; a check failed"),
     ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, prices"), ("plain", "plain"),
     ("行情，未知、深市", "Prices, unknown, Shenzhen"),
+    ("未知。修订规则，换样本。", "Unknown. 修订规则，换样本."),  # the part that is known is told
     # No part of it is in the book: it is not taken for a list of names. The owner saw such sentences with English stops.
     ("第一次没有达到标准。修订规则、换样本后全部通过，数据续到今天。", "第一次没有达到标准。修订规则、换样本后全部通过，数据续到今天。"),
     ("贵州茅台、五粮液", "贵州茅台, 五粮液"), ("600519.SH：3；000858.SZ：1", "600519.SH: 3; 000858.SZ: 1"),
@@ -150,8 +152,28 @@ def test_a_running_server_learns_the_words_that_come_later(book, tmp_path):
     words.write_text(json.dumps({"揭盲之前还要再续一次。": "Once more before unblinding."}), encoding="utf-8")
     assert says("揭盲之前还要再续一次。") == "Once more before unblinding."
     assert says("行情") == "Prices"  # it left the file, but the code that is running still says it
-    words.write_text('{"half written', encoding="utf-8")
-    assert says("揭盲之前还要再续一次。") == "Once more before unblinding."
+
+
+@pytest.mark.parametrize("price", ["Prices", "行情"])  # the program had read a whole list before, or has just started
+def test_a_word_list_that_was_read_half_written_is_read_again(book, tmp_path, price):
+    says = lambda text: json.loads(translate_json(json.dumps([text]).encode()))[0]
+    words, whole = tmp_path / "english.json", json.dumps({"再续一次。": "Once more."})
+    if price == "Prices":
+        says("行情")
+    words.write_text(whole[:-1] + " ", encoding="utf-8")
+    seen = words.stat()
+    assert (says("再续一次。"), says("行情")) == ("再续一次。", price)
+    words.write_text(whole, encoding="utf-8")
+    os.utime(words, ns=(seen.st_atime_ns, seen.st_mtime_ns))  # in the same tick of the clock, and as long as before
+    assert says("再续一次。") == "Once more."
+
+
+def test_a_name_that_comes_later_keeps_its_capital(book, tmp_path):
+    """Which words are names is read from the whole list, so it is found out again with every version of it."""
+    says = lambda text: json.loads(translate_json(json.dumps([text]).encode()))[0]
+    assert says("行情：未知") == "Prices: unknown"
+    (tmp_path / "english.json").write_text(json.dumps({"北证": "Beizheng", "取自北证": "Taken from Beizheng"}), encoding="utf-8")
+    assert says("行情：北证") == "Prices: Beizheng"
 
 
 def test_what_a_page_sends_back_is_never_translated(book):

@@ -119,13 +119,14 @@ def test_a_code_nobody_knows_is_named_so(client, runtime):
     _listed(runtime, ("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("G.SZ", "旧", "delisted", "SZ_Main", "1999-01-01"))
     assert asked("123456.SH")["issues"][0]["message"] == "证券主表里没有 123456.SH。请核对代码，或者用名称查找。"
     _priced(runtime)
-    _snapshot(runtime, "2026-05-22", [("A.SZ", 12.1, 11.0, 4e8), ("N.SZ", 9.0, 9.0, 1e8)])
+    _snapshot(runtime, "2026-05-22", [("A.SZ", 12.1, 11.0, 4e8), ("N.SZ", 9.0, 9.0, 1e8), ("Q.SZ", 0.0, 7.0, 0.0)])
     unknown = asked("123456.sh")
     assert (unknown["data"], [issue["code"] for issue in unknown["issues"]]) == (None, ["unknown_symbol"])
     assert unknown["issues"][0]["message"] == "证券主表和 2026-05-22 的收盘快照里都没有 123456.SH。请核对代码，或者用名称查找。"
     english = asked("123456.SH", **{"Accept-Language": "en"})["issues"][0]["message"]
     assert english == "Neither the security master nor the closing snapshot of 2026-05-22 has 123456.SH. Check the code, or search by the Chinese name."
     assert (asked("G.SZ")["data"], asked("G.SZ")["issues"]) == (None, [])  # known, but without prices on this machine
+    assert (asked("Q.SZ")["data"], asked("Q.SZ")["issues"]) == (None, [])  # in the snapshot, and it did not trade that day
     assert asked("N.SZ")["data"]["snapshot"]["lastPrice"] == 9.0  # listed after the list was made
 
 
@@ -465,6 +466,16 @@ def test_a_note_can_be_taken_back_until_somebody_has_decided_on_it(client, runti
     assert client.delete("/api/feedback/..%2F20261225T010203-abcdef").status_code == 404
     assert client.delete("/api/feedback/20261225T010203-abcdef").status_code == 404 and outside.is_file()
     assert [note["id"] for note in client.get("/api/feedback").json()["data"]] == [kept]
+
+
+def test_of_two_pages_that_take_a_note_back_the_second_learns_that_it_is_gone(client, runtime):
+    note = client.post("/api/feedback", json=NOTE).json()["data"]["id"]
+    with ThreadPoolExecutor(2) as pool:
+        with FeedbackService(runtime)._alone():  # both have found the note and wait for their turn
+            asked = [pool.submit(client.delete, f"/api/feedback/{note}") for _ in range(2)]
+            with pytest.raises(TimeoutError):
+                asked[0].result(0.5)
+        assert sorted(each.result(10).status_code for each in asked) == [200, 404]
 
 
 def test_a_note_is_either_answered_or_taken_back(client, runtime, monkeypatch):
