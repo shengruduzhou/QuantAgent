@@ -66,10 +66,28 @@ def test_a_missing_session_fails_and_a_changed_file_is_not_built(tmp_path):
     assert json.loads((tmp_path / "v1/checks.json").read_text())["000001"]["wrong"] == {"sessions without a level": ["2010-01-06"]}
     (raw / "000001.json").write_bytes(b"{}")
     with pytest.raises(SystemExit, match="is not the file that was fetched"):
-        levels.build(raw, tmp_path / "v1", CALENDAR[-1], CALENDAR)
+        levels.build(raw, tmp_path / "v2", CALENDAR[-1], CALENDAR)
+
+
+def _calendar(tmp_path):
+    pd.DataFrame({"trade_date": CALENDAR, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    return ["--end", DAYS[-1], "--calendar", str(tmp_path / "calendar.parquet")]
 
 
 def test_nothing_is_asked_without_leave(tmp_path, capsys):
-    pd.DataFrame({"trade_date": CALENDAR, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
-    assert levels.main(["fetch", "--end", DAYS[-1], "--calendar", str(tmp_path / "calendar.parquet"), "--raw", str(tmp_path / "raw")]) == 2
-    assert "--allow-network" in capsys.readouterr().out and not (tmp_path / "raw").exists()
+    assert levels.main([*_calendar(tmp_path), "--folder", str(tmp_path / "2026-12-28")]) == 2
+    assert "--allow-network" in capsys.readouterr().out and not (tmp_path / "2026-12-28").exists()
+
+
+def test_a_finished_table_and_its_answers_are_never_written_again(tmp_path, capsys, monkeypatch):
+    folder = tmp_path / "2026-12-28"
+    _raw(folder / "raw")
+    # the answers are here already, so the table is built without the network
+    assert levels.main([*_calendar(tmp_path), "--folder", str(folder)]) == 0
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    assert (folder / "indexes.manifest.json") in before
+    monkeypatch.setattr(levels, "fetch", lambda *_: pytest.fail("asked again"))
+    assert levels.main([*_calendar(tmp_path), "--folder", str(folder), "--allow-network"]) == 2
+    assert levels.build(folder / "raw", folder, CALENDAR[-1], CALENDAR) == 2
+    assert "never written again" in capsys.readouterr().out
+    assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before

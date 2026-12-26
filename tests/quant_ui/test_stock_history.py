@@ -105,6 +105,7 @@ def test_snapshots_after_the_panel_go_on_and_shared_days_must_agree(runtime):
 
 
 def test_an_ex_date_the_factors_were_read_before_is_taken_from_the_exchange(runtime):
+    _calendar(runtime, SESSIONS)
     _panel(runtime, _rows(DAYS))
     _factors(runtime)                                    # read 25 December: it knows the days up to the 24th
     _snapshot(runtime, "2026-12-25", 6.3, 6.0)           # five for five, says the exchange
@@ -199,3 +200,50 @@ def test_the_history_is_read_again_only_when_a_file_changes(runtime, monkeypatch
     assert histories.of(SYMBOL) is histories.of(SYMBOL) and len(read) == 1
     _snapshot(runtime, "2026-12-28", 12.6, 12.0)
     assert len(histories.of(SYMBOL).bars) == 5 and len(read) == 2
+
+
+def _calendar(runtime, days):
+    path = runtime / "data/u0/pit/trading_calendar.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"trade_date": pd.to_datetime(days), "is_open": True}).to_parquet(path, index=False)
+
+
+#: The sessions of the examples below.
+SESSIONS = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29"]
+
+
+def test_a_missed_evening_is_not_taken_for_an_ex_date(runtime):
+    """No capture of the 25th: the exchange's previous close of the 28th is the close of the 25th, which nobody holds."""
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS))                                # ends on the 24th at 12.0
+    _factors(runtime)
+    _snapshot(runtime, "2026-12-28", 13.1, 13.0)
+    history = _of(runtime)
+    assert list(history.bars["close"]) == [10.0, 11.0, 11.0, 12.0, 13.1]
+    assert "2026-12-24 与 2026-12-28 之间缺 2026-12-25，不知道其间有没有除权，价格没有调整" in history.notes
+    assert not any("除权：按交易所" in note for note in history.notes)
+    _snapshot(runtime, "2026-12-25", 13.0, 12.0)                # captured after all: an ordinary rise, and no ex-date
+    assert list(_of(runtime).bars["close"]) == [10.0, 11.0, 11.0, 12.0, 13.0, 13.1]
+    assert not any("除权" in note for note in _of(runtime).notes)
+
+
+def test_a_record_set_aside_is_not_taken_for_an_ex_date(runtime):
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows([*DAYS[:2], DAYS[3]]))                # the 23rd is in quarantine
+    _factors(runtime, steps=(("1900-01-01", 1.0),), read="2026-12-23T01:00:00+00:00")
+    _snapshot(runtime, "2026-12-24", 12.0, 11.0)
+    history = _of(runtime)
+    assert list(history.bars["close"]) == [20.0, 22.0, 12.0]
+    assert "2026-12-22 与 2026-12-24 之间缺 2026-12-23，不知道其间有没有除权，价格没有调整" in history.notes
+
+
+def test_a_step_the_table_already_holds_is_not_applied_again(runtime):
+    """Read on the ex-date itself, after the vendor had put it in."""
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime, read="2026-12-23T01:00:00+00:00")         # the table has the step of the 23rd
+    _snapshot(runtime, "2026-12-23", 11.0, 11.0)
+    _snapshot(runtime, "2026-12-24", 12.0, 11.0)
+    history = _of(runtime)
+    assert list(history.bars["close"]) == [10.0, 11.0, 11.0, 12.0]
+    assert not any("除权：按交易所" in note for note in history.notes)

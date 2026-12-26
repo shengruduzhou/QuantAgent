@@ -18,7 +18,9 @@ from quantagent.factors import chart_formula as cf
 from services.quant_api.services.stock_history import History, StockHistories
 
 FOLDER = "metric"
-INDEX_TABLE = Path("data/u0/index_levels/v1/indexes.parquet")
+#: Tables of index levels: the newest complete folder of a day of reading, else the first one.
+INDEX_ROOT = Path("data/u0/index_levels")
+INDEX_TABLE = INDEX_ROOT / "v1/indexes.parquet"
 #: The index a formula means by INDEXC/H/L: of the stock's exchange; Beijing has none of its own here.
 INDEX_OF = {"SH": ("000001", "上证指数"), "SZ": ("399001", "深证成指"), "BJ": ("000985", "中证全指")}
 SHARES = "data/u0/pit_*_fund_forward/shares/share_capital.parquet"
@@ -74,16 +76,23 @@ class ChartFormulas:
                 for name, (formula, reason, _) in self._formulas().items()]
 
     # -- the inputs beside the bars -------------------------------------------
-    def _index(self, symbol: str, days: pd.Series) -> tuple[pd.DataFrame | None, str]:
+    def _index_table(self) -> Path:
+        finished = sorted((self.root / INDEX_ROOT).glob("????-??-??/indexes.manifest.json"))
+        return finished[-1].with_name("indexes.parquet") if finished else self.root / INDEX_TABLE
+
+    def _index(self, symbol: str, days: pd.Series) -> tuple[pd.DataFrame | None, list[str]]:
         """The index's high, low and close on the stock's days, and what to say of it."""
         code, label = INDEX_OF.get(symbol.rsplit(".", 1)[-1], INDEX_OF["BJ"])
-        table = self._once(self.root / INDEX_TABLE, pd.read_parquet)
+        table = self._once(self._index_table(), pd.read_parquet)
         if table is None:
-            return None, f"本机没有{label}的点位：用到大盘的数值是空的"
+            return None, [f"本机没有{label}的点位：用到大盘的数值是空的"]
         mine = table[(table["index_code"] == code) & (table["quality_status"] == "OK")].set_index("trade_date")
+        said = [f"大盘指数用的是{label}（{code}），点位从 {mine.index.min():%Y-%m-%d} 到 {mine.index.max():%Y-%m-%d}"]
+        if (late := int((days > mine.index.max()).sum())):
+            said.append(f"大盘指数只到 {mine.index.max():%Y-%m-%d}，之后的 {late} 天用到大盘的评分算不出来")
         mine = mine[["close", "high", "low"]].reindex(days)
         mine.columns = ["index_close", "index_high", "index_low"]
-        return mine.reset_index(drop=True), f"大盘指数用的是{label}（{code}），点位从 {table['trade_date'].min():%Y-%m-%d} 到 {table['trade_date'].max():%Y-%m-%d}"
+        return mine.reset_index(drop=True), said
 
     def _float_shares(self, symbol: str, days: pd.Series) -> tuple[np.ndarray | None, str]:
         for path in sorted(self.root.glob(SHARES), reverse=True):
@@ -142,7 +151,7 @@ class ChartFormulas:
                 more["float_shares"] = values
         if needs & {"index_close", "index_high", "index_low"}:
             table, said = self._index(history.symbol, raw["trade_date"])
-            notes.append(said)
+            notes += said
             if table is not None:
                 more.update({column: table[column].to_numpy() for column in table})
         raw = raw.assign(**more)

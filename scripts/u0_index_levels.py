@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """The index of each exchange, open to close, from its publisher: what the owner's chart formulas read as INDEXC/H/L.
 
-    fetch   上证指数 and 中证全指 from China Securities Index, 深证成指 from its publisher cnindex.com.cn: one request each,
-            2010 to --end; needs --allow-network
-    build   OUT/indexes.parquet, its manifest and OUT/checks.json; a day that fails a check is marked SUSPECT in its row,
-            and nothing reads such a row
+    AI_quant_venv/bin/python3 scripts/u0_index_levels.py --allow-network
 
-    AI_quant_venv/bin/python3 scripts/u0_index_levels.py fetch --allow-network --end 2026-12-25
+One command, three requests: 上证指数 and 中证全指 from China Securities Index, 深证成指 from its publisher cnindex.com.cn,
+2010 to the last session that is over (or --end). It writes u0/index_levels/<day of reading>/: raw/ with what was
+answered, indexes.parquet, checks.json and, last, indexes.manifest.json. A folder is complete only with its manifest,
+and a complete one is never written again, so every table keeps the answers it was built from. The page reads the newest
+complete one. A day that fails a check is marked SUSPECT in its row and nothing reads such a row.
 
-Both publishers allow private use only: the files are not to be passed on. `u0/index_futures/v1` holds closing levels of five
-indexes for the hedging study and is not touched. Exit codes: 1 files that failed, 2 refused, 4 a gate that did not pass.
+Both publishers allow private use only: the files are not to be passed on. `u0/index_futures/v1` holds closing levels of
+five indexes for the hedging study and is not touched. Exit codes: 1 files that failed, 2 refused, 4 a row that did not
+pass a gate (the table is written; 000985 on 2011-08-02 never passes).
 """
 from __future__ import annotations
 
@@ -29,7 +31,8 @@ import u0_index_futures as futures  # noqa: E402
 from quantagent.data.ashare.http import RETRY_ENTITLEMENT, RETRY_RATE_LIMITED, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame  # noqa: E402
 
-RAW, OUT = futures.U0 / "index_levels/raw", futures.U0 / "index_levels/v1"
+ROOT_OF_TABLES = futures.U0 / "index_levels"
+MANIFEST = "indexes.manifest.json"
 SHENZHEN = "https://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat?indexCode={}&startDate=2010-01-01&endDate={:%Y-%m-%d}&frequency=day"
 INDEXES = {"000001": "上证指数", "399001": "深证成指", "000985": "中证全指"}
 #: A publisher's close is the close before plus the change it states, to the cent of each.
@@ -92,6 +95,9 @@ def fetch(raw: Path, end: pd.Timestamp, client: HttpClient) -> int:
 
 
 def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex) -> int:
+    if (out / MANIFEST).exists():
+        print(f"{out} is finished: a finished table is never written again")
+        return 2
     kept = json.loads((raw / "files.json").read_text())
     if missing := [code for code in INDEXES if f"{code}.json" not in kept]:
         print(f"not fetched: {', '.join(missing)}")
@@ -133,8 +139,9 @@ def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex) -
         required_columns=["trade_date", "index_code", "open", "high", "low", "close", "source", "source_endpoint", "retrieved_at", "available_at", "quality_status"],
         pit_violation_count=0, extra={"gates": report}, warnings=failed)
     manifest.quality_status = "failed" if failed else manifest.quality_status
-    manifest.write(out / "indexes.manifest.json")
     (out / "checks.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    manifest.write(out / f"{MANIFEST}.part")             # the folder is complete once this has its name
+    (out / f"{MANIFEST}.part").replace(out / MANIFEST)
     for code, found in report.items():
         print(code, found["rows"], found["verdict"], len(found["rows on days without a session, left out"]), "left out",
               {name: len(days) for name, days in found["wrong"].items()})
@@ -143,24 +150,33 @@ def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex) -
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["fetch", "build"])
-    parser.add_argument("--raw", type=Path, default=RAW)
-    parser.add_argument("--out", type=Path, default=OUT)
-    parser.add_argument("--end", type=pd.Timestamp, required=True, help="last session; one that is over")
+    parser.add_argument("--end", type=pd.Timestamp, help="last session, one that is over; default: the newest such")
+    parser.add_argument("--folder", type=Path, help="where to write; default: u0/index_levels/<today in Beijing>")
     parser.add_argument("--calendar", type=Path, default=futures.U0 / "pit/trading_calendar.parquet")
     parser.add_argument("--allow-network", action="store_true")
     args = parser.parse_args(argv)
     calendar = pd.read_parquet(args.calendar)
     calendar = pd.DatetimeIndex(calendar.loc[calendar["is_open"], "trade_date"]).sort_values()
-    if args.end not in calendar or args.end + futures.KNOWN_FROM > pd.Timestamp.now("Asia/Shanghai").tz_localize(None):
+    now = pd.Timestamp.now("Asia/Shanghai").tz_localize(None)
+    over = calendar[calendar + futures.KNOWN_FROM <= now]
+    end = args.end if args.end is not None else over[-1]
+    if end not in over:
         print("--end has to be a session that is over")
         return 2
-    if args.command == "build":
-        return build(args.raw, args.out, args.end, calendar)
-    if not args.allow_network:
-        print("fetch asks www.csindex.com.cn and hq.cnindex.com.cn: pass --allow-network")
+    folder = args.folder or ROOT_OF_TABLES / f"{now:%Y-%m-%d}"
+    if (folder / MANIFEST).exists():
+        print(f"{folder} is finished: a finished table is never written again (one folder a day; --folder for another)")
         return 2
-    return fetch(args.raw, args.end, HttpClient(timeout=60, max_attempts=1, user_agent=AGENT, max_bytes=futures.LARGEST, follow_redirects=False))
+    book = folder / "raw/files.json"
+    have = json.loads(book.read_text()) if book.exists() else {}
+    if any(pd.Timestamp(have.get(f"{code}.json", {}).get("through", "1900-01-01")) < end for code in INDEXES):
+        if not args.allow_network:
+            print("this asks www.csindex.com.cn and hq.cnindex.com.cn: pass --allow-network")
+            return 2
+        client = HttpClient(timeout=60, max_attempts=1, user_agent=AGENT, max_bytes=futures.LARGEST, follow_redirects=False)
+        if failed := fetch(folder / "raw", end, client):
+            return failed
+    return build(folder / "raw", folder, end, calendar)
 
 
 if __name__ == "__main__":

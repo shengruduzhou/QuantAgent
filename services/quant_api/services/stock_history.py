@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -194,24 +195,43 @@ class StockHistories:
         return pages[["symbol", "effective_date", "hfq_factor"]], read.date().isoformat()
 
     def _since(self, symbol: str, rows: pd.DataFrame, factors: pd.DataFrame, read: str, said: dict[str, float]) -> tuple[pd.DataFrame, list[str]]:
-        """Steps of the sessions the table cannot know of, from the previous close the exchange published for them."""
-        notes, unknown, added = [], [], []
-        level = float(factors["hfq_factor"].iloc[-1]) if len(factors) else 1.0
-        late = rows.index[rows["trade_date"] >= pd.Timestamp(read)]
-        for at in late:
-            day = rows.at[at, "trade_date"].date().isoformat()
-            if day not in said or at == 0:
-                unknown.append(day)
+        """Steps of the sessions the table cannot know of, from the previous close the exchange published for them.
+        Only where the bar before is the session before: across a session that is missing here (not captured, or a record
+        set aside) the difference can be that day's own change, so no step is made and the days are named."""
+        notes, unknown, apart, added = [], [], [], []
+        sessions = read_sessions(self.root)[0]
+        before_of = dict(zip(sessions[1:], sessions[:-1]))
+        table = factors.sort_values("effective_date")
+
+        def level(day: pd.Timestamp) -> float:
+            found = table.loc[table["effective_date"] <= day, "hfq_factor"]
+            return float(found.iloc[-1]) if len(found) else 1.0
+
+        for at in rows.index[rows["trade_date"] >= pd.Timestamp(read)]:
+            day = rows.at[at, "trade_date"]
+            if (name := day.date().isoformat()) not in said or at == 0:
+                unknown.append(name)
                 continue
-            before = float(rows.at[at - 1, "close"])
-            if abs(said[day] - before) > HALF_TICK:
-                level *= before / said[day]
-                added.append({"symbol": symbol, "effective_date": rows.at[at, "trade_date"], "hfq_factor": level})
-                notes.append(f"{day} 除权：按交易所公布的昨收调整（复权因子读到这一天之前）")
+            previous, before = rows.at[at - 1, "trade_date"], float(rows.at[at - 1, "close"])
+            if abs(said[name] - before) <= HALF_TICK:
+                continue
+            if table["effective_date"].between(previous, day, inclusive="right").any():
+                continue                              # a table read on the ex-date holds this step already
+            if before_of.get(day.date()) != previous.date():
+                gone = [d.isoformat() for d in sessions if previous.date() < d < day.date()]
+                apart.append((previous.date().isoformat(), name, gone))
+                continue
+            added.append((day, before / said[name]))
+            notes.append(f"{name} 除权：按交易所公布的昨收调整（复权因子读到这一天之前）")
+        for first, then, gone in apart:
+            notes.append(f"{first} 与 {then} 之间缺 {'、'.join(gone)}，不知道其间有没有除权，价格没有调整" if gone else
+                         f"{first} 与 {then} 之间是否有除权，日历够不到，价格没有调整")
         if unknown:
             notes.append(f"复权因子读到 {read} 之前，之后的 {len(unknown)} 天没有交易所昨收可核对，不知道有没有除权")
         if added:
-            factors = pd.concat([factors, pd.DataFrame(added)], ignore_index=True)
+            days = sorted({*table["effective_date"], *(day for day, _ in added)})
+            factors = pd.DataFrame({"symbol": symbol, "effective_date": days,
+                                    "hfq_factor": [level(day) * math.prod(step for since, step in added if since <= day) for day in days]})
         return factors, notes
 
     def _doubts(self, symbol: str, rows: pd.DataFrame, factors: pd.DataFrame) -> list[str]:
