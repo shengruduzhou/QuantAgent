@@ -92,11 +92,13 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
       </>
     );
   };
-  // A click on the button reaches the row, so the row is the one place that listens.
+  // A click on the button reaches the row, so the row is the one place that listens. A link in a row leads elsewhere and chooses nothing:
+  // the choice is written into the address, and would take the reader straight back.
   const state = (row: Row, key: string) => ({
     "data-selected": key === selected || undefined,
     "data-withdrawn": withdrawn?.(row) || undefined,
     onClick: onSelect ? (event: MouseEvent) => {
+      if ((event.target as Element).closest("a[href]")) return;
       onSelect(key);
       pressed(key, event.currentTarget);
     } : undefined,

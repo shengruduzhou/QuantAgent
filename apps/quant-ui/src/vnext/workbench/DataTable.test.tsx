@@ -69,6 +69,15 @@ test("on a phone a row is a card, and a card can be chosen like a row", () => {
   expect(onSelect.mock.calls).toEqual([["b"]]); // once, not once per element
 });
 
+test("a link inside a card leads where it says and chooses no row", () => {
+  laidOut(360);
+  const onSelect = vi.fn();
+  render(<DataTable label="因子" rows={["a"]} rowKey={(row) => row} onSelect={onSelect}
+    columns={[{ header: "名称", cell: (row) => row }, { header: <a href="#rank-ic">rank IC</a>, numeric: true, cell: () => "0.05" }]} />);
+  fireEvent.click(screen.getByRole("link", { name: "rank IC" }));
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
 test("a table that asks to stay one does, on a phone too, without its minor columns", () => {
   laidOut(360);
   show({ cards: false });
