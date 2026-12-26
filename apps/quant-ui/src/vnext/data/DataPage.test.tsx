@@ -360,12 +360,12 @@ describe("sources", () => {
 
   test("the tip has the period, the size, what became of every check, and every reason", async () => {
     await show();
-    expect(line("研究面板")).toHaveTextContent("研究面板部分通过3 项里 1 项通过2016-01-04 至 2025-08-2934 只股票，1,200 行3 项里 1 项通过，1 项部分通过，1 项未通过没有通过：“ST 有证据”有的检查没有比到每一行有的检查文件没有写明查的是哪一版");
-    expect(line("收盘快照")).toHaveTextContent("2 项里 1 项部分通过，1 项没有测量没有比全：4 天里的 2 天（2026-12-22、2026-12-25）没有做：“停牌和深交所的登记相同”");
+    expect(line("研究面板")).toHaveTextContent("研究面板部分通过3 项里 1 项通过，1 项部分通过，1 项未通过2016-01-04 至 2025-08-2934 只股票，1,200 行3 项里 1 项通过，1 项部分通过，1 项未通过没有通过：“ST 有证据”有的检查没有比到每一行有的检查文件没有写明查的是哪一版");
+    expect(line("收盘快照")).toHaveTextContent("2 项里 1 项部分通过，1 项没有做没有比全：4 天里的 2 天（2026-12-22、2026-12-25）没有做：“停牌和深交所的登记相同”");
     expect(line("之后的行情面板")).toHaveTextContent("没有通过：105 天里的 7 天；没有比全：105 天里的 81 天（2026-07-24 至 2026-11-23）"); // too many stretches to name them
     expect(line("新闻文字稿")).toHaveTextContent("2 项里 2 项部分通过没有通过：2016、2021 年；没有比全：2017–2020 年");
     expect(line("历史股本")).toHaveTextContent(/全部通过1 项里 1 项通过.*1 项里 1 项通过$/);
-    expect(line("公告标题")).toHaveTextContent("公告标题没有测量1 项里 0 项通过起止日期没有记录未记录未记录1 项里 0 项通过，1 项没有测量检查时用的是另一版文件，对现在这一版什么也没说");
+    expect(line("公告标题")).toHaveTextContent("公告标题没有测量1 项里 0 项通过，1 项没有做起止日期没有记录未记录未记录1 项里 0 项通过，1 项没有做检查时用的是另一版文件，对现在这一版什么也没说");
     expect(line("资金流")).toHaveTextContent(/没有检查过有文件不在原来的位置$/);
   });
 
@@ -403,11 +403,11 @@ describe("sources", () => {
     await show();
     const table = screen.getByRole("table", { name: "研究用的数据" });
     expect(within(table).getAllByRole("row").slice(1).map((item) => within(item).getByRole("link").textContent)).toEqual(NAMES);
-    expect(row("研究面板").textContent).toBe("研究面板 r332016-01-04 至 2025-08-2934 只股票，1,200 行部分通过 3 项里 1 项通过，1 项部分通过，1 项未通过没有通过：“ST 有证据”");
-    expect(row("公告标题")).toHaveTextContent("公告标题未记录未记录没有测量 1 项里 0 项通过，1 项没有测量检查时用的是另一版文件");
+    expect(row("研究面板").textContent?.replaceAll("\u00a0", " ")).toBe("研究面板 r332016-01-04 至 2025-08-2934 只股票，1,200 行部分通过 3 项里 1 项通过，1 项部分通过，1 项未通过没有通过：“ST 有证据”");
+    expect(row("公告标题")).toHaveTextContent("公告标题未记录未记录没有测量 1 项里 0 项通过，1 项没有做检查时用的是另一版文件");
     // Both kinds of years, and a check that failed or was not made as a whole is in the count.
     expect(row("新闻文字稿")).toHaveTextContent("1,200 行部分通过 2 项里 2 项部分通过没有通过：2016、2021；没有比全：2017–2020");
-    expect(row("收盘快照")).toHaveTextContent("部分通过 2 项里 1 项部分通过，1 项没有测量没有比全：4 天里的 2 天");
+    expect(row("收盘快照")).toHaveTextContent("部分通过 2 项里 1 项部分通过，1 项没有做没有比全：4 天里的 2 天");
     expect(row("历史股本")).toHaveTextContent(/全部通过 1 项里 1 项通过$/);
     expect(row("资金流")).toHaveTextContent("没有测量 没有检查过有文件不在原来的位置");
     // The newest closing prices are ahead of the table of daily prices, and no other row says so.
@@ -468,7 +468,7 @@ describe("sources", () => {
     const [panel, snapshots, ...others] = within(box).getAllByRole("group");
     expect(others).toEqual([]);
     // Due on the 26th, which is today in Beijing: it stands first and open.
-    expect(panel.querySelector("summary")).toHaveTextContent("之后的行情面板现在要做上一次 2026-12-26每月一次最迟 2026-12-29（周二）开盘前");
+    expect(panel.querySelector("summary")).toHaveTextContent("之后的行情面板现在要做上一次 2026-12-26每月一次 最迟 2026-12-29（周二）开盘前");
     expect(snapshots.querySelector("summary")?.textContent).toBe("收盘快照下一次 2026-12-28（周一）上一次 2026-12-25每个交易日，北京时间 16:20 到 24 点");
     expect([panel, snapshots].map((group) => (group as HTMLDetailsElement).open)).toEqual([true, false]);
     expect(panel).toHaveTextContent("两步依次做。现在的数据到 2026-12-25。取日线。cd /srv/quant && python3 scripts/panel.py fetch复制接成一张表。cd /srv/quant && python3 scripts/panel.py assemble复制");

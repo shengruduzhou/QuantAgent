@@ -218,31 +218,30 @@
 
 /* ------------------------------------------------ sources of the research data */
 
-/* Which source covers which years. The columns before the track have one width in every row, so that all bars hang on one axis;
-   the track itself draws the years and the two dates, and joins with the next one. */
-.vnext-shell .years { --subjects: 4.4em; --names: 12.6em; --states: 14.6em; --row: 28px; padding: var(--vnx-space-2) var(--vnx-space-4); font-size: var(--vnx-text-body); }
-.vnext-shell:lang(en) .years { --subjects: 7em; --names: 19.6em; --states: 17.6em; }
+/* Which source covers which years. All rows share one set of columns, so that all bars hang on one axis; where the pane is narrow,
+   the words of a state take a second line before the bars get less than 26em. The track draws the years and the two dates, and joins with the next one. */
+.vnext-shell .years { --row: 28px; display: grid; grid-template-columns: max-content max-content minmax(min-content, max-content) minmax(26em, 1fr); column-gap: var(--vnx-space-3); padding: var(--vnx-space-2) var(--vnx-space-4); font-size: var(--vnx-text-body); }
+.vnext-shell .years :is(.years-head, .years-subject, ul, li) { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.vnext-shell .years .years-subject > ul { grid-column-start: 2; margin: 0; padding: 0; list-style: none; }
 .vnext-shell .years-note { padding: var(--vnx-space-3) var(--vnx-space-4) 0; }
 .vnext-shell .years + .years-note { padding: 0 var(--vnx-space-4) var(--vnx-space-3); }
 .vnext-shell .years-note > span { display: inline-flex; align-items: center; gap: var(--vnx-space-1); margin-left: var(--vnx-space-3); }
 .vnext-shell .years-note i { width: 22px; height: 8px; }
-.vnext-shell :is(.years-head, .years li) { position: relative; display: grid; grid-template-columns: var(--names) var(--states) minmax(0, 1fr); align-items: center; }
-.vnext-shell :is(.years-head, .years ul) { margin: 0 0 0 var(--subjects); padding: 0; list-style: none; }
 .vnext-shell .years-head > div { position: relative; grid-column: -2; height: 5em; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
 .vnext-shell .years-head p { position: absolute; top: 1.6em; right: 0; bottom: 0; margin: 0; line-height: 1.5; white-space: nowrap; }
 .vnext-shell .years-head p[data-mark] { right: calc(100% - var(--returns)); padding-right: 6px; border-right: 1px solid var(--vnx-muted); }
 .vnext-shell .years-head p[data-mark="blind"] { top: 0; right: calc(100% - var(--blind)); }
-.vnext-shell .years-head b { position: absolute; bottom: 2px; padding: 0 3px; background: var(--vnx-surface-1); color: var(--vnx-muted); font-size: var(--vnx-text-micro); font-weight: 400; font-variant-numeric: tabular-nums; }
-.vnext-shell .years-head b:not(:first-of-type) { transform: translateX(-50%); }
-.vnext-shell .years-subject { position: relative; border-top: 1px solid var(--vnx-line-soft); }
-.vnext-shell .years-subject > h3 { position: absolute; margin: 0; color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 600; line-height: var(--row); }
-.vnext-shell .years li { background: var(--behind, none); }
+.vnext-shell .years-head b { position: absolute; bottom: 2px; padding: 0 3px; background: var(--vnx-surface-1); color: var(--vnx-muted); font-size: var(--vnx-text-micro); font-weight: 400; font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.vnext-shell .years-subject { border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .years-subject > h3 { margin: 0; color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 600; line-height: var(--row); }
+.vnext-shell .years li { position: relative; align-items: center; background: var(--behind, none); }
 .vnext-shell .years li:hover { --behind: color-mix(in srgb, var(--vnx-primary) 8%, var(--vnx-surface-1)); }
 .vnext-shell .years li[data-selected] { --behind: var(--vnx-surface-selected); }
 .vnext-shell .years li > a { color: var(--vnx-primary); }
 .vnext-shell .years li > a::after { content: ""; position: absolute; inset: 0; z-index: 1; } /* the whole row leads there */
 .vnext-shell .years li > .ops-state { font-size: var(--vnx-text-small); white-space: nowrap; }
-.vnext-shell .years li > .ops-state > small { margin-left: var(--vnx-space-1); font-weight: 400; }
+.vnext-shell .years li > .ops-state > svg { flex: none; }
+.vnext-shell .years li > .ops-state > small { margin-left: var(--vnx-space-1); font-weight: 400; white-space: normal; word-break: keep-all; }
 .vnext-shell .years-track {
   --at-returns: var(--returns, -1px);
   position: relative;
@@ -266,19 +265,20 @@
 .vnext-shell [data-missed="failed"] { border: 1px solid var(--vnx-danger); background: var(--behind, var(--vnx-surface-1)); }
 .vnext-shell .years-note [data-missed="unmeasured"] { background-color: var(--vnx-warning); }
 /* The days of a bar and what its checks found, under the pointer and for the keyboard; the table below has them as text. */
-.vnext-shell .years-track > small { --middle: calc((var(--from, 0%) + var(--to, 0%)) / 2); position: absolute; bottom: calc(50% + 9px); left: clamp(0px, var(--middle) - 13em, 100% - 26em); z-index: 2; width: 26em; padding: var(--vnx-space-1) var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 6px 18px var(--vnx-shadow); opacity: 0; pointer-events: none; transition: opacity var(--vnx-fast) var(--vnx-ease); }
+.vnext-shell .years-track > small { --middle: calc((var(--from, 0%) + var(--to, 0%)) / 2); position: absolute; bottom: calc(50% + 9px); left: min(100% - 26em, max(0px, var(--middle) - 13em)); z-index: 2; width: 26em; padding: var(--vnx-space-1) var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 6px 18px var(--vnx-shadow); opacity: 0; pointer-events: none; transition: opacity var(--vnx-fast) var(--vnx-ease); }
 .vnext-shell .years-track > small > :is(strong, span) { display: block; }
 .vnext-shell .years-track > small > strong { color: var(--vnx-text-bright); }
 .vnext-shell :is(.years-track > small > span, .source-list td > small)::first-letter { text-transform: uppercase; }
 .vnext-shell .years li:is(:hover, :has(a:focus-visible)) small { opacity: 1; }
 
-@container pane (max-width: 900px) {
-  .vnext-shell :is(.years-head, .years ul) { margin-left: 0; }
-  .vnext-shell :is(.years-head, .years li) { display: flex; flex-wrap: wrap; column-gap: var(--vnx-space-3); } /* a state that finds no room beside a long name goes below it */
+@container pane (max-width: 1000px) {
+  .vnext-shell .years, .vnext-shell .years :is(.years-subject, ul) { display: block; }
+  .vnext-shell .years :is(.years-head, li) { display: flex; flex-wrap: wrap; column-gap: var(--vnx-space-3); } /* a state that finds no room beside a long name goes below it */
   .vnext-shell :is(.years-head > div, .years-track) { flex: 0 0 100%; min-height: 20px; }
+  .vnext-shell .years li { padding: var(--vnx-space-1) 0; }
   .vnext-shell .years li > :is(a, .ops-state) { line-height: 24px; }
   .vnext-shell .years-head b:nth-of-type(even) { display: none; }
-  .vnext-shell .years-subject > h3 { position: static; }
+  .vnext-shell .years-head b:first-of-type { transform: none; }
 }
 
 /* What nobody but the reader does: one line each, with the steps and the commands inside. */
@@ -286,11 +286,11 @@
 .vnext-shell .source-work > details { padding: 0 var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); }
 .vnext-shell .source-work > details:first-child { border-top: 0; }
 .vnext-shell .source-work summary { display: grid; grid-template-columns: 14.6em 13.4em 10.4em minmax(0, 1fr); gap: 0 var(--vnx-space-4); align-items: baseline; list-style: none; }
-.vnext-shell .source-work summary > strong { color: var(--vnx-text); font-size: var(--vnx-text-body); font-weight: 600; }
-.vnext-shell .source-work summary > strong::before { content: "▸"; display: inline-block; width: 1.2em; color: var(--vnx-muted); }
+.vnext-shell .source-work summary > strong { display: flex; color: var(--vnx-text); font-size: var(--vnx-text-body); font-weight: 600; }
+.vnext-shell .source-work summary > strong::before { content: "▸"; flex: 0 0 1.2em; color: var(--vnx-muted); }
 .vnext-shell .source-work details[open] > summary > strong::before { content: "▾"; }
-.vnext-shell .source-work summary small { display: inline-block; margin-left: var(--vnx-space-2); }
-.vnext-shell:lang(en) .source-work summary { grid-template-columns: 19em 13em 11.4em minmax(0, 1fr); }
+.vnext-shell .source-work summary small { display: inline-block; }
+.vnext-shell:lang(en) .source-work summary { grid-template-columns: 19.4em 12.2em 11.2em minmax(0, 1fr); }
 .vnext-shell .source-work em { font-style: normal; font-weight: 600; color: var(--vnx-warning); }
 .vnext-shell .source-work :is(p, ol) { margin: 0 0 var(--vnx-space-2); }
 .vnext-shell .source-work ol { padding-left: 1.4em; }
@@ -298,7 +298,6 @@
 @container pane (max-width: 900px) {
   .vnext-shell .source-work summary, .vnext-shell:lang(en) .source-work summary { grid-template-columns: max-content minmax(0, 1fr); }
   .vnext-shell .source-work summary > :is(strong, :last-child) { grid-column: 1 / -1; }
-  .vnext-shell .source-work summary small { margin-left: 0; }
 }
 
 /* A row of the table has two lines: the result and its reason get the room. */

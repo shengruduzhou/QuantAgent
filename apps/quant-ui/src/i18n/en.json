@@ -163,7 +163,7 @@
  "{0} 项未通过": "{0} failed",
  "{0} 项检查中 {1} 项没有通过：{2}": "{1} of {0} checks failed: {2}",
  "{0} 项检查失败": "{0} {0:check|checks} failed",
- "{0} 项没有测量": "{0} not measured",
+ "{0} 项没有做": "{0} not made",
  "{0} 项等下次检查": "{0} {0:waits|wait} for the next check",
  "{0} 项结构检查全部通过": "All {0} structural checks passed",
  "{0} 项要求没有满足": "{0} {0:requirement|requirements} not met",

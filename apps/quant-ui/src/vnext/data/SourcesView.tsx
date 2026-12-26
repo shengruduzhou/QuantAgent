@@ -53,21 +53,20 @@ function size({ rows, stocks }: Pick<DataSource, "rows" | "stocks">): string {
   return stocks ? t("{0} 只股票，{1} 行", count(stocks), count(rows)) : t("{0} 行", count(rows));
 }
 
-/** How many checks there are and what became of each: "13 项里 12 项通过", "1 项未通过". */
-function counts({ checks }: DataSource): string[] {
+/** How many checks there are and what became of each: "13 项里 12 项通过，1 项未通过". A line breaks only between two of these parts. */
+function counted({ checks }: DataSource): string {
   const of = (state: SourceState): number => checks.filter((check) => check.state === state).length;
   const [all, passed, limited, failed, unmeasured] = [checks.length, of("passed"), of("limited"), of("failed"), of("unmeasured")];
-  if (!all) return [t("没有检查过")];
+  if (!all) return t("没有检查过");
   // "0 of 8 passed" beside "partly passed" would look like a contradiction.
   const inPart = !passed && limited > 0;
   return [
     inPart ? t("{0} 项里 {1} 项部分通过", all, limited) : t("{0} 项里 {1} 项通过", all, passed),
     limited && !inPart ? t("{0} 项部分通过", limited) : "",
     failed ? t("{0} 项未通过", failed) : "",
-    unmeasured ? t("{0} 项没有测量", unmeasured) : "",
-  ].filter(Boolean);
+    unmeasured ? t("{0} 项没有做", unmeasured) : "",
+  ].filter(Boolean).map((part) => part.replaceAll(" ", "\u00a0")).join(t("，"));
 }
-const counted = (source: DataSource): string => counts(source).join(t("，"));
 
 /** "2016", "2017–2020"; some parts are several years themselves: "2014-2015". */
 function years([first, last]: [string, string]): string {
@@ -118,7 +117,7 @@ function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
               <strong>{label}</strong>
               {next === null ? <em>{t("读不到交易日历，算不出下一次")}</em> : next <= chinaToday() ? <em>{t("现在要做")}</em> : <span>{t("下一次 {0}", withWeekday(next))}</span>}
               <span>{done ? t("上一次 {0}", done) : t("还没有做过")}</span>
-              <span>{often}{until ? <small>{t("最迟 {0}开盘前", withWeekday(until))}</small> : null}</span>
+              <span>{often}{until ? <> <small>{t("最迟 {0}开盘前", withWeekday(until))}</small></> : null}</span>
             </summary>
             <p>{note}{gap}{through ? t("现在的数据到 {0}。", through) : null}</p>
             {steps.length > 1 ? <ol>{steps.map(({ does, command }) => <li key={command}>{does}<Command>{command}</Command></li>)}</ol> : steps.map(({ does, command }) => <div key={command}>{does}<Command>{command}</Command></div>)}
@@ -166,7 +165,7 @@ function Years({ sources, returnsUntil, blindFrom, selected, pressed }: DataSour
                 return (
                   <li key={id} data-selected={id === selected || undefined}>
                     <Name source={source} selected={selected} pressed={pressed} />
-                    <span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}<small>{counts(source)[0]}</small></span>
+                    <span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}<small>{counted(source)}</small></span>
                     <div className="years-track" style={dateStart && dateEnd ? { "--from": at(dateStart), "--to": at(dateEnd) } as CSSProperties : undefined}>
                       {dateStart && dateEnd ? <i data-tone={tone} data-earlier={Date.parse(dateStart) < first || undefined} /> : <em>{t("起止日期没有记录")}</em>}
                       {/* What failed is drawn last: a year can have failed in one check and be missing in another. */}
