@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from io import StringIO
 from typing import Any, Iterable, Sequence
 
 import pandas as pd
@@ -435,8 +436,10 @@ class SinaSource:
         cols = list(contracts.CORPORATE_ACTIONS.columns)
         if not outcome.ok:
             return _empty(self.name, outcome, cols)
+        if not (outcome.text or "").strip():      # answered 200 with nothing: no statement about dividends
+            return _empty(self.name, outcome, cols, RETRY_TRANSIENT, "empty page")
         try:
-            tables = pd.read_html(outcome.text or "", attrs={"id": "sharebonus_1"})
+            tables = pd.read_html(StringIO(outcome.text), attrs={"id": "sharebonus_1"})
         except (ValueError, ImportError) as exc:
             return _empty(self.name, outcome, cols, RETRY_PERMANENT, f"parse: {str(exc)[:100]}")
         if not tables or tables[0].empty:
