@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.quant_api.config import ApiSettings
+from services.quant_api.services.operations_health import _CHECKS
 from services.quant_api.services.register import LEDGER, REGISTER, RegisterService
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,7 +54,8 @@ def test_open_decisions_come_by_deadline_then_by_age_and_answers_newest_first(re
     assert [row["asked"] for row in others] == sorted(row["asked"] for row in others)
     assert [row["answered"] for row in answered] == sorted((row["answered"] for row in answered), reverse=True)
     for row in (*waiting, *answered):
-        assert set(row) - {"files", "neededBy", "choices", "silence"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
+        assert row.get("settles", "panel_integrity") in _CHECKS, row["id"]  # a finding of the healthcheck, which then asks this question
+        assert set(row) - {"files", "neededBy", "choices", "silence", "settles"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
         assert bool(row["answered"]) == bool(row["answer"]) and (ROOT / row["source"]).is_file(), row["id"]
         assert row["answered"] is None or row["asked"] <= row["answered"], row["id"]
         # A question about files names them, and its source names the same ones.

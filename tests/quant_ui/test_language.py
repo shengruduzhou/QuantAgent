@@ -56,6 +56,12 @@ def _strings(value) -> list[str]:
     return [value] if isinstance(value, str) and HAN.search(value) else []
 
 
+def test_a_void_result_has_one_english_name():
+    """作废 was "invalidated", "invalid", "void" and "lapsed", on pages that lead to each other."""
+    pages = json.loads((ROOT / "apps/quant-ui/src/i18n/en.json").read_text(encoding="utf-8"))
+    assert {zh: en for words in (WORDS, pages) for zh, en in words.items() if "作废" in zh and "void" not in en.lower()} == {}
+
+
 def test_every_text_of_the_services_has_an_english_version():
     missing = {f"{path.name}:{line}": text for path in SERVICES.rglob("*.py") for text, line in _texts(ast.parse(path.read_text(encoding="utf-8"))).items() if text not in WORDS}
     assert missing == {}
@@ -230,6 +236,21 @@ def test_what_a_file_or_a_person_says_is_shown_as_it_was_written(book, path):
     app.get(path)(lambda: {"data": {"text": "行情，未知"}, "issues": [{"message": "行情"}]})
     answer = TestClient(app).get(path, headers={"Accept-Language": "en"}).json()
     assert answer == {"data": {"text": "行情，未知"}, "issues": [{"message": "Prices"}]}
+
+
+def test_the_notes_on_the_factors_are_read_as_soon_as_their_file_is_whole(book, monkeypatch, tmp_path):
+    """A service whose first question came while the file was being written answered 500."""
+    import services.quant_api.language as language
+
+    whole, file = language.FACTOR_NOTES.read_text(encoding="utf-8"), tmp_path / "factor_notes.json"
+    note = next(note for note in json.loads(whole).values() if "，" not in note["zh"])
+    file.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    monkeypatch.setattr(language, "FACTOR_NOTES", file)
+    monkeypatch.setattr(language, "_notes", {})
+    said = lambda: json.loads(translate_json(json.dumps({"text": note["zh"]}).encode()))["text"]
+    assert factor_notes() == {} and said() == note["zh"]
+    file.write_text(whole, encoding="utf-8")
+    assert said() == note["en"] and len(factor_notes()) == len(json.loads(whole))
 
 
 def test_the_first_language_of_the_request_decides(book):

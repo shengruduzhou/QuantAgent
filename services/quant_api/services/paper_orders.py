@@ -96,8 +96,8 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, recorded, short_of_limit
-from services.quant_api.services.schedule import prices_on
+from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, reasons_of, recorded, short_of_limit
+from services.quant_api.services.schedule import CLOSING_SNAPSHOT, prices_on, scheduled
 
 logger = logging.getLogger(__name__)
 
@@ -745,13 +745,13 @@ class PaperOrderService:
         return shares, bought
 
     def _judge(self, request: PaperOrderRequest, session: str) -> tuple[bool, list[dict[str, str]], Any, Any]:
-        """Whether an order can be entered, what would keep it from filling as things stand, and the last bar with the
+        """Whether an order can be entered, what would keep it from filling as things stand, and the last close with the
         fill it would give without its limit. Other waiting orders do not count."""
         if never := self._never_possible(request, session):
             return False, [never], None, None
         try:
             bar = self.market.as_if(request.symbol, session)
-        except InvalidMarketSnapshot:  # the last bar cannot price anything
+        except InvalidMarketSnapshot:  # the last row cannot price anything
             return True, [reason_of(MARKET_DATA_INVALID)], None, None
         if bar is None:
             return True, [], None, None
@@ -762,13 +762,15 @@ class PaperOrderService:
         order.is_full_liquidation = side == po.SELL and quantity in (self._held().get(request.symbol), self._most_to_sell(request.symbol, session)[0])
         self._classify([request.symbol, *self._held()], session)
         refused, failed = self.broker.would_refuse(order, bar)
-        figures = {check.name: (check.measured, check.limit) for check in failed}
+        figures, at_limit = {check.name: (check.measured, check.limit) for check in failed}, AMOUNTS if limit else frozenset()
         if side == po.BUY:
-            cash, needed = self.broker.portfolio.cash, max(quantity * order.limit_price, -fill.cash_delta if fill else 0.0)
+            cash, spent = self.broker.portfolio.cash, -fill.cash_delta if fill else 0.0
+            needed = max(quantity * order.limit_price, spent)
+            at_limit -= {"cash_available"} if needed == spent else set()
             figures["cash_available"] = needed, cash
             if not refused and fill and needed > cash and fill.price <= (limit or math.inf):  # the limits do not count the costs
                 refused = "cash_available"
-        against = [self._in_figures(reason_of(refused, figures), request, session, bar)] if refused else []
+        against = [self._in_figures(why, request, session, bar) for why in reasons_of(refused, figures, at_limit)]
         return True, against + (short_of_limit(side, fill.price, limit) if fill and limit else []), bar, fill
 
     def _in_figures(self, why: dict[str, str], request: PaperOrderRequest, session: str, bar: MarketSnapshot) -> dict[str, str]:
@@ -776,7 +778,7 @@ class PaperOrderService:
         held = self._held().get(request.symbol, 0.0)
         if why["code"] == "limit_outside_band":
             band = bar.limits()
-            better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}")
+            better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}", self.market.last_known(request.symbol, session)[1])
         elif why["code"] == "not_settled" and request.quantity > held:  # it can be there by then, or it would not be entered
             awaited = self._most_to_sell(request.symbol, session)[1]
             bought = sum(awaited.values())
@@ -825,12 +827,13 @@ class PaperOrderService:
                 "held": self.broker.portfolio.position(symbol).total, "sellable": self.broker.portfolio.position(symbol).sellable}
             if bar is None:
                 return answer
-            last, day = self.market.close_before(symbol, session)
-            answer |= {"last": {"close": last, "date": day}, "industry": self.broker.industry_map.get(symbol)}
+            _, day, snapshot = self.market.last_known(symbol, session)
+            answer |= {"last": {"close": bar.last_price, "date": day, "snapshot": snapshot}, "industry": self.broker.industry_map.get(symbol)}
             # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
             if announced := self.market.announced(symbol, session)[0]:
                 answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
-            if refusals and request.normalised_side == "BUY" and AMOUNTS.issuperset(refusals[0]["code"].split(",")):
+            against = {why["code"] for why in refusals} - {SHORT_OF_LIMIT}
+            if against and request.normalised_side == "BUY" and against <= AMOUNTS:
                 answer["most"] = self._most_to_buy(request, session)
             if fill is not None:
                 after, (others, theirs) = self.broker.portfolio.cash + fill.cash_delta, self._others()
@@ -892,6 +895,12 @@ class PaperOrderService:
 
     def _held(self) -> dict[str, float]:
         return {symbol: position.total for symbol, position in self.broker.portfolio.positions.items() if not position.is_flat}
+
+    def _unbooked(self, session: str) -> str | None:
+        """The first session before this one with a purchase that still waits for its prices. It counts as filled when it
+        is asked whether this session needs its closing snapshot: that cannot be taken once the prices are there."""
+        return min((day for key, day in self._waiting().items()
+                    if day < session and str(self.claims.get(key).payload["request"]["side"]).upper() == "BUY"), default=None)
 
     def _next_reached(self) -> str | None:
         """The next session to go through: every one while something is held, else the first with an order."""
@@ -1311,6 +1320,7 @@ class PaperOrderService:
             "why": None if state == "filled" else recorded(record.payload.get("reason"), request.side),
             "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
             "sessionOver": waits and self.market.over(request.trade_date),
+            "awaitsSnapshot": waits and bool(self._held() or self._unbooked(request.trade_date)) and not self.market.captured(request.trade_date),
             "resultOn": prices_on(request.trade_date) if waits else None,
             "expected": self._against(request) if waits else [],
             "fill": {
@@ -1371,18 +1381,19 @@ class PaperOrderService:
             "nextSession": following, "resultOn": following and prices_on(following),
             "calendarError": error, "panelSession": self.market.last_session(),
             "closedSession": self.closed, "stocks": stocks, "stocksQuiet": quiet, "waiting": len(self._waiting()),
-            "evidence": self._evidence(), "costRates": self._cost_rates(following),
+            "evidence": self._evidence(), "snapshotByHand": not scheduled(CLOSING_SNAPSHOT), "costRates": self._cost_rates(following),
             "blocked": self.blocked, "delistingNoticesError": self.market.notices(), "workerError": self.worker_error}
 
     def _evidence(self) -> dict[str, Any] | None:
         """Whether the last session that has ended can be booked: its closing snapshot, and what the holdings' dividend
-        pages have to say. None while nothing is held."""
+        pages have to say. None while nothing was held when it opened; ``unbooked`` is the session of a purchase that is
+        held only as far as anybody knows, for lack of its prices."""
         try:
-            sessions = self.market.sessions() if self._held() else []
+            sessions = self.market.sessions()
         except CalendarUnreadable:
             return None
-        day = next((day for day in reversed(sessions) if self.market.over(day)), None)
-        if day is None:
+        day, unbooked = next((day for day in reversed(sessions) if self.market.over(day)), None), None
+        if day is None or not (self._held() or (unbooked := self._unbooked(day))):
             return None
         last, following = self.market.evidence(sessions)
         booked = self.closed is not None and self.closed >= day
@@ -1390,7 +1401,7 @@ class PaperOrderService:
         if not booked and self.closed == sessions[sessions.index(day) - 1]:  # further back, the days between come first
             unread = self._unread_dividends(day)
             known = all(self.market.credit(symbol, day, before=self.closed, previous_close=price) for symbol, price in self._closing.items())
-        return {"session": day, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
+        return {"session": day, "unbooked": unbooked, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
                 "today": day == self.market.now().date().isoformat(), "lastSnapshot": last, "nextSnapshot": following}
 
     def _cost_rates(self, session: str | None) -> dict[str, float]:

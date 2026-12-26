@@ -9,6 +9,8 @@ export interface WorkspaceTab {
   path: string;
   title: string;
   pinned: boolean;
+  /** Made by "copy instance": the one way to have a page in two tabs. */
+  copy?: boolean;
   createdAt: number;
 }
 

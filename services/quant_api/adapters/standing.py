@@ -32,7 +32,7 @@ REGISTER = Path("configs/register.json")
 
 REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
-REASON_INVALID_RUN = "该运行已被标记为无效"
+REASON_INVALID_RUN = "这次运行已被标为作废"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
 
 #: How a registration measures "more a year", where that is not the difference of the two compounded yearly returns.

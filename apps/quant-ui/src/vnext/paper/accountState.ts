@@ -60,23 +60,34 @@ export function accountBlockers(account: PaperAccount): Blocker[] {
   return found;
 }
 
-/** While something is held: up to which day the closing snapshots go and what has to be done next. */
-export function evidenceLine({ progress: { evidence, closedSession } }: PaperAccount): string | null {
-  if (!evidence) return null;
+/** Where the paper page says what has to be done by hand, with the commands. */
+export const BY_HAND = "by-hand";
+
+/** Why the snapshots are needed while the page shows no holding: the prices of a purchase are late. */
+export function unbookedLine(evidence: PaperAccount["progress"]["evidence"]): string {
+  return evidence?.unbooked ? t("{0} 的买入还没有入账，先当作已经成交。", evidence.unbooked) : "";
+}
+
+/** While something is held, or will be: up to which day the closing snapshots go and what has to be done next. */
+export function evidenceLine({ progress: { evidence, snapshotByHand, waiting } }: PaperAccount): string | null {
+  if (!evidence) return snapshotByHand && waiting ? t("等待中的买入成交后，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）都要手工采收盘快照。漏了一天，账户就停在前一个交易日。") : null;
   const { session, booked, snapshot, unread, today, lastSnapshot, nextSnapshot } = evidence;
-  const so = lastSnapshot ? t("收盘快照采到 {0}。", lastSnapshot) : t("还没有收盘快照。");
-  if (!booked && !snapshot && !today) return so + gap + t("{0} 的错过了，纸面账户停在 {1}。", session, closedSession);
+  const so = [unbookedLine(evidence), lastSnapshot ? t("收盘快照采到 {0}。", lastSnapshot) : t("还没有收盘快照。")].filter(Boolean).join(gap);
+  if (!booked && !snapshot && !today) return so + gap + t("{0} 的错过了，纸面账户过不了这一天。", session);
   if (!booked && unread.length) return so + gap + t("还要读 {0} 只持仓的分红页面，纸面账户才能过 {1}。", unread.length, session);
-  return nextSnapshot ? so + gap + t("持有股票时每个交易日都要采：下一次是 {0} 收盘后、北京时间 24 点（日本时间次日 1 点）之前。", nextSnapshot) : so;
+  if (!nextSnapshot) return so;
+  return so + gap + (snapshotByHand ? t("持有股票时，每个交易日都要手工采：下一次是 {0} 北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）。漏了一天，账户就停在前一个交易日。", nextSnapshot)
+    : t("每个交易日自动采，下一次是 {0}。", nextSnapshot));
 }
 
 /** The same in a few words; with a tone when it cannot wait for another evening. */
-export function evidenceDue({ progress: { evidence, closedSession } }: PaperAccount): { words: string; tone?: "warning" | "danger" } | null {
+export function evidenceDue({ progress: { evidence, snapshotByHand } }: PaperAccount): { words: string; tone?: "warning" | "danger" } | null {
   if (!evidence) return null;
-  const { booked, snapshot, unread, today, nextSnapshot } = evidence;
-  if (!booked && !snapshot) return today ? { words: t("今晚要采收盘快照"), tone: "warning" } : { words: t("漏了收盘快照，停在 {0}", closedSession), tone: "danger" };
+  const { session, booked, snapshot, unread, today, nextSnapshot } = evidence;
+  if (!booked && !snapshot) return today ? { words: snapshotByHand ? t("今晚要手工采收盘快照") : t("今晚要采收盘快照"), tone: "warning" } : { words: t("漏了 {0} 的收盘快照", session), tone: "danger" };
   if (!booked && unread.length) return { words: t("还要读分红页面"), tone: "warning" };
-  return nextSnapshot ? { words: t("下次快照 {0}", nextSnapshot) } : null;
+  if (!nextSnapshot) return null;
+  return { words: snapshotByHand ? t("下次快照 {0}，要手工采", nextSnapshot) : t("下次快照 {0}", nextSnapshot) };
 }
 
 /** The producer's machine reason in words, or verbatim when it is a new one. */

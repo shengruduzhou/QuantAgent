@@ -4,6 +4,7 @@ import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, Warn
 import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
 import { commandName, isActive, jobLine, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
+import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
@@ -74,7 +75,7 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
         <div key="actions" className="dock-job-actions">
           <JobControls job={job} />
           {job.failure ? <button type="button" className="atlas-action" aria-expanded={explained} onClick={() => setExplained(!explained)}>{t("原因和日志")}</button> : null}
-          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(`/runs?run=${job.runId}`)}>{t("打开这次运行")}</button> : null}
+          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(toRun(job.runId as string))}>{t("打开这次运行")}</button> : null}
           {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>{t("删除")}</button>}
         </div>
       )}
@@ -119,7 +120,7 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
     ...recentFailures(jobs).map((job) => ({
       id: job.id,
       title: t("{0}：{1}", commandName(job.commandId), job.failure?.title ?? t("任务失败")),
-      detail: job.failure?.remediation ?? job.error ?? job.message ?? t("没有记录原因，请看日志。"),
+      detail: job.failure?.remediation ?? job.message ?? t("没有记录原因，请看日志。"),
       open: () => { setSelectedJobId(job.id); setTab("logs"); },
     })),
   ], [jobs, openPath, operations, setTab]);

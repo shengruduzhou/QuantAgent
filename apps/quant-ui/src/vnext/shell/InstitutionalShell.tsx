@@ -71,7 +71,7 @@ export function InstitutionalShell(): JSX.Element {
       {phone && !drawer ? null : (
         <div className="vnext-rail-slot" ref={rail}>
           {phone ? <div className="vnext-rail-shade" role="presentation" onClick={() => setDrawer(false)} /> : null}
-          <ModuleRail expanded={railExpanded} activeModuleId={activeModule.id} onToggle={toggleRail} openPath={(path) => { setDrawer(false); workspace.openPath(path); }} />
+          <ModuleRail expanded={railExpanded} activeModuleId={activeModule.id} onToggle={toggleRail} openPath={(path) => { setDrawer(false); workspace.openPage(path); }} />
         </div>
       )}
       <GlobalCommandBar

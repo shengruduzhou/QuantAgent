@@ -6,6 +6,7 @@ import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../.
 import type { JobSummary } from "../../api/types";
 import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
+import { REGISTER } from "../../test/register";
 import { JOB } from "../../test/run";
 import { DataPage } from "./DataPage";
 import { keyColumns } from "./Coverage";
@@ -39,7 +40,7 @@ const TABLE = { columns: [{ name: "symbol", dtype: "String" }, { name: "trade_da
 type Answer = unknown | ((url: URL, body: unknown) => unknown);
 
 function open(path: string, routes: Record<string, Answer>): ReturnType<typeof vi.fn> {
-  const known: Record<string, Answer> = { "/jobs": [], "/connections": [], "/operations/health": operationsHealth(), ...routes };
+  const known: Record<string, Answer> = { "/jobs": [], "/connections": [], "/operations/health": operationsHealth(), "/register": REGISTER, ...routes };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const route = Object.keys(known).sort((left, right) => right.length - left.length).find((key) => url.pathname.includes(key));
@@ -88,6 +89,28 @@ describe("datasets", () => {
     expect(within(inspector).queryByRole("button")).not.toBeInTheDocument();
   });
 
+  test("the period and the number of stocks stand there at once; a table without days has nothing to look for gaps in", async () => {
+    const extent = { rows: 15_654_904, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-24" };
+    const fetchMock = open("/runtime?view=data&dataset=market_panel", { "/data/extent": extent, "/data/coverage": COVERAGE });
+    const inspector = await detail("选中的数据集");
+    await waitFor(() => expect(inspector).toHaveTextContent("日期1999-11-10 至 2026-12-24规模3,872 只股票，15,654,904 行检查覆盖和重复"));
+    expect(calls(fetchMock, "/data/extent")[0]).toContain("path=runtime%2Fpanel.parquet&dateColumn=trade_date&symbolColumn=symbol");
+    expect(calls(fetchMock, "/data/coverage")).toHaveLength(0);
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    await waitFor(() => expect(inspector).toHaveTextContent("重复没有"));
+    expect(within(inspector).getAllByText("规模")).toHaveLength(1); // the full check stands in its place
+    cleanup();
+
+    open("/runtime?view=data&dataset=market_panel", { "/data/extent": { ...extent, dateStart: null, dateEnd: null } });
+    await waitFor(async () => expect(await detail("选中的数据集")).toHaveTextContent("规模3,872 只股票"));
+    expect(screen.queryByRole("button", { name: "检查覆盖和重复" })).toBeNull();
+    cleanup();
+
+    open("/runtime?view=data&dataset=market_panel", { "/data/extent": new Response(JSON.stringify({ detail: "这里存着盲测的打分和归档，揭盲前不能读。" }), { status: 422 }) });
+    await waitFor(async () => expect(await detail("选中的数据集")).toHaveTextContent("日期和规模这里存着盲测的打分和归档，揭盲前不能读。"));
+    expect(screen.queryByRole("button", { name: "检查覆盖和重复" })).toBeNull(); // it could only say the same
+  });
+
   test("a coverage check runs only when asked and names each gap", async () => {
     const fetchMock = open("/runtime?view=data&dataset=market_panel", { "/data/coverage": COVERAGE });
     const inspector = await detail("选中的数据集");
@@ -119,6 +142,14 @@ describe("datasets", () => {
     expect(inspector).toHaveTextContent("读不出的行2 行");
   });
 
+  test("missing days that end among those the scoring reads are a problem, however early they begin", async () => {
+    open("/runtime?dataset=market_panel", { "/data/coverage": { ...COVERAGE, missingSessions: { count: 2, first: "2016-03-09", latest: ["2025-03-14", "2016-03-09"] } } });
+    const inspector = await detail("选中的数据集");
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    expect((await within(inspector).findByText("2 天")).closest("[data-tone]")).toHaveAttribute("data-tone", "warning");
+    expect(inspector).not.toHaveTextContent("用不到它们");
+  });
+
   test.each([["2025-03-13", false], ["2025-03-14", true]])("a missing day the scoring reads is a problem, one before it is not: %s", async (day, problem) => {
     open("/runtime?dataset=market_panel", { "/data/coverage": { ...COVERAGE, lastDaySymbols: COVERAGE.symbolCount, missingSessions: { count: 1, first: day, latest: [day] } } });
     const inspector = await detail("选中的数据集");
@@ -130,11 +161,33 @@ describe("datasets", () => {
     expect(inspector).not.toHaveTextContent("出现过的全部股票"); // every stock has a row on the last day
   });
 
+  test("the stocks behind the missing days have names; an answer that did not come is no empty list", async () => {
+    const GAPS = { since: "2026-05-19", through: "2026-12-24", sourcePath: "runtime/panel.parquet", stocks: [
+      { symbol: "600037.SH", name: "歌华有线", stopped: false, days: 48, first: "2026-05-19", last: "2026-07-24" }, { symbol: "600636.SH", name: null, stopped: true, days: 19, first: "2026-06-01", last: "2026-06-26" }] };
+    open("/runtime?dataset=market_panel", { "/data/unexplained-gaps": GAPS });
+    const rows = within(await screen.findByRole("list", { name: "缺日线的股票" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["歌华有线 600037.SH缺 48 个交易日，2026-05-19 至 2026-07-24，之后又有行情", "600636.SH缺 19 个交易日，2026-06-01 至 2026-06-26，之后不再有行情"]);
+    expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/stock-replay?symbol=600037.SH");
+    const block = document.getElementById("missing-stocks") as HTMLElement;
+    expect(block).toHaveTextContent("是现在算出来的：对照日行情面板、交易日历和停牌、退市的记录，规则和每日健康检查相同，从 2026-05-19 数到 2026-12-24。");
+    expect(screen.getByRole("link", { name: "看是哪几只股票、缺哪几天" })).toHaveAttribute("href", "/runtime?view=data&dataset=market_panel#missing-stocks");
+    cleanup();
+
+    open("/runtime?dataset=market_panel", { "/data/unexplained-gaps": new Response(JSON.stringify({ detail: "算不出是哪些股票：交易日历不可读" }), { status: 422 }) });
+    await waitFor(() => expect(document.getElementById("missing-stocks")).toHaveTextContent("算不出是哪些股票：交易日历不可读"));
+    expect(document.getElementById("missing-stocks")).not.toHaveTextContent("一只也没有");
+    cleanup();
+
+    open("/runtime?dataset=security_master", { "/data/unexplained-gaps": GAPS });
+    await detail("选中的数据集");
+    expect(document.getElementById("missing-stocks")).toBeNull();
+  });
+
   test("an up-to-date dataset says what the healthcheck still holds against it, and where all of it stands", async () => {
     open("/runtime?view=data&dataset=market_panel", {});
     const inspector = await detail("选中的数据集");
     expect(inspector).toHaveTextContent("日行情面板最新1 项检查失败");
-    expect(inspector).toHaveTextContent("健康检查里没有通过的行情完整性 从 2026-12-18 起有记录，共 3 个交易日6 只股票停止更新你不用做什么：选股照常进行。");
+    expect(inspector).toHaveTextContent("健康检查里没有通过的行情完整性 从 2026-12-18 起有记录，共 3 个交易日6 只股票停止更新看是哪几只股票、缺哪几天你不用做什么：选股照常进行。");
     expect(within(inspector).getByRole("link", { name: "在今日总览看全部检查" })).toHaveAttribute("href", "/");
     const list = screen.getByRole("table", { name: "数据新鲜度" });
     expect(within(list).getByRole("row", { name: /日行情面板/ })).toHaveTextContent("最新1 项检查失败");

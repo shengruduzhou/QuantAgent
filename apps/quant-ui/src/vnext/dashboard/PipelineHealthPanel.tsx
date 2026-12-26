@@ -7,10 +7,10 @@ import type { Healthcheck, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
 import { chinaTime, chinaToday } from "../../utils/format";
-import { Findings, Todo, sinceLine } from "../operations/Finding";
+import { Asked, Findings, NamesLink, Todo, countsStocks, sinceLine } from "../operations/Finding";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
-import { evidenceDue, evidenceLine } from "../paper/accountState";
+import { BY_HAND, evidenceDue, evidenceLine } from "../paper/accountState";
 import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
 import { answerBy } from "./OwnerPanels";
@@ -49,7 +49,7 @@ function HeldStocks(): JSX.Element | null {
   const { data, isError } = usePaperAccount();
   const account = isError ? undefined : data?.data;
   const due = account && evidenceDue(account);
-  return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to="/paper">{t("看要运行的命令")}</Link></p> : null;
+  return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to={`/paper#${BY_HAND}`}>{t("看要运行的命令")}</Link></p> : null;
 }
 
 /** What only the reader can do while something is wrong: how many answers are missing, and the first day one is needed by. */
@@ -89,13 +89,14 @@ export function PipelineHealthPanel({ view, show }: { view: OperationsHealthView
               {failed.flatMap((finding) => finding.details.map((detail) => <li key={`${finding.id} ${detail.text}`} title={detail.raw}>{failed.length > 1 ? t("{0}：{1}", finding.label, detail.text) : detail.text}</li>))}
             </ul>
           ) : null}
+          {!cause && failed.some(countsStocks) ? <p><NamesLink /></p> : null}
           {view.status === "loading" ? <p role="status">{t("正在读取运行记录。")}</p> : null}
           {view.error ? <p role="alert">{t("读不到运行状态（{0}）。不要当作正常处理：先确认 API 在运行，再查看 runtime/paper/fresh_blind/health.json。", view.error)}</p> : null}
         </div>
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} />{reminders.map(({ id, label, todo }) => <p key={id}>{t("提醒：{0}。{1}", label, todo)}</p>)}{pipeline.status === "healthy" ? null : <OwnersPart show={show} />}<p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
+      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} />{cause ? null : failed.map((finding) => <Asked key={finding.id} finding={finding} show={show} />)}{reminders.map(({ id, label, todo }) => <p key={id}>{t("提醒：{0}。{1}", label, todo)}</p>)}{pipeline.status === "healthy" ? null : <OwnersPart show={show} />}<p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
 
       {latestRun ? (
         <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>

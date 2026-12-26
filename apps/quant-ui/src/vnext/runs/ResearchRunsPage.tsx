@@ -142,6 +142,8 @@ export function ResearchRunsPage(): JSX.Element {
   const runs = useMemo(() => query.data?.data.map((run) => ({ ...run, id: run.runId })), [query.data]);
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run"]);
   const withdrawn = countByStanding(runs ?? []).withdrawn;
+  // Beside the run that is shown in its place: a link leads there, past the questions and the list.
+  const gone = missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.strategyName) : "")}</TruthNotice> : null;
 
   const columns: Array<Column<Run>> = [
     { header: t("任务状态"), short: true, cell: (run) => <JobChip job={run.job} /> },
@@ -174,7 +176,7 @@ export function ResearchRunsPage(): JSX.Element {
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
       <ResearchQuestions />
-      {missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.strategyName) : "")}</TruthNotice> : null}
+      {subject ? null : gone}
       {query.isPending ? <StateView state="loading" detail={t("正在读取运行记录。")} />
         : !runs ? <StateView state="error" title={t("读不到运行记录")} detail={query.error?.message ?? t("接口没有返回内容。")} />
           : !subject ? (
@@ -191,6 +193,7 @@ export function ResearchRunsPage(): JSX.Element {
               </section>
               {compared.length > 1 ? <RunComparisonTable runIds={compared} onClear={() => setCompared([])} /> : null}
               <Chosen>
+                {gone}
                 <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
                 <Detail key={subject.id} run={subject} />
               </Chosen>

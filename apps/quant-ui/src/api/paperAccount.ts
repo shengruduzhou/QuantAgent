@@ -138,6 +138,8 @@ export interface PaperCorporateAction {
 /** What the last session that has ended still needs before it can be booked. */
 export interface PaperEvidence {
   session: string;
+  /** The session of a purchase that still waits for its prices and counts as filled; null while something is booked as held. */
+  unbooked: string | null;
   booked: boolean;
   snapshot: boolean;
   /** Whether every holding went ex on that session, and with what. */
@@ -167,8 +169,10 @@ export interface PaperProgress {
   /** How many of them did not trade on the panel's last session. */
   stocksQuiet: number;
   waiting: number;
-  /** Null while nothing is held. */
+  /** Null while nothing is held, as far as anybody knows. */
   evidence: PaperEvidence | null;
+  /** No schedule takes the closing snapshots: every evening that something is held somebody has to, or the account stops. */
+  snapshotByHand: boolean;
   costRates: PaperCostRates;
   /** Nothing says whether these holdings went ex on that session; of the ``unread`` ones only how remains to be read. */
   blocked: { session: string; symbols: string[]; unread: string[] } | null;
@@ -199,10 +203,8 @@ export interface PaperPreview {
   sendable: boolean;
   /** What would keep the order from filling at that price. */
   refusals: PaperReason[];
-  /** The daily prices, by which everything here is estimated and checked. */
-  last: { close: number; date: string } | null;
-  /** The closing snapshot of a later day, which the stock's page leads with; shown and not used. */
-  newer: { close: number; date: string } | null;
+  /** What everything here is estimated and checked by: the daily prices, or the closing ``snapshot`` of a day they do not have yet. */
+  last: { close: number; date: string; snapshot: boolean } | null;
   /** Per share, for an ex-date on that session; the estimate does not count it. */
   announced: { cash: number; newShares: number } | null;
   /** ``others`` waiting orders would fill up to that session as well; the cash after all of them. */
@@ -231,6 +233,8 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
+  /** The account gets through that session only with its closing snapshot, and there is none yet. */
+  awaitsSnapshot: boolean;
   /** The day around whose noon a waiting order is worked off; null once it waits no more. */
   resultOn: string | null;
   /** What would keep a waiting order from filling at the last close, without the other waiting ones; null while nobody can tell. */
@@ -310,10 +314,6 @@ export const unanswered = (error: Error): boolean => !(error instanceof ApiError
 export const stockWords = ({ symbol, name }: { symbol: string; name: string | null }): string => (name ? t("{0}（{1}）", name, symbol) : symbol);
 /** Whether one of these refuses the order. A limit away from the market does not: the order waits, and fills if the price comes to it. */
 export const refuses = (reasons: PaperReason[]): boolean => reasons.some(({ code }) => code !== "limit_not_reached");
-export const inOneLine = (reasons: PaperReason[]): string => reasons.map(({ text }) => text).join(t("；"));
-/** What stands against an order that was sent; nothing where nothing does. */
-export const standsAgainst = (reasons: PaperReason[]): string =>
-  (!reasons.length ? "" : refuses(reasons) ? t("按最近的收盘价会被拒绝：{0}。", inOneLine(reasons)) : t("{0}。", inOneLine(reasons)));
 /** "invalid_lot: 股数不合规" without the code of the reason. */
 export const inWords = (error: Error): string => error.message.replace(/^[a-z_]+: /, "");
 

@@ -56,7 +56,11 @@ class FactorAdapter:
     def list(self) -> list[dict[str, Any]]:
         """Every formula once. The 80 ``alpha102``.. names are aliases, not factors."""
         if self._formulas is None:
-            self._formulas = self._read_formulas()
+            noted = bool(factor_notes())  # empty while their file is half there: that answer is not kept
+            formulas = self._read_formulas()
+            if not noted:
+                return formulas
+            self._formulas = formulas
         return self._formulas
 
     def get(self, name: str) -> dict[str, Any] | None:

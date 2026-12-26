@@ -61,6 +61,7 @@ describe("landing page", () => {
     const header = within(region.querySelector("header") as HTMLElement);
     expect(header.getByRole("heading", { level: 2 })).toHaveTextContent("失败运行跑完了，但 1 项检查失败：行情完整性");
     expect(within(header.getByRole("list", { name: "没有通过的原因" })).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
+    expect(header.getByRole("link", { name: "看是哪几只股票、缺哪几天" })).toHaveAttribute("href", "/runtime?view=data&dataset=market_panel#missing-stocks");
     expect(await within(region).findByText("接下来自动运行：12-25 15:30 打分记账，12-28 05:00 行情补数（北京时间）。")).toBeInTheDocument();
     expect(region.querySelector(".ops-todo")).toHaveTextContent(/^你不用做什么：选股照常进行。最近一次运行是 2026-12-22，15:30 记录。/);
     expect(region).not.toHaveTextContent("已完成");
@@ -101,6 +102,13 @@ describe("landing page", () => {
     expect((await pipelineRegion()).querySelector(".ops-todo")).toHaveTextContent(/^不用你处理：每个工作日早上自动重读。最近一次/); // said once
   });
 
+  test("a check that failed carries the sign of a failure among the steps, not that of a warning", async () => {
+    const stages = [{ id: "data", label: "行情数据", state: "ok" as const, raw: "OK" }, { id: "panel", label: "行情完整性", state: "incomplete" as const, raw: "INCOMPLETE" }];
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, latestRun: { runDate: "2026-12-25", recordedAt: null, completed: true, stages } }) });
+    const [fine, failed] = within(within(await pipelineRegion()).getByRole("list", { name: "2026-12-25 运行的各阶段" })).getAllByRole("listitem");
+    expect([fine, failed].map((step) => [step.dataset.tone, step.textContent])).toEqual([["success", "行情数据完成"], ["danger", "行情完整性检查失败"]]);
+  });
+
   test("an unreachable health endpoint is unknown, never healthy", async () => {
     serve({ "/operations/health": "down" });
     const region = await pipelineRegion();
@@ -119,7 +127,7 @@ describe("landing page", () => {
     serve({ "/jobs": jobs });
     const panel = within(await screen.findByRole("region", { name: "最近的任务" }));
     const [first, second, third] = (await panel.findAllByRole("listitem"));
-    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a");
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a#chosen");
     expect(first).toHaveTextContent("候选对照 · 短周期2026-08-01 11:38 · 用时 41 秒完成");
     expect(first).toHaveTextContent(jobLine(jobs[0])); // the line that the drawer shows
     expect(within(second).queryByRole("link")).toBeNull();
@@ -192,6 +200,29 @@ describe("landing page", () => {
     fireEvent.click(tile);
     expect(tile).toHaveAttribute("href", "/#decisions");
     expect(await screen.findByRole("region", { name: "等你决定" })).toHaveAttribute("id", "decisions");
+  });
+
+  test("a failed check that waits for the owner asks the question of the register, and leads to it; answered, it asks nothing", async () => {
+    const broken = operationsHealth({ outage: null, cause: null });
+    const [question] = REGISTER.decisions!.open;
+    const asked = { ...REGISTER, decisions: { open: [{ ...question, id: "repair", question: "是否用上核对过的更正？", settles: "panel_integrity" }, question], answered: [] } };
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked });
+    const [link, again] = await screen.findAllByRole("link", { name: "是否用上核对过的更正？" });
+    expect(link.closest("p")).toHaveTextContent("这一项等你答复：是否用上核对过的更正？");
+    expect(link).toHaveAttribute("href", "/#decision-repair");
+    expect(again.closest(".ops-findings")).not.toBeNull(); // the list of all results says it as well
+    fireEvent.click(link);
+    expect((await screen.findByRole("region", { name: "等你决定" })).querySelector("#decision-repair")).toHaveTextContent("是否用上核对过的更正？");
+    cleanup();
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked }, "/#decision-repair"); // from the data page
+    expect(await screen.findByRole("region", { name: "等你决定" })).toBeInTheDocument();
+    cleanup();
+    localStorage.clear();
+    serve({ "/operations/health": broken, "/register": { ...asked, decisions: { open: [question], answered: [{ ...asked.decisions.open[0], answered: "2026-12-27", answer: "同意" }] } } });
+    await screen.findByText(question.question);
+    expect(screen.queryByText(/这一项等你答复/)).toBeNull();
   });
 
   test("a stock's link to its industry opens the market panel, also when it was hidden", async () => {

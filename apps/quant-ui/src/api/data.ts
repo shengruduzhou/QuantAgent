@@ -47,6 +47,9 @@ interface Days {
   latest: string[];
 }
 
+/** `GET /api/data/extent`. No period where the file has no column of dates. */
+export type DataExtent = Pick<DataCoverage, "rows" | "symbolCount"> & { dateStart: string | null; dateEnd: string | null };
+
 export interface DataCoverage {
   path: string;
   rows: number;
@@ -64,6 +67,15 @@ export interface DataCoverage {
   missingSessions: Days | null;
   closedDays: Days | null;
   calendarIssue: string | null;
+}
+
+/** `GET /api/data/unexplained-gaps`: the stocks behind the numbers of the check of completeness. */
+export interface UnexplainedGaps {
+  since: string;
+  through: string;
+  /** ``stopped``: no price came after the gap; the others go on. */
+  stocks: Array<{ symbol: string; name: string | null; stopped: boolean; days: number; first: string; last: string }>;
+  sourcePath: string;
 }
 
 export interface QuarantineFile {

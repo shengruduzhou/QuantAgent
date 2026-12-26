@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { inOneLine, inWords, refuses, sendPaperOrder, standsAgainst, stockWords, unanswered, type PaperOrderDraft, type PaperPreview, type PaperProgress, type PaperSide, type PaperSubmission } from "../../api/paperAccount";
+import { inWords, refuses, sendPaperOrder, stockWords, unanswered, type PaperOrderDraft, type PaperPreview, type PaperProgress, type PaperReason, type PaperSide, type PaperSubmission } from "../../api/paperAccount";
 import { useApi } from "../../hooks/useApi";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { formatNumber } from "../../utils/format";
 import { newId } from "../../utils/id";
-import { gap, t } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 import { StockSearch } from "../market/StockSearch";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
@@ -52,29 +52,37 @@ function Entry({ label, hint, wrong, value, whole, input, onType, onDone }: {
 }
 
 /** What became of a press of a button. The latest one takes the focus. */
-export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
-  return <p ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</p>;
+export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLDivElement>; children: ReactNode }): JSX.Element {
+  return <div ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</div>;
 }
 
-/** What would keep the order from filling, in one paragraph; nothing where nothing would. */
-const verdict = ({ refusals, sendable, most }: PaperPreview): string => {
-  const why = inOneLine(refusals);
-  if (!refuses(refusals)) return why && t("{0}。当天仍然这样就不成交。", why);
-  const said = sendable ? t("按最近的收盘价，这笔委托会被拒绝：{0}。", why) : t("不能提交：{0}。", why);
-  return most === null ? said : said + gap + (most ? t("最多能买 {0} 股。", formatNumber(most, 0)) : t("现在一手也买不了。"));
-};
+/** What stands against an order: one reason in a sentence, several with a line each. */
+export function Against({ reasons, lead = t("按最近的收盘价会被拒绝") }: { reasons: PaperReason[]; lead?: string }): JSX.Element | null {
+  if (reasons.length < 2) return reasons.length ? <>{refuses(reasons) ? t("{0}：{1}。", lead, reasons[0].text) : t("{0}。", reasons[0].text)}</> : null;
+  return <>{t("{0}：", lead)}<ul className="reason-list">{reasons.map(({ code, text }) => <li key={code}>{text}</li>)}</ul></>;
+}
+
+/** What would keep the order from filling; nothing where nothing would. */
+function Verdict({ preview: { refusals, sendable, most, last } }: { preview: PaperPreview }): JSX.Element | null {
+  if (!refuses(refusals)) return refusals.length ? <>{t("{0}。当天仍然这样就不成交。", refusals[0].text)}</> : null;
+  return (
+    <>
+      <Against reasons={refusals} lead={!sendable ? t("不能提交") : last ? t("按 {0} 的收盘价估计，这笔委托会被拒绝", last.date) : t("这笔委托会被拒绝")} />
+      {most === null ? null : gap}{most === null ? null : most ? t("最多能买 {0} 股。", formatNumber(most, 0)) : t("现在一手也买不了。")}
+    </>
+  );
+}
 
 /** What the order would cost at the last close. The price of its own session is not known to anyone yet. */
-function Estimate({ preview: { last, newer, estimate, session, sendable, quantity, side, held, sellable } }: { preview: PaperPreview }): JSX.Element {
+function Estimate({ preview: { last, estimate, session, sendable, quantity, side, held, sellable } }: { preview: PaperPreview }): JSX.Element {
   return (
     <dl className="atlas-facts paper-estimate">
       {sendable ? <Fact label={t("委托日期")}>{session}<small>{t("当天北京时间 14:57（日本时间 15:57）之前可以撤回")}</small></Fact> : null}
       {side === "SELL" ? <Fact label={t("现在持有")}>{t("{0} 股", formatNumber(held, 0))}<small>{t("其中可卖 {0} 股", formatNumber(sellable, 0))}</small></Fact> : null}
-      {last ? <Fact label={t("最近的收盘价（日行情）")}>{t("{0} 元", formatNumber(last.close))}<small>{t("{0}，估计和检查都按它", last.date)}</small></Fact> : null}
-      {newer ? <Fact label={t("最新价（收盘快照）")}>{t("{0} 元", formatNumber(newer.close))}<small>{t("{0}，还不能用来计价，只供参考", newer.date)}</small></Fact> : null}
+      {last ? <Fact label={t("最近的收盘价")}>{t("{0} 元", formatNumber(last.close))}<small>{last.snapshot ? tx("{0} 的收盘快照，估计和检查都按它", <time>{last.date}</time>) : tx("{0} 的日行情，估计和检查都按它", <time>{last.date}</time>)}</small></Fact> : null}
       {estimate ? <>
-        <Fact label={t("估计成交价")}>{t("{0} 元", formatNumber(estimate.price, 3))}<small>{t("已含滑点，整笔合计 {0} 元，不再另扣", formatNumber(estimate.costs.slippage))}</small></Fact>
-        <Fact label={t("估计成交金额")}>{t("{0} 元", formatNumber(estimate.notional))}{estimate.quantity < quantity ? <small>{t("按最近一天的成交量，只能成交 {0} 股", formatNumber(estimate.quantity, 0))}</small> : null}</Fact>
+        <Fact label={t("估计成交价")}>{t("{0} 元", formatNumber(estimate.price, 3))}<small>{t("已含滑点，其中滑点整笔合计 {0} 元，不再另扣", formatNumber(estimate.costs.slippage))}</small></Fact>
+        <Fact label={t("估计成交金额")}>{t("{0} 元", formatNumber(estimate.notional))}{last && estimate.quantity < quantity ? <small>{t("按 {0} 的成交量，只能成交 {1} 股", last.date, formatNumber(estimate.quantity, 0))}</small> : null}</Fact>
         <Fact label={t("另付的费用")}>{t("{0} 元", formatNumber(paid(estimate.costs)))}<small>{t("从现金里扣：{0}", paidKinds(estimate.costs))}</small></Fact>
         <Fact label={t("成交后的现金")}>{t("{0} 元", formatNumber(estimate.cashAfter))}{estimate.others ? <small>{estimate.cashAfterAll < 0
           ? t("等待中的另外 {0} 笔也成交的话，现金不够，差 {1} 元", estimate.others, formatNumber(-estimate.cashAfterAll)) : t("等待中的另外 {0} 笔也成交的话，剩 {1} 元", estimate.others, formatNumber(estimate.cashAfterAll))}</small> : null}</Fact>
@@ -90,7 +98,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
   const [done, setDone] = useState(draft.key);
   const [searching, setSearching] = useState(false); // another stock is named above than the one that was chosen
   const [lost, setLost] = useState<Sent[]>([]); // sent and not answered; each stands below until it is known what became of it
-  const [shares, result, sending] = [useRef<HTMLInputElement>(null), useRef<HTMLParagraphElement>(null), useRef(false)];
+  const [shares, result, sending] = [useRef<HTMLInputElement>(null), useRef<HTMLDivElement>(null), useRef(false)];
   const list = usePaperSubmissions();
   const rowOf = ({ order }: Sent): PaperSubmission | undefined => list.data?.data.find((row) => row.idempotencyKey === order.key);
   const { key, symbol, side } = draft;
@@ -154,14 +162,14 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
           <Entry label={t("股数")} hint={side === "BUY" ? t("按 100 股一手") : t("按 100 股一手，零股只能随全部持仓一次卖出")} wrong={wrong[0]} value={draft.shares} whole input={shares} onType={(text) => change({ shares: text })} onDone={() => setDone(key)} />
           <Entry label={t("限价（元）")} hint={t("可以不填。成交价含滑点，也不能越过它")} wrong={wrong[1]} value={draft.limit} onType={(text) => change({ limit: text })} onDone={() => setDone(key)} />
         </div>
-        <p className="sr-only" role="status">{wrong[0] ?? wrong[1] ?? [judged, preview ? verdict(preview) : "", twin ? twice : ""].filter(Boolean).join(gap)}</p>
+        <div className="sr-only" role="status">{wrong[0] ?? wrong[1] ?? <>{judged}{gap}{preview ? <Verdict preview={preview} /> : null}{gap}{twin ? twice : null}</>}</div>
         {!symbol || searching || !draft.shares.trim() ? <p>{t("选好股票、填好股数，这里会先列出价格和成本。")}</p>
           : wrongShares || wrongLimit ? null
             : ready && query.error ? <p className="paper-notice" data-tone="danger" role="alert">{inWords(query.error)} <button type="button" className="atlas-action" onClick={() => void query.refetch()}>{t("重新估算")}</button></p>
               : preview ? <h3>{preview.name ?? preview.symbol} <small>{preview.symbol}{preview.industry ? ` · ${preview.industry}` : ""}</small></h3> : <p>{t("正在估算。")}</p>}
         {preview ? <Estimate preview={preview} /> : null}
-        {preview?.announced ? <p className="paper-notice" data-tone="warning">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变，限价可能因此被拒绝。这里的估计和检查仍按最近的收盘价。", formatNumber(preview.announced.cash, 3), formatNumber(preview.announced.newShares, 3))}</p> : null}
-        {preview?.refusals.length ? <p className="paper-notice" data-tone={preview.sendable ? "warning" : "danger"}>{verdict(preview)}</p> : null}
+        {preview?.announced && preview.last ? <p className="paper-notice" data-tone="warning">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变，限价可能因此被拒绝。这里的估计和检查仍按 {2} 的收盘价。", formatNumber(preview.announced.cash, 3), formatNumber(preview.announced.newShares, 3), preview.last.date)}</p> : null}
+        {preview?.refusals.length ? <div className="paper-notice" data-tone={preview.sendable ? "warning" : "danger"}><Verdict preview={preview} /></div> : null}
         {twin ? <p className="paper-notice" data-tone="warning">{twice}</p> : null}
         <button type="button" className="atlas-action" data-variant={preview?.sendable && (refused || twin) ? undefined : "primary"} disabled={!writable || !preview?.sendable || send.isPending} onClick={() => {
           if (!preview?.sendable || quantity === null) return;
@@ -180,7 +188,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
             const against = row?.expected ?? [];
             return (
               <Notice key={id} tone={refuses(against) ? "warning" : "success"} latest={latest}>
-                {[t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate), standsAgainst(against)].filter(Boolean).join(gap)}
+                {t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}{gap}<Against reasons={against} />
               </Notice>);
           }
           return (
@@ -196,6 +204,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
             <li>{t("委托日期当天北京时间 9:15（日本时间 10:15）之前提交的算当天，之后的算下一个交易日。没有真实价格就不成交。")}</li>
             <li>{progress.stocksQuiet ? t("能下单的股票有 {0} 只，其中 {1} 只在 {2} 没有成交。", formatNumber(progress.stocks, 0), progress.stocksQuiet, progress.panelSession) : t("能下单的股票有 {0} 只。", formatNumber(progress.stocks, 0))}{gap}{without?.length ? t("还不能下单：{0}。它们的日行情还没有通过验收。", without.join(t("、"))) : null}</li>
             <li>{t("按当天收盘价成交，每笔最多成交当天成交量的十分之一；部分买入时可能带零股。")}</li>
+            <li>{t("估计用最近的收盘价：日行情还没有那一天时，取当晚的收盘快照。成交、估值和委托当天的检查只按日行情。")}</li>
             <li>{t("同一天的委托按提交的先后处理：先提交的买入用不到后提交的卖出换来的现金。")}</li>
             <li>{t("检查上限和现金时只看账户现在的样子。其他等待中的委托先成交的话，这笔可能因此被拒绝。")}</li>
             {costRules(progress.costRates).map((rule) => <li key={rule}>{rule}</li>)}

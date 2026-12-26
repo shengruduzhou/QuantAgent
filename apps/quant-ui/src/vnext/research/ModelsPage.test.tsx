@@ -78,7 +78,7 @@ test("shows the training curve and links to the model's own backtest and run", a
   open([model({ trainingCurve: [{ epoch: 0, loss: 0.3, validationLoss: 0.2 }] })], "", [backtest("bt", { path: `${run}/backtest` })], ["run_abc123"]);
   expect(await screen.findByRole("img", { name: "训练损失与验证损失随轮次变化" })).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "打开它的回测" })).toHaveAttribute("href", "/backtests?run=bt");
-  expect(await screen.findByRole("link", { name: "打开训练它的运行" })).toHaveAttribute("href", "/runs?run=run_abc123");
+  expect(await screen.findByRole("link", { name: "打开训练它的运行" })).toHaveAttribute("href", "/runs?run=run_abc123#chosen");
 });
 
 test("a run whose strategy is archived has no page, so its model links to none", async () => {

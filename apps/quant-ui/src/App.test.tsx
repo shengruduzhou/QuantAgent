@@ -3,8 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { farBelow } from "./test/farBelow";
 import { operationsHealth } from "./test/operationsHealth";
 import { paperAccount } from "./test/paperAccount";
+import { JOB, RESULT, RUN } from "./test/run";
 
 vi.mock("./components/EChart", () => ({
   EChart: () => <div data-testid="chart" />,
@@ -18,10 +20,11 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
 });
 
-function installFetchMock(found: unknown[] = []): void {
+function installFetchMock(found: unknown[] = [], served: Record<string, unknown> = {}): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
+    const known = Object.keys(served).find((path) => url.split("?")[0].endsWith(path));
+    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -86,6 +89,18 @@ test("a link to a removed page opens the page that took over", async () => {
   expect(await screen.findByRole("heading", { name: "模型" })).toBeInTheDocument();
 });
 
+test("a recent job opens its run at the run itself, not two screens above it", async () => {
+  farBelow(["chosen"]);
+  installFetchMock([], { "/jobs": [{ ...JOB, runId: RUN.runId }], "/strategies/runs": [RUN], [`/runs/${RUN.runId}`]: { ...RUN, result: RESULT } });
+  renderApp("/");
+  const pane = await screen.findByRole("region", { name: "今日总览 主工作区" });
+  pane.style.overflowY = "auto";
+  fireEvent.click(await within(await screen.findByRole("region", { name: "最近的任务" })).findByRole("link", { name: /策略全流程/ }));
+  await waitFor(() => expect(screen.getByRole("group", { name: "选中的结果" })).toHaveFocus());
+  expect(pane.scrollTop).toBe(1_992);
+  vi.restoreAllMocks();
+});
+
 test("an unknown address says so in its own tab and leaves the landing page alone", async () => {
   installFetchMock();
   const home = { id: "home", moduleId: "dashboard", path: "/", title: "今日总览", pinned: true, createdAt: 1 };
@@ -144,6 +159,79 @@ test("the module rail opens at any width and stays icons on a phone", async () =
   fireEvent(window, new Event("resize"));
   expect(within(rail).queryByText("回测")).not.toBeInTheDocument();
   expect(document.querySelector(".vnext-shell")).toHaveClass("rail-collapsed");
+});
+
+test("a page has one tab, which keeps its last address; what an older version saved is reduced to that", async () => {
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "600519.csv", detail: "", path: "/runtime?query=600519.csv" }] }]);
+  const tabs = (): string[] => screen.getAllByRole("button", { name: /^管理 .* 标签$/ }).map((button) => button.getAttribute("aria-label")?.split(" ")[1] ?? "");
+  renderApp("/runtime?view=cleanup");
+  const rail = await screen.findByLabelText("QuantAgent 模块栏");
+  fireEvent.click(within(rail).getByTitle(/^回测 · /));
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  fireEvent.change(input, { target: { value: "600519.csv" } });
+  fireEvent.click(await screen.findByRole("option", { name: /600519\.csv/ }));
+  expect(await screen.findByTitle("/runtime?query=600519.csv")).toBeInTheDocument();
+  expect(tabs()).toEqual(["数据与产物", "回测"]);
+  cleanup();
+
+  const tab = (id: string, path: string, more = {}): object => ({ id, path, moduleId: "x", title: "x", pinned: false, createdAt: 1, ...more });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "b", tabs: [
+    tab("home", "/", { pinned: true }), tab("a", "/runs?run=1"), tab("b", "/runs?run=2"), tab("c", "/runs?run=3"), tab("d", "/backtests?run=1"), tab("e", "/backtests?run=2"),
+    tab("f", "/backtests?workspaceInstance=1")] }));
+  renderApp("/runs?run=2");
+  await screen.findByTitle("/runs?run=2");
+  expect(tabs()).toEqual(["今日总览", "研究运行", "回测", "回测"]);
+  expect(screen.getByTitle("/backtests?run=2")).toBeInTheDocument();
+  expect(screen.getByTitle("/backtests?workspaceInstance=1")).toBeInTheDocument(); // a copy was asked for
+});
+
+test("a pinned tab keeps its address, and the side bar returns to a page as it was left", async () => {
+  // A stock pinned to be kept showed the next one that was opened, and one press in the side bar forgot what was chosen on a page.
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "电子", detail: "", path: "/?industry=x" }] }]);
+  const tab = (id: string, path: string, pinned = false): object => ({ id, path, moduleId: "x", title: "x", pinned, createdAt: 1 });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "home", tabs: [
+    tab("home", "/", true), tab("kept", "/stock-replay?symbol=600519.SH", true), tab("left", "/factors?factor=alpha042")] }));
+  renderApp("/");
+  const open = (): string[] => [...document.querySelectorAll<HTMLElement>(".vnext-tab-main")].map((button) => button.title);
+  const find = async (text: string): Promise<void> => {
+    fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: /^搜索股票/ }), { target: { value: text } });
+  };
+  await find("920819");
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /^搜索股票/ }), { key: "Enter" });
+  const four = ["/", "/stock-replay?symbol=600519.SH", "/factors?factor=alpha042", "/stock-replay?symbol=920819.BJ"];
+  await waitFor(() => expect(open()).toEqual(four));
+  fireEvent.click(screen.getByTitle(four[1])); // read the pinned one, and open another from there: its own tab takes it
+  await find("920002");
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /^搜索股票/ }), { key: "Enter" });
+  await waitFor(() => expect(open()).toEqual([...four.slice(0, 3), "/stock-replay?symbol=920002.BJ"]));
+
+  fireEvent.click(within(await screen.findByLabelText("QuantAgent 模块栏")).getByTitle(/^因子实验室 · /));
+  await waitFor(() => expect(document.title).toBe("因子实验室 · QuantAgent"));
+  expect(open()).toContain(four[2]);
+
+  await find("电子"); // the start page is pinned from the beginning and has one tab all the same
+  fireEvent.click(await screen.findByRole("option", { name: /电子/ }));
+  await waitFor(() => expect(open()).toEqual(["/?industry=x", four[1], four[2], "/stock-replay?symbol=920002.BJ"]));
+  const before = open();
+  fireEvent.click(screen.getByTitle(four[1]));
+  await waitFor(() => expect(document.title).toBe("个股图表 · QuantAgent"));
+  cleanup();
+  renderApp(four[1]);
+  await waitFor(() => expect(open()).toEqual(before)); // and all of it is there after a reload
+});
+
+test("the side bar opens a page beside the one in the second pane, which stays as it is", async () => {
+  installFetchMock();
+  const tab = (id: string, path: string, pinned = false): object => ({ id, path, moduleId: "x", title: "x", pinned, createdAt: 1 });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "home", split: { tabId: "right", direction: "right" },
+    tabs: [tab("home", "/", true), tab("right", "/backtests?run=1")] }));
+  renderApp("/");
+  fireEvent.click(within(await screen.findByLabelText("QuantAgent 模块栏")).getByTitle(/^回测 · /));
+  expect(await screen.findByRole("region", { name: "回测 主工作区" })).toBeInTheDocument();
+  expect([...document.querySelectorAll<HTMLElement>(".vnext-tab-main")].map((button) => button.title)).toEqual(["/", "/backtests?run=1", "/backtests"]);
+  expect(within(screen.getByRole("region", { name: "回测 分屏工作区" })).getByText("/backtests?run=1")).toBeInTheDocument();
 });
 
 test("supports duplicate workspace instances and a real split pane", async () => {

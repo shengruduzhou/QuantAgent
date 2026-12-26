@@ -84,6 +84,19 @@ test.each([
   expect(panel).toHaveTextContent("另有 2 只不在这份分类里，行业未知。");
 });
 
+test.each([
+  ["2026-12-23T15:59:00Z", "到 2026-12-21。2026-12-22 的行情在 2026-12-23 中午补进来。"], // 23:59 in Beijing: still the day itself
+  ["2026-12-23T16:01:00Z", "到 2026-12-21。2026-12-22 的行情本该在 2026-12-23 中午补进来，还没有；原因见每日流水线。"],
+])("prices are late only when the day they were due on is over in Beijing: at %s", async (now, said) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+  try {
+    show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind: 1, pricesOn: "2026-12-23" } } });
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
   show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: { ...WHOLE, valueTradedBefore: null } } });
   const panel = await screen.findByRole("region", { name: "市场" });
@@ -139,23 +152,26 @@ test("a link from a stock opens its industry: the first ten stocks, then all of 
 
 const Address = (): JSX.Element => <output data-testid="address">{decodeURIComponent(useLocation().search)}</output>;
 
-test("the stocks that fell most stand first when asked for, and the order stays for the next industry", async () => {
+test("an industry that fell opens with its largest falls; an order once chosen stays for the next industry", async () => {
   // On a day of falls they were row 130 of 130, or 590 of 590.
   const changes: Array<[string, number | null]> = [["涨的", 0.02], ["跌的", -0.03], ["跌得最多的", -0.1], ["没有前收盘的", null]];
   const stocks = changes.map(([name, change], at) => ({ symbol: `60000${at}.SH`, name, close: 8, change, valueTraded: 1e8 }));
   show(<><MarketToday /><Address /></>, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行");
   const names = async (): Promise<(string | null)[]> => within(await screen.findByRole("table", { name: /^(银行|综合)的股票$/ })).getAllByRole("link").map(({ textContent }) => textContent);
-  expect(await names()).toEqual(["涨的", "跌的", "跌得最多的", "没有前收盘的"]);
-  const order = screen.getByRole("navigation", { name: "排列顺序" });
-  expect(within(order).getByRole("button", { name: "涨幅大的在前" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(within(order).getByRole("button", { name: "跌幅大的在前" }));
-  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  const [gains, falls] = [["涨的", "跌的", "跌得最多的", "没有前收盘的"], ["跌得最多的", "跌的", "涨的", "没有前收盘的"]];
+  expect(await names()).toEqual(falls); // its median is −2%
+  const pressed = (): (string | null)[] => within(screen.getByRole("navigation", { name: "排列顺序" })).getAllByRole("button", { pressed: true }).map(({ textContent }) => textContent);
+  expect(pressed()).toEqual(["跌幅大的在前"]);
+  fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
+  expect(await names()).toEqual(gains); // nothing says that this one fell
+  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
+  fireEvent.click(screen.getByRole("button", { name: /^银行/ }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=银行&order=gain");
+  expect(await names()).toEqual(gains);
+  fireEvent.click(screen.getByRole("button", { name: "跌幅大的在前" }));
   fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
   expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合&order=fall");
-  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
-  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
-  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合");
-  expect(screen.getByTestId("address")).not.toHaveTextContent("order");
+  expect(await names()).toEqual(falls);
 });
 
 test("on a phone the turnover of a stock stands under its name, and not past the edge", async () => {
@@ -199,10 +215,10 @@ test("what nobody measured is unknown on the start page, never 0 and never an em
 });
 
 test.each([
-  [{ booked: false, snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "今晚要采收盘快照", "warning"],
-  [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了收盘快照，停在 2026-09-30", "danger"],
+  [{ booked: false, snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "今晚要手工采收盘快照", "warning"],
+  [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了 2026-09-30 的收盘快照", "danger"],
   [{ booked: false, exDatesKnown: false, unread: ["600519.SH"] }, "还要读分红页面", "warning"],
-  [{}, "下次快照 2026-10-09", undefined],
+  [{}, "下次快照 2026-10-09，要手工采", undefined],
 ])("what the held stocks need this evening stands first on the start page, and only then", async (part, words, tone) => {
   const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
   const { progress } = paperAccount();
@@ -211,7 +227,21 @@ test.each([
   expect(note.dataset.tone).toBe(tone);
   const todo = screen.getByRole("region", { name: /^每日流水线/ }).querySelector(".ops-todo") as HTMLElement;
   expect(todo.textContent?.startsWith(tone ? `纸面账户：${words}。` : "不用做什么。")).toBe(true);
-  expect(within(todo).queryByRole("link", { name: "看要运行的命令" })?.getAttribute("href")).toBe(tone && "/paper");
+  expect(within(todo).queryByRole("link", { name: "看要运行的命令" })?.getAttribute("href")).toBe(tone && "/paper#by-hand");
+});
+
+test("the card of the paper account says when to take the closing snapshot by hand, and what a missed one does", async () => {
+  const { progress } = paperAccount();
+  show(<PaperCard />, { "/paper/account": paperAccount() });
+  const card = async (): Promise<HTMLElement> => { await screen.findByText("回撤 / 上限"); return screen.getByRole("region", { name: "纸面账户" }); };
+  expect(await card()).toHaveTextContent("每个交易日都要手工采：下一次是 2026-10-09 北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）。漏了一天，账户就停在前一个交易日。看要运行的命令");
+  expect(screen.getByRole("link", { name: "看要运行的命令" })).toHaveAttribute("href", "/paper#by-hand");
+  cleanup();
+  show(<PaperCard />, { "/paper/account": paperAccount({ holdings: [], positions: {}, progress: { ...progress, evidence: null, waiting: 1 } }) });
+  expect(await card()).toHaveTextContent("等待中的买入成交后，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）都要手工采收盘快照。");
+  cleanup();
+  show(<PaperCard />, { "/paper/account": paperAccount({ holdings: [], positions: {}, progress: { ...progress, evidence: null, waiting: 0 } }) });
+  expect(await card()).not.toHaveTextContent("快照"); // nothing is held and nothing will be
 });
 
 test("a measured load is a number and a bar", async () => {

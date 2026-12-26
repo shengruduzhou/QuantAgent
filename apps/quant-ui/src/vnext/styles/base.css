@@ -35,7 +35,7 @@ button, a {
 }
 
 /* The last selector is the block a link or a press has just brought the reader to (workbench/bring.ts). */
-.vnext-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible,
+.vnext-shell :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible,
 .vnext-shell :is(section, aside, [role="group"])[tabindex="-1"]:focus {
   outline: 2px solid var(--vnx-primary);
   outline-offset: 1px;
@@ -50,6 +50,9 @@ button, a {
 
 /* What explains the text beside it. */
 .vnext-shell small { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; line-height: 1.5; }
+
+/* A date is not broken at its hyphens. */
+.vnext-shell time { white-space: nowrap; }
 
 /* Read aloud, not shown. */
 .sr-only {

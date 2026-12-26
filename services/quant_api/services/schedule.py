@@ -39,6 +39,14 @@ JOBS = (
     ScheduledJob("backfill", "历史回补", "补抓缺失股票的历史，已由别的程序接手", time(21)),
 )
 
+#: The job that would take the closing snapshot of every session. There is none until the owner agrees to one: as long as
+#: `JOBS` has no job of this name, the pages say that somebody has to start it (docs/OPERATIONS.md §1).
+CLOSING_SNAPSHOT = "closing_snapshot"
+
+
+def scheduled(job_id: str) -> bool:
+    return any(job.id == job_id for job in JOBS)
+
 
 class ScheduleService:
     def __init__(self, settings: ApiSettings) -> None:

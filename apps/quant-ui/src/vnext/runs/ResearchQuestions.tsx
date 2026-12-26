@@ -34,7 +34,7 @@ export function ResearchQuestions(): JSX.Element {
   const register = useRegister();
   const questions = register.data?.data.questions;
   return (
-    <section className="atlas-surface" aria-labelledby="questions-title">
+    <section id="questions" className="atlas-surface" aria-labelledby="questions-title">
       <header className="atlas-surface-header"><h2 id="questions-title">{t("研究问题")}</h2><small>{t("先登记标准，再看结果")}</small></header>
       {questions?.length ? (
         <DataTable

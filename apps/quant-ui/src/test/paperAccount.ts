@@ -37,7 +37,7 @@ export function paperAccount(overrides: Partial<PaperAccount> = {}, risk: Partia
     ],
     corporateActions: [],
     shell: "cd /srv/quant && venv/bin/python3",
-    progress: { nextSession: "2026-10-09", resultOn: "2026-10-12", calendarError: null, panelSession: "2026-09-30", closedSession: "2026-09-30", stocks: 3_639, stocksQuiet: 7, evidence: { session: "2026-09-30", booked: true, snapshot: true, exDatesKnown: true, unread: [], today: false, lastSnapshot: "2026-09-30", nextSnapshot: "2026-10-09" },
+    progress: { nextSession: "2026-10-09", resultOn: "2026-10-12", calendarError: null, panelSession: "2026-09-30", closedSession: "2026-09-30", stocks: 3_639, stocksQuiet: 7, evidence: { session: "2026-09-30", unbooked: null, booked: true, snapshot: true, exDatesKnown: true, unread: [], today: false, lastSnapshot: "2026-09-30", nextSnapshot: "2026-10-09" }, snapshotByHand: true,
       costRates: { slippage: 0.0008, commission: 0.0003, leastCommission: 5, stampDuty: 0.0005, transferFee: 0.00001, impact: 0.001 }, waiting: 0, blocked: null, delistingNoticesError: null, workerError: null },
     accountIdentity: { portfolioId: "paper_api", initialCash: 1_000_000, accountInstanceId: "acct-7f3a9c21", identitySha256: "9b2c4e6f8a0d1c3e", identityPath: "runtime/paper_orders/canonical.account_identity.json", reasons: {} },
     riskState: riskState(risk),
