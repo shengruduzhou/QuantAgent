@@ -229,7 +229,7 @@ def _universe_returns(p: ci.Prices) -> dict:
 
 
 def described(daily: ci.Daily, readings: pd.DataFrame) -> tuple[dict, dict]:
-    """C4 coverage inside the universe by year and by third of the market value; C5 quantiles by year and the most extreme companies."""
+    """C4 coverage inside the universe by year and by third of the market value; C5 quantiles by year and the most extreme companies from 2016 on."""
     p = daily.prices
     year, size = p.sessions.year.to_numpy(), np.where(p.universe, p.close * p.total_shares, np.nan)
     third = np.full(size.shape, -1, np.int8)
@@ -248,9 +248,10 @@ def described(daily: ci.Daily, readings: pd.DataFrame) -> tuple[dict, dict]:
                           "by_third_2016_2025": {k: round(float(there[(third == n) & recent].sum() / ((third == n) & recent).sum()), 4)
                                                  for n, k in enumerate(("small", "middle", "large"))}}
         by_year = {int(y): [float(f"{q:.5g}") for q in np.quantile(x[:, year == y][there[:, year == y]], QUANTILES)] for y in np.unique(year) if there[:, year == y].any()}
-        flat = np.abs(np.nan_to_num(x)).max(axis=1)                                    # one cell of each of the most extreme companies
+        x[:, ~recent] = np.nan
+        flat = np.abs(np.nan_to_num(x)).max(axis=1)                                    # one cell of each of the most extreme companies from 2016 on
         cells = []
-        for i in np.argsort(-flat)[:EXTREMES]:
+        for i in np.argsort(-flat)[:min(EXTREMES, int((flat > 0).sum()))]:
             j = int(np.nanargmax(np.abs(x[i])))
             about, day = daily.table.iloc[daily.at[i, j]], p.sessions[j]
             known = read[p.symbols[i]][lambda f: (f["available_at"] <= day) & (f["report_period"] <= about["report_period"])].nlargest(9, "report_period")

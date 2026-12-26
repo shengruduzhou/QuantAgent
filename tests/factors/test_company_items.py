@@ -439,6 +439,17 @@ def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
     assert {"bp_ia", "industry_concentration"} <= set(script.truncated(ended, frames, lambda day: _on(world, day), ("2018-06-08",))[0]["cuts"]["2018-06-08"]["differences"])
 
 
+def test_what_the_checks_describe(world):
+    daily, _, (_, readings, *_) = world
+    coverage, shape = script.described(daily, readings)
+    x, p = np.where(daily.prices.universe, daily.item("bp"), np.nan), daily.prices
+    year = p.sessions.year == 2018
+    assert coverage["bp"]["by_year"][2018] == pytest.approx(np.isfinite(x[:, year]).sum() / p.universe[:, year].sum(), abs=1e-4)
+    cell = shape["bp"]["extremes"][0]
+    assert abs(cell["value"]) == np.nanmax(np.abs(x)) == abs(x[p.symbols.get_loc(cell["symbol"]), p.sessions.get_loc(pd.Timestamp(cell["trade_date"]))])
+    assert cell["read_newest_first"]["period"][0] == cell["report_period"] and set(coverage) == set(shape) == set(ci.ITEMS)
+
+
 def test_the_gates_need_every_part():
     names = list(ci.ITEMS)
 
