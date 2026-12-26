@@ -34,7 +34,7 @@ from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS
 from services.quant_api.services.operations_health import DATASETS
 from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService, SubmissionRejected
-from services.quant_api.services.paper_reasons import REASONS, reason_of
+from services.quant_api.services.paper_reasons import REASONS, reason_of, short_of_limit
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 THU, FRI, MON, TUE, WED = "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30"
@@ -219,7 +219,7 @@ def test_every_other_ending_has_its_reason_in_words(world, service, sent, day, s
     done = last(service)
     assert (done["state"], done["why"] and done["why"]["code"]) == (state, code)
     if code:
-        assert done["why"]["text"] == "；".join(REASONS[part] for part in code.split(","))
+        assert done["why"]["text"] == "；".join(REASONS[{"limit_not_reached": "price_above_limit"}.get(part, part)] for part in code.split(","))
     assert done["filledQuantity"] == {"filled": 1_000, "partly_filled": 400}.get(state, 0)
     world.day(TUE, {A: 10.0, B: 20.0, NEW: 5.0})  # what did not fill on its session never fills
     world.tables(made=WED, folder="pit_later")
@@ -277,7 +277,7 @@ def test_a_waiting_order_says_what_would_refuse_it_and_when_its_session_is_over(
     service.submit(order("k", limit=1.0))
     before = files(world.root)
     waiting = last(service)
-    assert [reason["code"] for reason in waiting["expected"]] == ["limit_outside_band"] and waiting["cancellable"] and not waiting["sessionOver"]
+    assert [reason["code"] for reason in waiting["expected"]] == ["limit_outside_band", "limit_not_reached"] and waiting["cancellable"] and not waiting["sessionOver"]
     world.clock = f"{MON} 14:58"
     assert not last(service)["cancellable"] and not last(service)["sessionOver"]
     world.clock = f"{MON} 15:00"
@@ -1022,6 +1022,42 @@ def test_a_refusal_says_by_how_much_and_what_would_pass(world, service, quantity
     assert (most is None) == (limit == 12.0)  # fewer shares are no cure for a wrong price
     if most:
         assert most % 100 == 0 and service.preview(A, "BUY", most, limit)["refusals"] == [] != service.preview(A, "BUY", most + 100, limit)["refusals"]
+
+
+@pytest.mark.parametrize(("side", "limit", "said"), [
+    ("BUY", 9.5, "估计成交价 10.008 元高于限价 9.50 元，按这个价不会成交"), ("SELL", 10.5, "估计成交价 9.992 元低于限价 10.50 元，按这个价不会成交"),
+    ("BUY", 10.01, None), ("SELL", 9.99, None), ("BUY", None, None)])
+def test_a_limit_away_from_the_market_says_on_which_side_the_price_is(world, side, limit, said):
+    """"The estimated price does not reach the limit" was read the wrong way round."""
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        expected = [{"code": "limit_not_reached", "text": said}] if said else []
+        seen = service.preview(A, side, 1_000, limit)
+        assert (seen["sendable"], seen["refusals"], seen["most"]) == (True, expected, None)
+        assert seen["estimate"]["price"] == pytest.approx(10.0 * (1.0008 if side == "BUY" else 0.9992))  # what the market asks, not the limit
+        service.submit(order("k", A, side, limit=limit))
+        assert last(service)["expected"] == expected  # the same of the order that waits
+        assert service.preview(B, "BUY", 100)["estimate"]["others"] == (0 if said else 1)  # it takes no cash at that price
+        world.day(TUE, {A: 10.0, B: 20.0})
+        world.snapshot(TUE, {A: 10.0, B: 20.0})
+        service.advance()
+        done = last(service)
+        assert (done["state"], done["why"]) == (("not_filled", {"code": "limit_not_reached", "text": said and (
+            "那天的成交价高于限价，没有买到" if side == "BUY" else "那天的成交价低于限价，没有卖出")}) if said else ("filled", None))
+
+
+def test_a_limit_away_from_the_market_stands_beside_what_refuses_the_order(world, service):
+    """贵州茅台 with a limit of 1,500 at an estimate of 1,527.97 named only what else was wrong."""
+    seen = service.preview(A, "BUY", 12_000, 9.5)
+    assert [why["code"] for why in seen["refusals"]] == ["single_name_weight", "limit_not_reached"]
+    assert seen["most"] == 10_500  # 9.9% of the net value at the limit; the price beyond the limit is no matter of size
+
+
+def test_the_estimate_never_reads_like_the_limit_it_misses() -> None:
+    (why,) = short_of_limit("BUY", 12.51 * 1.0008, 12.52)
+    assert why["text"] == "估计成交价 12.52001 元高于限价 12.52 元，按这个价不会成交"
+    assert short_of_limit("BUY", 1_527.97, 1_500)[0]["text"].startswith("估计成交价 1,527.970 元高于限价 1,500 元")
+    assert short_of_limit("BUY", 12.52, 12.52) == short_of_limit("SELL", 12.52, 12.52) == []
 
 
 def test_the_cash_is_counted_with_what_the_other_waiting_orders_take(world, service):

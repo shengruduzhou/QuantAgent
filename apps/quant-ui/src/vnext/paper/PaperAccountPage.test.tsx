@@ -514,6 +514,36 @@ describe("an order", () => {
     expect(notice).toHaveAttribute("data-tone", "warning");
   });
 
+  test("a limit away from the market says on which side the price is, also beside what refuses the order", async () => {
+    const short = { code: "limit_not_reached", text: "估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交" };
+    const rows: PaperSubmission[] = [];
+    const fetch = open(paperAccount(), NEVER_RUN, rows, { ...PREVIEW, limitPrice: 1_500, refusals: [short] });
+    await fill();
+    type("限价（元）", "1500");
+    await waitFor(() => expect(form().querySelector(".paper-notice")).toHaveTextContent(/^估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。当天仍然这样就不成交。$/));
+    expect(within(form()).getAllByRole("status").map((each) => each.textContent).join()).toMatch(/成交后的现金 246,800.00 元。估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。/);
+    const send = within(form()).getByRole("button", { name: "提交买入委托" }); // it waits for its price, which is no refusal
+    expect(send).toHaveAttribute("data-variant", "primary");
+    const answer = fetch.getMockImplementation() as typeof globalThis.fetch;
+    fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") rows.push({ ...WAITING, idempotencyKey: JSON.parse(String(init.body)).idempotencyKey, expected: [short] });
+      return answer(url, init);
+    });
+    fireEvent.click(send);
+    const notice = await screen.findByText(/^已提交：.*可以撤回。估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。$/);
+    expect(notice).toHaveAttribute("data-tone", "success");
+    cleanup();
+    open(paperAccount(), NEVER_RUN, [{ ...WAITING, expected: [short] }, { ...WAITING, idempotencyKey: "z", expected: [{ code: "cash_available", text: "现金不够" }, short] }],
+      { ...PREVIEW, limitPrice: 1_500, refusals: [{ code: "cash_available", text: "现金不够" }, short], most: 300 });
+    const [, alone, both] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
+    expect(alone).toHaveTextContent("等待成交撤回估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。结果在");
+    expect(within(alone).getByText("等待成交")).not.toHaveAttribute("data-tone");
+    expect(both).toHaveTextContent("按最近的收盘价会被拒绝：现金不够；估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。");
+    expect(within(both).getByText("等待成交")).toHaveAttribute("data-tone", "warning");
+    await fill();
+    await waitFor(() => expect(form()).toHaveTextContent("这笔委托会被拒绝：现金不够；估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。最多能买 300 股。仍然提交（预计会被拒绝）"));
+  });
+
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
     const against = { ...WAITING, idempotencyKey: "c", expected: [{ code: "cash_available", text: "现金不够" }] };
     open(paperAccount(), NEVER_RUN, [against, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null }]);
