@@ -24,6 +24,7 @@ from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.register import RegisterService
 from services.quant_api.services.schedule import ScheduleService
+from services.quant_api.services.stock_history import StockHistories
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
 
@@ -67,7 +68,7 @@ class ServiceContainer:
         indexer = RuntimeIndexer(resolved)
         securities = SecurityDirectory(resolved)
         backtests = BacktestAdapter(resolved, indexer, securities)
-        market_day = MarketDayService(resolved, securities)
+        market_day = MarketDayService(resolved, securities, StockHistories(resolved.runtime_root))
         operations = OperationsHealthService(resolved)
         events = EventBroker()
         connections = ConnectionManager()

@@ -534,7 +534,8 @@ def test_the_panel_sits_behind_the_quarantine_guard_under_a_name_no_study_reads(
     readers = {p.relative_to(REPO).as_posix() for root in ("src", "scripts", "services") for p in (REPO / root).rglob("*.py")
                if lake.PANEL_FILE in p.read_text(encoding="utf-8")}
     # The registered forward lists take a session's close and turnover from it when no capture was made; they compute no return.
-    assert readers == {"scripts/u0_extend_panel.py", "scripts/fund_forward.py"}
+    # The stock page shows the prices of the one stock that is asked for and computes nothing about a strategy from them.
+    assert readers == {"scripts/u0_extend_panel.py", "scripts/fund_forward.py", "services/quant_api/services/stock_history.py"}
     forward = (REPO / "scripts/fund_forward.py").read_text(encoding="utf-8").splitlines()
     columns = [line.split("columns=")[1].split("]")[0] for line in forward if "read_parquet(path, columns=" in line or "read_parquet(panels[-1], columns=" in line]
     assert columns == ['["symbol", "trade_date", "close", "amount"', '["trade_date"']

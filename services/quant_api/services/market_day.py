@@ -44,6 +44,8 @@ _FLAGS = ["is_st", "is_st_provenance", "is_limit_up", "is_limit_down"]
 _BOARDS = {"SH_Main": "沪市主板", "SZ_Main": "深市主板", "ChiNext": "创业板", "STAR": "科创板", "BSE": "北交所"}
 #: A close this near to the limit price is at the limit: prices move in steps of 0.01.
 _HALF_TICK = 0.005
+#: The daily panel holds traded prices from here on; before it, a vendor's forward-adjusted ones.
+_PANEL_RAW_SINCE = "2026-05-19"
 
 
 @dataclass(frozen=True)
@@ -65,9 +67,11 @@ class _Day:
 
 
 class MarketDayService:
-    def __init__(self, settings: ApiSettings, securities: SecurityDirectory) -> None:
+    def __init__(self, settings: ApiSettings, securities: SecurityDirectory, histories: Any = None) -> None:
         self.settings = settings
         self.securities = securities
+        #: `stock_history.StockHistories`: one stock's bars since listing, adjusted.
+        self.histories = histories
         self._lock = threading.Lock()
         self._read: tuple[int, int] | None = None
         self._panel: tuple[_Day, list[dict[str, Any]]] | None = None
@@ -126,11 +130,13 @@ class MarketDayService:
         return self._closing_since(tracked[0].figures["date"] if tracked else "") or (tracked and tracked[0])
 
     def stock(self, symbol: str) -> dict[str, Any] | None:
-        """One stock: its bars as the panel stores them, not adjusted, so that an ex-date shows as a gap, and the prices of its
-        newest session. A closing snapshot has them before the panel (``barsThrough`` is the last bar then), and after it too:
-        its change is against the exchange's previous close, so it stays the same when the panel gets the day.
-        ``flags`` is what the exchange said of that session; null where nothing dated says it.
+        """One stock: its bars since listing, adjusted forward to the last of them (``stock_history``), and the prices of
+        its newest session. ``flags`` is what the exchange said of that session; null where nothing dated says it.
+        Where this machine has no such history, the bars of the daily panel as it stores them (``priceNotes`` says what
+        they are), and a closing snapshot has the newest prices before the panel (``barsThrough`` is the last bar then)
+        and after it too: its change is against the exchange's previous close, so it stays when the panel gets the day.
         One reader at a time, and once per version of the panel: every view of a stock asks for this."""
+        history = self.histories.of(symbol) if self.histories else None
         path = self.settings.runtime_root / PANEL
         with self._lock:
             try:
@@ -140,9 +146,13 @@ class MarketDayService:
                     self._charts, self._charts_of = {}, version
                 if symbol not in self._charts:
                     self._charts[symbol] = self._chart(symbol, _last_bars(path, symbol))
+                chart = self._charts[symbol]
             except OSError:
-                return None
-            chart = self._charts[symbol]
+                chart = None
+        if history is not None:
+            chart = self._adjusted(chart, symbol, history)
+        elif chart and chart["bars"] and chart["bars"][0]["datetime"] < _PANEL_RAW_SINCE:
+            chart = {**chart, "priceNotes": ["本机没有这只股票的全市场历史日线，下面是日线面板：2026-05-19 之前是供应商的前复权价，不是当时的成交价"]}
         newest = self._newest()
         if newest and newest.snapshot and symbol in newest.rows.index and (chart is None or newest.figures["date"] >= chart["asOf"]):
             chart = self._after(chart, symbol, newest)
@@ -163,6 +173,24 @@ class MarketDayService:
         name = None if known is None else known.get(symbol)
         row = next((row for row in (newest and newest.industries or {}).get("rows", []) if row["name"] == name), None)
         return row and {**row, "date": newest.figures["date"]}
+
+    @staticmethod
+    def _adjusted(chart: dict[str, Any] | None, symbol: str, history: Any) -> dict[str, Any]:
+        """The whole history as the bars. The newest prices are those traded, against the previous close as the exchange
+        counts it; flags are kept only of the day they describe."""
+        bars = [{"datetime": row.trade_date.date().isoformat(), "symbol": symbol,
+                 **{name: _number(getattr(row, name)) for name in _PRICES}, "scale": round(float(row.adjust_factor), 8)}
+                for row in history.bars.itertuples()]
+        day, last, previous = bars[-1]["datetime"], history.raw.iloc[-1], history.previous
+        newest: dict[str, Any] = {}
+        if chart is None or chart["asOf"] <= day:  # else the panel has a later day than the history
+            newest = {"asOf": day, "flags": chart["flags"] if chart and chart["asOf"] == day else {"st": None, "limit": None},
+                      "snapshot": {"lastPrice": _number(last["close"]), "prevClose": None if previous is None else _number(previous),
+                                   "changePercent": None if previous is None else (float(last["close"]) / previous - 1) * 100,
+                                   **{name: _number(last[name]) for name in _PRICES if name != "close"}}}
+        return {**(chart or {"symbol": symbol, "valuation": {}}), **newest, "bars": bars, "barsThrough": day,
+                "adjustment": history.adjustment, "factorsThrough": history.factors_through,
+                "priceNotes": list(history.notes), "sourcePath": history.source}
 
     @staticmethod
     def _after(chart: dict[str, Any] | None, symbol: str, closing: _Day) -> dict[str, Any]:
