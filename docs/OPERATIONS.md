@@ -136,6 +136,30 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
 
+**第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见“第二来源写入盲测面板与撤回”一段，在 `cycle33/second-source` 分支上，随它并入）。
+在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少一小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，任何一步失败就停下：
+
+```bash
+PY=AI_quant_venv/bin/python3; D=runtime/data/v7/silver/market_panel; K=runtime/archives/audits/cycle33/second_source_scores_before
+mkdir $K && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $K/ && sha256sum $K/*.parquet > $K/sha256.txt   # 1 旧分数；--rescore 此时不替你留档
+$PY scripts/u0_second_source.py panel --apply                                      # 2 自己取锁并备份；记下输出的 backup 与 sha256
+$PY scripts/fresh_blind_daily.py --rescore                                         # 3 整窗重打分（约 8 分钟），当日的账本记录写明面板状态
+$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数（约 8 分钟）
+$PY scripts/s4_batch_replay.py                                                     # 5 S4 证书；没有第 4 步即 NOT_READY
+$PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read              # 6 只列出未满足的条件；“面板不完整”应已消失
+```
+
+- 第 2 步的输出应为：255 行、`is_st` 254 格、涨停 16、跌停 19，COMPLETE。面板若已比 12-24 新，这几个数仍应相同；不同就撤回。备份的名字不匹配 08:00 守护只留三份的 `market_panel.pre_*`，不会被它删除。
+- 第 3 步或第 4 步因显存不足中断：什么都没有被覆盖。第 3 步直接重来；第 4 步先把 `second_source_before.partial` 移开。第 3 步没有成功之前不要离开：之后每次每日运行都会重算整窗，直到成功。
+- 完成后把第 1、2、4 步的 sha256 与账本记录的哈希补入 EXPERIMENT_LEDGER 的 D-F10，状态改为“已应用”，并提交。
+- **撤回**：先按同一段的命令把备份放回 `market_panel.parquet`；把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）；
+  再运行第 3、5、6 步。面板与当时相同、`$K` 又是整窗分数时，应逐位相同（2026-12-26 试算如此）。
+- **同一天的分数取决于哪些天一起打分**：打分程序只计算在所打分的日子里有日线的股票，连同它们此前 420 天；每日追加时只看新的一天，整窗重打分时看全窗。
+  2026-12-22 → 24 单独打分与现存的整窗分数相比：日内秩相关最低 0.99926，三个 sleeve 各自的前 10 名每天至多差 1 只。**建议（待统计审计确认，确认前不是规则）**：
+  首读之前（D-F9 第 ① 步）的最后一次打分用 `--rescore`，使全窗同一口径。
+- **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
+  `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
+
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
 账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。

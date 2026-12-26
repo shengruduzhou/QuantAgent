@@ -60,6 +60,7 @@ sys.path.insert(0, str(REPO / "scripts" / "analysis"))
 import dual_track_d1_integration as components  # noqa: E402
 import fresh_blind_daily as daily  # noqa: E402  (the inputs and rules of S1 to S3)
 import regime_weight_meta as rw  # noqa: E402  (frozen learner, imported as-is)
+import state_before_second_source as second_source  # noqa: E402
 
 from quantagent.data.ashare.quality_features import recorded  # noqa: E402
 from quantagent.data.ashare.st_sz_backup import wrong_rows  # noqa: E402
@@ -71,6 +72,8 @@ BLIND = REPO / "runtime/paper/fresh_blind"
 #: the company figures of the frozen file, carried on to the last session (D-F9)
 QUALITY = REPO / "runtime/data/u0/quality/looked_2026-12-26/fin_features.parquet"
 OLD_FLAGS = REPO / "runtime/archives/audits/cycle33/limit_flags/changes.csv"    # as stored before D-F5
+#: ST state and limit flags from before the second source, with the scores they give (D-F10); there once it is applied
+OLD_STATE = second_source.OUT
 SUBSTITUTE_ST = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"      # every row ever published (D-F6)
 FLAGS = ["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
 REPORTS = {"03-31": "04-30", "06-30": "08-31", "09-30": "10-31"}     # end of a quarter -> last day for its reports
@@ -306,6 +309,27 @@ def flags_before_d_f5(flags: pd.DataFrame) -> pd.DataFrame:
     return flags.assign(**{name: flags[name].where(was[name].isna().to_numpy(), was[name].eq(1).to_numpy()) for name in old})
 
 
+def second_source_applied() -> bool:
+    """Whether the panel holds the bars of the second source, and the state from before it is kept. Never one without the other."""
+    rows = pd.read_parquet(daily.PANEL, columns=["source"], filters=[("trade_date", ">=", second_source.START)])
+    applied = bool(rows["source"].eq(second_source.ADDED).any())
+    if applied != OLD_STATE.exists():
+        raise ValueError(f"the panel {'holds' if applied else 'does not hold'} the second source, but {OLD_STATE} "
+                         f"{'is missing' if applied else 'is there'} (D-F10, state_before_second_source.py)")
+    return applied
+
+
+def inputs_before_d_f10() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``blinded_inputs`` with the ST state and limit flags as they were, and the scores that belong to them: the kept
+    ones on the sessions where the ST state changed, the current ones on all others, where the two must be the same."""
+    cells, _ = second_source.kept(OLD_STATE)
+    kept, now = pd.read_parquet(OLD_STATE / "sleeve_scores.parquet"), current_scores()
+    changed = cells.loc[cells["column"] == "is_st", "trade_date"].unique()
+    second_source.same_scores(kept, now[now["trade_date"] <= kept["trade_date"].max()], pd.Series(changed))
+    scored, flags = blinded_inputs(pd.concat([now[~now["trade_date"].isin(changed)], kept[kept["trade_date"].isin(changed)]], ignore_index=True))
+    return scored, second_source.put_back(flags, cells)
+
+
 def blinded_inputs(scores: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The scored names with their components, and their tradability, from the runner of S1 to S3."""
     scores = (current_scores() if scores is None else scores).copy()
@@ -342,15 +366,16 @@ def rule_check(scored: pd.DataFrame, flags: pd.DataFrame) -> dict:
 
 def results() -> dict[str, tuple]:
     """Scored names, flags and rule for the main result and for each registered second one, which changes one
-    thing (EXPERIMENT_LEDGER.md, D-F3, D-F5, D-F7). That of D-F6 leaves out sessions and needs no other
+    thing (EXPERIMENT_LEDGER.md, D-F3, D-F5, D-F7, D-F10). That of D-F6 leaves out sessions and needs no other
     positions, unless a substitute ST row was wrong: the state decides who can be chosen."""
     if SUBSTITUTE_ST.exists() and len(wrong_rows(pd.read_parquet(SUBSTITUTE_ST))):
         raise ValueError("a substitute ST row was wrong: the second result with the uncorrected rows (D-F6) has to be added here first")
     scored, flags = blinded_inputs()
+    before = {"old_st_state": (*inputs_before_d_f10(), delisting_rule)} if second_source_applied() else {}
     return {"main": (scored, flags, delisting_rule),
             "delisting_period_allowed": (scored, flags, None),
             "old_limit_flags": (scored, flags_before_d_f5(flags), delisting_rule),
-            "old_scores": (*blinded_inputs(scores_before_d_f7()), delisting_rule)}
+            "old_scores": (*blinded_inputs(scores_before_d_f7()), delisting_rule), **before}
 
 
 def made_from(last: pd.Timestamp) -> dict:
@@ -358,11 +383,12 @@ def made_from(last: pd.Timestamp) -> dict:
     def git(*command: str) -> str:
         return subprocess.run(["git", *command], cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
     inputs = [REPO / item["path"] for name, item in archive_inventory().items() if name != "_code_inputs"]
+    kept = [OLD_STATE / name for name in (*second_source.FILES, "manifest.json")] if OLD_STATE.exists() else []
     halts = (folder / f"{name}.parquet" for folder in daily.SUSPENSION_DIRS for name in ("suspension_intervals", "covered_sessions"))
     return {"last_session": f"{last:%Y-%m-%d}", "commit": git("rev-parse", "HEAD"), "uncommitted": git("status", "--porcelain", "-uno"),
             "versions": {"python": sys.version.split()[0]} | {name: importlib.metadata.version(name) for name in ("numpy", "pandas", "pyarrow", "scipy")},
             "sha256": {str(path): hash_file(path) for path in (
-                *inputs, OLD_FLAGS, kept_scores(), daily.CALENDAR, *daily.DELISTINGS, *filter(Path.exists, halts))}}
+                *inputs, OLD_FLAGS, *kept, kept_scores(), daily.CALENDAR, *daily.DELISTINGS, *filter(Path.exists, halts))}}
 
 
 @contextlib.contextmanager
