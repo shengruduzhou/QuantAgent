@@ -1086,15 +1086,15 @@ def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, af
     basis = both["class_basis_new"].fillna("").to_numpy() if "class_basis_new" in both else np.full(len(both), "")
     house = both["holder_class_new"].isin(HONG_KONG).to_numpy() & both["holder_class_old"].isin(HONG_KONG).to_numpy()
     cause = np.select([quality[0] != quality[1], repeated, numbers & beijing, restricted, numbers, differ["name"] & inside, differ["name"],
-                       states & (now == "contradictory"), states & (was == "blank"), states & beijing, states & ~differ["state"], states,
-                       differ["name_sure"], differ["nature"], house, basis == "earlier_report"],
+                       states & (now == "contradictory"), states & (was == "blank"), states & (was == "no_column"), states & beijing, states & ~differ["state"], states,
+                       differ["name_sure"], differ["nature"], house, basis == "earlier_report", basis == "nature", basis == "default"],
                       ["the list is read otherwise: " + pd.Series(quality[0]).astype(str) + " -> " + pd.Series(quality[1]).astype(str),
                        "a holder on several lines counts once", "Beijing: numbers of the start of the period or of the next row",
                        "restricted shares: a word in the column of the change, or the column of the pledge",
                        "other rows or numbers in a list of the same quality", "marks beside the name taken off", "another name",
-                       "none printed with a number", "a state behind a mark, or broken in two", "Beijing: the number of the next row was a pledge",
+                       "none printed with a number", "a state behind a mark, or broken in two", "Beijing: the answer below the list", "Beijing: the number of the next row was a pledge",
                        "number of the state", "state of the pledge", "whether the name is sure", "nature", "class: the clearing house in Hong Kong",
-                       "class: as in the report before"], "class: the name decides")
+                       "class: as in the report before", "class: the printed nature decides", "class: neither name nor nature says more than a company"], "class: the name decides")
     return both.drop(columns="_merge").assign(cause=cause)
 
 
