@@ -176,7 +176,7 @@ def test_the_four_column_table_of_a_summary_is_read_across_its_wrapped_labels():
     assert (got.holders, got.holders_later, got.later_date_kind, got.quality, got.split_label) == \
         (13032, 36182, "month_end_before_publication", "read", True)
     # an annotation left open behind a value
-    got = read_holders("报告期末\n普通股股 302,727(其中A 年度报告披露日前 295,083(其中A 报告期末表决权恢 0 年度报告披露日前一个月末 0 \n", date(2022, 12, 31))
+    got = read_holders("报告期末\n普通股股 302,727(其中A 年度报告披露日前 295,083(其中A 报告期末表决权恢 0 年度报告披露日前一个月末 0 东总数 股288,651户 \n", date(2022, 12, 31))
     assert (got.holders, got.holders_later, got.split_label) == (302727, 295083, True)
 
 
@@ -255,3 +255,31 @@ def test_a_heading_with_a_word_of_publication_before_the_period_end_is_the_perio
         51060, 52901, "fifth_session_before_publication")
     reading = read(HEADING + "报告期末普通股股东总数 22,836 年度报告披露日前上一月末普通股股东总数 22,359 ")
     assert (reading.holders, reading.holders_later) == (22836, 22359)
+
+
+@pytest.mark.parametrize("text", [
+    "股东总数 4588\n0 户", "股东总数为 2,500,000股", "股东总数 45880股", "股东总数 12万户", "股东总数 3,000亿",
+])
+def test_broken_digits_and_amounts_of_shares_are_not_counts(text):
+    assert read(text).holders is None
+
+
+@pytest.mark.parametrize("words", ["截至本报告签署日", "截至本报告出具日", "截至目前"])
+def test_the_day_a_report_is_signed_is_a_later_date(words):
+    reading = read(f"报告期末股东总数 3,000 户。{words}股东总数 4,000 户。")
+    assert (reading.holders, reading.holders_later) == (3000, 4000)
+
+
+def test_the_end_of_another_quarter_is_not_the_period_end():
+    assert read("三季度末股东总数 3,000 户").holders is None
+    assert read("第一季度末股东总数 3,000 户").holders is None
+    assert read("三季度末股东总数 3,000 户", date(2024, 9, 30)).holders == 3000
+    assert read("半年度末股东总数 3,000 户", date(2024, 6, 30)).holders == 3000
+    assert read("2013年末股东总数 3,000 户", date(2014, 12, 31)).holders is None      # an earlier date's number
+
+
+def test_a_wrapped_table_of_a_capital_is_not_read():
+    values = " 1,000,000 本年度报告披露日 500,000 报告期末 0 年度报告披露日 0 "
+    assert read("报告期末股本" + values + "股东总数").holders is None
+    assert read("报告期末普通股" + values + "总额").holders is None
+    assert read("报告期末普通股" + values + "股东总数").holders == 1000000

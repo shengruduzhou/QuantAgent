@@ -63,6 +63,9 @@ _LATER = re.compile(r"披露|公告|公布|刊登|发布|报出|报送|批准|�
 #: behind a word of a later date these name the period end again: "...披露公司与实际控制人...报告期末股东总数"
 _END_AGAIN = re.compile(r"报告期末|本期末|期末(?:普通股)?股东")
 _PERIOD_END = re.compile(r"期末|报告期|季末|年末|半年度末|中期末")
+#: a label that names the end of one quarter or half year, with the month it ends in
+_QUARTER_END = ((3, re.compile(r"(?<![十0-9])(?:第?一季度?末)")), (6, re.compile(r"半年(?:度)?末|中期末|第?二季度?末")),
+                (9, re.compile(r"第?三季度?末")))
 #: a count on another basis than the one of the report's table (margin accounts merged or taken apart)
 _OTHER_BASIS = re.compile(r"信用账户|融资融券|分拆|未合并|穿透")
 #: the class a label or a part of it names
@@ -169,6 +172,8 @@ def read_number(text: str) -> tuple[int | None, str | None, int]:
     tight = rest.lstrip()
     if not grouped and re.match(r"20\d\d\s*年\s*(?:\d{1,2}\s*月|末|底)", text):
         return None, "no_number", used              # a date, not a count
+    if re.match(r"股(?!东)", rest):
+        return None, "uncertain_digits", used       # "2,500,000股" is an amount of shares
     if tight[:1] in ("%", "万", "亿") and tight[:2] not in ("万元", "亿元"):
         return None, "uncertain_digits", used
     if grouped and re.match(r",\s*\d", tight):
@@ -186,7 +191,7 @@ def read_number(text: str) -> tuple[int | None, str | None, int]:
         # digits that go on after the space may be the rest of a broken number ("1\n1,284"), unless they open a
         # heading ("2.4", "2、"), a date or a short phrase ("2 前10名")
         after = re.match(r"\s+(\d+)", rest)
-        if after and not re.match(r"\s+(?:\d{1,2}\s*(?:[.、]|[\u4e00-\u9fff])|\d+\s*(?:年|月))", rest):
+        if after and not re.match(r"\s+(?:\d{1,2}\s*(?:[.、]|(?![户人名位家])[\u4e00-\u9fff])|\d+\s*(?:年|月))", rest):
             return None, "uncertain_digits", used
         return value, None, used
     return None, "uncertain_digits", used
@@ -213,6 +218,8 @@ def _when(label: str, period: date) -> str | None:
     """"end", a later kind, or None when the label names another number or another date."""
     if _OTHER_NUMBER.search(label[-30:]) or _PREVIOUS.search(label):
         return None
+    if any(month != period.month and pattern.search(label) for month, pattern in _QUARTER_END):
+        return None                             # "三季度末股东总数" in a report of another quarter
     dates = [_date_of(m, period) for m in _DATE.finditer(label)]
     end = (period.year, period.month, period.day)
     month_end = bool(re.search(r"月末|月底|月的?最后", label))
@@ -303,6 +310,11 @@ def split_mentions(text: str) -> list[Mention]:
     doc, found = _Text(text), []
     for pattern in (_FOUR, _TWO):
         for match in pattern.finditer(doc.flat):
+            # the labels wrap, and a page can end inside them: the table's title or the rest of its labels must
+            # name holders, and the words before the first value must not name a capital
+            if not re.search(r"股东|东总数", doc.flat[max(0, match.start() - 120):match.end() + 400]) or re.search(
+                    r"股本|股份", doc.flat[match.start():match.start("n")]):
+                continue
             window = doc.flat[match.start():match.end() + 200]
             later = "fifth_session_before_publication" if re.search(r"第[五5]个?交易日", window) else \
                 "month_end_before_publication" if re.search(r"月末|月底", window) else "other_before_publication"
