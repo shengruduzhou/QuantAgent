@@ -168,7 +168,7 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
             { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
           ]} />
         </div>
-        {formulas.results.length ? <SignalTable results={formulas.results} traded={tradedClose} onPick={(date) => setJump((last) => ({ date, at: (last?.at ?? 0) + 1 }))} /> : null}
+        {formulas.results.length ? <SignalTable results={formulas.results} traded={stock.adjustment === "forward" ? tradedClose : undefined} onPick={(date) => setJump((last) => ({ date, at: (last?.at ?? 0) + 1 }))} /> : null}
         {keyless ? null : <Facts title={t("估值")} rows={[
           [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],
           [t("市销率 TTM"), formatNumber(valuation.psTtm)], [t("市现率 TTM"), formatNumber(valuation.pcfTtm)],

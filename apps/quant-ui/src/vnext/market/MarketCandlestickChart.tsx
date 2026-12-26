@@ -21,6 +21,8 @@ const DENSE = 260;
 const DENSE_NARROW = 120;
 /** With more than this every line is one pixel. */
 const CROWDED = 1500;
+/** A date field hands over 0202-03-16 while the year is being written. */
+const WHOLE_DATE = /^[1-9]\d{3}-\d\d-\d\d$/;
 /** A formula with more lines than this offers to show fewer. */
 const MANY = 8;
 const NONE: FormulaResult[] = [];
@@ -453,8 +455,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const [held, setHeld] = useState<string | null>(null);
   const typing = useRef({ went: "", keys: false });
   const go = (wanted: string): void => {
-    // a whole date: a year half written reads as 0202
-    if (!/^[1-9]\d{3}-\d\d-\d\d$/.test(wanted) || wanted === typing.current.went) return;
+    if (!WHOLE_DATE.test(wanted) || wanted === typing.current.went) return;
     const index = jumpTo(wanted);
     typing.current.went = dates[index];
     setHeld((now) => (now === null ? null : dates[index]));
@@ -467,8 +468,9 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         if (event.key === "Tab") return;
         typing.current.keys = true;
         if (event.key !== "Enter") return;
+        typing.current.went = ""; // asked for by hand: also the day it went to before, when the pointer has moved on since
         // a date left half written gives way to the day that is shown
-        if (event.currentTarget.value) go(event.currentTarget.value);
+        if (WHOLE_DATE.test(event.currentTarget.value)) go(event.currentTarget.value);
         else setHeld(dates[day] ?? "");
       }}
       onChange={(event) => {
@@ -481,7 +483,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const dateField = (
     <span className="kline-date-box">
       {dateInput}
-      {waits ? <small role="status">{held ? t("按回车跳到这一天") : t("把日期写完，再按回车")}</small> : null}
+      {waits ? <small role="status">{WHOLE_DATE.test(held) ? t("按回车跳到这一天") : t("把日期写完，再按回车")}</small> : null}
     </span>
   );
 

@@ -136,11 +136,12 @@ test("the price plot is at least 300 px (220 on a phone), the volume 80, a formu
     expect(panes).toHaveLength(formulas + 1);
     expect(panes[0].height).toBeGreaterThanOrEqual(80);
     for (const pane of panes.slice(1)) expect(pane.height).toBeGreaterThanOrEqual(compact ? 174 : 194);
-    // every title stands above its own plot and under the one before it
+    // every title stands above its own plot, with room between them for the axis label on the plot's edge, and under the one before it
+    expect(main.top).toBe(main.head + 8);
     let bottom = main.top + main.height;
     for (const pane of panes) {
       expect(pane.title).toBeGreaterThanOrEqual(bottom);
-      expect(pane.top).toBe(pane.title + pane.head);
+      expect(pane.top).toBe(pane.title + pane.head + 8);
       bottom = pane.top + pane.height;
     }
     expect(height).toBeGreaterThan(bottom);
@@ -235,6 +236,7 @@ test("the signals: a run is one row with its days, newest first, filtered by for
   const rows = () => within(screen.getByRole("table", { name: "最近的信号" })).getAllByRole("row").slice(1).map((row) => row.textContent);
   expect(rows()).toHaveLength(20);
   expect(rows()[0]).toBe(`${dates[58]}买强一叉定生死58.00`);
+  expect(screen.getByRole("columnheader", { name: "收盘" })).toBeInTheDocument(); // bars without factors: one close, and no word of an adjustment
   fireEvent.click(screen.getByRole("button", { name: "显示更多（还有 6 行）" }));
   expect(rows()).toHaveLength(26);
   // the close of the day the signal appeared, and that of the run's last day beside it
@@ -361,6 +363,7 @@ test("the date field holds what is typed until Enter or leaving, then goes once"
   for (const half of ["2020-03-16", "0002-03-16", "0020-03-16", "0202-03-16"]) typed(half);
   expect(field.value).toBe("0202-03-16");
   expect(crosshair).toBeNull();
+  expect(screen.getByText("把日期写完，再按回车")).toBeInTheDocument(); // the year is not whole yet
   typed(days(600)[100]);
   expect(field.value).toBe(days(600)[100]); // held as typed, and nothing has moved yet
   expect(crosshair).toBeNull();
@@ -376,6 +379,15 @@ test("the date field holds what is typed until Enter or leaving, then goes once"
   expect(field.value).toBe(days(600)[100]);
   expect(crosshair).toBe(100);
   expect(screen.queryByText("把日期写完，再按回车")).toBeNull();
+  typed("0202-05-05");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.value).toBe(days(600)[100]);
+  // the pointer moved on while the field kept its day: Enter goes back there
+  act(() => pointTo(200));
+  expect(screen.getByText("按回车跳到这一天")).toBeInTheDocument();
+  act(() => pointTo(null));
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(crosshair).toBe(100);
   act(() => time.onMove({ start: 200, end: 449 }));
   fireEvent.blur(field); // leaving does not go there a second time
   expect(time).toMatchObject({ start: 200, end: 449 });

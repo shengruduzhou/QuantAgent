@@ -16,7 +16,7 @@ const when = ({ first, last, days }: SignalRow): string =>
 const closes = ({ days }: SignalRow, first: number | null, last: number | null): ReactNode => days === 1 ? formatNumber(first)
   : <span className="signal-closes"><span>{t("首日收盘 {0}", formatNumber(first))}</span><span>{t("末日收盘 {0}", formatNumber(last))}</span></span>;
 
-/** `traded`: the close of a day as it traded, unadjusted; without it that column is left out. */
+/** `traded`: the close of a day as it traded, beside the adjusted one of the bars; without it the bars are not adjusted. */
 export function SignalTable({ results, onPick, traded }: { results: FormulaResult[]; onPick?: (date: string) => void; traded?: (date: string) => number | null }): JSX.Element {
   const [year, setYear] = useState("");
   const [formula, setFormula] = useState("");
@@ -61,7 +61,7 @@ export function SignalTable({ results, onPick, traded }: { results: FormulaResul
               { header: t("方向"), cell: (row) => row.sides.map((one) => <span key={one} className="signal-side" data-side={one}>{SIDES[one]}</span>), short: true },
               { header: t("信号"), cell: (row) => row.words.map(glossed).join(" · ") },
               { header: t("出自指标"), cell: (row) => glossed(row.formula) },
-              { header: t("收盘（前复权）"), numeric: true, cell: (row) => closes(row, row.close, row.lastClose) },
+              { header: traded ? t("收盘（前复权）") : t("收盘"), numeric: true, cell: (row) => closes(row, row.close, row.lastClose) },
               ...(traded ? [{ header: t("收盘（不复权）"), numeric: true, cell: (row: SignalRow) => closes(row, traded(row.first), traded(row.last)) }] : []),
             ]}
           />
