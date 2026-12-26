@@ -456,6 +456,11 @@ def test_passing_every_gate_does_not_rescue_an_invalid_run(quant_ui_settings, tr
     assert verdicts["data_quality"] == ("pass" if standing == "passed" else "blocked")
     # The statistics were good, but nobody may vouch for a number that is void.
     assert verdicts["fusion_search"] == ("pass" if standing == "passed" else "unknown")
+    last = next(item for item in review["findings"] if item["roleId"] == "governance")
+    if standing == "withdrawn":  # and the last word is not that it may be promoted
+        assert (last["verdict"], last["headline"]) == ("blocked", "这次运行已经作废")
+    else:
+        assert last["verdict"] != "blocked"
 
 
 def test_evaluation_days_are_trading_days_not_days_times_horizons(quant_ui_settings) -> None:

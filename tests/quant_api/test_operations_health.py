@@ -598,6 +598,15 @@ def test_a_refresh_counts_only_when_every_stock_was_asked(service: OperationsHea
     assert row["detail"].endswith("最近一次抓取没有完成，现在用的是备用来源")
 
 
+def test_only_what_a_person_can_do_by_hand_comes_with_a_command_that_runs_as_it_is(service: OperationsHealthService) -> None:
+    """A tester pasted "scripts/…py" from a page into a shell: not found."""
+    commands = {row["id"]: row["command"] for row in service.view(NOW)["datasets"]}
+    assert [name for name, command in commands.items() if command] == ["eod_snapshot"]
+    folder, program = commands["eod_snapshot"].split(" && ")
+    assert folder == f"cd {service.settings.project_root}" and program.endswith("scripts/u0_eod_snapshot.py capture --allow-network")
+    assert (Path(__file__).parents[2] / "scripts/u0_eod_snapshot.py").is_file()
+
+
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
     broken = service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet"
     broken.write_text("{}", encoding="utf-8")

@@ -415,7 +415,7 @@
       "kind": "engineering",
       "question": "第四个候选策略要用的盈利能力数据，能不能用公开来源续到今天？",
       "status": "passed",
-      "result": "第一次没有达到标准。修订一次规则、换一批样本后全部通过，数据续到 2026-12-24。首次读取盲测结果之前还要再续一次。",
+      "result": "第一次没有达到标准。修订一次规则、换一批样本后全部通过，数据续到 2026-12-24。揭盲之前还要再续一次。",
       "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md"
     },
     {

@@ -94,9 +94,10 @@ test("an industry opens its stocks, and closes again", async () => {
 
 test("a link from a stock opens its industry: the first ten stocks, then all of them", async () => {
   const stocks = Array.from({ length: 12 }, (_, index) => ({ symbol: `6000${10 + index}.SH`, name: `第 ${index + 1} 只`, close: 8, change: 0.01, valueTraded: 1e8 }));
-  show(<MarketToday />, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行#market");
+  show(<MarketToday />, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行#industries");
   const table = await screen.findByRole("table", { name: "银行的股票" });
   expect(screen.getByText("银行的股票，涨幅大的在前")).toBeInTheDocument();
+  expect(document.getElementById("industries")).toHaveTextContent("涨跌幅中位数，点开看股票"); // the block the address names, or nothing scrolls there
   expect(within(table).getAllByRole("rowheader")).toHaveLength(10);
   fireEvent.click(screen.getByRole("button", { name: "显示全部 12 只" }));
   expect(within(table).getAllByRole("rowheader")).toHaveLength(12);

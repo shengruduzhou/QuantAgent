@@ -50,7 +50,7 @@ function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Elem
 function Industry({ industry }: { industry: StockOverview["industry"] }): JSX.Element {
   if (!industry) return <small>{t("行业：没有归属")}</small>;
   const { name, label, date, median, up, stocks } = industry;
-  return <Link className="ops-link" to={`/?industry=${encodeURIComponent(name)}#market`}>{t("行业：{0}，{1} 涨跌幅中位数 {2}，{4} 只里 {3} 只上涨", label, date.slice(5), median === null ? t("未知") : percentPoints(median * 100), up, stocks)}</Link>;
+  return <Link className="ops-link" to={`/?industry=${encodeURIComponent(name)}#industries`}>{t("行业：{0}，{1} 涨跌幅中位数 {2}，{4} 只里 {3} 只上涨", label, date.slice(5), median === null ? t("未知") : percentPoints(median * 100), up, stocks)}</Link>;
 }
 
 function Facts({ title, note, rows }: { title: string; note?: string; rows: Array<[string, string]> }): JSX.Element {

@@ -101,6 +101,7 @@
 .vnext-shell .ops-figures dd { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-lead); font-weight: 600; }
 .vnext-shell .ops-figures dd small { display: block; }
 .vnext-shell .ops-market { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vnx-space-3); padding: 0 var(--vnx-space-4); }
+.vnext-shell .ops-panel .ops-market :is(.ops-whom, .ops-body) { padding: 0 0 var(--vnx-space-2); }
 .vnext-shell .ops-market h4, .vnext-shell .ops-research h3 { margin: 0 0 var(--vnx-space-2); color: var(--vnx-text-soft); font-size: var(--vnx-text-small); font-weight: 600; }
 .vnext-shell .ops-breadth { height: 300px; min-height: 300px; }
 .vnext-shell .ops-heat { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.6em, 1fr)); gap: 2px; margin: 0; padding: 0; list-style: none; }
@@ -109,6 +110,7 @@
 .vnext-shell .ops-heat button:is(:hover, [aria-expanded="true"]) { outline: 2px solid var(--vnx-primary); outline-offset: -2px; }
 .vnext-shell .ops-heat small { color: var(--vnx-text-soft); font-size: var(--vnx-text-micro); }
 .vnext-shell .ops-market .data-table { margin-top: var(--vnx-space-3); }
+.vnext-shell .ops-panel .ops-market .ops-heat + .ops-whom { padding: var(--vnx-space-3) 0 0; }
 /* Four characters need less room than two English words. */
 :lang(zh) .vnext-shell .ops-heat, .vnext-shell:lang(zh) .ops-heat { grid-template-columns: repeat(auto-fill, minmax(6.8em, 1fr)); }
 .vnext-shell .ops-heat button[data-market="up"] { --tint: var(--market-up); }
@@ -172,9 +174,9 @@
 .vnext-shell .ops-deadlines .ops-state { margin-right: var(--vnx-space-1); }
 
 /* What each answer to an open question does: the answers in one column, so that they can be compared. */
-.vnext-shell .ops-choices { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--vnx-space-2) var(--vnx-space-3); margin: var(--vnx-space-1) 0 0; }
+.vnext-shell .ops-choices { display: grid; grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: var(--vnx-space-2) var(--vnx-space-3); margin: var(--vnx-space-1) 0 0; }
 .vnext-shell .ops-choices > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
-.vnext-shell .ops-choices dt { display: flex; align-items: center; gap: var(--vnx-space-2); color: var(--vnx-text); }
+.vnext-shell .ops-choices dt { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-2); color: var(--vnx-text); }
 .vnext-shell .ops-choices dt small { color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
 .vnext-shell .ops-choices dd { margin: 0; }
 .vnext-shell .ops-deadlines li > [role="status"] { margin: 0; color: var(--vnx-text); }

@@ -88,7 +88,7 @@ test("without a vendor key the machine's own daily prices are drawn, and what th
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
   expect(screen.getByText("截至 2026-12-21")).toBeInTheDocument();
   expect(screen.getByText(/本机的日行情，截至 2026-12-21。不复权/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "行业：银行，12-21 涨跌幅中位数 −1.25%，42 只里 7 只上涨" })).toHaveAttribute("href", "/?industry=%E9%93%B6%E8%A1%8C#market");
+  expect(screen.getByRole("link", { name: "行业：银行，12-21 涨跌幅中位数 −1.25%，42 只里 7 只上涨" })).toHaveAttribute("href", "/?industry=%E9%93%B6%E8%A1%8C#industries");
   expect(screen.getByRole("link", { name: "填写同花顺密钥" })).toHaveAttribute("href", "/settings");
   expect(screen.queryByText("市盈率 TTM")).toBeNull();
   expect(screen.queryByText(REASON)).toBeNull();

@@ -17,7 +17,7 @@ afterEach(() => {
 
 const withdrawn = { standing: "withdrawn", standingReasons: ["在执行时钟修复之前生成"] };
 
-function serve(routes: Record<string, unknown>): QueryClient {
+function serve(routes: Record<string, unknown>, address = "/"): QueryClient {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = Object.keys(routes).find((route) => String(input).includes(route));
     const data = path ? routes[path] : String(input).includes("/paper/account") ? paperAccount() : [];
@@ -26,7 +26,7 @@ function serve(routes: Record<string, unknown>): QueryClient {
       : new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[address]}><VNextDashboard /></MemoryRouter></QueryClientProvider>);
   return client;
 }
 
@@ -73,7 +73,7 @@ describe("landing page", () => {
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
     // "all results" are all of them: 1 finding, 1 that repeats the stages, 2 passed
     expect(region).toHaveTextContent("共 4 项检查");
-    expect(region).toHaveTextContent("1 项没有通过，说的是运行本身，见上面各阶段：当日各步骤。2 项通过：账本哈希链、当日是否运行。");
+    expect(region).toHaveTextContent("另有 1 项没通过：“当日各步骤”。原因见上方流水线。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
     serve({ "/operations/health": operationsHealth({ ...healthyPipeline, healthcheck: { ...cleanHealthcheck, checks: 3, passed: ["账本哈希链"], runAgainSince: ["当日各步骤", "候选 S1 下单与成交"] } }) });
     const overtaken = await pipelineRegion();
@@ -161,6 +161,16 @@ describe("landing page", () => {
     expect(await screen.findByRole("region", { name: "等你决定" })).toHaveAttribute("id", "decisions");
   });
 
+  test("a stock's link to its industry opens the market panel, also when it was hidden", async () => {
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["market"] }));
+    serve({});
+    expect(await screen.findByRole("region", { name: "研究结论" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "市场" })).toBeNull();
+    cleanup();
+    serve({}, "/?industry=银行#industries");
+    expect(await screen.findByRole("region", { name: "市场" })).toBeInTheDocument();
+  });
+
   test.each([
     [["unmet", "unmet", "met"], "还不能揭盲：2 个条件没有满足。"],
     [["unmet", "unknown", "unknown"], "还不能揭盲：1 个条件没有满足，2 个不知道。"],
@@ -210,8 +220,8 @@ test("a method that passed is not counted among the tests of return", async () =
 test("the measured excess says that it proves nothing, and leads to its backtest", async () => {
   const excess = { point: 2.26, low: -6.9, high: 10.63 };
   serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
-  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+2.26回测未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
   const region = screen.getByRole("region", { name: "研究结论" });
@@ -238,8 +248,8 @@ test("each answer says what it does, and a press copies it with its question", a
 test("what limits a passed test stands beside its number, and a running one says when its verdict is due", async () => {
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "running", expected: "2099-12-27" }, { ...second, status: "passed", result: "通过。", excess: { point: 4.52, low: 1.73, high: 7.31 }, limits: ["2021 年以来只有 2.2。", "没有过多重检验。"] }] } });
-  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+4.52通过，有限制：2021 年以来只有 2.2。"));
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
   expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中，预计 2099-12-27 有结论");
@@ -256,8 +266,8 @@ test("counts made while the result files are being read again say so", async () 
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
-  const tile = await screen.findByRole("link", { name: /回测每年比等权多/ });
-  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52通过。95% 区间 \+1\.73 至 \+7\.31$/));
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52回测通过。95% 区间 \+1\.73 至 \+7\.31$/));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(region).toHaveTextContent("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。");

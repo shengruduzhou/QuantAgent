@@ -131,7 +131,7 @@ def test_working_files_of_running_processes_are_not_listed(empty_quant_ui_settin
     assert [item["name"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == ["filings.sqlite"]
 
 
-def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_settings, monkeypatch) -> None:
+def test_the_file_list_and_the_counts_made_from_it_say_when_a_newer_one_is_being_built(empty_quant_ui_settings, monkeypatch) -> None:
     settings = replace(empty_quant_ui_settings, index_background_refresh=True)
     _write(settings.runtime_root, "reports/old.json")
     app = create_app(settings)
@@ -143,6 +143,8 @@ def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_setti
     _write(settings.runtime_root, "reports/new.json")
     indexer.invalidate()
     during = request(app, "GET", "/api/system/runtime-index").json()["data"]
+    # The start page counts backtests and models: a count from the old list is not the last word.
+    assert [request(app, "GET", f"/api/{kind}").json()["provenance"]["refreshing"] for kind in ("backtests", "models")] == [True, True]
     walk_may_end.set()
     deadline = time.monotonic() + 5
     while indexer.refreshing and time.monotonic() < deadline:
@@ -150,6 +152,7 @@ def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_setti
     after = request(app, "GET", "/api/system/runtime-index").json()["data"]
 
     assert [(page["refreshing"], page["total"]) for page in (before, during, after)] == [(False, 1), (True, 1), (False, 2)]
+    assert [request(app, "GET", f"/api/{kind}").json()["provenance"]["refreshing"] for kind in ("backtests", "models")] == [False, False]
     assert during["indexedAt"] is None and after["indexedAt"]
 
 
@@ -166,6 +169,7 @@ def test_blind_paper_material_and_archives_are_never_indexed(empty_quant_ui_sett
     _write(root, "paper/fresh_blind/order_logs/2026-07-31_S1_weights.json")
     _write(root, "paper/fresh_blind/daily/2026-07-31_sleeve_scores.json")
     _write(root, "archives/audits/round31/report.md")
+    _write(root, "data/u0/second_source/unpacked/features/sh600000/close.day.bin")  # thousands of folders of a vendor's store
     _write(root, "paper/forward/state.json")
     assert [item["path"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == [
         "runtime/paper/forward/state.json"]

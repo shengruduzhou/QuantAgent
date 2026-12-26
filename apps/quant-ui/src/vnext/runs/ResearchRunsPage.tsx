@@ -144,7 +144,7 @@ export function ResearchRunsPage(): JSX.Element {
   const withdrawn = countByStanding(runs ?? []).withdrawn;
 
   const columns: Array<Column<Run>> = [
-    { header: t("任务"), short: true, cell: (run) => <JobChip job={run.job} /> },
+    { header: t("任务状态"), short: true, cell: (run) => <JobChip job={run.job} /> },
     { header: t("启动（北京时间）"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
     { header: t("耗时"), numeric: true, minor: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
     { header: t("运行结果"), cell: (run) => run.conclusion.headline },

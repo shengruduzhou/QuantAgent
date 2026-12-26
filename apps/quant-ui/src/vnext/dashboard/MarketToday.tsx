@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type StockDay } from "../../api/dashboard";
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { DataTable } from "../workbench/DataTable";
@@ -139,7 +139,7 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
           <EChart option={option} className="ops-breadth" ariaLabel={t("跟踪的股票最近 {0} 个交易日每天的上涨家数、下跌家数和成交额", day.sessions.length)} />
         </div>
         <div>
-          <h4>{wholeMarket ? t("全市场各行业的涨跌幅中位数，点开看股票") : t("行业涨跌幅中位数，点开看股票")}</h4>
+          <h4 id="industries">{wholeMarket ? t("全市场各行业的涨跌幅中位数，点开看股票") : t("行业涨跌幅中位数，点开看股票")}</h4>
           <Industries industries={industries} />
           <details className="ops-more">
             <summary>{t("成交额最大的 {0} 只", day.mostTraded.length)}</summary>
@@ -148,8 +148,8 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
         </div>
       </div>
       <p className="ops-foot">
-        {wholeMarket ? t("全市场的数字来自腾讯收盘快照里当天有成交的股票，涨跌按交易所公布的前收盘价。") : null}{t("本机跟踪的股票价格不复权，除权当天算作下跌。")}
-        {industries ? t("行业按截至 {0} 的申万一级分类。", industries.asOf ?? "—") : null}{industries?.unclassified ? t("另有 {0} 只没有行业归属。", industries.unclassified) : null}
+        {[wholeMarket ? t("全市场的数字来自腾讯收盘快照里当天有成交的股票，涨跌按交易所公布的前收盘价。") : "", t("本机跟踪的股票价格不复权，除权当天算作下跌。"),
+          industries ? t("行业按截至 {0} 的申万一级分类。", industries.asOf ?? "—") : "", industries?.unclassified ? t("另有 {0} 只没有行业归属。", industries.unclassified) : ""].filter(Boolean).join(gap)}
         {" "}{wholeMarket ? <><Path>{wholeMarket.sourcePath}</Path>{" "}</> : null}<Path>{day.sourcePath}</Path>
       </p>
     </Panel>

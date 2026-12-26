@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, SlidersHorizontal } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useOperationsHealth, type OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { locale, t } from "../../i18n";
 import { CouncilCard, Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
@@ -33,6 +34,8 @@ export function VNextDashboard(): JSX.Element {
   const operations = useOperationsHealth();
   const { layout, toggle, move, reset } = useLayout(PANELS);
   const [arranging, setArranging] = useState(false);
+  const [search] = useSearchParams();
+  const shown = ({ id }: PanelSpec): boolean => !layout.hidden.includes(id) || (id === "market" && search.has("industry")); // a stock's page has sent the reader there
   const today = new Date().toLocaleDateString(locale, { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
   const inOrder = (column: Column): PanelSpec[] => layout.order.flatMap((id) => PANELS.filter((panel) => panel.id === id && panel.column === column));
   return (
@@ -63,7 +66,7 @@ export function VNextDashboard(): JSX.Element {
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (
           <div key={column} className="atlas-stack">
-            {inOrder(column).filter((panel) => !layout.hidden.includes(panel.id)).map((panel) => <div key={panel.id} className="ops-slot">{panel.show(operations)}</div>)}
+            {inOrder(column).filter(shown).map((panel) => <div key={panel.id} className="ops-slot">{panel.show(operations)}</div>)}
           </div>
         ))}
       </div>
