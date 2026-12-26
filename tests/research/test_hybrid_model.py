@@ -126,6 +126,34 @@ def test_labels_from_after_the_cutoff_and_those_cleared_away_leave_no_trace(made
     assert not _bits(_scores(seen, own)[0], whole[0], ["main_ridge"])
 
 
+@pytest.mark.parametrize("year", [2019, 2022, 2025])
+def test_every_year_is_handed_the_same_from_garbled_labels(made, year):
+    """Control 6 without a fit, for the years that are not fitted again."""
+    one = _year(made[0], made[1], year)
+    for blocks, features in ((BLOCKS, True), ((2,), False)):
+        said = model.blind_to_late_labels(one, 6, blocks, features)
+        assert all(n > 50 for n in said.values()) and len(said) == 2
+
+
+def test_control_6_sees_what_leaks(made, monkeypatch):
+    one = _year(*made[:2])
+    late, true = one.window.cutoff - 30, model.Garbled
+    with monkeypatch.context() as patch:                                       # as if labels were read that the window may not know
+        patch.setattr(model, "Garbled", lambda store, cutoff, seed: true(store, late, seed))
+        with pytest.raises(ValueError, match="handed something else: .*the target.*member of block 10"):
+            model.blind_to_late_labels(one, 6, BLOCKS)
+    with monkeypatch.context() as patch:
+        rows = model.rows_of
+        patch.setattr(model, "rows_of", lambda *a, **k: rows(*a[:4]))
+        with pytest.raises(ValueError, match="garbled nothing"):
+            model.blind_to_late_labels(one, 6, BLOCKS)
+    with monkeypatch.context() as patch:
+        features = model.own_features
+        patch.setattr(model, "own_features", lambda store, *a: features(store, *a) + (store["y5"][0, 9].item() if isinstance(store, true) else 0))
+        with pytest.raises(ValueError, match=r"something else: \['train', 'test'\]"):
+            model.blind_to_late_labels(_year(*made[:2]), 6, BLOCKS)
+
+
 def test_a_group_that_is_left_out_leaves_no_trace(made, whole, tmp_path):
     """Other numbers in 甲 move the main model and not the one without 甲, bit for bit."""
     store, own, _, folder = made
@@ -161,10 +189,10 @@ def test_a_score_knows_nothing_of_the_days_after_it(made, whole, tmp_path):
     assert np.abs(out["main"][:, 41:] - whole[0]["main"][:, 41:]).max() > 0.1
 
 
-def test_control_3_asks_the_fitted_models_twice(made, whole):
+def test_control_3_asks_the_fitted_models_twice(made, whole, tmp_path):
     store, own, sources, _ = made
     day = store.windows[2019].test[0] + 60
-    year, cut = _year(store, own), world.cut(store, day)
+    year, cut = _year(store, own), world.cut(store, day, library=world.values(store, day, tmp_path / "values.parquet"))
     x, states, differ = inputs.as_known_on(day, own, cut, world.tables(store, day), world.known(sources, store.sessions[day]), world.ON)
     assert differ == []
     stored = year.on(np.array([day]))
@@ -173,16 +201,19 @@ def test_control_3_asks_the_fitted_models_twice(made, whole):
     fine = model.Twice("a day", stored, again)
     out, _ = _scores(store, own, twice=[fine])
     assert _bits(out, whole[0], ["main"])
-    model.gru_twice(store, cut, whole[1], day, "cpu", TINY)
+    bars = model.bars(cut, day, day)[0]
+    model.gru_twice(store, bars, whole[1], day, "cpu", TINY)
+    with pytest.raises(ValueError, match="of the GRU is another one"):
+        model.gru_twice(store, bars | {"high": bars["high"] * 1.01}, whole[1], day, "cpu", TINY)
     other = again.clone()
     other[0] = -other[0]
     with pytest.raises(ValueError, match="control 3: from what was known on a day.*ridge"):
         _scores(store, own, twice=[fine, model.Twice("a day", stored, other)])
-    with pytest.raises(ValueError, match="do not end on its day"):
-        model.gru_twice(store, store, whole[1], day, "cpu", TINY)
+    with pytest.raises(ValueError, match="not those of 60 sessions"):
+        model.gru_twice(store, model.bars(cut, day - 1, day)[0], whole[1], day, "cpu", TINY)
 
 
-def test_the_store_of_the_control_ends_on_its_day_and_knows_no_label(made):
+def test_the_store_of_the_control_ends_on_its_day_and_knows_no_label(made, tmp_path):
     store, day = made[0], made[0].windows[2019].test[0] + 3
     known = world.cut(store, day, without=(5,))
     assert known["close"].shape == (world.STOCKS, day + 1) and np.isnan(known["close"][5]).all() and not known["universe"][5].any() and (known["industry"][5] == -1).all()
@@ -193,5 +224,8 @@ def test_the_store_of_the_control_ends_on_its_day_and_knows_no_label(made):
             known[name]
     fields = model.Known(store, day, world.fields(store, day)).known
     assert "close" in fields
+    for one, days in ((known, [day]), (world.cut(store, day, library=world.values(store, day, tmp_path / "v.parquet")), [day - 1])):
+        with pytest.raises(ValueError, match="on the day of the control alone"):                      # never the first round's own ranks
+            one.library(np.array(days))
     with pytest.raises(ValueError, match="do not end"):
         model.Known(store, day - 1, world.fields(store, day))

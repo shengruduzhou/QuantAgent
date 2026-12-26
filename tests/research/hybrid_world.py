@@ -7,12 +7,14 @@ import numpy as np
 import pandas as pd
 
 from quantagent.factors.fields import STATES, UNITS, Fields
+from quantagent.factors.library import library_ranks
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research.alpha_steps import Store
 from quantagent.research.hybrid_model import Known, Plain
 
 STOCKS = 90
 ON = dict.fromkeys(inputs.GATED, True)
+LIBRARY = [f"factor_{n}" for n in range(5)]
 
 
 def fields(store: Store, last: int, without: tuple[int, ...] = ()) -> Fields:
@@ -26,8 +28,15 @@ def fields(store: Store, last: int, without: tuple[int, ...] = ()) -> Fields:
     return Fields(store.symbols[keep], store.sessions[:last + 1], {name: of(name) for name in UNITS}, of("universe"), of("industry"))
 
 
-def cut(store: Store, last: int, without: tuple[int, ...] = ()) -> Known:
-    return Known(store, last, fields(store, last, without))
+def values(store: Store, day: int, path: Path) -> Path:
+    """What the builders of the library would give for one day from cut inputs."""
+    pd.read_parquet(store.folder / "library.parquet", filters=[("trade_date", "==", store.sessions[day])]).to_parquet(path, index=False)
+    return path
+
+
+def cut(store: Store, last: int, without: tuple[int, ...] = (), library: Path | None = None) -> Known:
+    ranks = library_ranks({library: LIBRARY}, store.symbols, store.sessions[last:last + 1], store["universe"][:, last:last + 1]) if library else None
+    return Known(store, last, fields(store, last, without), ranks)
 
 
 def store(folder: Path, seed: int = 1, last: str = "2016-12-30", stocks: int = STOCKS, sessions: pd.DatetimeIndex | None = None) -> Store:
@@ -110,17 +119,21 @@ def known(s: inputs.Sources, day: pd.Timestamp) -> inputs.Sources:
     return inputs.Sources(s.listed, s.holders[s.holders["available_at"] <= day], s.notices[s.notices["available_at"].dt.normalize() < day], s.news[s.news["trade_date"] <= day])
 
 
-A_YEAR, FACTORS = 150, 5                         # sessions of a short year; factors of the library
+A_YEAR, FACTORS = 150, len(LIBRARY)              # sessions of a short year; factors of the library
 
 
 def study(folder: Path, seed: int = 1, stocks: int = STOCKS, years: range = range(2012, 2026)) -> Store:
     """A store with labels and a library, of short years so that a whole study fits a test. One factor and one field know something about the labels."""
     out = store(folder, seed, stocks=stocks, sessions=pd.DatetimeIndex(np.concatenate([pd.bdate_range(f"{y}-01-04", periods=A_YEAR) for y in years])))
     draw, shape, day = np.random.default_rng(seed + 100), (stocks, len(out.sessions)), np.arange(len(out.sessions))
-    known = np.zeros(shape, np.float32)
+    known, first = np.zeros(shape, np.float32), int(np.flatnonzero(out.sessions.year == years[4])[0])
+    raw = draw.normal(size=(FACTORS, stocks, shape[1] - first)).astype(np.float32)
+    raw[draw.random(raw.shape) < 0.01] = np.nan
+    rows = pd.MultiIndex.from_product([out.symbols, out.sessions[first:]], names=["symbol", "trade_date"]).to_frame(index=False)
+    rows.assign(**dict(zip(LIBRARY, raw.reshape(FACTORS, -1)))).sort_values("trade_date", kind="stable").to_parquet(folder / "library.parquet", index=False)
     for year in years[4:]:
-        library = draw.uniform(-0.5, 0.5, (FACTORS, stocks, A_YEAR)).astype(np.float32)
-        library[:, ~np.asarray(out["universe"][:, out.sessions.year == year])] = 0
+        on = out.sessions.year == year
+        library = library_ranks({folder / "library.parquet": LIBRARY}, out.symbols, out.sessions[on], np.asarray(out["universe"][:, on]))
         np.save(folder / f"library_{year}.npy", library)
         known[:, out.sessions.year == year] = library[0]
     field = np.log(np.maximum(out["comovement"], 1e-3))

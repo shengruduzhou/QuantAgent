@@ -1,15 +1,17 @@
 """ALPHA_C37: the files behind the hybrid model's inputs, whole and as they were on an evening (control 3)."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from quantagent.data.manifest import hash_file
 from quantagent.factors import fields
 from quantagent.factors.fields import Fields
+from quantagent.factors.library import library_ranks
 from quantagent.research.alpha_steps import FIRST_DAY, LAST_DAY
 from quantagent.research.hybrid_inputs import Sources
 
@@ -96,4 +98,59 @@ def unlike(whole: Mapping[str, np.ndarray], known: Fields, symbols: pd.Index) ->
     return out
 
 
-__all__ = ["HOLDERS", "NEWS", "NOTICES", "fields_until", "sources", "sources_until", "unlike"]
+# -- what the builders of the library and of 乙 gave from inputs cut on a day ------------------------------------
+
+def proof(said: Mapping, folder: Path, columns: Sequence[str], registered: Mapping[str, str], repo: Path, days: Sequence[str]) -> Path:
+    """The table of values that a builder made from cut inputs, if its result file is complete and about the files of the study; else an error that says what is wrong.
+
+    ``said``: the result file, which lies in ``folder``. ``registered``: sha256 of the study's own inputs by their path under runtime/data. The file has
+    ``passed``; ``days``; ``columns``, for each the ``cells`` compared; ``inputs`` and ``outputs`` (the stored files) with their sha256 by path; ``code``, the
+    builder's files in the repository with theirs; ``values``, the ``file`` with symbol, trade_date and every column on the days, and its ``sha256``.
+    """
+    wrong = [] if said.get("passed") is True else ["it has not passed"]
+    if sorted(said["days"]) != sorted(days):
+        wrong.append(f"its days are {said['days']}")
+    if lost := [name for name in columns if not said["columns"].get(name, {}).get("cells", 0) > 0]:
+        wrong.append(f"no cell was compared of {lost}")
+    if not said["inputs"] or not said["outputs"] or not said["code"]:
+        wrong.append("it does not name its inputs, outputs and code")
+    if other := sorted(name for name, digest in {**said["inputs"], **said["outputs"]}.items() if registered.get(name, digest) != digest):
+        wrong.append(f"it was made with other files than the registered ones: {other}")
+    if unknown := sorted(name for name in said["outputs"] if name not in registered):
+        wrong.append(f"the study does not read what it was compared with: {unknown}")
+    if other := sorted(name for name, digest in said["code"].items() if not (repo / name).exists() or hash_file(repo / name) != digest):
+        wrong.append(f"the builder is not that of this checkout: {other}")
+    values = folder / said["values"]["file"]
+    if not values.exists() or hash_file(values) != said["values"]["sha256"]:
+        wrong.append("its table of values is not the one it names")
+    if wrong:
+        raise ValueError("the proof that a builder does not look ahead cannot be used: " + "; ".join(wrong))
+    return values
+
+
+def grid_on(files: Mapping[Path, Sequence[str]], symbols: pd.Index, day: pd.Timestamp) -> np.ndarray:
+    """Raw values of one session, columns x stocks, float32."""
+    out = []
+    for path, names in files.items():
+        rows = pd.read_parquet(path, columns=["symbol", "trade_date", *names], filters=[("trade_date", "==", day)])
+        if rows["symbol"].duplicated().any() or rows.empty:
+            raise ValueError(f"{path} has no row on {day.date()}, or two for one stock")
+        out.append(rows.set_index("symbol")[list(names)].reindex(symbols).to_numpy(dtype=np.float32).T)
+    return np.concatenate(out)
+
+
+def library_on(day: pd.Timestamp, files: Mapping[Path, Sequence[str]], values: Path, stored: np.ndarray, symbols: pd.Index, universe: np.ndarray) -> tuple[np.ndarray, dict[str, list[str]]]:
+    """Control 3 for the library: the ranks of ``values`` within the ``universe`` of the day, by the function the store was made with, factors x stocks x 1.
+
+    ``files``: the factor files with their columns; ``stored``: the first round's ranks of that day. Said is which factors have another rank or are missing in other cells,
+    and beside it which only have another raw value.
+    """
+    names = [name for of_file in files.values() for name in of_file]
+    again = library_ranks({values: names}, symbols, pd.DatetimeIndex([day]), universe[:, None])
+    then, now = grid_on(files, symbols, day), grid_on({values: names}, symbols, day)
+    ranks = (again != stored).any((1, 2)) | ((np.isfinite(then) != np.isfinite(now)) & universe).any(1)
+    raw = ~((then == now) | np.isnan(then) & np.isnan(now)).all(1)
+    return again, {"another rank": [n for n, bad in zip(names, ranks) if bad], "another value, the same ranks": [n for n, bad, rank in zip(names, raw, ranks) if bad and not rank]}
+
+
+__all__ = ["HOLDERS", "NEWS", "NOTICES", "fields_until", "grid_on", "library_on", "proof", "sources", "sources_until", "unlike"]

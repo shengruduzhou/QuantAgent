@@ -58,13 +58,16 @@ def own_features(store: Store, first: int, last: int, every: int, texts: Sequenc
 
 
 class Known(Plain):
-    """Control 3: the store as it was on the evening of session ``day``, on the same stocks. ``fields`` are built anew from the source files up to that day; a stock that came later is missing in them."""
+    """Control 3: the store as it was on the evening of session ``day``, on the same stocks. ``fields`` are built anew from the source files up to that day; a stock that came later is missing in them.
 
-    def __init__(self, store: Plain, day: int, fields: Fields):
+    ``ranks``: those of the library on that day, from values its builders made of cut inputs (``hybrid_sources.library_on``). The first round's own are never read here.
+    """
+
+    def __init__(self, store: Plain, day: int, fields: Fields, ranks: np.ndarray | None = None):
         super().__init__(store.folder, store.more)
         if not fields.sessions.equals(store.sessions[:day + 1]):
             raise ValueError("the fields of the control do not end on its day")
-        self.whole, self.sessions, self.symbols = store, fields.sessions, store.symbols
+        self.whole, self.sessions, self.symbols, self.ranks = store, fields.sessions, store.symbols, ranks
         self.known, self.row = {**fields.values, "universe": fields.universe, "industry": fields.industry}, fields.symbols.get_indexer(store.symbols)
         if (store.symbols.get_indexer(fields.symbols) < 0).any():
             raise ValueError("the fields of the control have a stock that the store lacks")
@@ -73,6 +76,11 @@ class Known(Plain):
     def windows(self) -> dict[int, Window]:
         """The plan of the study, which no data decide."""
         return self.whole.windows
+
+    def library(self, days: np.ndarray) -> np.ndarray:
+        if self.ranks is None or list(days) != [len(self.sessions) - 1]:
+            raise ValueError("the library is known here on the day of the control alone")
+        return self.ranks
 
     def __getitem__(self, name: str) -> np.ndarray:
         x = self.known[name]                     # a name that is no field of that day, a label for one, is an error
@@ -176,6 +184,36 @@ def rows_of(target: torch.Tensor, days: np.ndarray, exits: Mapping[int, np.ndarr
     return Rows(stock, signal, y, tuple(tuple(m.nonzero()[:, 0] for m in pair) for pair in masks), tuple(blocks))
 
 
+def blind_to_late_labels(year: Year, seed: int, blocks: Sequence[int], features: bool = True) -> dict[str, int]:
+    """Control 6 for one year and one net: everything its learners are handed, built once more from garbled labels, has the same bits.
+
+    Returned is how many labels were garbled: those whose exit lies after the cutoff, and the rows cleared away for a member. Without any of either the control says nothing.
+    """
+    w, store = year.window, Garbled(year.store, year.window.cutoff, seed)
+    other = Year(store, w.year, year.texts, year.inputs, year.device, tuple(year.exits))
+    if not np.array_equal(year.days, other.days) or not torch.equal(year.target.isfinite(), other.target.isfinite()):
+        raise ValueError(f"control 6: the labels after the cutoff of {w.year} decide which rows are fitted")
+    differ = [] if torch.equal(year.target.nan_to_num(), other.target.nan_to_num()) else ["the target"]
+    if features:
+        differ += [name for name in ("train", "test") if not torch.equal(getattr(year, name), getattr(other, name))]
+    else:
+        differ += [name for name, x in bars(year.store, int(year.days[0]), int(year.test_days[-1]))[0].items() if not np.array_equal(x, bars(store, int(year.days[0]), int(year.test_days[-1]))[0][name], equal_nan=True)]
+    own, again = (rows_of(one.target, one.days, one.exits, blocks, garbled) for one, garbled in ((year, None), (other, seed)))
+    for m, block in enumerate(blocks):
+        if not all(torch.equal(a, b) and torch.equal(own.y[m, a], again.y[m, b]) for a, b in zip(own.sets[m], again.sets[m])):
+            differ.append(f"the rows of the member of block {block}")
+    if differ:
+        raise ValueError(f"control 6: with other labels after the cutoff of {w.year} the learners are handed something else: {differ}")
+    days, late = np.arange(w.first, w.cutoff + 1, EVERY), 0
+    for h in year.exits:
+        a, b = (np.asarray(s[f"y{h}"][:, days]) for s in (year.store, store))
+        late += int((np.isfinite(a) & (a != b)).sum())
+    said = {"labels with an exit after the cutoff": late, "rows cleared away": int((own.y != again.y).sum())}
+    if not all(said.values()):
+        raise ValueError(f"control 6 garbled nothing in {w.year}: {said}")
+    return said
+
+
 # -- the learners -------------------------------------------------------------------------------------------
 
 def ridge(x: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -234,11 +272,12 @@ def gru_year(year: Year, blocks: Sequence[int], garbled: int | None = None, sett
     return fitted, gru_on(year.store, fitted, year.test_days, year.device, settings)
 
 
-def gru_twice(store: Store, cut: Store, fitted: nets.Fitted, day: int, device: str, settings: nets.GruSettings = nets.GruSettings()) -> None:
-    """Control 3 for the GRU: ``cut`` ends with session ``day``."""
-    if len(cut.sessions) != day + 1:
-        raise ValueError("the bars of the control do not end on its day")
-    if not torch.equal(*(gru_on(s, fitted, np.array([day]), device, settings) for s in (store, cut))):
+def gru_twice(store: Store, known: Mapping[str, np.ndarray], fitted: nets.Fitted, day: int, device: str, settings: nets.GruSettings = nets.GruSettings()) -> None:
+    """Control 3 for the GRU. ``known``: the bars of the 60 sessions that end with ``day``, from the data of that day."""
+    last = nets.LOOK_BACK - 1
+    if any(x.shape[1] != last + 1 for x in known.values()):
+        raise ValueError("the bars of the control are not those of 60 sessions")
+    if not torch.equal(gru_on(store, fitted, np.array([day]), device, settings), nets.score_gru(fitted, nets.Bars(known, device), [last], settings)):
         raise ValueError(f"control 3: from what was known on {store.sessions[day].date()} the score of the GRU is another one")
 
 
@@ -304,5 +343,5 @@ def as_the_first_round(store: Plain, year: int, texts: Sequence[str], before: Ma
     return found
 
 
-__all__ = ["GRU", "Garbled", "HORIZONS", "Known", "LEARNERS", "MAIN", "MODELS", "Model", "Plain", "RIDGE", "Rows", "SMALL", "TREES", "Twice", "Year", "as_the_first_round", "bars", "forest", "gru", "gru_on",
+__all__ = ["GRU", "Garbled", "HORIZONS", "Known", "LEARNERS", "MAIN", "MODELS", "Model", "Plain", "RIDGE", "Rows", "SMALL", "TREES", "Twice", "Year", "as_the_first_round", "bars", "blind_to_late_labels", "forest", "gru", "gru_on",
            "gru_twice", "gru_year", "line", "mean_rank", "own_features", "rank_target", "ridge", "rows_of", "small_net", "year_scores"]

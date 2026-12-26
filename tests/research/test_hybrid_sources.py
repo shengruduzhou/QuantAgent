@@ -1,13 +1,17 @@
 """The files of the hybrid model as they were on an evening: control 3 rebuilds from these alone."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
 pytest.importorskip("torch")
 
+from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors import fields as F  # noqa: E402
+from quantagent.factors.library import library_ranks  # noqa: E402
 from quantagent.research import hybrid_sources as files  # noqa: E402
 from tests.factors.test_fields import CALENDAR, DAYS, NAMES, _world  # noqa: E402
 
@@ -105,3 +109,62 @@ def test_strange_tables_are_refused(made, tmp_path):
         wrong.to_parquet(tmp_path / "wrong.parquet")
         with pytest.raises(ValueError, match="does not know, or one twice"):
             files.sources(folder, {"news": tmp_path / "wrong.parquet"})
+
+
+# -- the proofs of the builders --------------------------------------------------------------------------
+
+@pytest.fixture
+def proven(tmp_path):
+    """A result file about two factors on two days."""
+    (tmp_path / "builder.py").write_text("x = 1")
+    pd.DataFrame({"symbol": NAMES, "trade_date": DAYS[3], "a": 1.0, "b": 2.0}).to_parquet(tmp_path / "values.parquet")
+    said = {"passed": True, "days": ["2020-01-06", "2020-01-07"], "columns": {"a": {"cells": 9}, "b": {"cells": 9}}, "inputs": {"panel": "1", "raw": "7"}, "outputs": {"factors": "2"},
+            "code": {"builder.py": hash_file(tmp_path / "builder.py")}, "values": {"file": "values.parquet", "sha256": hash_file(tmp_path / "values.parquet")}}
+
+    def ask(of=("a", "b"), registered=None, **more):
+        return files.proof({**json.loads(json.dumps(said)), **more}, tmp_path, of, registered or {"panel": "1", "factors": "2"}, tmp_path, ["2020-01-07", "2020-01-06"])
+
+    return tmp_path, ask
+
+
+def test_a_proof_must_be_about_the_files_of_the_study(proven):
+    folder, ask = proven
+    assert ask() == folder / "values.parquet"
+    for why, more in (("has not passed", {"passed": "PASS"}), ("its days are", {"days": ["2020-01-06"]}), (r"no cell was compared of \['c'\]", {"columns": {"a": {"cells": 1}, "b": {"cells": 1}, "c": {"cells": 0}}}),
+                      ("does not name its inputs", {"inputs": {}}), (r"registered ones: \['panel'\]", {"inputs": {"panel": "3"}}), (r"compared with: \['other'\]", {"outputs": {"other": "2"}}),
+                      ("the builder is not that", {"code": {"builder.py": "5"}}), ("the builder is not that", {"code": {"gone.py": "5"}}), ("table of values", {"values": {"file": "values.parquet", "sha256": "5"}}),
+                      ("table of values", {"values": {"file": "none", "sha256": "5"}})):
+        with pytest.raises(ValueError, match=why):
+            ask(("a", "b", "c") if "'c'" in why else ("a", "b"), **more)
+    with pytest.raises(ValueError, match=r"registered ones: \['factors'\]"):
+        ask(registered={"panel": "1", "factors": "9"})
+
+
+def test_the_library_is_ranked_from_the_values_of_the_builders(tmp_path):
+    symbols, g = pd.Index([f"s{n:02d}" for n in range(40)]), np.random.default_rng(1)
+    rows = pd.DataFrame({"symbol": symbols, "trade_date": DAYS[5], **{n: g.normal(size=40) for n in "abc"}})
+    rows.loc[3, "a"] = np.nan
+    universe = np.arange(40) != 7
+    one, two = tmp_path / "one.parquet", tmp_path / "two.parquet"
+    pd.concat([rows, rows.assign(trade_date=DAYS[6])])[["symbol", "trade_date", "a", "b"]].to_parquet(one)
+    rows[["symbol", "trade_date", "c"]].to_parquet(two)
+    stored = library_ranks({one: ["a", "b"], two: ["c"]}, symbols, DAYS[5:6], universe[:, None])
+
+    def again(change):
+        change.sample(frac=1, random_state=1).to_parquet(tmp_path / "values.parquet")
+        return files.library_on(DAYS[5], {one: ["a", "b"], two: ["c"]}, tmp_path / "values.parquet", stored, symbols, universe)
+
+    got, said = again(rows)
+    assert np.array_equal(got, stored) and got.shape == (3, 40, 1) and said == {"another rank": [], "another value, the same ranks": []}
+    outside, close = rows.copy(), rows.copy()
+    outside.loc[7, "b"] = 99                                                                         # not in the universe of the day
+    assert again(outside)[1] == {"another rank": [], "another value, the same ranks": ["b"]}
+    close["c"] *= 2
+    assert again(close)[1] == {"another rank": [], "another value, the same ranks": ["c"]}
+    close.loc[4, "c"] = 99
+    assert again(close)[1]["another rank"] == ["c"]
+    middle = rows.sort_values("b").index[20]                                                         # missing and in the middle both are 0 in the store
+    lost = rows.assign(a=rows["a"].fillna(rows["a"].median()))
+    assert "a" in again(lost)[1]["another rank"] and "b" in again(rows.assign(b=rows["b"].where(rows.index != middle)))[1]["another rank"]
+    with pytest.raises(ValueError, match="no row on"):
+        files.library_on(DAYS[6], {one: ["a", "b"], two: ["c"]}, tmp_path / "values.parquet", stored, symbols, universe)
