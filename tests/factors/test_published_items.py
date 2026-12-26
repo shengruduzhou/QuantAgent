@@ -711,3 +711,48 @@ def test_a_table_that_fails_a_check_gets_no_manifest(files, monkeypatch):
     assert table.json.loads((files.out / table.PROOF).read_text())["passed"] is False
     assert stopped.value.code == 3 and not (files.out / "manifest.json").exists()
     assert table.json.loads((files.out / "checks.json").read_text())["P2"]["cuts"]["2016-08-31"]["different_cells"] == {"beta_250": 1}
+
+
+# -- three real companies by hand ------------------------------------------------------------------------
+# The figures are those of the certified panel and of the share capital, typed in; the returns are worked out from the raw closes and what the companies paid.
+
+#: Zhongjin Lingnan, 24 April to 22 May 2018: raw volume, high, low. On 16 May ten shares became fifteen and paid CNY 2.50.
+LINGNAN = [(12574200, 9.47, 9.35), (19478500, 9.59, 9.35), (10746000, 9.58, 9.50), (15445000, 9.55, 9.32), (11422300, 9.47, 9.34), (10924900, 9.52, 9.36), (17848900, 9.43, 9.18),
+           (10897900, 9.35, 9.23), (12290900, 9.42, 9.28), (15752000, 9.53, 9.36), (18752600, 9.64, 9.51), (17464800, 9.65, 9.55), (18127700, 9.72, 9.61), (15651900, 9.70, 9.61),
+           (17772200, 9.71, 9.58), (23754800, 6.27, 6.18), (13897300, 6.22, 6.16), (18185500, 6.26, 6.16), (23714400, 6.33, 6.26), (17413600, 6.33, 6.22)]
+#: Bohai Leasing, the first twenty sessions after a halt from 17 January to 16 July 2018: raw volume. It paid CNY 0.06 on 19 July.
+BOHAI = [7650900, 131788700, 108482600, 68370000, 43496100, 44723700, 28210500, 38154800, 26116800, 19410900, 12792500, 20750600, 50729000, 21626300, 26510000, 25293600, 26991100, 32331300,
+         24074400, 22918300]
+#: CATL, listed on 11 June 2018: raw volume of its third to its sixty-second session, 5 September.
+CATL = [45000, 74200, 256500, 1117400, 1310300, 1231600, 128170500, 69981900, 62553500, 44138800, 53080900, 45698500, 32470100, 33910000, 26282100, 34337700, 49213400, 31068900, 36484400,
+        49120800, 43085200, 48202000, 29515100, 28615300, 27113800, 25074400, 42695600, 25014300, 26501000, 45719300, 39286900, 22809500, 18041800, 28128300, 17933600, 19853500, 17288800,
+        15706900, 19964900, 14770800, 18474800, 11673800, 10949500, 11735600, 12916700, 10715200, 8224800, 10922900, 10208800, 8999900, 12193100, 13360900, 12915000, 18813900, 10333800,
+        13681800, 15901200, 15910800, 8067500, 9689200]
+BY_HAND = {
+    ("000060.SZ", "2018-05-22"): {
+        "price": 6.27, "size": log(6.27 * 3569685327), "r_20_0": 6.27 / ((9.67 - 0.25) / 1.5) * 9.67 / 9.43 - 1,
+        "turn_20": (sum(v for v, _, _ in LINGNAN[:15]) / 2211664868 + sum(v for v, _, _ in LINGNAN[15:]) / 3317497299) / 20,       # the shares grew on the ex-day too
+        "hl_spread": sum(2 * (h - low) / (h + low) for _, h, low in LINGNAN) / 20,
+        "dividend_yield": (0.03 + 0.25) * 2379790218 / (6.27 * 3569685327), "dividend_start": 0.0, "dividend_stop": 0.0},           # also CNY 0.03 on 24 November 2017
+    ("000415.SZ", "2018-08-13"): {
+        "price": 3.65, "size": log(3.65 * 6184521282), "r_20_0": 3.65 / (4.79 - 0.06) * 4.79 / 5.84 - 1, "turn_20": sum(BOHAI) / 3547903027 / 20, "max1_20": 3.73 / 3.64 - 1,
+        "dividend_yield": 0.06 / 3.65, "dividend_start": 0.0, "turn_120": NONE, "ami_250": NONE, "high_250": NONE, "r_80_20": NONE, "beta_250": NONE},
+    ("000415.SZ", "2018-07-24"): {"turn_20": NONE, "r_20_0": NONE, "tv_20": NONE, "price": 4.30},
+    ("300750.SZ", "2018-09-05"): {
+        "price": 61.39, "size": log(61.39 * 2172437000), "age": log(1 + 19 + 31 + 31 + 5), "r_20_0": 61.39 / 71.52 - 1, "turn_60_now": sum(CATL) / 60 / 217243733,
+        "r_80_20": NONE, "turn_120": NONE, "beta_w3": NONE, "dividend_yield": NONE, "dividend_stop": NONE, "season_1": NONE},
+}
+
+
+@pytest.fixture(scope="module")
+def items():
+    if not (table.DATA / pi.FOLDER / "manifest.json").exists() or len(pi.MANIFEST_SHA256) != 64:
+        pytest.skip("the table is not on this computer")
+    return pi.load(table.DATA / pi.FOLDER)
+
+
+@pytest.mark.parametrize("symbol,day", BY_HAND)
+def test_three_companies_by_hand(items, symbol, day):
+    i, j = items.symbols.get_loc(symbol), items.sessions.get_loc(day)
+    for name, x in BY_HAND[symbol, day].items():
+        assert float(items.values[name][i, j]) == pytest.approx(x, rel=1e-6, abs=1e-8, nan_ok=True), name
