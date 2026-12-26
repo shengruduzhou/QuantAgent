@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { ChartLine, MagnifyingGlass } from "@phosphor-icons/react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { IndustryDay } from "../../api/dashboard";
@@ -7,6 +7,7 @@ import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
+import { FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 import { StockSearch } from "./StockSearch";
 import { buildMarketAnalytics } from "./marketAnalytics";
@@ -28,6 +29,10 @@ interface StockOverview {
   industry?: (IndustryDay & { date: string }) | null;
   /** The last day of the classification; null when it cannot be read. */
   industryAsOf?: string | null;
+  /** Present when the bars are this machine's own history since listing: up to which day the adjustment factors reach. */
+  factorsThrough?: string | null;
+  /** What has to be said of those prices. */
+  priceNotes?: string[];
 }
 
 const ADJUSTMENT = { forward: t("前复权"), backward: t("后复权"), none: t("不复权") } as const;
@@ -64,6 +69,11 @@ function Facts({ title, note, rows }: { title: string; note?: string; rows: Arra
   );
 }
 
+/** Without a key: what the bars are, and what only the key gives. */
+function priceAndKey(unadjusted: boolean, bars: string, key: JSX.Element): ReactNode {
+  return unadjusted ? tx("{0}不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。", bars, key) : tx("{0}实时价格和估值要先{1}。", bars, key);
+}
+
 const move = (fraction: number | null): string => (fraction === null ? t("暂无") : percentPoints(fraction * 100));
 
 function StockView({ symbol }: { symbol: string }): JSX.Element {
@@ -73,7 +83,12 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   const local = useApi<StockOverview | null>(["market-local", symbol], `${path}/local`, undefined, { staleTime: 120_000 });
   const unheld = keyless && local.data?.data === null; // only the key helps then, so the live source gives its reason
   const query = keyless && !unheld ? local : live;
-  const stock = query.data?.data;
+  // Candles, returns and formulas are one history: this machine's own where it has one, also when a source gives the newest price.
+  const held = local.data?.data?.factorsThrough === undefined ? null : local.data.data;
+  const answered = query.data?.data;
+  const stock = useMemo(() => (answered && held ? { ...answered, bars: held.bars, adjustment: held.adjustment, factorsThrough: held.factorsThrough,
+    priceNotes: held.priceNotes, barsThrough: held.barsThrough } : answered), [answered, held]);
+  const formulas = useFormulas(symbol, held !== null);
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
   const nowhere = local.data?.issues?.find(({ code }) => code === "unknown_symbol")?.message; // no key would help
   if (!stock && nowhere && !query.isPending) return <ActionableState icon={MagnifyingGlass} title={t("没有找到这个代码")} detail={nowhere} />;
@@ -87,7 +102,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   return (
     <>
       <div className="stock-head"><h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>{local.isPending ? null : <Flags stock={local.data?.data} />}</div>
-      {keyless ? <TruthNotice>{tx("{0}不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。",
+      {keyless ? <TruthNotice>{priceAndKey(stock.adjustment === "none",
         !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
         <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
@@ -99,10 +114,21 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
         { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
       ]} />
       <div className="atlas-split">
-        <section className="atlas-surface" aria-labelledby="kline-title">
-          <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{ADJUSTMENT[stock.adjustment]}</small></header>
-          <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}</div>
-        </section>
+        <div className="atlas-stack">
+          <section className="atlas-surface" aria-labelledby="kline-title">
+            <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{stock.factorsThrough ? t("前复权，复权因子读到 {0}", stock.factorsThrough) : ADJUSTMENT[stock.adjustment]}</small></header>
+            <div className="atlas-surface-body">
+              {stock.priceNotes?.length ? <ul className="formula-said" aria-label={t("价格说明")}>{stock.priceNotes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
+              {stock.bars.length ? (
+                <>
+                  <FormulaPicker {...formulas} held={held !== null} />
+                  <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} />
+                </>
+              ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
+            </div>
+          </section>
+          <FormulaResults results={formulas.results} />
+        </div>
         <aside className="atlas-stack" aria-label={t("行情与估值")}>
           <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
             [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],

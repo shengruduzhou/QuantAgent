@@ -1,0 +1,12 @@
+{
+ "一叉定生死": "one-cross verdict", "主力吸筹": "main-force accumulation", "主力资金流入": "main-force money flow", "成交量复合炮": "volume signals",
+ "操盘线压力": "trading line and pressure", "分时主图_AI多因子做T": "intraday main chart", "分时雷达_AI多因子做T": "intraday radar",
+ "吸": "accumulate", "险": "risk", "卖压": "selling pressure", "吸筹": "accumulation", "加速": "speeding up", "派发": "distribution",
+ "底背": "bullish divergence", "顶背": "bearish divergence", "预": "early warning", "一叉": "first cross", "强": "strong", "低吸": "buy the dip",
+ "死": "death cross", "弱": "weak", "清": "clear out", "关注": "watch", "金箭": "golden arrow", "金炮": "golden cannon", "出货": "unloading",
+ "回测买点": "test buy", "回测卖点": "test sell", "回踩加仓点": "add on pullback", "减仓交易点": "trim", "蓄势": "building up", "波段": "swing",
+ "主升": "main advance", "启动": "launch", "加仓": "add", "卖出": "sell", "启动失败": "failed launch", "硬止损": "hard stop", "买": "buy", "卖": "sell",
+ "主力资金": "main-force money", "大盘资金": "market money", "机构线": "institution line", "散户线": "retail line", "风险线": "risk line",
+ "涨跌线": "up-down line", "风险上沿": "risk ceiling", "中线": "middle line", "底线": "floor", "操盘线": "trading line", "生命线": "lifeline",
+ "AI量化分": "composite score"
+}

@@ -87,7 +87,8 @@ def test_lines_marks_and_signals_are_the_formulas_own(client, runtime):  # noqa:
     said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")
     assert said["dates"] == [day for day, *_ in DAYS] and said["lastDay"] == DAYS[-1][0]
     lines = {line["name"]: line for line in said["lines"]}
-    assert set(lines) == {"M", "大盘"} and lines["M"]["values"] == [None, 10.5, 11.0, 11.5] and lines["M"]["color"] == "COLORRED" and lines["M"]["width"] == 2
+    assert [name for name, line in lines.items() if line["drawn"]] == ["M", "大盘"] and not lines["换手值"]["drawn"] and set(lines) == {"M", "大盘", "换手值"}
+    assert lines["M"]["values"] == [None, 10.5, 11.0, 11.5] and lines["M"]["color"] == "COLORRED" and lines["M"]["width"] == 2
     assert lines["大盘"]["values"] == [3000.0, 3001.0, 3002.0, 3003.0]                 # a Shanghai stock reads the Shanghai index
     assert said["sticks"] == [{"color": "COLORRED", "width": 2.0, "hollow": False, "at": [1, 3], "from": [0.0, 0.0], "to": [11.0, 12.0]}]
     # the icon that shares the text's condition is not a second mark; the other one is named by its condition

@@ -33,3 +33,17 @@
   .vnext-shell .kline-chart { height: 380px; }
   .vnext-shell .kline-range small { display: none; } /* wheel and keyboard */
 }
+
+/* The owner's chart formulas: the picker, the values of the pointed day, and what each one cannot say. */
+.vnext-shell .formula-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
+.vnext-shell .formula-picker p { flex-basis: 100%; margin: 0; }
+.vnext-shell .formula-readout { display: grid; gap: var(--vnx-space-1); margin: 0; font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
+.vnext-shell .formula-readout div { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); }
+.vnext-shell .formula-readout dt { font-weight: 600; color: var(--vnx-text); }
+.vnext-shell .formula-readout dt small { font-weight: 400; color: var(--vnx-muted); }
+.vnext-shell .formula-readout dd { display: flex; flex-wrap: wrap; gap: 0 var(--vnx-space-3); margin: 0; color: var(--vnx-text-soft); }
+.vnext-shell .formula-readout i { display: inline-block; width: 12px; margin-right: var(--vnx-space-1); vertical-align: middle; border-top: 2px solid; }
+.vnext-shell .formula-readout i[data-kind="dotted"] { border-top-style: dotted; }
+.vnext-shell .formula-readout strong { color: var(--vnx-text); }
+.vnext-shell .formula-hint { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
+.vnext-shell .formula-said { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }

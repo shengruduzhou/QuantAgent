@@ -117,8 +117,9 @@ class ChartFormulas:
         return {
             "name": name, "symbol": symbol, "computable": True, "reason": None, "ownerTitle": formula.title,
             "onPrice": formula.on_price, "lastDay": dates[-1], "dates": dates,
+            # a named output that is not drawn still has its value on the day the reader points at
             "lines": [{"name": line.name, "values": _numbers(line.values), "color": line.color, "width": line.width,
-                       "styles": list(line.styles)} for line in result.lines if line.drawn],
+                       "styles": list(line.styles), "drawn": line.drawn} for line in result.lines if line.drawn or line.name],
             "sticks": sticks, "marks": marks, "ownerCaptions": captions,
             "outputs": [{"name": key, "value": _number(result.values[key][-1])} for key in formula.outputs],
             "signals": [{"date": dates[at], "ownerWord": word, "close": _number(close[at])} for at, word in signals],
@@ -146,7 +147,7 @@ class ChartFormulas:
         bars = raw if history.factors is None else cf.one_scale(raw, history.factors)
         if history.factors is not None and needs & {"volume", "amount", "float_shares"}:
             notes.append("价格、成交量和流通股本一起复权，均价（成交额 ÷ 成交量）和价格在同一尺度；只复权价格的软件，两者的比较结果可能不同")
-        return bars.reset_index(drop=True), notes + list(history.notes)
+        return bars.reset_index(drop=True), notes  # what the history says of its prices stands under the chart already
 
     def _chip_notes(self, symbol: str, dates: list[str], first: int) -> list[str]:
         notes = ["筹码分布（WINNER、COST）是近似：看盘软件没有公开算法，这里假定每天换手的部分按当天价格区间重新分配"]
@@ -176,7 +177,7 @@ class ChartFormulas:
                 continue
             word = drawing.text if drawing.kind == "text" else "·".join(dict.fromkeys(drawing.condition))
             marks += [{"index": int(at), "price": _number(drawing.price[at]), "ownerWord": word, "kind": drawing.kind,
-                       "icon": drawing.icon, "above": bool(drawing.price[at] >= close[at])}
+                       "icon": drawing.icon, "color": drawing.color, "above": bool(drawing.price[at] >= close[at])}
                       for at in found if drawing.kind == "text" or (drawing.condition, int(at)) not in written]
         return marks, sticks, captions
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { EChartsOption } from "echarts";
-import { BarChart, CandlestickChart, LineChart, ScatterChart } from "echarts/charts";
+import { BarChart, CandlestickChart, CustomChart, LineChart, ScatterChart } from "echarts/charts";
 import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { LabelLayout } from "echarts/features";
 import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
@@ -8,7 +8,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useVNextChartPalette, type VNextChartPalette } from "../vnext/theme";
 import { t } from "../i18n";
 
-use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer]);
+use([BarChart, CandlestickChart, CustomChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer]);
 
 /** The visible part of a time axis, as point indices, from `useTimeWindow`. */
 export interface TimeControl {
@@ -26,6 +26,8 @@ interface EChartProps {
   style?: CSSProperties;
   /** Makes the time axis movable by wheel, drag, slider and keyboard. */
   time?: TimeControl;
+  /** The index on the time axis under the pointer, and null once the pointer leaves. */
+  onPointer?: (index: number | null) => void;
 }
 
 export function EChart({
@@ -35,6 +37,7 @@ export function EChart({
   onClick,
   style,
   time,
+  onPointer,
 }: EChartProps): JSX.Element {
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -94,6 +97,22 @@ export function EChart({
       chart.off("click", onClick);
     };
   }, [onClick]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !onPointer) return undefined;
+    const point = (event: unknown): void => {
+      const axis = (event as { axesInfo?: Array<{ axisDim: string; value: unknown }> }).axesInfo?.find(({ axisDim }) => axisDim === "x");
+      if (typeof axis?.value === "number") onPointer(axis.value);
+    };
+    const leave = (): void => onPointer(null);
+    chart.on("updateAxisPointer", point);
+    chart.on("globalout", leave);
+    return () => {
+      chart.off("updateAxisPointer", point);
+      chart.off("globalout", leave);
+    };
+  }, [onPointer]);
 
   useEffect(() => {
     const chart = chartRef.current;
