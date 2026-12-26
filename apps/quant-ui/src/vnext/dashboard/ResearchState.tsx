@@ -1,9 +1,9 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { goalFor, latestMeasured, useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
-import type { BacktestSummary, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
+import type { BacktestSummary, IndexState, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
 import { untilIndexed, useApi } from "../../hooks/useApi";
-import { STANDING, countByStanding } from "../research/standing";
+import { STANDING, countByStanding, unfinished } from "../research/standing";
 import { Limits, QUESTION, expectedBy } from "../runs/ResearchQuestions";
 import { GoalInterval } from "./GoalInterval";
 import { DataTable } from "../workbench/DataTable";
@@ -11,7 +11,7 @@ import { gap, t, tx } from "../../i18n";
 
 const ORDER: ResultStanding[] = ["passed", "effective", "unverified", "failed", "withdrawn"];
 
-interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string; /** The folder is being read again. */ refreshing?: boolean }
+interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string; index?: Partial<IndexState> }
 
 /** How many results stand where. A list that could not be read has no numbers, not zeros. */
 function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
@@ -19,7 +19,7 @@ function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
   return (
     <DataTable
       label={t("各结论的数量")} rows={counted} rowKey={({ path }) => path}
-      note={({ counts, error, refreshing }) => (counts ? [counts.control ? t("不含 {0} 个对照组", counts.control) : "", refreshing ? t("正在重新读取结果文件，数字可能还会变") : ""].filter(Boolean).join(" · ") : error ? t("读取失败：{0}", error) : t("读取中"))}
+      note={({ counts, error, index }) => (counts ? [counts.control ? t("不含 {0} 个对照组", counts.control) : "", unfinished(index)].filter(Boolean).join(" · ") : error ? t("读取失败：{0}", error) : t("读取中"))}
       columns={[
         { header: t("产物"), cell: ({ label, path }) => <Link to={path}>{label}</Link> },
         ...ORDER.filter((standing) => standing !== "effective" || counted.some(({ counts }) => counts?.effective)).map((standing) => ({
@@ -77,7 +77,7 @@ export function ResearchState(): JSX.Element {
         {edges.length ? <p>{edges.some(({ status }) => status === "passed") ? t("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。") : t("没有策略通过预先登记的检验，目前没有可以上线的策略。")}</p> : null}
         <Questions title={t("数据和工程检验：通过不代表赚钱")} questions={questions.filter(({ kind }) => kind === "engineering")} />
         <Counts rows={[
-          { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message, refreshing: Boolean(backtests.data?.provenance?.refreshing) },
+          { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message, index: backtests.data?.provenance },
           { label: t("模型"), path: "/models", results: models.data?.data, error: models.error?.message },
         ]} />
         <Link className="ops-link" to="/runs">{tx("查看全部研究问题 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>

@@ -255,12 +255,24 @@ test("what limits a passed test stands beside its number, and a running one says
   expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中，预计 2099-12-27 有结论");
 });
 
-test("counts made while the result files are being read again say so", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: { refreshing: true } }), { status: 200, headers: { "Content-Type": "application/json" } })));
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
-  const counts = await screen.findByRole("table", { name: "各结论的数量" });
-  await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent("正在重新读取结果文件，数字可能还会变"));
-  expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("正在重新读取"); // read from their folders for every answer, not from the index
+test.each([
+  ["while the result files are being read again", { refreshing: true, refreshFailed: false }, "正在重新读取结果文件，可能还缺最新的结果。"],
+  ["after an attempt to read them again that failed", { refreshing: false, refreshFailed: true }, "上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。"],
+])("counts made %s say so, until there are newer ones", async (_, state, said) => {
+  let index: Record<string, unknown> = { indexedAt: "2026-12-26T02:20:00+00:00", ...state };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: index }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+    const counts = await screen.findByRole("table", { name: "各结论的数量" });
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent(said));
+    expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("结果文件"); // read from their folders for every answer, not from the index
+    index = { indexedAt: "2026-12-26T02:21:00+00:00", refreshing: false, refreshFailed: false };
+    await vi.advanceTimersByTimeAsync(61_000); // nobody has to load the page again
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).not.toHaveTextContent("结果文件"));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {

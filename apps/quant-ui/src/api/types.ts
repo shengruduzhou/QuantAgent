@@ -7,11 +7,21 @@ export interface DataIssue {
   recoverable?: boolean;
 }
 
+/** Beside a list that was made from the index of the result files. */
+export interface IndexState {
+  /** When the index was made; null without one. */
+  indexedAt: string | null;
+  /** A newer one is being made: the list may lack the latest files. */
+  refreshing: boolean;
+  /** The last attempt to make a newer one failed. */
+  refreshFailed: boolean;
+}
+
 export interface ApiResponse<T> {
   status: DataStatus;
   data: T;
   issues: DataIssue[];
-  provenance?: Record<string, unknown>;
+  provenance?: Record<string, unknown> & Partial<IndexState>;
 }
 
 export interface Page<T> {

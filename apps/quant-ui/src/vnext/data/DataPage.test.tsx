@@ -21,7 +21,7 @@ const file = (name: string, change: Partial<RuntimeFile> = {}): RuntimeFile => (
   validationStatus: "unverified", manifestPath: null, producer: null, upstreamPaths: [], issues: [], fileCount: 1, ...change,
 });
 const index = (items: RuntimeFile[], change: Partial<FileIndex> = {}): FileIndex => ({
-  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", refreshing: false, ...change,
+  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", refreshing: false, refreshFailed: false, ...change,
 });
 const COVERAGE: DataCoverage = {
   path: "runtime/panel.parquet", rows: 15_643_372, unreadableRows: 0, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-21", lastDayRows: 3_635, typicalDayRows: 3_637,
@@ -164,12 +164,18 @@ describe("files", () => {
     let answers = 0;
     const written = file("bars.parquet", { path: "runtime/data/imported/1/bars.parquet" });
     open("/runtime?query=runtime%2Fdata%2Fimported%2F1%2Fbars.parquet", {
-      "/system/runtime-index": () => ((answers += 1) === 1 ? index([], { indexedAt: null, refreshing: true, kinds: {} }) : index([written])),
+      "/system/runtime-index": () => ((answers += 1) === 1 ? index([], { refreshing: true, kinds: {} }) : index([written])),
       "/system/runtime-index/": TABLE,
     });
     expect(await screen.findByText("还没有匹配的文件，列表正在更新，约几秒。")).toBeInTheDocument();
     expect(await screen.findByRole("complementary", { name: "选中的文件" }, { timeout: 3_000 })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
     expect(screen.getByText(/列表更新于/)).toBeInTheDocument();
+  });
+
+  test("after an attempt to read the folder again that failed, the list says from when it is", async () => {
+    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }) });
+    expect(await screen.findByText("上一次更新失败，列表停在 2026-12-23 09:00（北京时间），可能缺最新的文件")).toBeInTheDocument();
+    expect(screen.queryByText(/列表更新于/)).toBeNull();
   });
 
   test("a new search or kind starts at the first page and keeps the list while it loads", async () => {

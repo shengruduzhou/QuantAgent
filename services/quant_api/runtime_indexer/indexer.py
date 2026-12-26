@@ -10,7 +10,7 @@ import re
 import stat as stat_module
 from threading import RLock, Thread
 import time
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 from services.quant_api.config import CLOSED_SUBTREES, ApiSettings, project_relative, stable_id
 from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
@@ -77,7 +77,10 @@ class RuntimeIndexer:
         #: cannot have seen the new artifacts, so it must not mark the index fresh.
         self._generation = 0
         self._artifacts: list[dict] = []
+        #: When the served list was made; 0.0 without one.
         self._indexed_at = 0.0
+        #: Something was written since: the list is served, and the next scan makes another.
+        self._stale = False
 
     def scan(self, *, force: bool = False) -> list[dict]:
         if not force:
@@ -85,7 +88,7 @@ class RuntimeIndexer:
                 if not self._artifacts:
                     self._load_cache()
                 if self._artifacts:
-                    if time.time() - self._indexed_at < self.settings.index_ttl_seconds:
+                    if not self._stale and time.time() - self._indexed_at < self.settings.index_ttl_seconds:
                         return list(self._artifacts)
                     if self.settings.index_background_refresh:
                         # Stale-while-revalidate: answer now, rebuild once behind.
@@ -107,7 +110,6 @@ class RuntimeIndexer:
                     with self._lock:
                         if self._generation == generation:
                             break
-                self._failed_at = None
             except Exception:
                 self._failed_at = time.monotonic()
                 logger.exception("the runtime index could not be rebuilt; the last one stays, and the next try is in %d s at the earliest", RETRY_AFTER_SECONDS)
@@ -123,14 +125,12 @@ class RuntimeIndexer:
                 generation = self._generation
             artifacts = self._walk()
             with self._lock:
-                self._artifacts = artifacts
-                if self._generation == generation:
-                    self._indexed_at = time.time()
+                self._artifacts, self._indexed_at, self._failed_at = artifacts, time.time(), None
+                # Invalidated mid-walk (Round 31 V-02): serve what we have but
+                # stay stale so the next scan rebuilds again.
+                self._stale = self._generation != generation
+                if not self._stale:
                     self._write_cache()
-                else:
-                    # Invalidated mid-walk (Round 31 V-02): serve what we have but
-                    # stay stale so the next scan rebuilds again.
-                    self._indexed_at = 0.0
                 return list(self._artifacts)
 
     def _walk(self) -> list[dict]:
@@ -245,7 +245,7 @@ class RuntimeIndexer:
             self._generation += 1
             if getattr(self.settings, "index_background_refresh", False) and self._artifacts:
                 # Keep serving the current index; the next scan refreshes it.
-                self._indexed_at = 0.0
+                self._stale = True
                 self._refresh_in_background()
                 return
             self._artifacts = []
@@ -253,13 +253,15 @@ class RuntimeIndexer:
             if self.cache_path.exists():
                 self.cache_path.unlink()
 
-    def read(self, make: Callable[[], _Made]) -> tuple[_Made, str | None, bool]:
-        """What ``make`` reads from this index, from when that index is, and whether a newer one is being built or came meanwhile."""
+    def read(self, make: Callable[[], _Made]) -> tuple[_Made, dict[str, Any]]:
+        """What ``make`` reads from this index, and what to say beside it: from when the index is, whether a newer one is
+        being built or came meanwhile, and else whether the last attempt to build one failed."""
         self.scan()  # a walk that a reader has to wait for happens here, not between the two looks at the clock
         before = self.indexed_at
         made = make()
         # In this order: a walk that ends between the two has already left its time.
-        return made, before, self.refreshing or self.indexed_at != before
+        refreshing = self.refreshing or self.indexed_at != before
+        return made, {"indexedAt": before, "refreshing": refreshing, "refreshFailed": not refreshing and self._failed_at is not None}
 
     @property
     def refreshing(self) -> bool:
@@ -284,15 +286,19 @@ class RuntimeIndexer:
             return
 
     def _write_cache(self) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        """For the next start of the service. The list is right without it, so a full disk is no failed walk."""
         payload = {
             "schema_version": CACHE_SCHEMA_VERSION,
             "indexed_at_epoch": self._indexed_at,
             "artifacts": self._artifacts,
         }
         temp = self.cache_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        temp.replace(self.cache_path)
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temp.replace(self.cache_path)
+        except OSError:
+            logger.warning("the runtime index could not be saved; the next start of the service reads the folder again", exc_info=True)
 
 
 def _iso(epoch: float) -> str:

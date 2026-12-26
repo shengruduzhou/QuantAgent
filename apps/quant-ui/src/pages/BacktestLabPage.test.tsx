@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import type { BacktestSummary } from "../api/types";
+import type { ApiResponse, BacktestSummary } from "../api/types";
 import { backtest } from "../test/backtest";
 import { REGISTER } from "../test/register";
 import { BacktestLabPage } from "./BacktestLabPage";
@@ -27,11 +27,11 @@ function Location(): JSX.Element {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi.fn> {
+function open(runs: BacktestSummary[] | null, search = "", provenance?: ApiResponse<unknown>["provenance"]): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const data = url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
-    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
+    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [], provenance }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -48,6 +48,12 @@ const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllBy
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("a list that may lack the newest runs says why, and from when it is", async () => {
+  open([strategy], "", { indexedAt: "2026-12-26T02:20:00+00:00", refreshing: false, refreshFailed: true });
+  await list();
+  expect(screen.getByText("上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。")).toBeInTheDocument();
 });
 
 test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {

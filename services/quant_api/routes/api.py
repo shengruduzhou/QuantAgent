@@ -249,15 +249,14 @@ def runtime_index(
 ) -> dict:
     """Files the runtime index knows, with how many of each kind match."""
     indexer = services(request).indexer
-    matching, indexed_at, outdated = indexer.read(
+    matching, state = indexer.read(
         lambda: indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after))
     items = [item for item in matching if not kind or item["kind"] == kind]
     return response(
         {
             **page_slice(items, page, page_size),
             "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
-            "indexedAt": indexed_at,
-            "refreshing": outdated,
+            **state,
         },
         status="ready" if items else "empty",
     )
@@ -303,8 +302,8 @@ def runtime_cleanup_execute(request: Request, body: CleanupRequest) -> dict:
 
 @router.get("/backtests")
 def list_backtests(request: Request) -> dict:
-    items, _, outdated = services(request).indexer.read(services(request).backtests.list)
-    return response(items, status="ready" if items else "empty", provenance={"refreshing": outdated})
+    items, state = services(request).indexer.read(services(request).backtests.list)
+    return response(items, status="ready" if items else "empty", provenance=state)
 
 
 @router.get("/backtests/{backtest_id}/equity")

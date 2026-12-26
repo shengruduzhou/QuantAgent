@@ -7,7 +7,7 @@ import { goalFor, useRegister } from "../api/register";
 import type { ApiResponse, BacktestSummary, EquityPoint } from "../api/types";
 import { EquityChart } from "../components/EquityChart";
 import { StateView } from "../components/StateView";
-import { useApi } from "../hooks/useApi";
+import { untilIndexed, useApi } from "../hooks/useApi";
 import { formatNumber, formatPercent } from "../utils/format";
 import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval";
 import { StateIcon } from "../vnext/operations/StateIcon";
@@ -15,7 +15,7 @@ import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
 import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
-import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
+import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding, unfinished } from "../vnext/research/standing";
 import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
 import { Fact, Path } from "../vnext/workbench/parts";
@@ -162,8 +162,9 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
 
 export function BacktestLabPage(): JSX.Element {
   const navigate = useNavigate();
-  const query = useApi<BacktestSummary[]>(["backtests"], "/backtests");
+  const query = useApi<BacktestSummary[]>(["backtests"], "/backtests", undefined, untilIndexed);
   const runs = query.data?.data;
+  const lacking = unfinished(query.data?.provenance);
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run", "backtestId"], (run) => !run.isReference);
   const withdrawn = countByStanding(runs ?? []).withdrawn;
   const toggle = <WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />;
@@ -175,6 +176,7 @@ export function BacktestLabPage(): JSX.Element {
         description={t("默认只列出成交时点、数据和评估窗口都有效的回测。")}
         actions={<>{toggle}{subject ? <button type="button" onClick={() => downloadJson(`${subject.name.replaceAll("/", "_")}.json`, subject)}>{tx("{0}导出记录", <DownloadSimple size={14} aria-hidden="true" />)}</button> : null}</>}
       />
+      {lacking ? <TruthNotice tone={query.data?.provenance?.refreshFailed ? "warning" : "info"}>{lacking}</TruthNotice> : null}
       {missing ? <TruthNotice tone="warning">{t("链接指定的回测 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", titleOf(subject)) : "")}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail={t("正在读取回测目录。")} />
         : !runs ? <StateView state="error" title={t("读不到回测")} detail={query.error?.message ?? t("接口没有返回内容。")} />
