@@ -60,7 +60,7 @@ number or a word may be broken over two or more lines: join its parts. If the te
 a table cannot be told apart, open the notice itself: pdf/<number>.txt, its text with the columns kept apart, and
 pdf/<number>.pdf.
 
-For every notice return its number and its parts, a list. A notice can hold several parts: several periods, or a flash
+Return one JSON list with every notice once: its number and its parts, a list. A notice can hold several parts: several periods, or a flash
 result (业绩快报) together with a preview (业绩预告). Copy every part separately. A notice that announces no result has one
 part: kind neither, period_end empty, {ABSENT} in every other cell, change_of none. Each part has these cells:
 
@@ -290,8 +290,6 @@ def cmd_pages(args) -> None:
     """The originals, checked against the documents the program read; nothing of what it read in them is opened."""
     if not args.allow_network:
         raise SystemExit("--allow-network")
-    if (known := refusal(args.refused)) or (known := paused_reason(datetime.now(JST))):
-        raise SystemExit(f"no downloads now: {known}")
     args.out.mkdir(parents=True, exist_ok=True)
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
     with sqlite3.connect(f"file:{args.store}?mode=ro", uri=True) as store:
@@ -299,6 +297,8 @@ def cmd_pages(args) -> None:
             path = args.out / f"{row['number']}.pdf"
             if path.exists():
                 continue
+            if (known := refusal(args.refused)) or (known := paused_reason(datetime.now(JST))):
+                raise SystemExit(f"no downloads now: {known}")
             sha256, = store.execute("SELECT sha256 FROM filings WHERE announcement_id = ?", (row["document_id"],)).fetchone()
             try:
                 content = filing_store._download(row["document_url"])
