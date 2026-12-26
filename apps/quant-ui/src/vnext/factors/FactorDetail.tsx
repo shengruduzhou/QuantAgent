@@ -55,12 +55,19 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
   );
 }
 
+/** "…的 10 日相关越低（波动越大，影响越大）": the direction belongs to the quantity, so what qualifies it comes last. */
+function direction(quantity: string, say: (what: string, qualified: string) => string): string {
+  const [, what = quantity, qualified = ""] = /^(.+?)(（[^（）]*）|\s\([^()]*\))?$/.exec(quantity) ?? [];
+  return say(what, qualified);
+}
+
 /** One factor: what it is, what was measured, where that came from. */
 export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluation: FactorEvaluation | undefined }): JSX.Element {
   const days = evaluation?.horizonDays;
   const after = days ? t("之后 {0} 日", days) : t("之后");
   const invalid = factor.state === "measured" && factor.note !== null; // made with a wrong input: neither the number nor its sign says anything
-  const meaning = [...factor.falls.map((quantity) => t("{0}越低", quantity)), ...factor.rises.map((quantity) => t("{0}越高", quantity))];
+  const meaning = [...factor.falls.map((quantity) => direction(quantity, (what, qualified) => t("{0}越低{1}", what, qualified))),
+    ...factor.rises.map((quantity) => direction(quantity, (what, qualified) => t("{0}越高{1}", what, qualified)))];
   return (
     <aside id="factor" className="atlas-surface" aria-label={t("选中的因子")}>
       <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>

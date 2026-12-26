@@ -39,7 +39,7 @@ _CAVEATS = (
     "标 † 的因子用到成交均价（VWAP），读数是用算错的均价得出的（未复权的均价配复权价格），不代表这里写的定义，要重新评估。",
 )
 #: The factor files kept beside the panel r29 have an average price on the traded scale next to adjusted prices (docs/DATA.md).
-_WRONG_AVERAGE_PRICE = "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表上面的定义，要重新评估。"
+_WRONG_AVERAGE_PRICE = "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表这个因子的定义，要重新评估。"
 
 
 class FactorAdapter:
