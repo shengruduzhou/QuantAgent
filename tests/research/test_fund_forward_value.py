@@ -230,7 +230,9 @@ def test_a_chain_of_mergers_ends_at_the_last_acquirer():
     for column in O.DATES[:3]:
         table[column] = pd.to_datetime(table[column])
     leaving = V.LeavingNames(f, table)
-    got = leaving.for_the_books([LEAVER]).set_index("trade_date")["close"]
+    rows_ = leaving.for_the_books([LEAVER]).set_index("trade_date")
+    got = rows_["close"]
+    assert rows_["volume"][day("2025-03-03")] == pytest.approx(5e8 / 0.5 / 3.0)            # what may be traded is the acquirer's turnover
     assert got[day("2025-01-15")] == 5.0 and got[day("2025-03-03")] == 0.5 * 3.0 * 7.0 and got.index[-1] == CALENDAR[-1]
     assert "600999.SH" not in set(leaving.for_the_books([LEAVER])["symbol"])
 
@@ -338,6 +340,12 @@ def test_a_missing_bar_stops_and_no_figure_is_said(world):
     world.refuses("2024-12", LEAVER, "2024-12-12")
 
 
+def test_a_listed_name_without_a_row_on_its_signal_day_is_named(world):
+    when = SIGNALS["2024-11"]
+    world.bars = world.bars[~rows(world.bars, LEAVER, when, when)].reset_index(drop=True)
+    world.refuses("2024-12", f"{LEAVER} {when.date()} no row on the signal day")
+
+
 def test_a_flagged_name_on_a_signal_day(world, monkeypatch):
     world.bars.loc[rows(world.bars, LEAVER, SIGNALS["2024-11"], SIGNALS["2024-11"]), ["is_st", "st_status"]] = [True, "TRUE"]
     world.refuses("2024-12", "more than 1%", LEAVER)
@@ -364,6 +372,8 @@ def test_a_corrected_panel_says_what_changed_and_keeps_the_old_entry(world):
     second = world.value("2025-01")
     changed = second["changed_since_shown"]["months"]
     assert set(changed) == {"2024-11", "2024-12"}
+    kept = pd.read_parquet(sorted(app.book.BOOK.glob("value/*/nav.parquet"))[-1])
+    assert kept.index[-1] == day("2025-01-31") and kept.notna().all().all()                # the session after is used and not kept
     assert changed["2024-11"]["change_pp"] == pytest.approx(100 * (second["active_return_by_month"]["2024-11"] - first["active_return_by_month"]["2024-11"]))
     assert changed["2024-11"]["shown"] == first["active_return_by_month"]["2024-11"]
     assert app.value_ledger().read_text().startswith(old)

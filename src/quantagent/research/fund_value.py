@@ -121,9 +121,8 @@ class LeavingNames:
                                gap_classification="SUSPENDED", ca_cash_per_share=0.0, ca_share_ratio=0.0, ca_basis="", delisting_writeoff=False)
         frozen["available_at"] = after + pd.Timedelta(hours=15)
         # its own dividends count until it is gone, the acquirer's from the day the new shares are there
-        mine = alive.index.intersection(after[after < shares_from])
         for column in ("ca_cash_per_share", "ca_share_ratio", "ca_basis"):
-            frozen.loc[mine, column] = alive.loc[mine, column]
+            frozen.loc[alive.index, column] = alive[column]
         last_close = alive["close"].reindex(after).ffill().fillna(kept["close"].iloc[-1])
         ratio = pd.Series(np.nan, index=after)
         for day, value in ratio_steps(left):
