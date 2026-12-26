@@ -19,6 +19,7 @@ import random
 
 import numpy as np
 import pandas as pd
+from scipy.stats import binomtest
 
 from quantagent.data.ashare import notice_corrections
 from quantagent.data.ashare.earnings_events import READ
@@ -131,29 +132,40 @@ def cmd_rest(args) -> None:
     hand_out(args, "more", rows[rows["confirmed_by"].isin(failed) & ~rows["document_id"].isin(done)])
 
 
-def meant(row: pd.Series, parts: dict[tuple[str, str], dict]) -> tuple[str, str]:
+def left_open(paths: list[Path], settled: dict[int, dict]) -> set[int]:
+    """The notices in which two or more readers each have a part that no other has: any of them may be the program's."""
+    told_by = [reading.answers(path) for path in paths]
+    return {number for number, parts in settled.items() if sum(bool(its.get(number, {}).keys() - parts.keys()) for its in told_by) > 1}
+
+
+def meant(row: pd.Series, parts: dict[tuple[str, str], dict], open_part: bool) -> tuple[str, str]:
     """Which part of a notice its row holds: the program's own, else the only result there is of that kind, or at all.
 
-    ``("other", "")``: the notice announces no result. ``(kind, "")``: nobody can say.
+    ``("other", "")``: the notice announces no result. ``(kind, "")``: nobody can say, which is so as well where a part's
+    period cannot be read or ``open_part``: the only one left would then be another part's figures.
     """
     if (own := reading.named(row)) in parts:
         return own
-    results = [key for key in parts if key[0] != "neither" and key[1] != reading.UNCLEAR]
-    results = [key for key in results if key[0] == own[0]] or results
-    if len(results) == 1:
-        return results[0]
-    return ("other" if parts and all(kind == "neither" for kind, _ in parts) else row["kind"]), ""
+    if not open_part and all(period != reading.UNCLEAR for _, period in parts):
+        if parts and all(kind == "neither" for kind, _ in parts):
+            return "other", ""
+        results = [key for key in parts if key[0] != "neither"]
+        results = [key for key in results if key[0] == own[0]] or results
+        if len(results) == 1:
+            return results[0]
+    return row["kind"], ""
 
 
-def unread(row: pd.Series, parts: dict[tuple[str, str], dict]) -> bool:
+def unread(row: pd.Series, parts: dict[tuple[str, str], dict], open_part: bool) -> bool:
     """Whether nobody can say what the row should hold, whatever else is wrong with it."""
-    part = parts.get(meant(row, parts))
-    return meant(row, parts)[0] != "other" if part is None else reading.UNCLEAR in reading.bounds(part, row["prior_profit"])
+    kind, period = meant(row, parts, open_part)
+    part = parts.get((kind, period))
+    return kind != "other" if part is None else reading.UNCLEAR in reading.bounds(part, row["prior_profit"])
 
 
-def said(row: pd.Series, parts: dict[tuple[str, str], dict], reported: pd.DataFrame) -> dict[str, object]:
+def said(row: pd.Series, parts: dict[tuple[str, str], dict], open_part: bool, reported: pd.DataFrame) -> dict[str, object]:
     """The five columns of a notice as its readers settled them; a cell nobody can read, or one of several parts, is missing."""
-    kind, period = meant(row, parts)
+    kind, period = meant(row, parts, open_part)
     part, end = parts.get((kind, period)), pd.Timestamp(period) if period else pd.NaT
     if part is None:
         return {"kind": kind, "report_period": end, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan}
@@ -178,21 +190,35 @@ def quotes(paths: list[Path]) -> dict[int, str]:
     return words
 
 
-def judged(rows: pd.DataFrame, settled: dict[int, dict], words: dict[int, str], reported: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+def judged(rows: pd.DataFrame, settled: dict[int, dict], open_ones: set[int], words: dict[int, str], reported: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     """The rows of one list with what is wrong in each, and the corrections."""
     faults, dim, changes = [], [], []
     for number, (_, row) in enumerate(rows.iterrows(), 1):
         why = reading.fault(row, settled[number], reading.year_before(reported, row["symbol"], row["report_period"], row["ann_date"]))
         faults.append(why)
-        dim.append(why is not None and unread(row, settled[number]))
+        dim.append(why is not None and unread(row, settled[number], number in open_ones))
         if why:
             changes += [{"document_id": row["document_id"], "item": item, "old": told(row[item]), "new": told(new), "quote": words[number]}
-                        for item, new in said(row, settled[number], reported).items() if told(row[item]) != told(new)]
+                        for item, new in said(row, settled[number], number in open_ones, reported).items() if told(row[item]) != told(new)]
     return rows.assign(fault=faults, unread=dim), changes
+
+
+def firsts_lost(table: pd.DataFrame, corrections: pd.DataFrame) -> int:
+    """How many other notices are no longer the first on their period because a row that lost its own may have been about it."""
+    blank = corrections.loc[corrections["item"].eq("report_period") & corrections["new"].eq(""), "document_id"]
+    after = corrected(table, corrections[corrections["document_id"].isin(blank)])
+    return int((table["is_first"].to_numpy() & ~after["is_first"].to_numpy() & ~table["document_id"].isin(blank).to_numpy()).sum())
 
 
 def share(wrong: int, of: int) -> float:
     return round(wrong / of, 6) if of else float("nan")
+
+
+def outside(others: pd.DataFrame) -> dict:
+    """How often the rows that are no outliers were wrong, by the ones gate G2 happened to draw; reported, never judged."""
+    wrong = int(others["fault"].notna().sum())
+    interval = binomtest(wrong, len(others)).proportion_ci(0.95, "exact") if len(others) else (0.0, 1.0)
+    return {"read": len(others), "wrong": wrong, "share_95%": [round(float(end), 5) for end in interval]}
 
 
 def verdict(table: pd.DataFrame, looked: pd.DataFrame, gone: set[str]) -> dict:
@@ -202,12 +228,13 @@ def verdict(table: pd.DataFrame, looked: pd.DataFrame, gone: set[str]) -> dict:
     groups = {"all": lambda f: f["symbol"].notna(), "before_2018_10": lambda f: f["ann_date"] < FROZEN_ON, "from_2018_10": lambda f: f["ann_date"] >= FROZEN_ON,
               "later_delisted": lambda f: f["symbol"].isin(gone), "listed": lambda f: ~f["symbol"].isin(gone)}
     shares = {name: {"wrong": int(of(wrong).sum()), "read": int(of(read).sum()), "share": share(int(of(wrong).sum()), int(of(read).sum()))} for name, of in groups.items()}
-    dim = int((wrong["here"] & wrong["unread"]).sum())
+    dim = wrong[wrong["here"] & wrong["unread"]]
     checks = {"wrong_at_most_0.5%": all(shares[name]["share"] <= WRONG_SHARE for name in ("all", "before_2018_10", "from_2018_10")),
               "delisted_and_listed_within_1_point": abs(shares["later_delisted"]["share"] - shares["listed"]["share"]) <= GROUPS_APART,
-              "unread_at_most_2%": dim <= UNREAD_SHARE * read_here}
+              "unread_at_most_2%": len(dim) <= UNREAD_SHARE * read_here}
     picked = np.select([wrong["far_from_vendor"] & wrong["far_from_report"], wrong["far_from_vendor"]], ["both", "vendor only"], "later report only")
-    return {"passed": all(checks.values()), "checks": checks, "shares": shares, "unread": dim, "read_one_by_one": read_here,
+    return {"passed": all(checks.values()), "checks": checks, "shares": shares, "unread": len(dim), "read_one_by_one": read_here,
+            "unread_by_what_confirmed_them": {name or "nothing": int(n) for name, n in dim["confirmed_by"].value_counts().items()},
             "corrected_by_year": {str(year): int(n) for year, n in wrong.groupby(wrong["ann_date"].dt.year).size().items()},
             "corrected_by_reason_to_look": {str(name): int(n) for name, n in pd.Series(picked).value_counts().items()}}
 
@@ -236,12 +263,13 @@ def cmd_settle(args) -> None:
     ids = {name: [row["document_id"] for row in reading.sample(given_out(args, name)[0])] for name in lists}
     settled = {name: reading.settled_answers(paths, len(ids[name]) if name in ids else reading.SIZE) for name, paths in answers.items()}
     words = {name: quotes(paths) for name, paths in answers.items()}
+    open_ones = {name: left_open(paths, settled[name][0]) for name, paths in answers.items()}
     keys = {name: pd.read_parquet(given_out(args, name)[1]) for name in lists}
     if wrong := [name for name, key in keys.items() if key["document_id"].tolist() != ids[name]]:
         raise SystemExit(f"the key is not that of the list handed out: {wrong}")
     reported, looked, changes = pd.read_parquet(args.reported), {}, []
     for name, rows in {**keys, "sample": pd.read_parquet(key_file).reset_index(drop=True)}.items():
-        looked[name], found = judged(rows, settled[name][0], words[name], reported)
+        looked[name], found = judged(rows, settled[name][0], open_ones[name], words[name], reported)
         changes += [change | {"answers": name} for change in found]
     counts = json.loads(given_out(args, "second")[1].with_suffix(".manifest.json").read_text("utf-8"))["extra"]["counts"]
     spot = {name: int(looked["second"].loc[looked["second"]["confirmed_by"].eq(name), "fault"].notna().sum()) for name in CONFIRMED}
@@ -265,7 +293,7 @@ def cmd_settle(args) -> None:
     after = corrected(table, corrections)
     result |= {"corrected_notices": int(corrections["document_id"].nunique()), "corrected_cells": len(corrections), "towards_the_later_report": towards(looked, after),
                "first_or_revision_changed": int((after[["is_first", "is_revision"]].to_numpy() != table[["is_first", "is_revision"]].to_numpy()).any(axis=1).sum()),
-               "sampled_for_G2_and_no_outlier": {"read": len(others), "wrong": int(others["fault"].notna().sum())}, "counts": counts,
+               "firsts_lost_to_a_row_without_period": firsts_lost(table, corrections), "counts": counts, "sampled_for_G2_and_no_outlier": outside(others),
                "spot_checks_wrong": spot, "readers": {name: agreement for name, (_, agreement) in settled.items()}, "answers_sha256": given}
     save(corrections, out / "corrections.parquet", vendor="cninfo", pit_violations=None, warnings=("which_rows_were_read_again_depends_on_later_reports",),
          extra={"table_sha256": hash_file(table_file), "answers_sha256": given})

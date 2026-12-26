@@ -70,10 +70,12 @@ def settled(*parts: dict) -> dict:
     ([part(kind="neither", end="")], {"kind": "other", "report_period": pd.NaT, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan}),
     # two other periods: nobody can say which of them the row would have to be
     ([part("1万元", "1万元", end="2019-09-30"), part("1万元", "1万元", end="2019-06-30")], {"report_period": pd.NaT, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan}),
+    # one part whose period cannot be read may be the row's own: the figures of the quarter beside it are not taken
+    ([part("1万元", "1万元", end=DIM), part("1万元", "1万元", end="2020-03-31")], {"report_period": pd.NaT, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan}),
     ([], {"report_period": pd.NaT, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan})])
 def test_a_wrong_row_takes_what_the_notice_says_and_what_nobody_can_read_goes_missing(parts, changes):
     row = pd.Series(notice(1, lower=4e7, upper=8e7, prior_profit=1e8), dtype=object)
-    new = outliers.said(row, settled(*parts), REPORTED)
+    new = outliers.said(row, settled(*parts), False, REPORTED)
     told = notice_corrections.told
     assert {item: told(value) for item, value in new.items() if told(value) != told(row[item])} == {item: told(value) for item, value in changes.items()}
 
@@ -81,7 +83,22 @@ def test_a_wrong_row_takes_what_the_notice_says_and_what_nobody_can_read_goes_mi
 @pytest.mark.parametrize("prior, printed, new", [(1e8, "2,000万元", 1e8), (3e8, "2,000万元", 2e7), (3e8, NONE, 1e8), (np.nan, "2,000万元", np.nan)])
 def test_last_years_profit_is_the_printed_one_or_the_first_published(prior, printed, new):
     row = pd.Series(notice(1, lower=4e7, upper=8e7, prior_profit=prior), dtype=object)
-    assert outliers.said(row, settled(part("4,000万元", "8,000万元", prior=printed)), REPORTED)["prior_profit"] == pytest.approx(new, nan_ok=True)
+    assert outliers.said(row, settled(part("4,000万元", "8,000万元", prior=printed)), False, REPORTED)["prior_profit"] == pytest.approx(new, nan_ok=True)
+
+
+@pytest.mark.parametrize("ends, period", [(("2019-06-30", "2019-09-30"), ""), (("2019-06-30", None), "2020-03-31"), ((None, None), "2020-03-31")])
+def test_a_part_on_which_two_readers_are_apart_may_be_the_rows_own(tmp_path, ends, period):
+    row, quarter = pd.Series(notice(1, lower=4e7, upper=8e7), dtype=object), part("1万元", "1万元", end="2020-03-31")
+    told = [[*([part("4,000万元", "8,000万元", end=end)] if end else []), quarter] for end in (*ends, None)]
+    paths = [tmp_path / f"{n}.json" for n in range(3)]
+    for path, parts in zip(paths, told):
+        path.write_text(json.dumps([{"number": 1, "parts": parts}]), "utf-8")
+    settled, _ = reading.settled_answers(paths, 1)
+    assert list(settled[1]) == [("preview", "2020-03-31")]
+    open_part = 1 in outliers.left_open(paths, settled)
+    new = outliers.said(row, settled[1], open_part, REPORTED)
+    assert notice_corrections.told(new["report_period"]) == period and notice_corrections.told(new["lower"]) == ("10000.0" if period else "")
+    assert outliers.unread(row, settled[1], open_part) is (not period)
 
 
 def fix(*rows: tuple) -> pd.DataFrame:
@@ -246,7 +263,8 @@ def test_the_answers_correct_the_table_and_the_gate_is_judged_once(world, monkey
     result = json.loads((table / "outliers/result.json").read_text("utf-8"))
     wrong = 1 + ("31" in ids)
     assert result["passed"] and result["shares"]["all"] == {"wrong": wrong, "read": 400, "share": round(wrong / 400, 6)} and result["read_one_by_one"] == 38
-    assert result["sampled_for_G2_and_no_outlier"] == {"read": 0, "wrong": 0} and result["counts"]["spot_checks"] == {"vendor": 10, "growth": 10}
+    assert result["sampled_for_G2_and_no_outlier"] == {"read": 0, "wrong": 0, "share_95%": [0.0, 1.0]} and result["firsts_lost_to_a_row_without_period"] == 0
+    assert result["counts"]["spot_checks"] == {"vendor": 10, "growth": 10}
     assert result["corrected_by_reason_to_look"] == {"later report only": wrong} and result["towards_the_later_report"]["nearer"] + result["towards_the_later_report"]["farther"] == wrong
     corrections = pd.read_parquet(table / "outliers/corrections.parquet")
     assert corrections.loc[corrections["document_id"].eq("5"), ["item", "old", "new"]].to_numpy().tolist() == [["lower", "500000000.0", "50000.0"], ["upper", "500000000.0", "50000.0"]]
@@ -301,14 +319,29 @@ def test_a_failed_spot_check_that_was_the_whole_kind_needs_no_second_list(world,
     ([part("1万元", "1万元")], False), ([part("7万元", DIM)], True), ([part("1万元", "1万元", end=DIM)], True), ([], True), ([part(kind="neither", end="")], False),
     ([part("1万元", "1万元", end="2019-09-30")], False), ([part("1万元", "1万元", end="2019-09-30"), part("1万元", "1万元", end="2019-06-30")], True), ([part("1万元")], False)])
 def test_a_notice_counts_as_unread_whatever_else_is_wrong_with_it(parts, dim):
-    assert outliers.unread(pd.Series(notice(1), dtype=object), settled(*parts)) is dim
+    assert outliers.unread(pd.Series(notice(1), dtype=object), settled(*parts), False) is dim
+
+
+def test_a_row_that_lost_its_period_and_the_first_notices_it_takes_along_are_counted():
+    table = frame([notice(1, day="2019-10-20", period="2019-09-30"), notice(2, day="2020-01-20"), notice(3, day="2020-02-20", period="2019-06-30")])
+    blank = fix(("1", "report_period", "2019-09-30", ""), ("1", "lower", "10000.0", ""), ("1", "upper", "10000.0", ""))
+    alone = fix(("3", "report_period", "2019-06-30", "2019-12-31"))
+    new = notice_corrections.corrected(table, blank)
+    assert outliers.firsts_lost(table, blank) == outliers.firsts_lost(table, pd.concat([blank, alone])) == int(table["is_first"][1:].sum() - new["is_first"][1:].sum()) > 0
+    assert outliers.firsts_lost(table, alone) == 0
+
+
+def test_how_often_other_rows_are_wrong_comes_with_its_interval():
+    told = outliers.outside(pd.DataFrame({"fault": [None] * 290}))
+    assert told["wrong"] == 0 and told["share_95%"][0] == 0 and told["share_95%"][1] == pytest.approx(0.01264, abs=1e-5)
 
 
 def test_every_limit_of_the_gate_can_fail():
     table = frame([notice(n, symbol="000001.SZ" if n % 2 else "000002.SZ", day="2017-01-20" if n <= 600 else "2020-01-20") for n in range(1, 1001)])
 
     def judged(wrong: list[int], **more) -> dict:
-        looked = table.assign(fault=["lower" if int(aid) in wrong else None for aid in table["document_id"]], here=True, unread=False, far_from_vendor=True, far_from_report=False)
+        looked = table.assign(fault=["lower" if int(aid) in wrong else None for aid in table["document_id"]], here=True, unread=False, far_from_vendor=True, far_from_report=False,
+                              confirmed_by=np.where(table["document_id"].astype(int) > 15, "vendor", ""))
         return outliers.verdict(table, looked.assign(**more), {"000002.SZ"})
 
     assert judged([1, 2, 3])["passed"] and judged([1, 2, 3, 700, 801])["passed"]
@@ -316,3 +349,4 @@ def test_every_limit_of_the_gate_can_fail():
     assert judged(list(range(1, 14, 2)))["checks"]["delisted_and_listed_within_1_point"] is False
     assert judged(list(range(1, 21)), unread=True)["checks"]["unread_at_most_2%"] is True and judged(list(range(1, 22)), unread=True)["checks"]["unread_at_most_2%"] is False
     assert judged(list(range(1, 22)), unread=True, here=False)["unread"] == 0
+    assert judged(list(range(1, 22)), unread=True)["unread_by_what_confirmed_them"] == {"nothing": 15, "vendor": 6}
