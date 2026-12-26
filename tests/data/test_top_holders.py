@@ -41,7 +41,7 @@ def test_blank_cells_are_not_zero() -> None:
     rows = "张三丰 境内自然人 30.00% 30,000,000   \n" + people(0, 9, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,}   ")
     read = read_top_holders(table(rows))["all"]
     assert read.quality == "complete"
-    assert {(r.restricted, r.state, r.pledged) for r in read.rows} == {(None, "not_printed", None)}
+    assert {(r.restricted, r.state, r.pledged) for r in read.rows} == {(None, "blank", None)}
 
 
 def test_shanghai_annual_with_change_first_and_nature_last() -> None:
@@ -207,3 +207,35 @@ def test_join_name() -> None:
 def test_classes(name: str | None, nature: str | None, expected: str) -> None:
     kind, _ = classify(name, nature)
     assert kind == expected and kind in CLASSES
+
+
+def test_a_second_state_on_a_line_of_its_own_belongs_to_the_row_above() -> None:
+    rows = ("某某控股有限公司 30,000,000 30.00 0 质押 20,000,000\n[注1]境内非国有法人\n冻结 5,000,000\n"
+            + people(0, 9, lambda n, s: f"{n} {s:,} {s / 1e6:.2f} 0 无 0 境内自然人"))
+    read = read_top_holders(table(rows, "股东名称 期末持股数量 比例(%) 持有有限售条件股份数量 质押、标记或冻结情况 股东性质 股份状态 数量"))["all"]
+    assert (read.quality, len(read.rows)) == ("complete", 10)
+    first = read.rows[0]
+    assert (first.nature, first.state, first.pledged, first.frozen) == ("境内非国有法人", "pledged+frozen", 20_000_000, 5_000_000)
+
+
+@pytest.mark.parametrize("name, nature, wanted", [
+    ("黄文", "境内非国有法人", "natural_person"), ("航发资产", "国有法人", "state"), ("刘明洋", "国内自然人", "natural_person"),
+])
+def test_class_of_short_names(name, nature, wanted) -> None:
+    assert classify(name, nature)[0] == wanted
+
+
+@pytest.mark.parametrize("cell", ["无质押和冻结 0", "不存在质押或冻结情况", "无质押冻结", "无质押或冻结 -", "未质押或冻结", "质押 0\n冻结 0", "无质押、无冻结", "无质押\n、无冻结 0"])
+def test_a_denied_state_is_none_and_not_a_pledge(cell) -> None:
+    rows = "\n".join(f"{'赵钱孙李周吴郑王冯陈'[k]}一鸣 境内自然人 {(900_000 - 10_000 * k) / 1e6:.2f}% {900_000 - 10_000 * k:,} 0 {cell} " for k in range(10))
+    read = read_top_holders(table(rows))["all"]
+    assert read.quality == "complete"
+    assert {(r.state, r.pledged, r.frozen) for r in read.rows} == {("none", None, None)}
+
+
+def test_a_state_with_the_number_zero_behind_a_page_end() -> None:
+    line = lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,} 0 \n质押 0 \n冻结 0 "  # noqa: E731
+    rows = "香港中央结 境外法人 2.93% 2,930,000 0 质押 0 \n\f算有限公司 冻结 0 \n" + people(0, 9, line)
+    read = read_top_holders(table(rows))["all"]
+    assert read.quality == "complete"
+    assert [(r.name, r.state) for r in read.rows[:2]] == [("香港中央结算有限公司", "none"), ("赵一鸣", "none")]

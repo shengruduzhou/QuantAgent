@@ -1,0 +1,259 @@
+"""The commands that build and check the table of the ten largest holders, on a root of a few invented documents."""
+from __future__ import annotations
+
+import gzip
+import json
+import zlib
+from argparse import Namespace
+
+import pandas as pd
+import pytest
+
+import scripts.u0_fundamentals_build as base
+import scripts.u0_top_holders as build
+from quantagent.data.ashare import filing_store, holder_pages
+
+NAMES = ["北京某某控股有限公司", "香港中央结算有限公司", "中央汇金资产管理有限责任公司", "全国社保基金一零二组合",
+         "李国有", "王小明", "张大山", "赵一二", "钱三四", "孙五六"]
+HEAD = ("前10名股东持股情况\n股东名称 股东性质 持股比例 持股数量 持有有限售条件的股份数量 质押或冻结情况\n股份状态 数量\n")
+
+
+def report(shares: list[int], names: list[str] = NAMES, pledge: str = "质押 15,000,000") -> str:
+    """The table of a company with 100,000,000 shares."""
+    rows = [f"{name} {'境内非国有法人' if len(name) > 3 else '境内自然人'} {n / 1e6:.2f}% {n:,} 0 {pledge if k == 0 else ''}\n"
+            for k, (name, n) in enumerate(zip(names, shares))]
+    return HEAD + "".join(rows) + "前10名股东中不存在一致行动\n"
+
+
+FIRST = [30_000_000, 5_000_000, 4_000_000, 3_000_000, 2_000_000, 1_900_000, 1_800_000, 1_700_000, 1_600_000, 1_500_000]
+SECOND = [28_000_000, 6_000_000, *FIRST[2:]]
+#: announcement -> (symbol, period, days until it is published, type, text, pages of the document)
+DOCUMENTS = {
+    "a1": ("600001.SH", "2016-03-31", 30, "q1", report(FIRST), 0),
+    "a2": ("600001.SH", "2016-06-30", 60, "semiannual", report(SECOND, [*NAMES[:9], "周七八"], ""), 0),
+    "a3": ("600001.SH", "2016-09-30", 30, "q3", "重要提示", 30),
+    # the annual report of 2015 comes after the first quarter's
+    "b0": ("000002.SZ", "2015-12-31", 200, "annual", report(SECOND), 0),
+    "b1": ("000002.SZ", "2016-03-31", 30, "q1", report(FIRST), 0),
+    "b2": ("000002.SZ", "2016-09-30", 30, "q3", report(FIRST).replace("5,000,000 0", "5,700,000 0"), 0),
+}
+
+
+@pytest.fixture()
+def root(tmp_path, monkeypatch):
+    out = tmp_path / "fundamentals"
+    corrections = tmp_path / "corrections.csv"
+    corrections.write_text("x\n")
+    monkeypatch.setattr(base, "CORRECTIONS", corrections)
+    monkeypatch.setattr(base, "DATA", tmp_path)
+    monkeypatch.setattr(base, "code_state", lambda: {"commit": "test"})
+    monkeypatch.setattr(base, "wrong_documents", lambda: set())
+    pd.DataFrame({"symbol": ["600001.SH", "000002.SZ"], "code": ["600001", "000002"], "board": ["main"] * 2,
+                  "listing_date": pd.to_datetime(["2000-01-01"] * 2), "delisting_date": pd.to_datetime([None, "2020-01-01"])}
+                 ).to_parquet(tmp_path / "security_master.parquet")
+    (tmp_path / "pit" / "share_capital").mkdir(parents=True)
+    pd.DataFrame({"symbol": ["600001.SH", "000002.SZ"], "effective_date": pd.to_datetime(["2010-01-01"] * 2),
+                  "total_shares": [1e8, 1e8]}).to_parquet(tmp_path / "pit" / "share_capital" / "share_capital.parquet")
+    for folder, store, names in zip(("v0", base.ADDENDUM), base.text_stores(out), (["a1", "a2", "a3"], ["b0", "b1", "b2"])):
+        db = filing_store.open_store(store)
+        rows = []
+        for aid in names:
+            symbol, period, days, kind, text, pages = DOCUMENTS[aid]
+            db.execute("INSERT INTO filings VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (aid, "u", kind, f"sha-{aid}", 1, pages, zlib.compress(text.encode()), "{}", 0.0, None, "2026-12-01"))
+            announced = pd.Timestamp(period) + pd.Timedelta(days=days)
+            rows.append({"symbol": symbol, "report_period": pd.Timestamp(period), "report_type": kind, "ann_date": announced,
+                         "available_at": announced + pd.Timedelta(days=1), "announcementId": aid,
+                         "document_sha256": f"sha-{aid}", "quality_status": "OK"})
+        db.commit()
+        db.close()
+        (out / folder).mkdir(parents=True)
+        pd.DataFrame(rows).to_parquet(out / folder / "first_reported_values.parquet", index=False)
+    return out
+
+
+def _args(root, **changes) -> Namespace:
+    return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 1, "allow_network": False, "rehearse": None,
+                        "seed": 0, "out": None, "sample": 2000, "answers": None, **changes})
+
+
+def _summary(root) -> pd.DataFrame:
+    return pd.read_parquet(root / "top_holders_v1" / "summary.parquet").set_index("announcement_id")
+
+
+def _rows(root) -> pd.DataFrame:
+    return pd.read_parquet(root / "top_holders_v1" / "holders.parquet")
+
+
+def test_one_row_per_first_report_and_nothing_is_overwritten(root):
+    build.cmd_build(_args(root))
+    table = _summary(root)
+    assert table["all_quality"].to_dict() == {"a1": "complete", "a2": "complete", "a3": "pages_not_stored", "b0": "complete",
+                                              "b1": "complete", "b2": "partly"}
+    gates = json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]
+    assert gates["G1_every_first_report_has_one_row"]["status"] == "PASS"
+    assert gates["G6_no_look_ahead"]["status"] == "PASS"
+    assert gates["G4_second_source"]["status"] == gates["G5_blind_reading"]["status"] == "NOT_RUN"
+    manifest = json.loads((root / "top_holders_v1" / "summary.manifest.json").read_text())
+    assert ".partial" not in json.dumps(manifest) and manifest["pit_violation_count"] == 0
+    with pytest.raises(SystemExit, match="refusing"):
+        build.cmd_build(_args(root))
+
+
+def test_the_limits_of_the_gates_do_not_move():
+    """Written before the first full build: a later version may be stricter, never looser."""
+    assert build.MIN_COMPLETE >= 0.96 and build.MIN_COMPLETE_CELL >= 0.93 and build.MIN_COMPLETE_ANNUAL_CELL >= 0.92
+    assert build.MIN_COMPLETE_FREE_CELL >= 0.92 and build.MAX_MISSING_GAP <= 0.04
+    assert min(build.ARITHMETIC.values()) >= 0.97 and len(build.ARITHMETIC) == 6
+    assert min(v for k, v in build.SECOND_SOURCE.items() if k != "reports_the_vendor_has") >= 0.98 and len(build.SECOND_SOURCE) == 6
+    assert (build.MAX_WRONG_NUMBERS, build.MAX_WRONG_NAMES, build.MAX_WRONG_STATES) == (2, 6, 6)
+
+
+def test_sums_by_class_and_the_first_holder(root):
+    build.cmd_build(_args(root))
+    row = _summary(root).loc["a1"]
+    assert row["first_name"] == NAMES[0] and row["first_percent"] == 30.0 and row["all_ten_percent"] == 52.5
+    assert row["all_percent_northbound"] == 5.0 and row["all_n_natural_person"] == 6 and row["all_percent_insurer"] == 0
+    assert row["first_pledged_percent_of_stake"] == 50.0 and row["first_frozen_percent_of_stake"] == 0.0
+    assert row["implied_total_shares"] == pytest.approx(1e8, rel=1e-3)
+    assert (row["source"], row["quality_status"]) == ("cninfo", "OK")
+
+
+def test_what_is_not_read_is_empty_and_never_zero(root):
+    build.cmd_build(_args(root))
+    table = _summary(root)
+    for aid in ("a3", "b2"):
+        assert table.loc[aid, build.COUNTS + build.PERCENTS + build.HISTORY].isna().all()
+        assert pd.isna(table.loc[aid, "all_ten_percent"])
+    assert table.loc["a3", "quality_status"] == "NO_VALUE" and table.loc["b2", "quality_status"] == "PARTLY"
+    # nothing is printed in the cell of the pledges: that is not a holder without a pledge
+    assert pd.isna(table.loc["a2", "first_pledged_percent_of_stake"]) and table.loc["a2", "first_state"] == "blank"
+    # the row whose number fails its percentage has no number, and says what was printed
+    bad = _rows(root).query("announcement_id == 'b2' and rank == 2").iloc[0]
+    assert pd.isna(bad["shares"]) and bad["row_quality"] == "arithmetic_fails" and "5,700,000" in bad["printed"]
+
+
+def test_changes_use_only_what_was_public_on_the_day(root):
+    build.cmd_build(_args(root))
+    table = _summary(root)
+    row = table.loc["a2"]
+    assert row["all_previous_period"] == pd.Timestamp("2016-03-31")
+    assert (row["change_first_percent"], row["change_all_percent_northbound"]) == (-2.0, 1.0)
+    assert (row["all_names_new"], row["all_names_gone"]) == (1, 1)
+    # the annual report of 2015 was not out when the first quarter's was
+    assert pd.isna(table.loc["b1", "all_previous_period"]) and pd.isna(table.loc["b1", "change_first_percent"])
+
+
+def test_the_gate_of_the_later_reports_sees_a_look_ahead(root):
+    build.cmd_build(_args(root))
+    summary, rows = _summary(root).reset_index(), _rows(root)
+    assert build.gate_lookahead(rows, summary)["status"] == "PASS"
+    summary.loc[summary["announcement_id"].eq("b1"), "change_first_percent"] = 2.0
+    assert build.gate_lookahead(rows, summary)["status"] == "FAIL"
+
+
+def test_a_report_is_read_from_the_pages_fetched_again(root):
+    db = holder_pages.open_store(root / "_raw" / base.HOLDERS_PAGES)
+    for aid, sha in (("a3", "sha-a3"), ("a1", "another")):
+        db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?)", (aid, "u", sha, sha, 1, 30, 1, "stored", None, "0", "2026-12-26"))
+        db.execute("INSERT INTO pages VALUES (?,?,?,?,?,?,?)",
+                   (aid, sha, 21, 1, zlib.compress(report(SECOND).encode()), zlib.compress(b""), "2026-12-26"))
+    db.commit()
+    db.close()
+    build.cmd_build(_args(root))
+    table = _summary(root)
+    assert table.loc["a3", ["all_quality", "read_from"]].tolist() == ["complete", "stored_and_fetched"]
+    assert table.loc["a1", ["first_percent", "read_from"]].tolist() == [30.0, "stored"]
+
+
+def test_the_report_of_another_company_has_no_values(root, monkeypatch):
+    monkeypatch.setattr(base, "wrong_documents", lambda: {"a1"})
+    build.cmd_build(_args(root))
+    row = _summary(root).loc["a1"]
+    assert row["all_quality"] == "wrong_document" and row[["first_name", "all_ten_percent"]].isna().all()
+    assert "a1" not in set(_rows(root)["announcement_id"]) and pd.isna(_summary(root).loc["a2", "all_previous_period"])
+
+
+def test_a_stored_document_that_is_not_the_reported_one_stops_the_build(root):
+    path = root / "v0" / "first_reported_values.parquet"
+    pd.read_parquet(path).assign(document_sha256="another").to_parquet(path, index=False)
+    with pytest.raises(SystemExit, match="not the ones"):
+        build.cmd_build(_args(root))
+    assert not (root / "top_holders_v1").exists()
+
+
+def _answer(root, rows_of) -> None:
+    db = build.vendor_store(root / "top_holders_second_source" / "answers.sqlite")
+    summary = pd.read_parquet(root / "top_holders_v1" / "summary.parquet")
+    for report_name, symbol, period in build.vendor_sample(summary, 2000):
+        rows = rows_of(symbol, period)
+        db.execute("INSERT INTO answers VALUES (?,?,?,?,?,?)", (report_name, symbol, period, "2026-12-26", len(rows),
+                                                              gzip.compress(json.dumps(rows, ensure_ascii=False).encode())))
+    db.commit()
+    db.close()
+
+
+def test_second_source_needs_the_network_flag_or_all_answers(root, monkeypatch):
+    build.cmd_build(_args(root))
+    with pytest.raises(SystemExit, match="--allow-network"):
+        build.cmd_second_source(_args(root))
+    shares = {"2016-03-31": FIRST, "2016-06-30": SECOND, "2015-12-31": SECOND, "2016-09-30": FIRST}
+
+    def rows_of(symbol, period):
+        return [{"HOLDER_NAME": name, "HOLD_NUM": n if k else n + 1, "HOLD_NUM_RATIO": n / 1e6}
+                for k, (name, n) in enumerate(zip(NAMES, shares[period]))]
+    _answer(root, rows_of)
+    monkeypatch.setattr(build, "SECOND_SOURCE", {"all_shares_equal": 0.95})
+    assert build.cmd_second_source(_args(root)) == 4
+    found = json.loads((root / "top_holders_v1" / "second_source.json").read_text())
+    assert found["all_shares_equal"] == round(1 - 5 / found["all_rows"], 5) and found["status"] == "FAIL"
+    assert found["reports_we_lack_that_the_vendor_has"] == 2
+    recorded = json.loads((root / "top_holders_v1" / "holders.manifest.json").read_text())
+    assert recorded["extra"]["gates"]["G4_second_source"] == "FAIL"
+
+
+def test_the_first_refusal_ends_the_questions(tmp_path, monkeypatch):
+    class Client:
+        asked = 0
+
+        def __init__(self, **_):
+            pass
+
+        def get_json(self, *_, **__):
+            Client.asked += 1
+            return Namespace(ok=False, payload=None, retry_class="PERMANENT", error="403")
+    monkeypatch.setattr(build, "HttpClient", Client)
+    db = build.vendor_store(tmp_path / "a" / "answers.sqlite")
+    with pytest.raises(SystemExit, match="will not retry"):
+        build.ask_vendor(db, [("R", "600001.SH", "2016-03-31"), ("R", "600001.SH", "2016-06-30")])
+    assert Client.asked == 1 and db.execute("SELECT count(*) FROM answers").fetchone() == (0,)
+
+
+def test_the_readers_do_not_get_the_answers_or_the_company(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    folder, key = root / "top_holders_v1_for_readers", root / "top_holders_v1_reader_key" / "key.csv"
+    assert not any("key" in path.name for path in folder.iterdir())
+    texts = [path.read_text() for path in folder.glob("R[0-9]*.txt")]
+    assert texts and all("持股比例" in text and "600001" not in text for text in texts)
+    answers = pd.read_csv(folder / "answers.csv", dtype=str)
+    assert answers[["name", "shares", "percent", "state"]].isna().all(axis=None)
+
+    truth = pd.read_csv(key, dtype={"announcement_id": str})
+    filled = truth[["row_id", "rank", "name", "shares", "percent", "state"]].assign(pledged=truth["pledged_shares"], note="").astype({"shares": "Int64"})
+    path = root / "read.csv"
+    filled.to_csv(path, index=False)
+    assert build.cmd_read(_args(root, answers=[path])) == 0
+    filled.loc[filled["rank"].eq(1), "shares"] += 1
+    filled.to_csv(path, index=False)
+    assert build.cmd_read(_args(root, answers=[path])) == 4
+    gates = json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]
+    assert gates["G5_blind_reading"]["readers"][0]["wrong"]["numbers"] == truth["row_id"].nunique()
+    assert gates["G5_blind_reading"]["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("found, limits, status", [
+    ({"a": 0.99}, {"a": 0.98}, "PASS"), ({"a": 0.97}, {"a": 0.98}, "FAIL"), ({"a": None}, {"a": 0.98}, "NOT_RUN"), ({"a": 1.0}, {}, "NOT_RUN"),
+])
+def test_a_share_that_was_not_measured_does_not_pass(found, limits, status):
+    assert build.judged(found, limits) == status

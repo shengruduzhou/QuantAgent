@@ -30,7 +30,7 @@ CLASSES = {
 }
 
 _STATE_NATURE = {"国有法人", "境内国有法人", "国家", "国家股", "国有股", "国有股东"}
-_PERSON_NATURE = {"境内自然人", "境外自然人", "自然人"}
+_PERSON_NATURE = {"境内自然人", "境外自然人", "自然人", "国内自然人"}
 _FOREIGN_NATURE = {"境外法人", "境外非国有法人", "境外机构", "境外企业", "外资", "外资股东"}
 _COMPANY_NATURE = {"境内非国有法人", "境内非国有", "境内一般法人", "一般法人", "非国有法人", "境内法人", "社会法人", "法人", "其他法人", "境内合伙企业",
                    "有限合伙", "境内机构", "社团法人"}
@@ -40,7 +40,7 @@ _ABROAD = (r"高盛(?!高华)|摩根大通(?!证券\(中国)|摩根士丹利(?!�
            r"新加坡政府|新加坡金融|魁北克|比尔及|富达基金\(香港\)|富达国际|施罗德(?!\S*证券投资)|安本标准|安本亚洲|贝莱德(?!基金)|马来西亚|韩国|耶鲁|普林斯顿|"
            r"加拿大|安大略|资本国际|GIC|QFII|ＱＦＩＩ")
 _LATIN_ORGANISATION = (r"\b(?:LTD|LIMITED|BANK|FUNDS?|PLC|INC|CORP|CORPORATION|AG|S\.?A\.?|CO|TRUST|L\.?P|LLC|LLP|UNIVERSITY|AUTHORITY|INVESTMENTS?|"
-                       r"HOLDINGS?|CAPITAL|PARTNERS|COMPANY|GROUP|GMBH|N\.?V|B\.?V|PTE|SECURITIES|ASSET|MANAGEMENT|INTERNATIONAL|A/C|ETF|INDEX|UBS|CITIGROUP|"
+                       r"HOLDINGS?|ASSOCIATION|AKTIENGESELLSCHAFT|BANKAKTIENGESELLSCHAFT|PARIBAS|CORPORA|PENSION|CAPITAL|PARTNERS|COMPANY|GROUP|GMBH|N\.?V|B\.?V|PTE|SECURITIES|ASSET|MANAGEMENT|INTERNATIONAL|A/C|ETF|INDEX|UBS|CITIGROUP|"
                        r"JPMORGAN|MORGAN|GOLDMAN|BARCLAYS|MERRILL|NOMURA|HSBC)\b")
 
 #: (class, pattern on the plain name in capitals without blanks between Chinese characters)
@@ -58,7 +58,7 @@ _NAME_RULES = tuple((kind, re.compile(pattern)) for kind, pattern in (
     ("exchangeable", r"担保及信托|可交换(?:公司)?债|质押专户|EB担保|可交债"),
     ("mutual_fund", r"开放式指数|ETF|(?:混合|股票|债券|指数)型(?:发起式)?(?:开放式)?(?:证券)?(?:投资)?基金|开放式基金|交易型开放|"
                     r"^(?!.*(?:公司|企业|中心|信托)[-(]).*(?:银行|基金).*(?:混合|股票|债券|指数)型(?!组合)"),
-    ("insurer", r"人寿|保险|财险|-(?:传统|分红|万能|投连|个险分红|团体分红)|泰康资产|太平资产|平安养老|国寿资产"),
+    ("insurer", r"养老保险|人寿|保险|财险|-(?:传统|分红|万能|投连|个险分红|团体分红)|泰康资产|太平资产|平安养老|国寿资产"),
     ("trust_or_plan", r"信托|资产管理计划|资管计划|集合计划|理财计划|理财产品|专项计划|定向资产|特定客户|特定(?:多个?|单一)客户|资产管理合同|集合资产|专户理财|"
                       r"单一资产|集合资金|[-－].*资产管理.*(?:计划|产品|组合)"),
     ("broker", r"证券(?:股份)?(?:有限)?(?:责任)?公司|证券公司|中国国际金融|信用交易担保|约定购回|转融通|证券.*营业部"),
@@ -93,6 +93,8 @@ def classify(name: str | None, nature: str | None = None) -> tuple[str, str | No
         return "state", "nature"
     if _STATE_NAME.search(text):
         return "state", "name"
+    if re.fullmatch(r"[*#☆]*[\u4e00-\u9fff]{2,3}", text) and not _COMPANY_NAME.search(text):
+        return "natural_person", "name"             # a person with the nature of a company: "黄文, 境内非国有法人"
     if nature in _FOREIGN_NATURE:
         return "foreign_institution", "nature"
     if _is_latin(text):
