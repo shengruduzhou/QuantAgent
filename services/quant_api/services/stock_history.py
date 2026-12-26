@@ -117,6 +117,9 @@ class StockHistories:
         rows, said, notes = self._extended(symbol, rows, manifest["extension_window"][1], days)
         if rows.empty:
             return None
+        rows, corrected = _volume_by_value(rows)
+        if corrected:
+            notes.append(f"在 {corrected} 天里，发布的成交量大了 100 倍，已按成交额更正")
         notes += self._panel_notes(symbol, path.parent, manifest) + _volume_notes(rows)
         factors, read = self._factors(symbol, rows)
         raw = rows.assign(symbol=symbol)
@@ -260,6 +263,16 @@ class StockHistories:
                 if abs(step_on(row.ex_date) - row.step_ours) < 1e-6:  # a later table may have put it right
                     notes.append(f"{row.ex_date:%Y-%m-%d} 除权：复权因子与交易所的除权参考价相差 {row.step_ours / row.step_notice - 1:.2%}")
         return notes
+
+
+def _volume_by_value(rows: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Volume published 100 times too large, put right for the page where the row itself proves it: value traded over
+    volume / 100 lies within that day's prices, and value over volume does not. The stored tables stay as they are."""
+    def inside(volume: pd.Series) -> pd.Series:
+        return (rows["amount"] / volume).between(rows["low"] - HALF_TICK, rows["high"] + HALF_TICK)
+
+    wrong = (rows["amount"] > 0) & ~inside(rows["volume"]) & inside(rows["volume"] / 100)
+    return (rows.assign(volume=rows["volume"].where(~wrong, rows["volume"] / 100)) if wrong.any() else rows), int(wrong.sum())
 
 
 def _volume_notes(rows: pd.DataFrame) -> list[str]:

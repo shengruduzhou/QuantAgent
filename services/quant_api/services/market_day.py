@@ -20,7 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 
-from services.quant_api.adapters.securities import SecurityDirectory
+from services.quant_api.adapters.securities import SecurityDirectory, tidy
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import ApiSettings
@@ -162,8 +162,26 @@ class MarketDayService:
         newest = self._newest()
         if newest and newest.snapshot and symbol in newest.rows.index and (chart is None or newest.figures["date"] >= chart["asOf"]):
             chart = self._after(chart, symbol, newest)
-        return chart and {**chart, "name": self.securities.name(symbol) or chart.get("name"), "industry": self._industry_of(symbol, newest),
-                          "industryAsOf": (newest and newest.industries or {}).get("asOf")}
+        if not chart:
+            return chart
+        trading = self._not_trading(symbol, chart["asOf"], newest and newest.figures["date"])
+        return {**chart, "name": self.securities.name(symbol) or tidy(chart.get("name")), "trading": trading,
+                # the industry's day is not this stock's where it did not trade
+                "industry": None if trading else self._industry_of(symbol, newest),
+                "industryAsOf": (newest and newest.industries or {}).get("asOf")}
+
+    def _not_trading(self, symbol: str, last: str, market: str | None) -> dict[str, str | None] | None:
+        """Null for a stock with a bar on the market's last day; else whether it is delisted, or since which session
+        there is none."""
+        if market is None:
+            return None
+        gone = self.securities.delisted_since(symbol)
+        if gone and gone <= market:
+            return {"state": "delisted", "lastDay": last, "since": gone, "marketDay": market}
+        if last >= market:
+            return None
+        since = next((day.isoformat() for day in read_sessions(self.settings.runtime_root)[0] if day.isoformat() > last), None)
+        return {"state": "halted", "lastDay": last, "since": since, "marketDay": market}
 
     def not_found(self, symbol: str) -> str | None:
         """Where a code was looked for in vain; None when the security list or the newest closing snapshot has it, or without a list."""

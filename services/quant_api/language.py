@@ -25,7 +25,7 @@ _BEGINS = re.compile(r"(?:^|[.!?\n]|\")\s*$")
 #: What names a thing, and what somebody typed into a form: a page sends it back as it got it, so it is never translated.
 #: What a page shows in the reader's language is called label or title.
 AS_THEY_ARE = frozenset({"id", "name", "path", "strategyName", "draft", "parameters", "override", "overrides", "logTail",
-                         "ownerTitle", "ownerWord", "ownerOutputs", "ownerCaptions"})  # in the owner's chart formulas
+                         "ownerTitle", "ownerWord", "ownerOutputs", "ownerCaptions", "ownerComments"})  # in the owner's chart formulas
 #: The same by the end of a field name: runId, outputDir, sourcePath.
 _THINGS = ("Id", "Ids", "Path", "Paths", "Dir", "File", "Files", "Root")
 #: Answers whose data is the content of a file or a log, or what somebody wrote down.

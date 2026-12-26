@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from quantagent.factors import chart_formula as cf
 
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -14,6 +16,7 @@ from services.quant_api.services import market_day
 from services.quant_api.services.chart_formulas import INDEX_TABLE
 from tests.quant_ui.test_stock_history import DAYS, SYMBOL, _factors, _panel, _rows, runtime  # noqa: F401
 
+ROOT = Path(__file__).resolve().parents[2]
 #: Closes on the adjusted scale: 10, 11, 11, 12.
 PICTURE = """/* 试验主图 */
 M:MA(C,2),COLORRED,LINETHICK2;
@@ -96,8 +99,10 @@ def test_lines_marks_and_signals_are_the_formulas_own(client, runtime):  # noqa:
     # the icon that shares the text's condition is not a second mark; the other one is named by its condition
     assert [(m["index"], m["ownerWord"], m["kind"], m["above"]) for m in said["marks"]] == [
         (1, "买", "text", True), (3, "买", "text", True), (0, "放量", "icon", False), (1, "放量", "icon", False), (2, "放量", "icon", False), (3, "放量", "icon", False)]
-    assert said["signals"][:3] == [{"date": DAYS[3][0], "ownerWord": "买", "close": 12.0}, {"date": DAYS[3][0], "ownerWord": "放量", "close": 12.0},
-                                   {"date": DAYS[2][0], "ownerWord": "放量", "close": 11.0}]
+    assert [m["icon"] for m in said["marks"]] == [1, 1, 2, 2, 2, 2]     # the text takes the number of the icon beside it
+    assert said["signals"][:3] == [{"date": DAYS[3][0], "ownerWord": "买", "icon": 1, "close": 12.0},
+                                   {"date": DAYS[3][0], "ownerWord": "放量", "icon": 2, "close": 12.0},
+                                   {"date": DAYS[2][0], "ownerWord": "放量", "icon": 2, "close": 11.0}]
     # volume and float shares on the adjusted scale, the float by the day it was known: 2000 / (4000 x 2) before the ex-date
     assert said["outputs"] == [{"name": "M", "value": 11.5}, {"name": "大盘", "value": 3003.0}, {"name": "换手值", "value": 0.25}]
     assert said["unknown"] == [] and said["notes"][:2] == ["流通股本按当天已经公布的数（股本表读取于 2026-12-26）",
@@ -151,3 +156,41 @@ def test_a_damaged_factor_table_is_said_and_breaks_no_page(client, runtime):  # 
     stock = client.get(f"/api/market/stocks/{SYMBOL}/local")
     assert stock.status_code == 200
     assert stock.json()["data"]["priceNotes"][0].startswith("全市场历史日线读不出来")
+
+
+def test_the_owners_comments_stand_with_what_we_say_of_the_numbers(client, runtime):  # noqa: F811
+    folder = runtime.parent / "metric"
+    (folder / "主力吸筹.txt").write_text("/* 主力吸筹副图 */\n/* 由价量推算 */\n回测买点:=C>0;\nX:C;\n/* 不在开头 */\n", encoding="utf-8")
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=主力吸筹", headers={"Accept-Language": "en"})
+    assert said["ownerComments"] == ["主力吸筹副图", "由价量推算"]
+    assert [sentence.isascii() or "0" in sentence for sentence in said["about"]] == [True, True]
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=主力吸筹")
+    assert said["about"] == ["由日K线的价和量估算的 0–100 指数，不是真实的资金流", "名字里带“回测”的是公式自己的输出（它记着自己的持仓）：这里没有运行过任何回测"]
+    assert _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")["about"] == []
+
+
+def test_every_word_of_the_owners_files_has_its_english_and_every_drawn_word_its_side():
+    table = json.loads((ROOT / "apps/quant-ui/src/vnext/market/formulaGloss.json").read_text(encoding="utf-8"))["words"]
+    files = [path for path in sorted((ROOT / "metric").glob("*.txt")) if not path.stem.startswith("分时")]
+    assert len(files) == 5
+    for path in files:
+        formula = cf.parse(path.read_text(encoding="utf-8"))
+        drawn = {word for statement in formula.statements if statement.expr.op == "call" and statement.expr.value in ("DRAWTEXT", "DRAWICON")
+                 for word in _words(statement.expr) if not word.startswith(("K线:", "核心:"))}
+        for word in {path.stem, *formula.outputs, *drawn}:
+            assert table.get(word, {}).get("en", "").isascii() and table[word]["en"], (path.stem, word)
+        for word in drawn:
+            assert table[word].get("side") in ("buy", "sell", "state"), (path.stem, word)
+
+
+def _words(call):
+    """What a drawing can write: a text's words, or the names in an icon's condition."""
+    if call.value == "DRAWTEXT":
+        return [call.args[2].value]
+    names, stack = [], [call.args[0]]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.args)
+        if node.op == "name":
+            names.append(node.value)
+    return ["·".join(dict.fromkeys(reversed(names)))]

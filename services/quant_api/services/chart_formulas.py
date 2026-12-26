@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,11 @@ from quantagent.factors import chart_formula as cf
 
 from services.quant_api.services.stock_history import History, StockHistories
 
+#: What the numbers of these two are: an estimate from daily bars, whatever their names say.
+ESTIMATES = frozenset({"主力资金流入", "主力吸筹"})
+ESTIMATE = "由日K线的价和量估算的 0–100 指数，不是真实的资金流"
+NO_BACKTEST = "名字里带“回测”的是公式自己的输出（它记着自己的持仓）：这里没有运行过任何回测"
+
 FOLDER = "metric"
 #: Tables of index levels: the newest complete folder of a day of reading, else the first one.
 INDEX_ROOT = Path("data/u0/index_levels")
@@ -25,8 +31,6 @@ INDEX_TABLE = INDEX_ROOT / "v1/indexes.parquet"
 INDEX_OF = {"SH": ("000001", "上证指数"), "SZ": ("399001", "深证成指"), "BJ": ("000985", "中证全指")}
 SHARES = "data/u0/pit_*_fund_forward/shares/share_capital.parquet"
 INPUT_WORDS = {"index": "指数点位", "float": "流通股本", "amount": "成交额"}
-#: The newest signals listed.
-SIGNALS = 60
 #: A history that begins this many days after the listing does not reach it.
 LISTING_ROOM = 10
 #: Said of a file as long as it is the one that was measured (its sha256).
@@ -61,13 +65,16 @@ class ChartFormulas:
             try:
                 data = path.read_bytes()
             except OSError:
-                return None, "文件读不出来", ""
+                return None, "文件读不出来", "", []
+            digest = hashlib.sha256(data).hexdigest()
             try:
-                return cf.parse(data.decode("utf-8")), None, hashlib.sha256(data).hexdigest()
-            except (cf.FormulaRefused, UnicodeDecodeError) as exc:
-                if not isinstance(exc, cf.FormulaRefused):
-                    return None, "文件不是 UTF-8 文本", hashlib.sha256(data).hexdigest()
-                return None, exc.reason if isinstance(exc, cf.MinuteFormula) else str(exc), hashlib.sha256(data).hexdigest()
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                return None, "文件不是 UTF-8 文本", digest, []
+            try:
+                return cf.parse(text), None, digest, _leading(text.lstrip("\ufeff"))
+            except cf.FormulaRefused as exc:
+                return None, exc.reason if isinstance(exc, cf.MinuteFormula) else str(exc), digest, []
 
         found = {path.stem: self._once(path, read) for path in sorted(self.folder.glob("*.txt")) if path.is_file()}
         return {name: known for name, known in found.items() if known}
@@ -76,7 +83,7 @@ class ChartFormulas:
         return [{"name": name, "computable": formula is not None, "reason": reason,
                  "ownerTitle": formula.title if formula else None, "onPrice": bool(formula and formula.on_price),
                  "ownerOutputs": list(formula.outputs) if formula else [], "needs": sorted(formula.needs()) if formula else []}
-                for name, (formula, reason, _) in self._formulas().items()]
+                for name, (formula, reason, _, _) in self._formulas().items()]
 
     # -- the inputs beside the bars -------------------------------------------
     def _index_table(self) -> Path:
@@ -112,7 +119,7 @@ class ChartFormulas:
     # -- one stock ------------------------------------------------------------
     def of(self, symbol: str, name: str) -> dict[str, Any] | None:
         """None without a history of the stock. Raises KeyError for a name that is no file of the folder."""
-        formula, reason, digest = self._formulas()[name]
+        formula, reason, digest, comments = self._formulas()[name]
         if formula is None:
             return {"name": name, "symbol": symbol, "computable": False, "reason": reason}
         try:
@@ -130,16 +137,17 @@ class ChartFormulas:
             notes.append(MEASURED[name][1])
         close = bars["close"].to_numpy()
         marks, sticks, captions = self._drawings(result, close)
-        signals = sorted({(mark["index"], mark["ownerWord"]) for mark in marks}, key=lambda s: (-s[0], s[1]))[:SIGNALS]
+        signals = sorted({(mark["index"], mark["ownerWord"], mark["icon"]) for mark in marks}, key=lambda s: (-s[0], s[1], s[2] or 0))
         return {
             "name": name, "symbol": symbol, "computable": True, "reason": None, "ownerTitle": formula.title,
+            "ownerComments": comments, "about": _about(name, formula),
             "onPrice": formula.on_price, "lastDay": dates[-1], "dates": dates,
             # a named output that is not drawn still has its value on the day the reader points at
             "lines": [{"name": line.name, "values": _numbers(line.values), "color": line.color, "width": line.width,
                        "styles": list(line.styles), "drawn": line.drawn} for line in result.lines if line.drawn or line.name],
             "sticks": sticks, "marks": marks, "ownerCaptions": captions,
             "outputs": [{"name": key, "value": _number(result.values[key][-1])} for key in formula.outputs],
-            "signals": [{"date": dates[at], "ownerWord": word, "close": _number(close[at])} for at, word in signals],
+            "signals": [{"date": dates[at], "ownerWord": word, "icon": icon, "close": _number(close[at])} for at, word, icon in signals],
             "unknown": [{"name": gap.name, "inputs": [INPUT_WORDS[key] for key in gap.inputs],
                          "count": sum(end - first + 1 for first, end in gap.spans),
                          "from": dates[gap.spans[0][0]], "to": dates[gap.spans[-1][1]]} for gap in result.unknown],
@@ -182,6 +190,8 @@ class ChartFormulas:
         sticks, captions, marks = [], [], []
         written = {(drawing.condition, int(at)) for drawing in result.drawings if drawing.kind == "text"
                    for at in np.flatnonzero(drawing.at)}
+        # A text takes the number of the icon drawn under the same condition: it says which side the formula means.
+        icons = {(drawing.condition, drawing.at.tobytes()): drawing.icon for drawing in result.drawings if drawing.kind == "icon"}
         for drawing in result.drawings:
             if drawing.caption:
                 captions += [drawing.text] if drawing.text else []
@@ -193,10 +203,32 @@ class ChartFormulas:
                                    "at": found.tolist(), "from": _numbers(drawing.price[found]), "to": _numbers(drawing.price2[found])})
                 continue
             word = drawing.text if drawing.kind == "text" else "·".join(dict.fromkeys(drawing.condition))
+            icon = drawing.icon if drawing.kind == "icon" else icons.get((drawing.condition, drawing.at.tobytes()))
             marks += [{"index": int(at), "price": _number(drawing.price[at]), "ownerWord": word, "kind": drawing.kind,
-                       "icon": drawing.icon, "color": drawing.color, "above": bool(drawing.price[at] >= close[at])}
+                       "icon": icon, "color": drawing.color, "above": bool(drawing.price[at] >= close[at])}
                       for at in found if drawing.kind == "text" or (drawing.condition, int(at)) not in written]
         return marks, sticks, captions
+
+
+#: A comment before the first statement of a file.
+_LEADING = re.compile(r"\A\s*(?:/\*(.*?)\*/|\{(.*?)\})", re.DOTALL)
+
+
+def _leading(text: str) -> list[str]:
+    """The comments the file begins with, as the owner wrote them."""
+    said = []
+    while found := _LEADING.match(text):
+        said.append((found[1] or found[2] or "").strip())
+        text = text[found.end():]
+    return [line for line in said if line]
+
+
+def _about(name: str, formula: cf.Formula) -> list[str]:
+    """What we say of what the numbers are, under the owner's own words."""
+    said = [ESTIMATE] if name in ESTIMATES else []
+    if any("回测" in (statement.name or "") for statement in formula.statements):
+        said.append(NO_BACKTEST)
+    return said
 
 
 def _number(value: float) -> float | None:

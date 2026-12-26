@@ -247,3 +247,44 @@ def test_a_step_the_table_already_holds_is_not_applied_again(runtime):
     history = _of(runtime)
     assert list(history.bars["close"]) == [10.0, 11.0, 11.0, 12.0]
     assert not any("除权：按交易所" in note for note in history.notes)
+
+
+def test_volume_published_100_times_too_large_is_put_right_where_the_row_proves_it(runtime):
+    rows = _rows(DAYS)
+    rows.loc[0, "volume"] = rows.loc[0, "volume"] * 100                     # value over volume / 100 is a price of the day
+    rows.loc[1, "volume"] = rows.loc[1, "volume"] * 50                      # no proof: stays, and is said to be wrong
+    _panel(runtime, rows)
+    _factors(runtime)
+    history = _of(runtime)
+    assert list(history.raw["volume"]) == [1000.0, 50000.0, 2000.0, 2000.0]
+    assert "在 1 天里，发布的成交量大了 100 倍，已按成交额更正" in history.notes
+    assert any(note.startswith("有 1 天的成交量与成交额对不上") for note in history.notes)
+
+
+def _market_day(client, runtime, days):
+    path = runtime / market_day.PANEL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame = _rows([(day, 10.0, 1000.0) for day in days]).assign(is_st=False, is_st_provenance="x", is_limit_up=0.0, is_limit_down=0.0)
+    other = pd.concat([frame.assign(symbol=code) for code in ("000001.SZ", "000002.SZ")])
+    other.to_parquet(path, index=False)
+    return client.get(f"/api/market/stocks/{SYMBOL}/local").json()["data"]
+
+
+def test_a_stock_without_a_bar_on_the_markets_last_day_is_marked(client, runtime):
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)
+    stock = _market_day(client, runtime, ["2026-12-25", "2026-12-28"])
+    assert stock["trading"] == {"state": "halted", "lastDay": "2026-12-24", "since": "2026-12-25", "marketDay": "2026-12-28"}
+    assert stock["industry"] is None
+
+
+def test_a_delisted_stock_is_marked_with_its_last_day_and_names_lose_their_padding(client, runtime):
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)
+    master = runtime / "data/u0/security_master.parquet"
+    master.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([{"symbol": SYMBOL, "name": "五 粮 液 A", "status": "delisted", "board": "SH_Main", "listing_date": "2000-01-01",
+                   "delisting_date": "2026-12-25"}]).to_parquet(master, index=False)
+    stock = _market_day(client, runtime, ["2026-12-24", "2026-12-28"])
+    assert stock["name"] == "五粮液 A" and stock["trading"]["state"] == "delisted" and stock["trading"]["lastDay"] == "2026-12-24"
