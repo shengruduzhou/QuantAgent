@@ -178,7 +178,7 @@ def step(folder: Path, name: str, build) -> None:
     """One input: ``build`` fills a temporary folder and returns the notes; it appears whole or not at all."""
     target = folder / name
     if target.exists():
-        print(f"{name}: already there, {len(checked(target)['files'])} files verified")
+        print(f"{name}: already there, {len(checked(target)['files'])} files verified", flush=True)
         return
     begun, partial = time.monotonic(), folder / f".{name}.partial-{now():%H%M%S}"
     partial.mkdir(parents=True)
@@ -236,7 +236,11 @@ def fetch_shares(signal: pd.Timestamp):
         client = HttpClient(timeout=30, max_attempts=4, follow_redirects=False, max_bytes=share_capital.MAX_PAGE_BYTES)
         ends = [("1984-01-01", "1999-12-31"), *((f"{y}-01-01", f"{y}-12-31") for y in range(2000, signal.year)),
                 (f"{signal.year}-01-01", str((signal + pd.Timedelta(days=MAX_AGE_DAYS)).date()))]
-        table = pd.concat([share_capital.fetch_window(client, *pair) for pair in ends], ignore_index=True)
+        parts = []
+        for start, end in ends:
+            parts.append(share_capital.fetch_window(client, start, end))
+            print(f"shares {start}..{end}: {len(parts[-1])} rows", flush=True)
+        table = pd.concat(parts, ignore_index=True)
         old = pd.read_parquet(U0 / "pit/share_capital/share_capital.parquet")
         if len(table) < len(old):
             raise Refused(f"the vendor served {len(table)} share records, fewer than the {len(old)} it had before")
@@ -534,7 +538,7 @@ def cmd_status(args) -> None:
     print(f"  reports: {'read' if (root / 'tables').exists() else 'not read yet for this signal day'}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     prove = sub.add_parser("prove")
@@ -549,7 +553,7 @@ def main() -> int:
     make.add_argument("--signal", required=True)
     make.add_argument("--practice", action="store_true")
     sub.add_parser("status")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     {"prove": cmd_prove, "inputs": cmd_inputs, "list": cmd_list, "status": cmd_status}[args.command](args)
     return 0
 

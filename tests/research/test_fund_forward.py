@@ -184,3 +184,149 @@ def test_an_old_table_serves_for_35_days_and_a_later_one_never(tmp_path, monkeyp
     assert app.newest("shares", DAY)[2] == 35
     with pytest.raises(SystemExit):
         app.newest("shares", pd.Timestamp("2027-01-04"))
+
+
+# -- the whole path, on synthetic files ---------------------------------------------------------
+SIGNAL = pd.Timestamp("2025-07-31")
+
+
+@pytest.fixture
+def store(desk, tmp_path, monkeypatch, panel):
+    """Everything ``list`` reads for one signal day: 18 sessions of vendor bars, two evening captures, dated tables."""
+    u0 = tmp_path / "u0"
+    monkeypatch.setattr(app, "U0", u0)
+    monkeypatch.setattr(app, "now", lambda: pd.Timestamp("2025-07-31 21:00", tz="Asia/Shanghai"))
+    days = pd.DatetimeIndex(np.sort(panel["trade_date"].unique()))
+    span = F.window(SIGNAL, days)
+    (u0 / "pit").mkdir(parents=True)
+    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(u0 / "pit/trading_calendar.parquet")
+    traded = panel[~panel["is_suspended"]]
+    extended = u0 / "panel/extended/2025-07-29"
+    extended.mkdir(parents=True)
+    traded.loc[traded["trade_date"] < span[-2], ["symbol", "trade_date", "close", "amount"]].to_parquet(
+        extended / "forward_holdout_bars_raw.parquet", index=False)
+    for day in span[-2:]:
+        f = panel[panel["trade_date"] == day].reset_index(drop=True)
+        folder = u0 / f"eod_snapshots/published/{day.date()}"
+        folder.mkdir(parents=True)
+        f.loc[~f["is_suspended"], ["symbol", "trade_date", "close", "amount"]].to_parquet(folder / "daily_bars.parquet", index=False)
+        evidence = pd.DataFrame({
+            "symbol": f["symbol"], "trade_date": day, "trading_status": np.where(f["is_suspended"], "HALTED", "TRADED"), "prev_close": f["close"],
+            "limit_up": f["close"].where(f["is_limit_up"], f["close"] + 1), "risk_warning": f["is_st"], "delisting_period": False,
+            "total_shares": f["symbol"].map(D.shares().set_index("symbol")["total_shares"]), "quality_status": "OK"})
+        evidence.to_parquet(folder / "security_evidence.parquet", index=False)
+        files = {n: {"sha256": app.hash_file(folder / n)} for n in ("daily_bars.parquet", "security_evidence.parquet")}
+        (folder / "manifest.json").write_text(json.dumps({"files": files}))
+    register = pd.DataFrame({"symbol": D.NAMES, "start_date": SIGNAL, "end_date": SIGNAL, "is_st": False})
+    periods, g = pd.date_range("2023-12-31", "2025-03-31", freq="QE"), np.random.default_rng(1)
+    reports = pd.DataFrame([(s, p, p + pd.Timedelta(days=45)) for s in D.NAMES for p in periods], columns=["symbol", "report_period", "available_at"])
+    readings = reports.assign(net_profit_parent=g.normal(1e7, 5e7, len(reports)), equity_parent=1e9, total_assets=2e9)
+    folder, root = app.input_folders(SIGNAL)
+    for where, name, tables in (
+            (folder, "listing", {"listing_dates": D.master()}), (folder, "st", {"st_pit_evidence": register}),
+            (folder, "industry", {"industry_sw": D.industry()}), (folder, "shares", {"share_capital": D.shares()}),
+            (root, "tables", {"periodic_reports": reports, "first_reported_values": readings})):
+        def build(out, tables=tables):
+            for file, table in tables.items():
+                table.to_parquet(out / f"{file}.parquet", index=False)
+            return {"base": "v", "covered_to": "2025-07-30", "reports_added": 0, "with_a_net_profit": 0, "documents_of_another_company": []}
+        app.step(where, name, build)
+    return u0
+
+
+def test_a_list_on_disk_equals_the_registered_way_and_is_written_once(store, panel):
+    app.main(["list", "--signal", "2025-07-31"])
+    entry = app.entries("list")[0]
+    folder = app.BOOK / entry["metrics"]["folder"]
+    made = {w: pd.read_parquet(folder / f"{w}.parquet") for w in app.BOOKS}
+    whole, tables = D.market(panel), app.input_folders(SIGNAL)[1] / "tables"
+    reports, readings = (pd.read_parquet(tables / f"{n}.parquet") for n in ("periodic_reports", "first_reported_values"))
+    from quantagent.data.ashare.slow_characteristics import signal_panel
+    items = rules.on_grid(whole, signal_panel(rules.panel_keys(whole), reports, readings), rules.ITEMS)
+    t = whole.signals.get_loc(SIGNAL)
+    alone = rules.Market(whole.signals[[t]], whole.executions[[t]], whole.symbols, whole.cap[[t]], whole.industry[[t]], whole.industries,
+                         whole.eligible[[t]], whole.listed[[t]], whole.sessions)
+    books = rules.build_books(alone, {k: v[[t]] for k, v in items.items()})         # the first list holds nothing yet
+    for which in app.BOOKS:
+        assert made[which]["symbol"].tolist() == books.names(alone, which)["symbol"].tolist()
+        assert list(made[which]) == ["trade_date", "symbol", "alpha_score"]
+        assert app.hash_file(folder / f"{which}.parquet") == entry["metrics"]["sha256"][which]
+    assert entry["verdict"] == "MADE ON TIME" and entry["metrics"]["facts"]["sessions_from_captures"] == 2
+    assert entry["metrics"]["sessions_read"][1] == "2025-07-31" and entry["metrics"]["facts"]["held_from"] is None
+    with pytest.raises(SystemExit):
+        app.main(["list", "--signal", "2025-07-31"])
+    app.main(["list", "--signal", "2025-07-31", "--practice"])
+    assert len(app.entries("list")) == 1 and app.entries("practice", True)[0]["verdict"].startswith("PRACTICE")
+    app.main(["status"])
+
+
+def test_a_session_without_turnover_or_a_missing_input_gives_no_list(store):
+    (store / "panel/extended/2025-07-29/forward_holdout_bars_raw.parquet").unlink()
+    with pytest.raises(SystemExit):
+        app.main(["list", "--signal", "2025-07-31", "--practice"])
+    assert not app.entries("practice", True) and not (app.BOOK / "practice").exists()
+
+
+def test_no_network_without_the_switch(store, capsys):
+    with pytest.raises(SystemExit) as stop:
+        app.main(["inputs", "--signal", "2025-07-31"])
+    assert stop.value.code == 2
+
+
+def test_new_reports_are_added_and_old_rows_stay(store, tmp_path, monkeypatch):
+    """A report announced since the last tables is read once; nothing older changes; a missing document stops the step."""
+    signal, build = pd.Timestamp("2025-08-29"), app.fundamentals_build
+    base = app.input_folders(SIGNAL)[1] / "tables"
+    kept = ["announcementId", "symbol", "secCode", "orgId", "secName", "category", "ann_date", "title", "doc_kind", "is_revised", "is_cancelled",
+            "adjunctUrl", "adjunctSize", "retrieved_at"]
+
+    def announcement(number: int, name: str, title: str, day: str, category: str) -> dict:
+        return {"announcementId": str(number), "secCode": name[:6], "orgId": f"org{name[:6]}", "secName": name, "announcementTitle": title,
+                "announcementTime": int(pd.Timestamp(day, tz="Asia/Shanghai").timestamp() * 1000), "adjunctUrl": f"{number}.PDF",
+                "adjunctSize": 1, "adjunctType": "PDF"}
+
+    def normal(rows: list[dict], category: str) -> pd.DataFrame:
+        return app.disclosures.normalise_announcements(rows, category).assign(retrieved_at="2025-08-01T00:00:00+00:00")
+
+    old = normal([announcement(1, D.NAMES[0], "2025年第一季度报告", "2025-04-25", "q1")], "q1").assign(symbol=D.NAMES[0])
+    old[kept].to_parquet(base / "announcements.parquet", index=False)
+    calendar = app.sessions()
+    first = build.first_reports(old, calendar)[1]
+    first.to_parquet(base / "periodic_reports.parquet", index=False)
+    values = first[["symbol", "report_period", "available_at"]].assign(announcementId="1", net_profit_parent=5.0)
+    values.to_parquet(base / "first_reported_values.parquet", index=False)
+    manifest = json.loads((base / "manifest.json").read_text())
+    manifest["files"] = {n.name: app.hash_file(n) for n in base.glob("*.parquet")}
+    (base / "manifest.json").write_text(json.dumps(manifest))
+
+    asked, stored = [], []
+
+    def window(source, out, tag, query, start, end):
+        asked.append((tag, start, end))
+        rows = [announcement(2, D.NAMES[1], "2025年半年度报告", "2025-08-27", "semiannual"),
+                announcement(1, D.NAMES[0], "2025年第一季度报告", "2025-04-25", "q1")] if tag == "semiannual" else []
+        out.mkdir(parents=True, exist_ok=True)
+        u0_fundamentals_write(out / f"{tag}_{start}_{end}.json.gz", {"complete": True, "announcements": rows, "retrieved_at": "2025-08-29T00:00:00+00:00"})
+
+    u0_fundamentals_write = app.u0_fundamentals._write_gz
+    monkeypatch.setattr(app.u0_fundamentals, "_announcement_window", window)
+    monkeypatch.setattr(app, "paused_reason", lambda moment: None)
+    monkeypatch.setattr(build, "guarded_fetch", lambda args, jobs, path: stored.extend(jobs))
+    monkeypatch.setattr(build, "read_documents", lambda args, need, by_hand: (
+        need[["symbol", "report_period", "available_at", "announcementId"]].assign(net_profit_parent=7.0)[:len(stored)], []))
+    listing = D.master().assign(code=[n[:6] for n in D.NAMES])
+    root = app.input_folders(signal)[1]
+    app.step(root, "tables", app.fetch_statements(signal, root, listing, 1))
+    assert {(a, b) for _, a, b in asked} == {("2025-07-20", "2025-08-28")} and len(asked) == 4
+    assert [j[0] for j in stored] == ["2"]
+    after = pd.read_parquet(root / "tables/first_reported_values.parquet")
+    assert after["net_profit_parent"].tolist() == [5.0, 7.0]
+    reports = pd.read_parquet(root / "tables/periodic_reports.parquet")
+    assert reports["symbol"].tolist() == D.NAMES[:2] and reports["available_at"].iloc[1] == pd.Timestamp("2025-08-28")
+    # the same step when a document did not arrive
+    (root / "tables").rename(tmp_path / "elsewhere")
+    stored.clear()
+    monkeypatch.setattr(build, "guarded_fetch", lambda args, jobs, path: None)
+    with pytest.raises(SystemExit):
+        app.step(root, "tables", app.fetch_statements(signal, root, listing, 1))
+    assert not (root / "tables").exists()
