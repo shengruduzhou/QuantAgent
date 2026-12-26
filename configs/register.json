@@ -349,6 +349,15 @@
       "source": "docs/research/preregistrations/ALPHA_C37_preregistration.md"
     },
     {
+      "id": "ALPHA_C38",
+      "kind": "edge",
+      "question": "从近 60 天的日线与小时线里，让神经网络自己学一个短期选股信号，再与混合模型各占一半，选股能多赚多少？",
+      "status": "preparing",
+      "result": "这是这一族研究的最后一轮。设计在因子研究第一轮出结果之前写成，还没有程序，也没有算过任何收益。做法照一份公开的券商研究，它报告每周调仓、扣成本后每年多约 18 到 20 个百分点，但那是券商自报，用到我们没有的数据，最近几年也弱得多。前几轮不管什么结论，它都会运行。如实的估计是每年多赚 0 到 7 个百分点，大约 3.5 个；最可能的结论是“无法判定”。",
+      "registration": null,
+      "source": "docs/research/preregistrations/ALPHA_C38_preregistration.md"
+    },
+    {
       "id": "FUND_F33",
       "kind": "edge",
       "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",
