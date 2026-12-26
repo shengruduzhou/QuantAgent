@@ -20,7 +20,7 @@ from quantagent.data.label_contract import read_labelled
 from quantagent.factors.fields import UNITS, panel_rows
 from quantagent.factors.formula import parse
 from quantagent.portfolio.limited_selection import centred_percentile
-from quantagent.research.alpha_books import eligible
+from quantagent.research.alpha_books import eligible, signal_days
 from quantagent.research.alpha_steps import EVERY, LAST_DAY, TEST_YEARS, TRAINING_FROM, Store, Training, label_rows, scores
 
 #: what the last stage receives: the place of each item, and whether it is missing
@@ -171,6 +171,13 @@ def add_long_label(store: WithItems, data: Path, labels: Path, seed: int | None 
     return {"rows": len(rows), "with a label": int(np.isfinite(grids[f"y{LONG}"]).sum())}
 
 
+def valued(store: Store, phase: int) -> pd.DatetimeIndex:
+    """The sessions on which the evaluator values a book of this phase: from the session after its first signal to the one after its last."""
+    signals = signal_days(store, phase)
+    signals = signals[signals + 1 < len(store.sessions)]         # the list of the very last session is never traded
+    return store.sessions[signals[0] + 1:signals[-1] + 2]
+
+
 def differences(got: np.ndarray, want: np.ndarray) -> dict[str, float]:
     gap = np.abs(got - want)
     return {"same": float((gap <= SAME).mean()), "largest": float(gap.max())}
@@ -213,4 +220,4 @@ def largest_tilts(store: Store, book: Mapping[int, np.ndarray], values: Mapping[
 
 
 __all__ = ["DESIGNS", "Design", "FLAGS", "INPUTS", "ITEMS", "LONG", "SMALLEST", "STYLES", "STYLE_SLACK", "WithItems", "add_items", "add_long_label", "coverage", "differences", "largest_tilts", "long_labels",
-           "quarters", "styles", "year_scores"]
+           "quarters", "styles", "valued", "year_scores"]

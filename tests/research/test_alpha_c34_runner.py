@@ -24,6 +24,21 @@ import alpha_c34 as runner  # noqa: E402
 
 DAYS = pd.bdate_range("2019-01-09", "2025-08-29")
 SEED = 3
+#: what the evaluator prints, and an exception that quotes a figure
+LOG = """C_flags_eligible_delay1      ann  +23.47% | excess   +8.43% | sharpe  1.65 | maxDD 22.83%
+Traceback (most recent call last):
+  File "/x/evaluator.py", line 12, in run
+    raise KeyError("growth 23.47")
+KeyError: 'growth 23.47'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/x/scripts/evaluator.py", line 34, in run
+    raise ValueError(f"main_0_8 earned {x}")
+quantagent.errors.BadBook: main_0_8 earned 23.47% (np.float64(-0.2347), 2.347e-01, x23.47) up to 2025-08-29
+ more: 8.43
+"""
 
 
 class Bench:
@@ -31,7 +46,7 @@ class Bench:
 
     def __init__(self, tmp_path, monkeypatch, capfd):
         self.tmp, self.out, self.first, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "first", tmp_path / "ledger.jsonl", capfd
-        self.real, self.extra, self.fails, self.calls, self.rules = False, 20.0, "", [], "as it is"
+        self.real, self.extra, self.fails, self.calls, self.rules, self.days = False, 20.0, "", [], "as it is", len(DAYS)
         monkeypatch.setattr(runner.first, "LEDGER", self.path)
         monkeypatch.setattr(runner, "DOC", tmp_path / "text.md")
         monkeypatch.setattr(runner, "FIRST", self.first)
@@ -43,6 +58,7 @@ class Bench:
         monkeypatch.setattr(runner.company, "SHA256", runner.hash_file(self.items))
         monkeypatch.setattr(runner.company, "READING_SHA256", runner.hash_file(self.reading))
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"first round": study.pins, "company items": self.items})
+        monkeypatch.setattr(runner.second, "valued", lambda store, phase: DAYS)
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner.first, "current_git_hash", lambda: "abc")
         run = runner.first.subprocess.run
@@ -89,15 +105,16 @@ class Bench:
         assert command[command.index("--device") + 1] == "cuda" and ("--rehearsal" in command) != self.real
         kinds = [r["trial_id"].split("#")[0].split(":", 1)[1] for r in TrialLedger(self.path).read()[self.before:]]
         assert kinds[:2] == ["round2:rules", "round2:start"] and "round2:verdict" not in kinds and (what == "book") == ("round2:books" in kinds)
-        if name == self.fails:
-            return 1
         folder.mkdir(parents=True)
+        if name == self.fails:
+            (folder / "log.txt").write_text(LOG)
+            return 1
         if name == "lists":
             for name in (*(f"main_{phase}" for phase in runner.first.PHASES), "flags_0"):
                 runner.keep(self.out / f"sealed/lists/{name}.parquet", lambda p, n=name: pd.DataFrame({"symbol": [n]}).to_parquet(p))
             runner.keep_json(self.out / "sealed/lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
         if what == "book":
-            self.nav(*runner.BOOKS[name], extra=self.extra).rename("nav").to_frame().to_parquet(folder / "nav.parquet")
+            self.nav(*runner.BOOKS[name], extra=self.extra).iloc[:self.days].rename("nav").to_frame().to_parquet(folder / "nav.parquet")
             runner.keep_json(folder / "result.json", {"turnover": 0.1})
         return 0
 
@@ -212,6 +229,46 @@ def test_a_step_that_fails_leaves_no_price(bench, capfd) -> None:
     bench.fails, bench.calls = "", []
     bench("run")
     assert set(bench.calls) == {"lists", *runner.BOOKS}          # what was finished is not done again
+
+
+@pytest.mark.parametrize("fails", ["year_2021", "main_2_8"])
+def test_a_failed_step_or_book_tells_its_cause_without_a_figure(bench, capfd, fails) -> None:
+    bench.first_round(real=True)
+    bench("pin")
+    bench.write_text()
+    bench.fails = fails
+    with pytest.raises(SystemExit) as stop:
+        bench("run")
+    said = capfd.readouterr().out
+    assert stop.value.code == 4 and "quantagent.errors.BadBook: main_0_8 earned # (#(#), # #) up to #\n" in said
+    assert not any(figure in said for figure in ("23.47", "2347", "2.347", "8.43", "1.65", "KeyError", "excess", "more"))
+    assert runner.cause(bench.tmp / "none.txt") == "no exception in its log"
+    (bench.tmp / "killed.txt").write_text("ann +23.47%\n")
+    assert runner.cause(bench.tmp / "killed.txt") == "no exception in its log"
+
+
+def test_books_of_other_days_stop_the_pin_before_any_fit(bench, capfd, monkeypatch) -> None:
+    bench.first_round(real=True)
+    for wrong in (DAYS[1:], DAYS[:-1], DAYS.astype("datetime64[us]"), DAYS.tz_localize("UTC")):
+        monkeypatch.setattr(runner.second, "valued", lambda store, phase, days=wrong: days if phase == 3 else DAYS)
+        with pytest.raises(runner.guard.Refused):
+            bench("pin")
+        said = capfd.readouterr().out
+        assert f"everyone_3_8: {len(DAYS)} rows of datetime64[ns]" in said and "everyone_2_8" not in said and not runner.PINS.exists()
+    monkeypatch.setattr(runner.second, "valued", lambda store, phase: DAYS)
+    monkeypatch.setattr(runner.pd, "read_parquet", lambda path, read=pd.read_parquet: read(path).where(np.arange(len(DAYS))[:, None] != 5) if "everyone_1" in str(path) else read(path))
+    with pytest.raises(runner.guard.Refused):
+        bench("pin")
+    assert "everyone_1_8: 1 rows are no positive number" in capfd.readouterr().out
+
+
+def test_an_own_book_of_other_days_stops_before_the_verdict(bench) -> None:
+    bench.first_round()
+    bench("pin")
+    bench.days = len(DAYS) - 2
+    with pytest.raises(ValueError, match="other days than their signals say: main_0_8: "):
+        bench("run")
+    assert [r["trials"] for r in bench.new()] == [0, 2, 0]                                 # rules, start, books: no verdict
 
 
 def test_a_rehearsal_shows_no_mean_of_a_real_return(bench) -> None:

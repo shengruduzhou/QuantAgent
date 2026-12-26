@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -50,6 +51,14 @@ MAIN, FLAGS, EVERYONE = "main", "flags", first.EVERYONE
 #: five phases of the main model, the first at 15 bps too, and the model that has only the missing flags of the items
 BOOKS = {name: book for name, book in first.BOOKS.items() if book[0] == MAIN} | {"flags_0_8": (FLAGS, 0, 8)}
 REUSED = [*(name for name, book in first.BOOKS.items() if book[0] == EVERYONE), "main_0_8"]
+
+
+def cause(log: Path) -> str:
+    """The last exception of a sealed log, its type and the first line of its message. Every word with a digit in it is blotted out
+    unless it is a name such as main_0_8: the log of a book also holds what the book earned, and a message may quote it."""
+    last = log.read_text(errors="replace").rpartition("Traceback (most recent call last):\n") if log.exists() else ("", "", "")
+    line = next((line for line in last[2].splitlines() if line[:1].strip()), "") if last[1] else ""
+    return re.sub(r"[\w.,+\-%]*\d[\w.,+\-%]*", lambda word: word[0] if re.fullmatch(r"[A-Za-z_]\w*", word[0]) else "#", line) or "no exception in its log"
 
 
 class Study(first.Study):
@@ -105,6 +114,14 @@ class Study(first.Study):
             raise guard.Refused(f"{name} of the first round is not the pinned one")
         return path
 
+    def other_days(self, path: Path, phase: int) -> str:
+        """In what the net values of a book differ from the sessions this round's book of that phase has; empty when in nothing. No value is told."""
+        nav, want = pd.read_parquet(path)["nav"], second.valued(self.store, phase)
+        if nav.index.dtype != want.dtype or not nav.index.equals(want):
+            return f"{path.parent.name}: {len(nav)} rows of {nav.index.dtype} from {nav.index[0]} to {nav.index[-1]}, not {len(want)} of {want.dtype} from {want[0]} to {want[-1]}"
+        bad = int((~(np.isfinite(nav) & (nav > 0))).sum())
+        return f"{path.parent.name}: {bad} rows are no positive number" if bad else ""
+
     def pin(self) -> None:
         entry, order = self.of_the_first("verdict"), self.of_the_first("books")
         if "net values" not in entry["metrics"]:
@@ -118,6 +135,8 @@ class Study(first.Study):
         said = {**values, "sealed/lists/main_0.parquet": order["metrics"]["lists"]["main_0"]}
         if wrong := [name for name, digest in said.items() if files[name] != digest]:
             raise guard.Refused(f"not the files the ledger names: {wrong}")
+        if other := [why for name in values if (why := self.other_days(self.first / name, first.BOOKS[Path(name).parent.name][1]))]:
+            raise guard.Refused("the books of the first round cannot be set against those of this one: " + "; ".join(other))
         keep_json(self.pins, {"verdict": entry["verdict"], "record_hash": entry["record_hash"], "folder": str(folder), "files": files})
 
     # -- the whole ----------------------------------------------------------------------
@@ -130,6 +149,27 @@ class Study(first.Study):
 
     def command(self, what: str, name: str) -> list[str]:
         return [*super().command(what, name), "--first", str(self.first), "--device", self.device]
+
+    def child(self, step: str) -> None:
+        try:
+            super().child(step)
+        except SystemExit as stop:
+            if stop.code == 4:
+                print("cause:", cause(max((self.out / "logs").glob(f"{step}_*"), key=lambda p: int(p.name.rpartition("_")[2])) / "log.txt"), flush=True)
+            raise
+
+    def price(self) -> Path:
+        try:
+            folder = super().price()
+        except SystemExit:
+            tried = self.kept / f"attempt{len(self.entries('books'))}"
+            for name in BOOKS:
+                if not (tried / name / "nav.parquet").exists():
+                    print(f"cause of {name}:", cause(tried / name / "log.txt"), flush=True)
+            raise
+        if other := [why for name, (_, phase, _) in BOOKS.items() if (why := self.other_days(folder / name / "nav.parquet", phase))]:
+            raise ValueError("the books have other days than their signals say: " + "; ".join(other))
+        return folder
 
     # -- the steps ------------------------------------------------------------------------
     def make_store(self) -> None:
@@ -205,8 +245,8 @@ class Study(first.Study):
 
             real, r0 = r0, {name: turned(daily, 1) for name, daily in r0.items()}
             beside = {name: f"{EVERYONE}_{phase}_{bps}" for name, (_, phase, bps) in BOOKS.items()}
-            own = {name: r0[beside[name]] + turned(daily - real[beside[name]], 2) for name, daily in own.items()}
-            earlier = r0[f"{EVERYONE}_0_8"] + turned(earlier - real[f"{EVERYONE}_0_8"], 3)
+            own = {name: r0[beside[name]] + turned(result.difference(daily, real[beside[name]]), 2) for name, daily in own.items()}
+            earlier = r0[f"{EVERYONE}_0_8"] + turned(result.difference(earlier, real[f"{EVERYONE}_0_8"]), 3)
         strategy, everyone, trials = own["main_0_8"], r0[f"{EVERYONE}_0_8"], self.ledger.family_count(self.family)
         excess, also = result.difference(strategy, everyone), self.ledger.family_count(FAMILY_SLOW_FUNDAMENTALS)
         found, shapes = result.interval(excess), read_json(self.kept / "lists/shapes.json")

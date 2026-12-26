@@ -257,6 +257,13 @@ def test_a_stored_label_that_does_not_come_out_again_stops_the_step() -> None:
             second.long_labels(other, stored)
 
 
+def test_the_days_of_a_book_run_from_the_session_after_the_first_signal_to_the_one_after_the_last(store, monkeypatch) -> None:  # noqa: F811
+    last = len(store.sessions) - 1
+    for signals, ends in (([100, 105, 110], (101, 111)), ([100, last - 6, last - 1], (101, last)), ([100, last - 5, last], (101, last - 4))):       # the last one is not traded
+        monkeypatch.setattr(second, "signal_days", lambda store, phase, found=signals: np.array(found) if phase == 2 else None)
+        assert second.valued(store, 2).equals(store.sessions[ends[0]:ends[1] + 1])
+
+
 # -- the limit on the styles -------------------------------------------------------------------------
 
 def test_every_list_keeps_the_limit_on_the_styles(store) -> None:  # noqa: F811
