@@ -28,7 +28,7 @@ def pit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(module, "OUT", tmp_path / "pit")
     monkeypatch.setattr(module, "SinaSource", Sina)
-    monkeypatch.setattr(module, "_load_master", lambda: pd.DataFrame({"symbol": ["600000.SH", "000001.SZ"]}))
+    monkeypatch.setattr(module, "_stock_names", lambda: ["000001.SZ", "600000.SH"])  # which stocks: test_factor_pages.py
     (tmp_path / "pit").mkdir()
     return module
 
