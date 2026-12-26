@@ -37,6 +37,7 @@ export function VNextDashboard(): JSX.Element {
   const [search] = useSearchParams();
   const shown = ({ id }: PanelSpec): boolean => !layout.hidden.includes(id) || (id === "market" && search.has("industry")); // a stock's page has sent the reader there
   const today = new Date().toLocaleDateString(locale, { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  const show = (id: string): void => { if (layout.hidden.includes(id)) toggle(id); };
   const inOrder = (column: Column): PanelSpec[] => layout.order.flatMap((id) => PANELS.filter((panel) => panel.id === id && panel.column === column));
   return (
     <div className="ops-dashboard">
@@ -61,8 +62,8 @@ export function VNextDashboard(): JSX.Element {
           <button type="button" className="atlas-action" onClick={reset}>{t("恢复默认")}</button>
         </section>
       ) : null}
-      <PipelineHealthPanel view={operations} />
-      <KpiRow operations={operations} show={(id) => { if (layout.hidden.includes(id)) toggle(id); }} />
+      <PipelineHealthPanel view={operations} show={show} />
+      <KpiRow operations={operations} show={show} />
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (
           <div key={column} className="atlas-stack">

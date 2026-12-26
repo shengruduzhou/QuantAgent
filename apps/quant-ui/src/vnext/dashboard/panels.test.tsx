@@ -4,14 +4,16 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
-import { operationsHealth } from "../../test/operationsHealth";
+import { healthyPipeline, operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
+import { REGISTER } from "../../test/register";
 import { Feedback } from "../shell/Feedback";
 import { Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
 import { GoalInterval } from "./GoalInterval";
 import { KpiRow } from "./KpiRow";
 import { moved, readLayout, type PanelPlace } from "./layout";
 import { MarketToday } from "./MarketToday";
+import { OpenDecisions } from "./OwnerPanels";
 import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { VNextDashboard } from "./VNextDashboard";
 
@@ -173,7 +175,7 @@ test.each([
 ])("what the held stocks need this evening stands first on the start page, and only then", async (part, words, tone) => {
   const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
   const { progress } = paperAccount();
-  show(<><KpiRow operations={operations} show={vi.fn()} /><PipelineHealthPanel view={operations} /></>, { "/paper/account": paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, ...part } } }) });
+  show(<><KpiRow operations={operations} show={vi.fn()} /><PipelineHealthPanel view={operations} show={vi.fn()} /></>, { "/paper/account": paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, ...part } } }) });
   const note = await screen.findByText(`持仓 2 只；${words}`);
   expect(note.dataset.tone).toBe(tone);
   const todo = screen.getByRole("region", { name: /^每日流水线/ }).querySelector(".ops-todo") as HTMLElement;
@@ -186,6 +188,26 @@ test("a measured load is a number and a bar", async () => {
   const meters = await screen.findAllByRole("meter");
   expect(meters.map((meter) => [meter.getAttribute("aria-label"), meter.getAttribute("aria-valuenow"), meter.dataset.tone])).toEqual([["处理器", "0", undefined], ["内存", "93", "warning"]]);
   expect(screen.getByRole("region", { name: "本机负载" })).toHaveTextContent("处理器0%内存93%磁盘剩 0");
+});
+
+const [asked] = REGISTER.decisions!.open;
+test.each([
+  ["2099-12-28", 3, "等你决定的有 3 件，最早一件最迟 2099-12-28 答复。"],
+  ["2026-01-02", 2, "等你决定的有 2 件，最早一件的期限 2026-01-02 已经过了。"],
+  [undefined, 1, "等你决定的有 1 件。"],
+])("a pipeline that is not healthy says how many answers it waits for: first due %s", async (neededBy, count, said) => {
+  const open = Array.from({ length: count }, (_, index) => ({ ...asked, id: `q${index}`, neededBy: index ? undefined : neededBy }));
+  const bring = vi.fn();
+  show(<PipelineHealthPanel view={{ status: "failed", health: operationsHealth(), retry: () => undefined }} show={bring} />, { "/register": { ...REGISTER, decisions: { open, answered: [] } } });
+  const line = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent?.startsWith(said) === true);
+  fireEvent.click(within(line).getByRole("link", { name: "看要决定什么" }));
+  expect(bring).toHaveBeenCalledWith("decisions"); // hidden, it comes back
+});
+
+test("a healthy pipeline asks for nothing", async () => {
+  show(<><OpenDecisions /><PipelineHealthPanel view={{ status: "healthy", health: operationsHealth(healthyPipeline), retry: () => undefined }} show={vi.fn()} /></>, { "/register": REGISTER });
+  await screen.findByText(asked.question); // the register has been read
+  expect(screen.queryByText(/等你决定的有/)).toBeNull();
 });
 
 test("a withdrawn run is withdrawn on the start page too, although its job succeeded", async () => {

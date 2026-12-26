@@ -903,9 +903,12 @@ def preview_paper_order(
     request: Request, symbol: str = Query(min_length=1, max_length=32), side: Literal["BUY", "SELL"] = "BUY",
     quantity: int = Query(gt=0, le=100_000_000), limit_price: float | None = Query(None, gt=0, allow_inf_nan=False, alias="limitPrice"),
 ) -> dict:
-    """What an order would cost at the last close, and for which session it would be. Writes nothing."""
+    """What an order would cost at the last close, and for which session it would be. Writes nothing.
+    ``newer`` is the price the stock's page leads with when it is of a later day than that close; nothing here is judged by it."""
     try:
-        return response(services(request).paper_orders.preview(symbol, side, quantity, limit_price))
+        preview = services(request).paper_orders.preview(symbol, side, quantity, limit_price)
+        last = preview["last"]
+        return response({**preview, "newer": last and services(request).market_day.later_close(symbol, last["date"])})
     except WriterLockUnavailable as exc:
         raise HTTPException(409, str(exc))
     except SubmissionRejected as exc:

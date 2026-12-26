@@ -1309,6 +1309,7 @@ class PaperOrderService:
             "why": None if state == "filled" else reason_of(record.payload.get("reason")),
             "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
             "sessionOver": waits and self.market.over(request.trade_date),
+            "resultOn": self.market.session_after(request.trade_date) if waits else None,
             "expected": self._against(request) if waits else [],
             "fill": {
                 "price": record.payload.get("averagePrice"),
@@ -1365,7 +1366,8 @@ class PaperOrderService:
             following, error = None, str(exc)
         stocks, quiet = self.market.on_offer(following or self.closed or "")
         return {
-            "nextSession": following, "calendarError": error, "panelSession": self.market.last_session(),
+            "nextSession": following, "resultOn": following and self.market.session_after(following),
+            "calendarError": error, "panelSession": self.market.last_session(),
             "closedSession": self.closed, "stocks": stocks, "stocksQuiet": quiet, "waiting": len(self._waiting()),
             "evidence": self._evidence(), "costRates": self._cost_rates(following),
             "blocked": self.blocked, "delistingNoticesError": self.market.notices(), "workerError": self.worker_error}
