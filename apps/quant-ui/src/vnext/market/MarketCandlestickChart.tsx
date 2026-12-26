@@ -5,10 +5,10 @@ import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
-import { useVNextChartPalette } from "../theme";
+import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { chartLayout, MOST_PANES, type Pane } from "./chartLayout";
 import { formulaSeries, isBars, lineColor, onBars, placed } from "./formulaSeries";
-import { glossed, MAIN_LINES, sideOf, useHiddenLines, useKept, type FormulaResult, type Side } from "./formulas";
+import { CAPTION_COLORS, formulaColor, glossed, MAIN_LINES, sideOf, useHiddenLines, useKept, type FormulaResult, type Side } from "./formulas";
 import { gap, locale, t } from "../../i18n";
 
 /** Preset ranges, in trading sessions counted back from the latest bar. */
@@ -50,14 +50,19 @@ function traded(bars: KlineBar[]): KlineBar[] {
   });
 }
 
-/** What the pane of the workstation shows at once; the window where the chart stands in none. */
-const visibleHeight = (element: HTMLElement): number => element.closest(".vnext-workspace-pane")?.clientHeight || window.innerHeight;
+/** What the window has left for the chart below everything that stands above it on the page, as the page is first shown. */
+function roomBelow(element: HTMLElement): number {
+  const pane = element.closest(".vnext-workspace-pane");
+  const top = element.getBoundingClientRect().top;
+  return pane?.clientHeight ? pane.clientHeight - (top - pane.getBoundingClientRect().top + pane.scrollTop) - 12 : window.innerHeight - (top + window.scrollY) - 12;
+}
 
 /** The price axis. Marks of a formula stand under and over the candles, so room is kept for them: without it the words
  *  of a buy mark at the lowest price fall on the dates. */
-function priceAxis(log: boolean, marked: boolean) {
+function priceAxis(log: boolean, marked: boolean, height: number) {
   type Extent = { min: number; max: number };
-  const below = marked ? 0.14 : 0;
+  // two lines of words and an arrow take about 44 px: a larger share of a low pane
+  const below = marked ? Math.min(0.3, Math.max(0.14, 44 / Math.max(height - 60, 100))) : 0;
   const above = marked ? 0.1 : 0;
   const ends = { showMinLabel: false, showMaxLabel: false };
   if (log) {
@@ -78,7 +83,21 @@ function priceAxis(log: boolean, marked: boolean) {
 
 const matches = (media: string): boolean => typeof window.matchMedia === "function" && window.matchMedia(media).matches;
 
-export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE }: { bars: KlineBar[]; symbol: string; formulas?: FormulaResult[] }): JSX.Element {
+/** A formula's comment as the owner wrote it; where it names the colours of the candles, a square of each stands by it. */
+function Caption({ text, palette }: { text: string; palette: VNextChartPalette }): JSX.Element {
+  const parts = text.split(/([\s/]+)/);
+  if (parts.filter((part) => CAPTION_COLORS[part.charAt(0)]).length < 2) return <small>{text}</small>;
+  return (
+    <small className="kline-key">{parts.map((part, index) => {
+      const color = CAPTION_COLORS[part.charAt(0)];
+      return color
+        ? <span key={index} title={glossed(part.slice(1))}><i aria-hidden="true" style={{ background: formulaColor(color, palette) }} />{part}</span>
+        : part;
+    })}</small>
+  );
+}
+
+export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE, tools }: { bars: KlineBar[]; symbol: string; formulas?: FormulaResult[]; tools?: ReactNode }): JSX.Element {
   const palette = useVNextChartPalette();
   const dates = useMemo(() => adjusted.map((bar) => bar.datetime.slice(0, 10)), [adjusted]);
   const { time, moved, latest, showLatest } = useTimeWindow(dates, { series: symbol, latest: YEAR });
@@ -110,14 +129,13 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const shown = useMemo(() => under.slice(-places), [under, places]);
   const left = under.slice(0, under.length - shown.length);
 
-  // The chart and its own controls fit what is visible of the window once they are scrolled into place.
+  // The whole chart is on the first screen where the window is tall enough.
   const box = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ room: 640, width: 0 });
   const measure = useCallback(() => {
     const element = box.current;
     if (!element) return;
-    const above = element.getBoundingClientRect().top - (element.parentElement ?? element).getBoundingClientRect().top;
-    const next = { room: visibleHeight(element) - above - 12, width: element.clientWidth };
+    const next = { room: roomBelow(element), width: element.clientWidth };
     setFrame((last) => (Math.abs(last.room - next.room) < 2 && last.width === next.width ? last : next));
   }, []);
   useLayoutEffect(measure);
@@ -189,7 +207,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         ...(index ? { gridIndex: index, axisLabel: { show: false } } : {}),
       })),
       yAxis: [
-        priceAxis(log, drawnOnPrice.some(({ result }) => result.marks.length > 0)),
+        priceAxis(log, drawnOnPrice.some(({ result }) => result.marks.length > 0), layout.main.height),
         ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compact } }] : []),
         // room above the values for the arrows and words of the marks
         ...shown.map(({ result }, index) => ({
@@ -282,22 +300,25 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
 
   return (
     <div className="kline">
-      <div className="kline-range" role="group" aria-label={t("K 线区间")}>
-        {RANGES.map(([label, sessions]) => (
-          <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
-        ))}
-        {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], span)}</span> : null}
-        {adjustable ? (
-          <span role="group" aria-label={t("价格口径")}>
-            <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
-            <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
+      <div className="kline-toolbar">
+        {tools}
+        <div className="kline-range" role="group" aria-label={t("K 线区间")}>
+          {RANGES.map(([label, sessions]) => (
+            <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
+          ))}
+          {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], span)}</span> : null}
+          {adjustable ? (
+            <span role="group" aria-label={t("价格口径")}>
+              <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
+              <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
+            </span>
+          ) : null}
+          <span role="group" aria-label={t("价格坐标")}>
+            <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
+            <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
           </span>
-        ) : null}
-        <span role="group" aria-label={t("价格坐标")}>
-          <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
-          <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
-        </span>
-        <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
+          <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
+        </div>
       </div>
       {[...drawnOnPrice, ...shown].map(({ result }) => {
         const lines = result.lines.filter((line) => line.drawn && line.name && !isBars(line)).map((line) => line.name ?? "");
@@ -312,11 +333,13 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         ];
         return (
           <div key={result.name} className="kline-presets" role="group" aria-label={t("{0} 的线", glossed(result.name))}>
-            <b>{glossed(result.name)}</b>
-            {lines.length > MANY ? presets.map(([label, names]) => (
-              <button key={label} type="button" className="atlas-action" aria-pressed={same(names)} onClick={() => hide(result.name, names)}>{label}</button>
-            )) : null}
-            {result.ownerCaptions.map((caption) => <small key={caption}>{caption}</small>)}
+            <span className="kline-row">
+              <b>{glossed(result.name)}</b>
+              {lines.length > MANY ? presets.map(([label, names]) => (
+                <button key={label} type="button" className="atlas-action" aria-pressed={same(names)} onClick={() => hide(result.name, names)}>{label}</button>
+              )) : null}
+            </span>
+            {result.ownerCaptions.map((caption) => <Caption key={caption} text={caption} palette={palette} />)}
           </div>
         );
       })}

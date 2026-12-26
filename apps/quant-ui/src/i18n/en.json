@@ -741,7 +741,7 @@
  "图表：← →": "Chart: ← →",
  "图表：左键拖拽": "Chart: left-button drag",
  "图表：滚轮": "Chart: scroll wheel",
- "图里的日线是本机保存的历史；实时价格在下面的「实时行情」里，来自同花顺。": "The candles are the history kept on this machine; the live price is in “Live quote” below and comes from 10jqka.",
+ "图里的日线是本机保存的历史；实时价格在这里，来自同花顺。": "The bars in the chart are the history kept on this machine; the live price is here, from Hithink (Tonghuashun).",
  "在 S2 的基础上，再加一个学习出来的倾斜。只在揭盲时一次算出，所以不在每日记录里。": "S2 plus a learned tilt. It is computed once, at unblinding, so the daily records do not contain it.",
  "在 S2 的基础上，市场偏弱时更偏向波动小的股票。": "S2, leaning towards stocks with small price swings when the market is weak.",
  "在今日总览看全部检查": "See all checks on Today",

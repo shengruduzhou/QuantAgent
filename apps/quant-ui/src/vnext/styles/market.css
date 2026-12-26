@@ -9,7 +9,19 @@
 .vnext-shell .market-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--vnx-space-3); }
 .vnext-shell .market-controls .atlas-field { min-width: 180px; }
 
-.vnext-shell .stock-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-3); }
+/* One row names the stock, its newest price and its state; the search stands at its right end, under it on a phone. */
+.vnext-shell .stock-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .stock-head { display: flex; flex: 1 1 560px; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-3); min-width: 0; }
+.vnext-shell .stock-head:empty { display: none; }
+.vnext-shell .stock-head:empty + .stock-find { margin-left: 0; }
+.vnext-shell .stock-price { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
+.vnext-shell .stock-price b { font-size: var(--vnx-text-title); color: var(--vnx-text-bright); }
+.vnext-shell .stock-price[data-trend="up"] :is(b, span) { color: var(--market-up); }
+.vnext-shell .stock-price[data-trend="down"] :is(b, span) { color: var(--market-down); }
+.vnext-shell .stock-find { display: flex; flex-direction: column; gap: var(--vnx-space-2); max-width: min(100%, 460px); margin-left: auto; }
+.vnext-shell .stock-find button { flex: none; white-space: nowrap; }
+.vnext-shell .stock-find .atlas-field { flex: 1 1 auto; min-width: 0; }
+.vnext-shell .stock-find .atlas-field > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .vnext-shell .stock-head h2 { margin: 0; font-size: var(--vnx-text-title); }
 .vnext-shell .stock-head h2 small { margin-left: var(--vnx-space-2); font-size: var(--vnx-text-body); font-variant-numeric: tabular-nums; }
 
@@ -22,9 +34,12 @@
 .vnext-shell .market-ranked b { font-variant-numeric: tabular-nums; color: var(--vnx-muted); }
 
 .vnext-shell .kline { display: flex; flex-direction: column; gap: var(--vnx-space-2); min-width: 0; }
+.vnext-shell .kline-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-4); min-width: 0; }
+.vnext-shell .kline-key i { display: inline-block; width: 9px; height: 9px; margin-right: 3px; border: 1px solid var(--vnx-line-strong); }
 .vnext-shell :is(.kline-range, .kline-presets, .kline-range [role="group"]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .kline-range [role="group"] { gap: 0; }
 .vnext-shell .kline-presets b { color: var(--vnx-text); }
+.vnext-shell .kline-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); min-width: 0; }
 .vnext-shell .kline-box { position: relative; min-width: 0; }
 .vnext-shell .kline-chart { width: 100%; }
 /* The title line of a pane: the values of the pointed day, inside the chart. */
@@ -47,6 +62,7 @@
 /* Under the chart: the signals across the page, then the quote and what each formula gives, side by side. */
 .vnext-shell .stock-below { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-4); align-items: start; }
 .vnext-shell .stock-below > .signal-table, .vnext-shell .stock-below > .formula-said { grid-column: 1 / -1; }
+.vnext-shell .stock-below > .iw-metric-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
 
 @container pane (max-width: 1000px) {
   .vnext-shell .market-columns { grid-template-columns: minmax(0, 1fr); }
@@ -57,8 +73,14 @@
   .vnext-shell .kline-title { flex-wrap: nowrap; }
   .vnext-shell .kline-title > span { white-space: nowrap; }
   /* the buttons above the chart too, so that the chart starts on the first screen of a phone */
-  .vnext-shell .kline > .kline-range, .vnext-shell .formula-picker:not(:has(p)) { flex-wrap: nowrap; overflow-x: auto; }
-  .vnext-shell .kline > .kline-range > *, .vnext-shell .formula-picker:not(:has(p)) > * { flex: none; white-space: nowrap; }
+  .vnext-shell .kline-toolbar { flex-direction: column; align-items: stretch; }
+  .vnext-shell .kline-row { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
+  .vnext-shell .kline-row > * { flex: none; white-space: nowrap; }
+  .vnext-shell .kline-toolbar > .kline-range, .vnext-shell .kline-toolbar > .formula-picker:not(:has(p)) { flex-wrap: nowrap; overflow-x: auto; }
+  .vnext-shell .kline-toolbar > .kline-range > *, .vnext-shell .kline-toolbar > .formula-picker:not(:has(p)) > * { flex: none; white-space: nowrap; }
+  .vnext-shell .stock-head { flex-basis: 100%; }
+  .vnext-shell .stock-find, .vnext-shell .stock-find .atlas-field { width: 100%; max-width: 100%; }
+  .vnext-shell .stock-find .market-controls { flex-wrap: nowrap; }
 }
 
 /* The owner's chart formulas: the picker, the values of the pointed day, and what each one cannot say. */

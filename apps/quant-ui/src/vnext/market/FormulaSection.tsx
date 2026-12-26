@@ -4,7 +4,7 @@ import { apiGet } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { formatNumber } from "../../utils/format";
-import { glossed, useFormulaChoice, type FormulaInfo, type FormulaResult } from "./formulas";
+import { buttonName, glossed, useFormulaChoice, type FormulaInfo, type FormulaResult } from "./formulas";
 import { t } from "../../i18n";
 
 /** Gaps of one formula named one by one. */
@@ -41,7 +41,7 @@ export function FormulaPicker({ files, chosen, toggle, held, waiting, failed }: 
     <div className="formula-picker" role="group" aria-label={t("我的指标")}>
       <b>{t("我的指标")}</b>
       {files.filter(({ computable }) => computable).map(({ name, ownerTitle }) => (
-        <button key={name} type="button" className="atlas-action" aria-pressed={chosen.includes(name)} disabled={!held} title={ownerTitle ?? undefined} onClick={() => toggle(name)}>{glossed(name)}</button>
+        <button key={name} type="button" className="atlas-action" aria-pressed={chosen.includes(name)} disabled={!held} title={[buttonName(name) === name ? null : name, ownerTitle].filter(Boolean).join(" · ") || undefined} onClick={() => toggle(name)}>{buttonName(name)}</button>
       ))}
       <span aria-live="polite">{waiting ? t("正在计算 {0} 个指标", waiting) : failed ? t("{0} 个指标没有算出来", failed) : null}</span>
       {held ? null : <p>{t("本机没有这只股票的历史日线，指标算不了。")}</p>}

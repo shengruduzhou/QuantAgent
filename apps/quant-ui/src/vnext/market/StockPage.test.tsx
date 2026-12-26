@@ -139,6 +139,7 @@ test.each([
 ])("ST and price limit of the last local bar are said with its date, with or without a key: %#", async (flags, shown, market) => {
   open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags, industry: null, industryAsOf: "2025-08-29" }, "600519.SH/overview": overview });
   const head = (await screen.findByRole("heading", { name: "贵州茅台 600519.SH" })).parentElement!;
-  await vi.waitFor(() => expect(head).toHaveTextContent(`贵州茅台 600519.SH${shown}`));
+  // the newest price and its day stand between the name and what the exchange said of the last stored session
+  await vi.waitFor(() => expect(head).toHaveTextContent(`贵州茅台 600519.SH最新价 1,439.50 12-23 涨跌 −1.25%${shown}`));
   expect(head.querySelector("[data-market]")?.getAttribute("data-market") ?? null).toBe(market);
 });

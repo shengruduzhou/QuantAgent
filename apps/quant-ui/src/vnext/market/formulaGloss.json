@@ -398,5 +398,6 @@
   "8": "sell",
   "15": "sell",
   "7": "state"
- }
+ },
+  "captionColors": {"红": "COLORRED", "绿": "COLOR008000", "蓝": "COLOR0000FF", "青": "COLOR00FFFF", "紫": "COLOR9900FF", "粉": "COLORFF00FF", "黄": "COLORYELLOW", "橙": "COLORFF8800", "白": "COLORFFFFFF"}
 }

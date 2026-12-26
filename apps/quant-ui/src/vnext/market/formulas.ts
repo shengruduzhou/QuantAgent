@@ -56,6 +56,12 @@ export function glossed(word: string): string {
   return meaning && meaning !== word ? `${word} (${meaning})` : word;
 }
 
+/** The colour a word of the owner's comments names, by its first character. */
+export const CAPTION_COLORS: Record<string, string | undefined> = gloss.captionColors;
+
+/** A formula's name on its button: the meaning alone on an English page, where both would take a line more. */
+export const buttonName = (word: string): string => (language === "en" ? WORDS[word]?.en ?? word : word);
+
 /** By the icon the formula draws; a text without one, by the table. A word the table does not know asks for nothing. */
 export function sideOf({ icon, ownerWord }: { icon: number | null; ownerWord: string }): Side {
   const side = icon === null ? WORDS[ownerWord]?.side : ICONS[String(icon)];
