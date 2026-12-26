@@ -194,13 +194,25 @@ def test_the_windows_are_those_of_the_example():
     f, (stock, day) = _bars(), _signals()
     x = nets.Bars(f, "cpu").windows(stock, day)
     row = int(((stock == 2) & (day == 100)).nonzero()[0, 0])
-    for n, name in enumerate(nets.BARS):
-        np.testing.assert_allclose(x[row, n], f[name][2, 41:101] / f[name][2, 100], rtol=1e-5)
+    for n, name in enumerate(nets.BARS):         # section 5: every price over the close of the signal day
+        np.testing.assert_allclose(x[row, n], f[name][2, 41:101] / f["volume" if name == "volume" else "close"][2, 100], rtol=1e-5)
+        assert name in ("close", "volume") or x[row, n, -1] != 1
     assert (x[row, -1, 39:49] == 0).all() and (x[row, 0, -1] == 1) and np.allclose(x[row, -1, -1], 1)
     young = int(((stock == 3) & (day == 105)).nonzero()[0, 0])
     assert x[young, 0].isnan().sum() == 54
     with pytest.raises(ValueError, match="60 sessions"):
         nets.Bars(f, "cpu").windows(stock[:1], torch.tensor([58]))
+
+
+def test_the_shape_of_the_signal_day_reaches_the_net():
+    f, (stock, day) = _bars(), _signals()
+    other = {name: x * (1.5 if name == "high" else 1) for name, x in f.items()}
+    a, b = (nets.Bars(one, "cpu").windows(stock, day) for one in (f, other))
+    high = nets.BARS.index("high")
+    assert torch.allclose(b[:, high], 1.5 * a[:, high], equal_nan=True) and all(torch.equal(a[:, n].nan_to_num(), b[:, n].nan_to_num()) for n in range(6) if n != high)
+    traded = torch.as_tensor(f["volume"][stock, day] > 0)
+    own = nets.scaling(nets.Bars(f, "cpu"), stock[traded], day[traded])
+    assert (own.spread[[n for n, name in enumerate(nets.BARS) if name in ("open", "high", "low", "vwap")], -1] > 1e-4).all()             # these differ from stock to stock on the day itself
 
 
 def test_a_split_changes_nothing_in_adjusted_units():

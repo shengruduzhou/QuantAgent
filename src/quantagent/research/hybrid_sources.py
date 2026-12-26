@@ -128,6 +128,20 @@ def proof(said: Mapping, folder: Path, columns: Sequence[str], registered: Mappi
     return values
 
 
+def gates_open(said: Mapping, table: Path) -> list[str]:
+    """What is wrong with the result file of a table's gates; empty when it says that all of them have passed for the very file ``table``.
+
+    The file has ``passed``; ``table``, the ``file`` (its name) and its ``sha256``; ``gates``, for each by its name ``passed``."""
+    wrong = [] if said.get("passed") is True else ["it has not passed"]
+    gates = said.get("gates") or {}
+    if not gates or (shut := [name for name, one in gates.items() if one.get("passed") is not True]):
+        wrong.append(f"these gates have not passed: {shut}" if gates else "it names no gate")
+    about = said.get("table") or {}
+    if Path(about.get("file") or "").name != table.name or about.get("sha256") != hash_file(table):
+        wrong.append(f"it is about another table than {table.name}")
+    return wrong
+
+
 def grid_on(files: Mapping[Path, Sequence[str]], symbols: pd.Index, day: pd.Timestamp) -> np.ndarray:
     """Raw values of one session, columns x stocks, float32."""
     out = []
@@ -153,4 +167,4 @@ def library_on(day: pd.Timestamp, files: Mapping[Path, Sequence[str]], values: P
     return again, {"another rank": [n for n, bad in zip(names, ranks) if bad], "another value, the same ranks": [n for n, bad, rank in zip(names, raw, ranks) if bad and not rank]}
 
 
-__all__ = ["HOLDERS", "NEWS", "NOTICES", "fields_until", "grid_on", "library_on", "proof", "sources", "sources_until", "unlike"]
+__all__ = ["HOLDERS", "NEWS", "NOTICES", "fields_until", "gates_open", "grid_on", "library_on", "proof", "sources", "sources_until", "unlike"]

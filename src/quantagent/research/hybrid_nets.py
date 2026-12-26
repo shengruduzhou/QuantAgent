@@ -4,8 +4,8 @@ Tensors only; no file is read here. A member of a net stops early on a block of 
 rows it fits, which it validates on, and which it may not use at all because their labels touch that block.
 
 The GRU follows examples/benchmarks/GRU/workflow_config_gru_Alpha360.yaml and qlib/contrib/model/pytorch_gru.py of Microsoft Qlib (MIT
-licence) at commit 8a165037314818e6d6b93dc165841e5582063a74, written anew. As there: 60 sessions of close, open, high, low, average price
-and volume over those of the signal day; median and MAD x 1.4826 of each of the 360 columns, cut at 3, missing 0; the target times the root of 12;
+licence) at commit 8a165037314818e6d6b93dc165841e5582063a74, written anew. As there: 60 sessions of close, open, high, low and average
+price over the close of the signal day, and of volume over its volume; median and MAD x 1.4826 of each of the 360 columns, cut at 3, missing 0; the target times the root of 12;
 2 layers of 64, no dropout, the last state to one number; Adam 0.001, batches of 800 shuffled rows, the last short one dropped in fitting and
 in validation; gradients cut at 3; at most 200 epochs, stop after 20 without a better loss, best parameters back. What differs, all by the design:
 the whole market in place of the CSI 300, three horizons in one target, every fifth session, blocks of the training window for validation in place of
@@ -277,12 +277,13 @@ class Bars:
         self.device = device
 
     def windows(self, stock: torch.Tensor, day: torch.Tensor) -> torch.Tensor:
-        """Rows x fields x 60 sessions, the oldest first, over the value of the last."""
+        """Rows x fields x 60 sessions, the oldest first: prices over the close of the last, volume over its volume."""
         if len(day) and int(day.min()) < LOOK_BACK - 1:
             raise ValueError("a signal without 60 sessions before it")
         x = self.x.unfold(2, LOOK_BACK, 1)[:, stock, day - (LOOK_BACK - 1)].transpose(0, 1)
-        today = x[:, :, -1:].clone()
-        today[:, BARS.index("volume")] += EPS
+        close, volume = BARS.index("close"), BARS.index("volume")
+        today = x[:, close:close + 1, -1:].repeat(1, len(BARS), 1)
+        today[:, volume] = x[:, volume, -1:] + EPS
         return x / today
 
 
@@ -307,7 +308,7 @@ def scaling(bars: Bars, stock: torch.Tensor, day: torch.Tensor) -> Scaling:
     middle, spread = (torch.empty((len(BARS), LOOK_BACK), device=bars.device) for _ in range(2))
     for n, name in enumerate(BARS):
         for lag in range(LOOK_BACK):             # one column at a time: together they take 1.7 GB for a million rows, and twice that to sort
-            then, now = bars.x[n, stock, day - (LOOK_BACK - 1) + lag], bars.x[n, stock, day]
+            then, now = bars.x[n, stock, day - (LOOK_BACK - 1) + lag], bars.x[n if name == "volume" else BARS.index("close"), stock, day]
             column = (then / (now + EPS if name == "volume" else now))[:, None]
             middle[n, lag] = _median(column)[0]
             spread[n, lag] = (_median((column - middle[n, lag]).abs())[0] + EPS) * 1.4826

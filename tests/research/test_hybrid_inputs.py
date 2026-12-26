@@ -343,16 +343,20 @@ def test_a_table_without_a_column_of_the_catalogue_is_refused(tmp_path, monkeypa
     days, symbols = pd.bdate_range("2016-01-04", periods=5), pd.Index(["a", "b"])
     company, published = ModuleType("quantagent.factors.company_items"), ModuleType("quantagent.factors.published_items")
     company.ITEMS, company.FOLDER, published.ITEMS, published.FOLDER = {"ep_ttm": 0, inputs.AGE: 0}, "c", {"beta_250": 0}, "p"
-    company.load = lambda data, symbols, sessions, items: {n: np.zeros((2, 5), np.float32) for n in items}
+    company.load = lambda data, symbols, sessions, items: {n: np.zeros((2, 5)) for n in items}
     published.load = lambda folder: type("Items", (), {"symbols": pd.Index(["b", "c", "a"]), "sessions": days, "values": {"beta_250": np.arange(15.0).reshape(3, 5)}})
     for name, module in (("company_items", company), ("published_items", published)):
         monkeypatch.setitem(sys.modules, f"quantagent.factors.{name}", module)
         monkeypatch.setattr(factors, name, module, raising=False)
     (tmp_path / "c").mkdir()
-    pd.DataFrame({"symbol": ["a"], "available_at": [days[2]], "report_period": [pd.Timestamp("2015-12-31")]}).to_parquet(tmp_path / "c/company_events.parquet")
+    pd.DataFrame({"symbol": ["a", "a"], "available_at": [days[2], days[4]], "report_period": pd.to_datetime(["2015-12-31", "2016-03-31"])}).to_parquet(tmp_path / "c/company_events.parquet")
     wanted = {inputs.COMPANY: ["ep_ttm", inputs.AGE], inputs.PUBLISHED: ["beta_250"]}
     got = inputs.read_tables(tmp_path, wanted, symbols, days)
     assert got.values[inputs.PUBLISHED]["beta_250"][:, 0].tolist() == [10, 0] and np.isnan(got.quarter[0, 1]) and got.quarter[0, 2] == 2015 * 4 + 3
+    seen, quarters = [], inputs.quarters
+    monkeypatch.setattr(inputs, "quarters", lambda rows, *a: seen.append(len(rows)) or quarters(rows, *a))
+    early = inputs.read_tables(tmp_path, wanted, symbols, days[:4])                       # a table that ends earlier shows nothing of what came later
+    assert seen == [1] and early.quarter[0, 3] == got.quarter[0, 3] == 2015 * 4 + 3 and got.quarter[0, 4] == 2016 * 4 and all(x.dtype == np.float32 for x in early.values[inputs.COMPANY].values())
     for group, name in ((inputs.COMPANY, "bp"), (inputs.PUBLISHED, "beta_60")):
         with pytest.raises(ValueError, match="it lacks"):
             inputs.read_tables(tmp_path, {**wanted, group: [*wanted[group], name]}, symbols, days)

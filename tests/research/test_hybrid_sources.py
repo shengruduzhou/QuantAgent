@@ -181,3 +181,14 @@ def test_the_library_is_ranked_from_the_values_of_the_builders(tmp_path):
     assert again(rows.assign(c=np.nan))[1]["another rank"] == [] and again(rows.assign(c=np.where(np.arange(40) == 4, 1.0, np.nan)))[1]["another rank"] == ["c"]
     with pytest.raises(ValueError, match="no row on"):
         files.library_on(DAYS[6], {one: ["a", "b"], two: ["c"]}, tmp_path / "values.parquet", stored, symbols, universe)
+
+
+def test_the_gates_of_a_table_are_about_this_file(tmp_path):
+    table = tmp_path / "manifest.json"
+    table.write_text("x")
+    good = {"passed": True, "table": {"file": "manifest.json", "sha256": hash_file(table)}, "gates": {"two programs": {"passed": True}, "extremes": {"passed": True}}}
+    assert files.gates_open(good, table) == []
+    for more, why in (({"passed": "yes"}, "it has not passed"), ({"gates": {}}, "names no gate"), ({"gates": {"extremes": {"passed": False}}}, "extremes"), ({"gates": {"extremes": {}}}, "extremes"),
+                      ({"table": {**good["table"], "sha256": "0"}}, "another table"), ({"table": {**good["table"], "file": "other.json"}}, "another table"), ({"table": None}, "another table")):
+        wrong = files.gates_open({**good, **more}, table)
+        assert len(wrong) == 1 and why in wrong[0]

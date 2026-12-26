@@ -12,7 +12,8 @@ Control 3: "For the 158 library factors and for 乙 the values of the four days 
 known by 22:00 of that day. They are ranked here within that day's universe, must equal the stored ranks in every cell, missing cells
 included, and are what the stored models score a second time. The result files name every column, the hashes of builder, inputs and
 outputs, and the cells compared; a missing column, or a hash that is not the registered one, stops the study." It shows that nobody looks
-ahead; it does not show that the rows of the panel were never revised.
+ahead; it does not show that the rows of the panel were never revised. 甲 is treated in the same way (his second reading). The gates of the tables
+of 甲 and 乙 must have passed for the very files that are read.
 
 Control 6: "For all seven years the features, the target, and each member's rows with the target values on them are built from the garbled
 labels and must equal the study's own bit for bit. The number of garbled labels is recorded, separately for exits after the cutoff and for
@@ -38,8 +39,9 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import cached_property
+from importlib import import_module
 from pathlib import Path
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")                        # before the card is first used: the same bits twice
@@ -73,9 +75,10 @@ FINAL = "c54f9a601932a5225c6a59903b8269e955458da1"
 PINS = REPO / "configs/alpha_c37_first_round.json"
 CALIBRATION = REPO / "configs/alpha_c37_calibration.json"
 CATALOGUE = REPO / "configs/alpha_c37_catalogue.csv"
-#: which gated items of 丁 take part and why, the files behind them, and the two proofs of control 3, by their paths under runtime/data
+#: which gated items of 丁 take part and why, the files behind them, the three proofs of control 3 and the results of the gates of 甲 and 乙, by their paths under runtime/data
 TAKES_PART = REPO / "configs/alpha_c37_takes_part.json"
-LEARNED_BY = tuple(f"src/quantagent/research/{name}.py" for name in ("hybrid_nets", "hybrid_model", "hybrid_calibration", "hybrid_inputs"))
+LEARNED_BY = tuple(f"src/quantagent/{name}.py" for name in ("research/hybrid_nets", "research/hybrid_model", "research/hybrid_calibration", "research/hybrid_inputs", "research/hybrid_sources",
+                                                             "research/alpha_steps", "research/alpha_study", "research/alpha_second", "research/model_comparison", "factors/judge"))
 MAIN, BEFORE, EVERYONE = model.MAIN, earlier.BEFORE, first.EVERYONE
 ABLATIONS = tuple(name for name in model.MODELS if name != MAIN)
 #: eleven trials; the first round's own list must earn to the last digit what it earned then (control 5)
@@ -86,6 +89,7 @@ KNOWN = {"20160831": 2019, "20190426": 2019, "20211029": 2021, "20240430": 2024}
 AGAIN = 2019                                     # the year that is fitted a second time, the smallest window
 GARBLED = 6
 DISK_GB = 20
+PROOFS, GATES = ("library", "company", "published"), ("company", "published")
 
 
 def takes_part() -> dict:
@@ -93,27 +97,34 @@ def takes_part() -> dict:
     if not TAKES_PART.exists():
         raise guard.Refused(f"{TAKES_PART} is missing: it says which gated items take part, and why")
     said = read_json(TAKES_PART)
-    items, own, proofs = (said.get(part) or {} for part in ("items", "files", "proofs"))
+    items, own, proofs, gates = (said.get(part) or {} for part in ("items", "files", "proofs", "gates"))
     needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name in inputs.GATED if items.get(name, {}).get("on") is True}
     lacking = [f"item {name}: \"on\", true or false" for name in inputs.GATED if type(items.get(name, {}).get("on")) is not bool]
     lacking += [f"item {name}: \"why\"" for name in inputs.GATED if not str(items.get(name, {}).get("why") or "").strip()]
-    lacking += [f"file: {name}" for name in sorted(needed - set(own))] + [f"proof: {name}" for name in ("library", "published") if name not in proofs]
-    lacking += [f"{path} is not under {first.DATA}" for path in (*own.values(), *proofs.values()) if not (first.DATA / path).is_file()]
-    surplus = [*(set(items) - set(inputs.GATED)), *(set(own) - needed), *(set(proofs) - {"library", "published"}), *(set(said) - {"items", "files", "proofs"})]
+    lacking += [f"file: {name}" for name in sorted(needed - set(own))] + [f"{kind}: {name}" for kind, names, there in (("proof", PROOFS, proofs), ("gates", GATES, gates)) for name in names if name not in there]
+    lacking += [f"{path} is not under {first.DATA}" for path in (*own.values(), *proofs.values(), *gates.values()) if not (first.DATA / path).is_file()]
+    surplus = [*(set(items) - set(inputs.GATED)), *(set(own) - needed), *(set(proofs) - set(PROOFS)), *(set(gates) - set(GATES)), *(set(said) - {"items", "files", "proofs", "gates"})]
     if lacking or surplus:
         raise guard.Refused(f"{TAKES_PART.name} lacks {lacking}" + (f"; and has what nobody asked for: {sorted(surplus)}" if surplus else ""))
     return said
 
 
 def features(proofs: bool = True) -> dict[str, Path]:
-    """Every file the inputs of the model are made from, and the proofs that their builders do not look ahead."""
+    """Every file the inputs of the model are made from; with ``proofs`` also what shows that their builders do not look ahead and that the tables passed their gates."""
     from quantagent.factors import company_items, published_items
 
     said = takes_part()
     base = {name: path for name, path in first.Study.inputs(None).items() if name not in ("labels", "quarantine", "cards")}
     company, published = first.DATA / company_items.FOLDER, first.DATA / published_items.FOLDER
     return {**base, "company items": company / "company_events.parquet", "published items": published / "manifest.json", "catalogue": CATALOGUE, "takes part": TAKES_PART,
-            **{f"{name} of 丁": first.DATA / path for name, path in said["files"].items()}, **({f"proof, {name}": first.DATA / path for name, path in said["proofs"].items()} if proofs else {})}
+            **{f"{name} of 丁": first.DATA / path for name, path in said["files"].items()},
+            **({f"{kind}, {name}": first.DATA / path for kind, part in (("proof", "proofs"), ("gates", "gates")) for name, path in said[part].items()} if proofs else {})}
+
+
+def shut_gates() -> list[str]:
+    """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads."""
+    given = features()
+    return [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"])]
 
 
 def tables(store: model.Plain, last: int | None = None) -> inputs.Tables:
@@ -155,7 +166,7 @@ class Study(earlier.Study):
         return {**super().code(), **{f"scripts/{name}.py": hash_file(REPO / f"scripts/{name}.py") for name in ("alpha_c35", "alpha_c37")}}
 
     def problems(self) -> list[str]:
-        return first.Study.problems(self) + self.not_final() + self.not_calibrated() + ([why] if (why := self.not_yet()) else [])
+        return first.Study.problems(self) + self.not_final() + shut_gates() + self.not_calibrated() + ([why] if (why := self.not_yet()) else [])
 
     def not_final(self) -> list[str]:
         """In what sections 1 to 9 are not those of the commit named before the first round's verdict."""
@@ -313,10 +324,11 @@ class Study(earlier.Study):
         ranks, said = files.library_on(when, first.LIBRARY, self.proven("library"), self.store.library(np.array([at])), self.store.symbols, universe)
         if said["another rank"]:
             raise ValueError(f"control 3: these factors of the library are not what was known on {when.date()}: {said['another rank']}")
-        known, own = model.Known(self.store, at, fields, ranks), tables(self.store, at)
-        names = list(own.values[inputs.PUBLISHED])
-        built = files.grid_on({self.proven("published"): names}, self.store.symbols, when)[:, :, None]
-        now = inputs.Tables({**own.values, inputs.PUBLISHED: dict(zip(names, built))}, own.quarter)
+        known, own, built = model.Known(self.store, at, fields, ranks), tables(self.store, at), {}
+        for group, which in ((inputs.COMPANY, "company"), (inputs.PUBLISHED, "published")):         # nothing of the stored tables: what their builders made of cut inputs
+            names = list(own.values[group])
+            built[group] = dict(zip(names, files.grid_on({self.proven(which): names}, self.store.symbols, when)[:, :, None]))
+        now = inputs.Tables(built, own.quarter)
         x, states, differ = inputs.as_known_on(at, self.columns, known, now, files.sources_until(sources(), when), switches())
         if differ:
             raise ValueError(f"control 3: these inputs are not what was known on {when.date()}: {differ}")
@@ -325,7 +337,8 @@ class Study(earlier.Study):
         keep_json(self.kept / f"known/{day}.json", {"cells of each input": int(universe.sum()), "inputs": len(features_), "library": said})
 
     def proven(self, which: str) -> Path:
-        path, names = first.DATA / takes_part()["proofs"][which], inputs.catalogue(CATALOGUE)[inputs.PUBLISHED] if which == "published" else [name for own in first.LIBRARY.values() for name in own]
+        path, wanted = first.DATA / takes_part()["proofs"][which], inputs.catalogue(CATALOGUE)
+        names = {"library": [name for own in first.LIBRARY.values() for name in own], "company": wanted[inputs.COMPANY], "published": wanted[inputs.PUBLISHED]}[which]
         given = {str(p.relative_to(first.DATA)): self.made_from["inputs"][name] for name, p in self.inputs().items() if p.is_relative_to(first.DATA)}
         if which == "published":                 # its table is a folder, whose files the pinned manifest names
             manifest = self.inputs()["published items"]
@@ -501,29 +514,53 @@ class Study(earlier.Study):
 # -- before the registration ----------------------------------------------------------------------------------
 
 class Opened:
-    """Every file under ``roots`` this process opens from now on. Under ``closed`` it can open the features in ``store`` and nothing else."""
+    """What this process opens from now on. ``closed`` can not be opened at all, but for the features in ``store`` and what lies under ``own``; files under ``roots`` are written down.
 
-    def __init__(self, closed: Path, *roots: Path):
-        self.closed, self.roots, self.seen, self.on = closed, (closed, *roots), set(), True
-        sys.addaudithook(self.look)              # stays until the process ends
+    Files opened by Python are refused or recorded; a library that opens files itself is covered only where it is named here (``BY_THEMSELVES``), and only while the ``with`` lasts.
+    """
+    BY_THEMSELVES = (("pyarrow.parquet", "read_table"), ("pyarrow.dataset", "dataset"), ("polars", "read_parquet"), ("polars", "scan_parquet"))
 
-    def look(self, event: str, about: tuple) -> None:
-        if event != "open" or not self.on or not isinstance(about[0], (str, bytes, os.PathLike)):
+    def __init__(self, store: Path, own: Path, closed: Sequence[Path], roots: Sequence[Path]):
+        self.store, self.own, self.closed, self.roots, self.seen, self.on = store, own, (store.parent, *closed), (store, *roots), set(), False
+        sys.addaudithook(lambda event, about: self.ask(about[0]) if event == "open" and self.on else None)                # stays until the process ends
+
+    def __enter__(self) -> set[str]:
+        self.on, self.before = True, [(module, name, getattr(module, name)) for where, name in self.BY_THEMSELVES for module in [import_module(where)]]
+        for module, name, function in self.before:
+            setattr(module, name, self.asking(function))
+        return self.seen
+
+    def __exit__(self, *_: object) -> None:
+        self.on = False
+        for module, name, function in self.before:
+            setattr(module, name, function)
+
+    def asking(self, function: Callable) -> Callable:
+        def first_ask(*args: object, **more: object) -> object:
+            for what in (*args, *more.values()):
+                for one in what if isinstance(what, (list, tuple)) else (what,):
+                    self.ask(one, whole=True)
+            return function(*args, **more)
+        return first_ask
+
+    def ask(self, what: object, whole: bool = False) -> None:
+        """``whole``: a folder stands for everything in it."""
+        if not isinstance(what, (str, bytes, os.PathLike)):
             return
-        path = Path(os.path.abspath(os.fsdecode(about[0])))
-        if path.is_relative_to(self.closed) and (path.parent != self.closed / "store" or path.name.startswith(("y", "exit"))):
-            raise PermissionError(f"not to be opened before the registration: {path.relative_to(self.closed)}")
-        if any(path.is_relative_to(root) for root in self.roots):
-            self.seen.add(str(path))
+        named = Path(os.path.abspath(os.fsdecode(what)))
+        for path in {named, Path(os.path.realpath(named))}:                          # a link is what it leads to as well
+            fine = path.is_relative_to(self.own) or path.parent == self.store and not path.name.startswith(("y", "exit"))
+            if not fine and any(path.is_relative_to(shut) or whole and shut.is_relative_to(path) for shut in self.closed):
+                raise PermissionError(f"not to be opened before the registration: {path}")
+        if any(named.is_relative_to(root) for root in self.roots):
+            self.seen.add(str(named))
 
 
 def calibrate(args: argparse.Namespace) -> None:
-    """Section 9 on made-up labels. The store it is given refuses every label; no file of labels, lists or books can be opened, and the result names what was."""
-    opened = Opened(args.first.resolve(), first.DATA)
-    try:
-        _calibrate(args, opened.seen)
-    finally:
-        opened.on = False
+    """Section 9 on made-up labels. The store it is given refuses every label: that is the lock. ``Opened`` is a second one, with the limits it names, and the result says what was opened."""
+    closed = (first.LABELS, first.LEDGER, earlier.FIRST.parent)
+    with Opened(args.first.resolve() / "store", args.out.resolve(), closed, (first.DATA,)) as opened:
+        _calibrate(args, opened)
 
 
 def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
@@ -533,6 +570,8 @@ def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
         raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
     if folder == earlier.FIRST / "store" and (wrong := [name for name, digest in read_json(earlier.STORE).items() if not name.startswith(("y", "exit")) and hash_file(folder / name) != digest]):
         raise guard.Refused(f"not the features the searches of the first round read: {wrong}")
+    if shut := shut_gates():
+        raise guard.Refused("; ".join(shut))
     about = {"inputs": {name: hash_file(path) for name, path in features(proofs=False).items()}, "code": learned_by()}
     basis = first.config_hash({**about, "device": args.device})
 

@@ -259,10 +259,7 @@ def test_the_study_applies_the_rules_to_the_results_itself(whole):
     own = next(one for one in said["grid"] if one["settings"] == json.loads(json.dumps(trial.choose(said["grid"]))))
     got = read()
     assert got.problems == () and got.small == trial.settings_of(trial.choose(said["grid"])) == asked[0][1] and got.small_blocks == nets.SMALL_BLOCKS and got.noise["holds"] is True
-    assert got.cost == trial.hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, said["time of the GRU"], {2019: 1000, 2020: 2000})
-    slow = read(**{"time of the GRU": {"seconds": 40 * 3600, "rows": 4000}})
-    assert slow.small_blocks == (1, 3, 5, 7, 9) and slow.problems == ()                              # 40 hours: half as many members
-    assert "still takes more than 24" in read(**{"time of the GRU": {"seconds": 80 * 3600, "rows": 4000}}).problems[0]
+    assert got.cost == trial.hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, trial.of_members(said["time of the GRU"], (2,)), {2019: 1000, 2020: 2000}) and said["half the small nets"] is None
     for t in (2.99, float("nan")):
         assert "not found by ['trees']" in read(planted={"items": {name: {"t": t if name == "trees" else 9} for name in model.LEARNERS}}).problems[0]
     with pytest.raises(KeyError):
@@ -275,6 +272,43 @@ def test_the_study_applies_the_rules_to_the_results_itself(whole):
         read(noise=dict(list(noisy.items())[1:]))
     told = {**said, "planted": {"items": dict.fromkeys(model.LEARNERS, {"t": 3.0})}}
     assert trial.read(told, items[1:]).problems == () and "did not know these items: ['new']" in trial.read(told, [*items, "new"]).problems[0]
+
+
+def test_half_the_members_take_the_time_that_was_measured(whole, monkeypatch):
+    """The GRUs that are left keep their own seconds; the small nets run side by side, so their time is measured again."""
+    said, _, _, _, _, read = whole
+    monkeypatch.setattr(nets, "GRU_BLOCKS", (2, 4, 6, 8, 10))
+    monkeypatch.setitem(nets.HALVED, nets.GRU_BLOCKS, (2, 6, 10))
+    own = next(one for one in said["grid"] if one["settings"] == json.loads(json.dumps(trial.choose(said["grid"]))))
+    left = nets.HALVED[nets.SMALL_BLOCKS]
+
+    def hours_of(blocks, half=3600.0, **more):
+        """4,000 rows are fitted once by the GRU, 1,000 of them for control 6; 16,000 by the small nets."""
+        row = {**own, "seconds": [half / 2, half], "epochs": [[1] * len(left)] * 2, "rows": 16_000, **more}
+        return read(**{"time of the GRU": {"seconds": {str(b): h * 3600 for b, h in blocks.items()}, "rows": 4000}, "half the small nets": row})
+
+    all_of_them = hours_of({2: 2, 4: 3, 6: 4, 8: 5, 10: 6})                               # 20 hours
+    assert all_of_them.gru_blocks == nets.GRU_BLOCKS and all_of_them.small_blocks == nets.SMALL_BLOCKS and all_of_them.problems == ()
+    slow = hours_of({2: 7, 4: 9, 6: 8, 8: 9, 10: 6.5})                                    # 39.5, without two of them 21.5
+    assert slow.gru_blocks == (2, 6, 10) and slow.small_blocks == left and slow.problems == ()
+    assert slow.cost["GRU"] == pytest.approx(21.5) and slow.cost["small nets"] == pytest.approx(1)
+    assert "still takes more than 24" in hours_of({2: 7, 4: 9, 6: 8, 8: 9, 10: 6.5}, half=3 * 3600).problems[0]                       # 24.5; half of 45.5 would be less
+    for wrong in ({"epochs": own["epochs"]}, {"settings": {**own["settings"], "rate": 0.5}}):
+        assert "was not measured" in hours_of({2: 9, 4: 9, 6: 9, 8: 9, 10: 9}, **wrong).problems[0]
+    assert "was not measured" in read(**{"time of the GRU": {"seconds": dict.fromkeys(map(str, nets.GRU_BLOCKS), 9 * 3600), "rows": 4000}}).problems[0]
+
+
+def test_over_24_hours_half_the_small_nets_are_fitted_again(whole, made, monkeypatch):
+    said, asked, kept, _, _, _ = whole
+    kept, n = {**kept, "time_of_gru": {"seconds": {"2": 1e6}, "rows": 100}}, len(asked)
+    for name in [name for name in kept if name.startswith("noise")]:
+        del kept[name]
+    fitted, make = [], trial.one_setting
+    monkeypatch.setattr(trial, "one_setting", lambda w, targets, settings, blocks: fitted.append((len(targets), settings, tuple(blocks))) or make(w, targets, settings, blocks))
+    got = trial.calibrate(made[2], {2019: 1000, 2020: 2000}, lambda name, make: kept.setdefault(name, None) or kept.update({name: make()}) or kept[name], TINY)
+    assert fitted == [(2, asked[0][1], (1, 3, 5, 7, 9))] and got["half the small nets"] == kept["time_of_half"] and {a[2] for a in asked[n:]} == {(1, 3, 5, 7, 9)}
+    assert all(len(epochs) == 5 for epochs in got["half the small nets"]["epochs"])
+    del asked[n:]
 
 
 def test_noise_can_be_asked_of_one_item_alone(made):

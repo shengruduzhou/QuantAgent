@@ -140,7 +140,7 @@ def definitions() -> pd.DataFrame:
               "never; too short a history is an error", NONE) for name in sorted(STATES)]
     rows += [("前馈网络", "normalised_layers", "批标准化的三个隐层", "no constant before the batch normalisation, which subtracts it again in fitting and in scoring; each has its scale and shift, and the output layer its constant",
               "a missing input is 0, the middle, and has its flag beside it", NONE),
-             ("GRU", "bars", "近 60 个交易日的收、开、高、低、均价与成交量", "adjusted, over that of the signal day; less the median, over 1.4826 median absolute deviations of the training window, cut at 3",
+             ("GRU", "bars", "近 60 个交易日的收、开、高、低、均价与成交量", "adjusted; prices over the adjusted close of the signal day, volume over the volume of the signal day; less the median, over 1.4826 median absolute deviations of the training window, cut at 3",
               "a halted day has the last price and volume 0; before the listing, or without a bar that nobody explains: 0 after the scaling, the middle", NONE)]
     return pd.DataFrame(rows, columns=["group", "column", "name_zh", "formula", "missing_when", "compared_with"])
 
@@ -389,8 +389,9 @@ def read_tables(data: Path, wanted: Mapping[str, Sequence[str]], symbols: pd.Ind
         lost, more = (sorted(a - b) for a, b in ((set(wanted[group]), set(module.ITEMS)), (set(module.ITEMS), set(wanted[group]))))
         if lost or more:
             raise ValueError(f"the table of {group} is not that of the catalogue: it lacks {lost} and has {more} besides")
-    own = company_items.load(data, symbols, sessions, wanted[COMPANY])
+    own = {name: np.asarray(x, dtype=np.float32) for name, x in company_items.load(data, symbols, sessions, wanted[COMPANY]).items()}       # as 乙 is stored and as control 3 reads both
     events = pd.read_parquet(Path(data) / company_items.FOLDER / "company_events.parquet", columns=["symbol", "available_at", "report_period"]).dropna()
+    events = events[events["available_at"] <= sessions[-1]]                # with cut sessions nothing later is looked at
     first = events.sort_values("available_at", kind="stable").drop_duplicates(["symbol", "report_period"])
     items = published_items.load(Path(data) / published_items.FOLDER)
     row, column = items.symbols.get_indexer(symbols), items.sessions.get_indexer(sessions)

@@ -39,10 +39,10 @@ class Bench:
 
     def __init__(self, tmp_path, monkeypatch, capfd):
         self.tmp, self.out, self.first, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "first", tmp_path / "ledger.jsonl", capfd
-        self.real, self.extra, self.fails, self.calls, self.unlike, self.problems, self.other_price, self.lines = False, 20.0, "", [], [], [], 0, ""
+        self.real, self.extra, self.fails, self.calls, self.unlike, self.problems, self.shut, self.other_price, self.lines = False, 20.0, "", [], [], [], [], 0, ""
         for module, name, value in ((first, "LEDGER", self.path), (first, "CHECKS", {}), (runner, "DOC", tmp_path / "text.md"), (earlier, "FIRST", self.first), (runner, "PINS", tmp_path / "pins_of_the_study.json"),
                                     (earlier, "STORE", tmp_path / "store.json"), (runner, "CALIBRATION", tmp_path / "calibration.json"), (runner, "features", lambda proofs=True: {"company items": tmp_path / "items"}),
-                                    (runner, "learned_by", lambda: dict.fromkeys(runner.LEARNED_BY, "1")), (runner.second, "valued", lambda store, phase: DAYS), (runner.guard, "sealed", self.child),
+                                    (runner, "shut_gates", lambda: self.shut), (runner, "learned_by", lambda: dict.fromkeys(runner.LEARNED_BY, "1")), (runner.second, "valued", lambda store, phase: DAYS), (runner.guard, "sealed", self.child),
                                     (runner.result, "DRAWS", 2_000), (first, "current_git_hash", lambda: "abc"), (third, "still_running", lambda out: [])):
             monkeypatch.setattr(module, name, value)
         self.not_final = runner.Study.not_final
@@ -208,7 +208,9 @@ def test_nothing_runs_without_a_verdict_pins_or_the_registration(bench, monkeypa
     bench.unlike = []
     bench.problems = ["control 2: a learner finds something in pure noise"]
     assert "pure noise" in bench.refused("run")
-    bench.problems = []
+    bench.problems, bench.shut = [], ["the gates of the company items: it has not passed"]
+    assert "gates of the company items" in bench.refused("run")
+    bench.shut = []
     monkeypatch.setattr(runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=19.9e9))
     assert "19.9 GB" in bench.refused("run")
     monkeypatch.undo()
@@ -382,7 +384,7 @@ def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
     assert "is missing" in capfd.readouterr().out
     for path in ("u0/h.parquet", "a", "b"):
         first.keep(tmp_path / path, lambda p: p.write_text("x"))
-    good = {"items": {name: {"on": name in inputs.HOLDERS, "why": "gate"} for name in inputs.GATED}, "files": {"holders": "u0/h.parquet"}, "proofs": {"library": "a", "published": "b"}}
+    good = {"items": {name: {"on": name in inputs.HOLDERS, "why": "gate"} for name in inputs.GATED}, "files": {"holders": "u0/h.parquet"}, "proofs": {"library": "a", "company": "a", "published": "b"}, "gates": {"company": "a", "published": "b"}}
 
     def ask(**more):
         runner.TAKES_PART.write_text(json.dumps({**good, **more}))
@@ -391,7 +393,7 @@ def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
     assert ask() == good and runner.switches() == {name: name in inputs.HOLDERS for name in inputs.GATED}
     items = good["items"]
     for wrong in ({"items": {**items, "inquiry": {"on": False, "why": " "}}}, {"items": {**items, "inquiry": {"on": 0, "why": "x"}}}, {"items": {**items, "new": {"on": True, "why": "x"}}},
-                  {"items": {name: one for name, one in items.items() if name != "inquiry"}}, {"files": {}}, {"files": {"holders": "h", "news": "n"}}, {"proofs": {"library": "a"}},
+                  {"items": {name: one for name, one in items.items() if name != "inquiry"}}, {"files": {}}, {"files": {"holders": "h", "news": "n"}}, {"proofs": {"library": "a", "published": "b"}}, {"gates": {"company": "a"}},
                   {"items": {**items, "inquiry": {"on": True, "why": "x"}}}):
         with pytest.raises(runner.guard.Refused):
             ask(**wrong)
@@ -399,7 +401,90 @@ def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
     with pytest.raises(runner.guard.Refused):                                            # everything it lacks at once
         ask(items={**{name: one for name, one in items.items() if name != "inquiry"}, "holders_change": {"on": True}}, files={}, proofs={"library": "gone"})
     said = capfd.readouterr().out
-    assert all(what in said for what in ("item inquiry: \"on\"", "item inquiry: \"why\"", "file: holders", "proof: published", "gone is not under"))
+    assert all(what in said for what in ("item inquiry: \"on\"", "item inquiry: \"why\"", "file: holders", "proof: published", "proof: company", "gone is not under"))
+
+
+def test_three_proofs_and_two_gates_are_read(tmp_path, monkeypatch):
+    """Which columns each proof must name, which files it must be about, and that the gates are asked about the tables the study reads."""
+    wanted = {inputs.COMPANY: ["bp", inputs.AGE], inputs.PUBLISHED: ["size"]}
+    given = {"company items": tmp_path / "c/events.parquet", "published items": tmp_path / "p/manifest.json", "gates, company": tmp_path / "c/gates.json", "gates, published": tmp_path / "p/gates.json"}
+    first.keep(given["company items"], lambda p: p.write_text("events"))
+    first.keep_json(given["published items"], {"extra": {"file_sha256": {"size.npy": "9"}}})
+    for name in runner.GATES:
+        table = given[f"{name} items"]
+        first.keep_json(given[f"gates, {name}"], {"passed": name == "company", "table": {"file": table.name, "sha256": first.hash_file(table)}, "gates": {"one": {"passed": True}}})
+    for name in runner.PROOFS:
+        first.keep_json(tmp_path / f"{name}.json", {"of": name})
+    asked = []
+    monkeypatch.setattr(first, "DATA", tmp_path)
+    monkeypatch.setattr(first, "LIBRARY", {tmp_path / "f": ["factor"]})
+    monkeypatch.setattr(runner, "features", lambda proofs=True: given)
+    monkeypatch.setattr(runner, "takes_part", lambda: {"proofs": {name: f"{name}.json" for name in runner.PROOFS}})
+    monkeypatch.setattr(inputs, "catalogue", lambda path: wanted)
+    monkeypatch.setattr(runner.files, "proof", lambda said, folder, names, registered, repo, days: asked.append((said["of"], names, registered, days)))
+    assert runner.shut_gates() == ["the gates of the published items: it has not passed"]
+    study = SimpleNamespace(made_from={"inputs": {name: name for name in given}}, inputs=lambda: given)
+    for name in runner.PROOFS:
+        runner.Study.proven(study, name)
+    assert [a[:2] for a in asked] == [("library", ["factor"]), ("company", ["bp", inputs.AGE]), ("published", ["size"])] and all(len(a[3]) == 4 for a in asked)
+    assert asked[1][2]["c/events.parquet"] == "company items" and "p/size.npy" not in asked[1][2] and asked[2][2]["p/size.npy"] == "9"
+
+
+def test_proofs_and_gates_are_inputs_of_the_study_and_not_of_the_calibration(tmp_path, monkeypatch):
+    said = {"items": {}, "files": {}, "proofs": {name: f"{name}_proof.json" for name in runner.PROOFS}, "gates": {name: f"{name}_gates.json" for name in runner.GATES}}
+    monkeypatch.setattr(runner, "takes_part", lambda: said)
+    for name, file in (("company_items", "events"), ("published_items", "published")):
+        monkeypatch.setitem(sys.modules, f"quantagent.factors.{name}", SimpleNamespace(FOLDER=file))
+        monkeypatch.setattr(__import__("quantagent.factors", fromlist=["x"]), name, SimpleNamespace(FOLDER=file), raising=False)
+    more = {name: path.name for name, path in runner.features().items() if name not in runner.features(proofs=False)}
+    assert more == {"proof, library": "library_proof.json", "proof, company": "company_proof.json", "proof, published": "published_proof.json", "gates, company": "company_gates.json", "gates, published": "published_gates.json"}
+
+
+@pytest.fixture
+def opened(tmp_path):
+    for name in ("run/store/close.npy", "run/store/y5.npy", "run/sealed/list", "other/book", "run/mine/new", "data/dataset.parquet", "data/panel.parquet"):
+        first.keep(tmp_path / name, lambda p: pd.DataFrame({"a": [1]}).to_parquet(p))
+    guard = runner.Opened(tmp_path / "run/store", tmp_path / "run/mine", (tmp_path / "other", tmp_path / "data/dataset.parquet"), (tmp_path / "data",))
+    yield guard, tmp_path
+    guard.on = False
+
+
+def test_what_python_or_a_named_library_opens_is_refused_or_written_down(opened):
+    import polars
+    import pyarrow.dataset
+    import pyarrow.parquet
+
+    guard, folder = opened
+    before = pyarrow.parquet.read_table, pyarrow.dataset.dataset, polars.read_parquet, polars.scan_parquet
+    readers = [lambda p: p.read_bytes(), pd.read_parquet, lambda p: pyarrow.parquet.read_table(p), lambda p: pyarrow.dataset.dataset(str(p), format="parquet").to_table(), lambda p: polars.read_parquet(p),
+               lambda p: polars.scan_parquet(p).collect(), lambda p: pyarrow.dataset.dataset(source=[str(p)], format="parquet")]
+    (folder / "link").symlink_to(folder / "run/sealed/list")
+    for read in readers:
+        with guard as seen:
+            for name in ("run/store/y5.npy", "run/sealed/list", "other/book", "data/dataset.parquet", "link"):
+                with pytest.raises(PermissionError, match="before the registration"):
+                    read(folder / name)
+            seen.clear()
+            for name in ("data/panel.parquet", "run/store/close.npy", "run/mine/new"):
+                read(folder / name)
+            assert seen == {str(folder / "data/panel.parquet"), str(folder / "run/store/close.npy")}
+        read(folder / "other/book")                                                      # afterwards everything is as it was
+    with guard, pytest.raises(PermissionError):
+        pyarrow.dataset.dataset(str(folder / "data"))                                    # a folder with the labels in it
+    assert before == (pyarrow.parquet.read_table, pyarrow.dataset.dataset, polars.read_parquet, polars.scan_parquet)
+
+
+def test_the_calibration_closes_labels_ledger_and_every_audit_folder(tmp_path, monkeypatch):
+    made = []
+
+    def stop(*given):
+        made.append(given)
+        raise InterruptedError
+
+    monkeypatch.setattr(runner, "Opened", stop)
+    with pytest.raises(InterruptedError):
+        runner.calibrate(SimpleNamespace(first=earlier.FIRST, out=tmp_path / "out"))
+    assert made == [(earlier.FIRST.resolve() / "store", tmp_path / "out", (first.LABELS, first.LEDGER, earlier.FIRST.parent), (first.DATA,))] and earlier.FIRST.parent.name == "cycle33"
 
 
 # -- its own steps ---------------------------------------------------------------------------------------------------
@@ -421,14 +506,14 @@ def small(tmp_path_factory):
         first.keep_json(folder / "first/sealed/found/2019.json", {"main": {"accepted": [{"text": t} for t in texts]}})
         first.keep(folder / "first/sealed/scores/2019.npz", lambda p: np.savez(p, **before))
         pinned = {f"sealed/{name}": first.hash_file(folder / f"first/sealed/{name}") for name in ("found/2019.json", "scores/2019.npz")}
-        names = list(world.tables(store).values[inputs.PUBLISHED])
 
         def values(which):
             path = folder / f"{which}.parquet"
             if which == "library":
                 pd.read_parquet(store.folder / "library.parquet", filters=[("trade_date", "in", [pd.Timestamp(day) for day in days])]).to_parquet(path)
                 return path
-            table = world.tables(store).values[inputs.PUBLISHED]
+            table = world.tables(store).values[inputs.PUBLISHED if which == "published" else inputs.COMPANY]
+            names = list(table)
             start = int(store.sessions.searchsorted(runner.TRAINING_FROM))
             pd.concat([pd.DataFrame({"symbol": store.symbols, "trade_date": pd.Timestamp(day), **{n: table[n][:, store.sessions.get_loc(pd.Timestamp(day)) - start] for n in names}}) for day in days]).to_parquet(path)
             return path
@@ -505,6 +590,7 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
                         ("one_setting", lambda *a: calls.append(1) or make(*a))):
         monkeypatch.setattr(runner.calibration, name, value)
     (tmp_path / "items").write_text("x")
+    monkeypatch.setattr(runner, "shut_gates", lambda: [])
     monkeypatch.setattr(runner, "features", lambda proofs=True: {"company items": tmp_path / "items"} | ({"proof, library": tmp_path / "none"} if proofs else {}))
     monkeypatch.setattr(nets, "GRU_BLOCKS", (2,))
     monkeypatch.setattr(nets, "SMALL_BLOCKS", (1, 10))
@@ -548,6 +634,9 @@ def test_what_was_not_known_then_stops_the_day(small, monkeypatch):
         grid = runner.files.grid_on
         patch.setattr(runner.files, "grid_on", lambda files_, *a: -grid(files_, *a) if "published" in str(next(iter(files_))) else grid(files_, *a))
         with pytest.raises(ValueError, match=r"these inputs .*\['turnover_20', 'beta_250'\]"):
+            study().make_known(day)
+        patch.setattr(runner.files, "grid_on", lambda files_, *a: -grid(files_, *a) if "company" in str(next(iter(files_))) else grid(files_, *a))
+        with pytest.raises(ValueError, match=r"these inputs .*'ep_ttm'"):
             study().make_known(day)
 
 

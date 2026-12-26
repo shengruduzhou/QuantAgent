@@ -289,6 +289,16 @@ def hours(small: Mapping[str, float], gru: Mapping[str, float], rows: Mapping[in
     return {**out, "together": sum(out.values())}
 
 
+def of_members(time_of_gru: Mapping, blocks: Sequence[int]) -> dict[str, float]:
+    """The GRUs are fitted one after another: without some of them the fit takes the seconds of the others."""
+    return {"seconds": sum(time_of_gru["seconds"][str(block)] for block in blocks), "rows": time_of_gru["rows"]}
+
+
+def of_nets(row: Mapping) -> dict[str, float]:
+    """The small nets of a fit run side by side, so half of them need more than half the time: it is measured, not computed. The slower of the two levels counts."""
+    return {"seconds": max(row["seconds"]), "rows": row["rows"]}
+
+
 # -- the whole -------------------------------------------------------------------------------------------------------
 
 def blocks(cost: Mapping[str, float]) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -311,16 +321,17 @@ def calibrate(w: World, rows: Mapping[int, int], saved: Callable[[str, Callable[
 
     def timed() -> dict:
         trial = Trial(w, planted(w, signal_of_bars(w), max(LEVELS))[0])
-        return {"seconds": sum(s["seconds"] for s in trial.gru(nets.GRU_BLOCKS, gru)[1]), "rows": len(trial.rows(nets.GRU_BLOCKS).stock)}
+        return {"seconds": {str(s["block"]): s["seconds"] for s in trial.gru(nets.GRU_BLOCKS, gru)[1]}, "rows": len(trial.rows(nets.GRU_BLOCKS).stock)}
 
     time_of_gru = saved("time_of_gru", timed)
-    small_blocks, gru_blocks = blocks(hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, time_of_gru, rows))
+    small_blocks, gru_blocks = blocks(hours(of_nets(own), of_members(time_of_gru, nets.GRU_BLOCKS), rows))
+    half = None if small_blocks == nets.SMALL_BLOCKS else saved("time_of_half", lambda: one_setting(w, [target for target, _ in targets], settings, small_blocks))
     first = {seed: saved(f"noise_{seed}", lambda seed=seed: noise_run(w, seed, settings, small_blocks, gru_blocks, gru)) for seed in NOISE}
     again: dict[int, dict] = {}
     if over := [item for item, one in judge_noise(first, again)["items"].items() if one["holds"] is None]:
         again = {seed: saved(f"noise_{seed}", lambda seed=seed: noise_run(w, seed, settings, small_blocks, gru_blocks, gru, over)) for seed in AGAIN}
     found = saved("planted", lambda: planted_run(w, settings, small_blocks, gru_blocks, gru))
-    return {"items": items_of(w.names, w.groups), "drawn": [w.names[n] for n in drawn(w.names, w.groups)], "strength": [came for _, came in targets], "grid": grid, "time of the GRU": time_of_gru,
+    return {"items": items_of(w.names, w.groups), "drawn": [w.names[n] for n in drawn(w.names, w.groups)], "strength": [came for _, came in targets], "grid": grid, "time of the GRU": time_of_gru, "half the small nets": half,
             "rows of the study": {str(year): n for year, n in rows.items()}, "noise": {str(seed): one for seed, one in {**first, **again}.items()}, "planted": found}
 
 
@@ -334,7 +345,7 @@ class Chosen:
     small: nets.Settings
     small_blocks: tuple[int, ...]
     gru_blocks: tuple[int, ...]
-    cost: Mapping[str, float]
+    cost: Mapping[str, float]                    # of the members that are left
     noise: Mapping
     problems: tuple[str, ...]
 
@@ -343,7 +354,8 @@ def read(said: Mapping, items: Sequence[str]) -> Chosen:
     """``items``: the real items of the study. One that only left the round since then changes nothing; a new one needs a new calibration."""
     small = settings_of(choose(said["grid"]))
     own = next(one for one in said["grid"] if settings_of(one["settings"]) == small)
-    cost = hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, said["time of the GRU"], {int(year): n for year, n in said["rows of the study"].items()})
+    rows = {int(year): n for year, n in said["rows of the study"].items()}
+    cost = hours(of_nets(own), of_members(said["time of the GRU"], nets.GRU_BLOCKS), rows)
     runs = {int(seed): one for seed, one in said["noise"].items()}
     noise_ = judge_noise({seed: runs[seed] for seed in NOISE if seed in runs}, {seed: runs[seed] for seed in AGAIN if seed in runs})
     halved, problems = blocks(cost), []
@@ -353,8 +365,14 @@ def read(said: Mapping, items: Sequence[str]) -> Chosen:
         problems.append(f"control 2: a learner finds something in pure noise: {[item for item, one in noise_['items'].items() if one['holds'] is not True]}")
     if weak := [name for name in model.LEARNERS if not said["planted"]["items"][name]["t"] >= LEAST_T]:
         problems.append(f"control 2: the planted signal is not found by {weak}")
-    if cost["together"] / (2 if halved[0] != nets.SMALL_BLOCKS else 1) > MOST_HOURS:
-        problems.append("with half the members the study still takes more than 24 hours on the card")
+    if halved[0] != nets.SMALL_BLOCKS:
+        half = said.get("half the small nets")
+        if not half or settings_of(half["settings"]) != small or any(len(epochs) != len(halved[0]) for epochs in half["epochs"]):
+            problems.append("half the members are needed, and how long half the small nets take was not measured")
+        else:
+            cost = hours(of_nets(half), of_members(said["time of the GRU"], halved[1]), rows)
+            if not cost["together"] <= MOST_HOURS:
+                problems.append(f"with half the members the study still takes more than {MOST_HOURS} hours on the card")
     return Chosen(small, *halved, cost, noise_, tuple(problems))
 
 
