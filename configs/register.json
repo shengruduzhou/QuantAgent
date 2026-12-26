@@ -312,6 +312,15 @@
       "registration": "docs/research/preregistrations/ALPHA_C33_preregistration.md"
     },
     {
+      "id": "ALPHA_C34",
+      "kind": "edge",
+      "question": "因子研究第二轮：再加上三个公司财报数字，选股能不能多赚？",
+      "status": "preparing",
+      "result": "设计和程序在第一轮出结果之前就写定了：第一轮的结论是“有效”或“无法判定”时，各跑哪一种设计已经写死，是其他结论就不跑。还没有算过任何收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/ALPHA_C34_preregistration.md"
+    },
+    {
       "id": "FUND_F33",
       "kind": "edge",
       "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",
