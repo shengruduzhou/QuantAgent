@@ -382,6 +382,12 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 文件只印“营业总收入”的填 `total_revenue`；含金融业务的集团与“营业收入”口径不同（约 1.2% 的报告相差 >1%）。
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
+- **公司特征表** `company_items_v1/r2/company_events.parquet`（`factors/company_items.py`，51 项）：文献中只用五个首报数（收入、归母净利润、经营现金流、总资产、归母净资产）、
+  股本和认证面板就能算的特征。表里每行是一家公司已知账目变动的一个交易日；`load` 按哈希读表，再配上股价、股本和申万一级行业。公式、出处及与原论文的不同都写在 `ITEMS` 里。
+  - 最新报告按法规逾期、超过 300 天、缺任何一个读数、分母不为正，或所涉季度内总资产翻倍/减半（或无从判断）：一律为空，不用旧值顶替。
+  - 首报值就是文件所印的数：公司自己印错的照留；只有我们读错单位的一处更正（`MISREAD`，300048.SZ 2014 年报经营现金流）。
+  - 比率在分母接近零时极大（毛利变动可达 1e10；停牌后的公告换手比可达 3,686），使用前先取截面排名。
+  - `announcement_*` 从公告日的下一个交易日算起；巨潮的公告日多为前一晚发布的次日，故市场当天的第一反应不在内。检查 `scripts/u0_company_items.py check` → `checks.json`。
 - **别家公司的报告**：巨潮有 71 份文件挂在另一家名下，列在 `configs/fundamentals_other_company.csv`，改用该公司自己的下一份文件；建表时新发现的不给值（`OTHER_COMPANY`）并列入清单，核对后加进该文件。
 - **手工更正** `configs/fundamentals_corrections.csv`，读数之后套用；`value` 留空 = 去掉该读数。编号或字段不明、值 ≠ 印刷数 × 单位、重复、缺引文或说明，以及引文（不计空白）不在该文件已存正文里的，整个构建拒绝。
 - **重建检查**（`truncation`，最后一步）：在每个截断日只用当日以前的公告重做全部步骤，与发布的表逐格比较，任何差异或某表没有行即失败。
