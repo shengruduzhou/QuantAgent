@@ -238,13 +238,14 @@ def judge(table: pd.DataFrame, gone: set[str]) -> dict[str, dict]:
 
 
 def again(raw: Path, table: pd.DataFrame, many: int, seed: int = 20261227) -> dict:
-    """The hour once more, by the clock and without the code above, for stock-days drawn at random."""
+    """The hour once more, by the clock and without the code above, for stock-days drawn at random. The source's prices are
+    those of float32 (4.1700001); the table has them to a tenth of a cent, as ``minute_bars.sessions`` does."""
     other, drawn = [], table[table["morning_status"].eq(OK)].sample(many, random_state=seed)
     for row in drawn.itertuples():
         day = pd.Timestamp(row.trade_date)
         bars = pd.read_parquet(raw / f"{row.symbol[-2:]}/{row.symbol[:6]}.parquet", filters=[("timestamp", ">", day + pd.Timedelta(hours=10)),
                                                                                          ("timestamp", "<=", day + pd.Timedelta(hours=11))]).query("volume > 0")
-        want = [bars["turnover"].sum() / bars["volume"].sum(), bars["volume"].sum(), bars["turnover"].sum(), bars["high"].max(), bars["low"].min()]
+        want = [bars["turnover"].sum() / bars["volume"].sum(), bars["volume"].sum(), bars["turnover"].sum(), round(bars["high"].max(), 3), round(bars["low"].min(), 3)]
         if not np.allclose([row.close, row.volume, row.amount, row.high, row.low], want, rtol=1e-9, atol=0):
             other.append(f"{row.symbol} {day.date()}")
     return {"passed": not other and len(drawn) == many, "rows": len(drawn), "other": other[:10]}
