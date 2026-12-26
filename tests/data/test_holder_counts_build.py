@@ -141,8 +141,19 @@ def test_second_source_is_compared_like_with_like_and_never_asked_without_the_fl
         body = {"rows": [{"SECURITY_CODE": c, "END_DATE": f"{end} 00:00:00", "HOLDER_NUM": n, "HOLD_NOTICE_DATE": end}
                          for c, n in rows]}
         (raw / f"{end}.json.gz").write_bytes(gzip.compress(json.dumps(body).encode()))
-    build.cmd_holders_second_source(_args(root))
+    before = json.loads((root / "holders_v1" / "holders.manifest.json").read_text())["extra"]["gates"]
+    assert before["G3_equal_to_the_second_source"] == "NOT_RUN"
+    assert build.cmd_holders_second_source(_args(root)) == 4
     found = json.loads((root / "holders_v1" / "second_source.json").read_text())
+    manifest = json.loads((root / "holders_v1" / "holders.manifest.json").read_text())
+    checks = json.loads((root / "holders_v1" / "checks.json").read_text())
+    assert manifest["quality_status"] == "failed" and manifest["extra"]["gates"]["G3_equal_to_the_second_source"] == "FAIL"
+    assert manifest["extra"]["gate_3"]["table_sha256"] == found["table_sha256"]
+    assert manifest["extra"]["gate_3"]["second_source_sha256"] == build.hash_file(root / "holders_v1" / "second_source.json")
+    assert checks["gates"]["G3_equal_to_the_second_source"]["status"] == "FAIL"
+    assert [w for w in manifest["warnings"] if w.startswith("G3")] == ["G3_equal_to_the_second_source is FAIL"]
+    with pytest.raises(SystemExit, match="gate 3 has failed"):
+        build.cmd_holders_sheet(_args(root))
     gate = found["G3_equal_to_the_second_source"]
     # the A-share count of 000002 counts as equal
     assert (gate["compared"], gate["equal"], gate["equal_to_the_a_share_number_only"], gate["status"]) == (3, 2, 1, "FAIL")
@@ -337,15 +348,32 @@ def test_gate_3_needs_the_share_equal_overall_and_the_share_compared(monkeypatch
 
 def test_a_listed_one_class_cell_keeps_no_total_and_must_read_as_listed(root):
     listed = build.HOLDERS_ONE_CLASS
-    listed.write_text("announcement_id,read_number,holders_a,note\na2,30000,30000,n\n")
-    build.cmd_holders(_args(root))
-    row = pd.read_parquet(root / "holders_v1" / "holders.parquet").set_index("announcement_id").loc["a2"]
-    assert pd.isna(row["holders"]) and pd.isna(row["holders_later"])
-    assert (row["holders_a"], row["quality"], row["quality_status"]) == (30000, "one_class", "NO_VALUE")
+    head = "announcement_id,read_number,holders_a,note\n"
+    for tag, a, kept in (("v1", "30000", 30000), ("v3", "", None)):
+        listed.write_text(f"{head}a2,30000,{a},n\n")
+        build.cmd_holders(_args(root, tag=tag))
+        row = pd.read_parquet(root / f"holders_{tag}" / "holders.parquet").set_index("announcement_id").loc["a2"]
+        assert pd.isna(row["holders"]) and pd.isna(row["holders_later"])
+        assert (row["quality"], row["quality_status"]) == ("one_class", "NO_VALUE")
+        assert pd.isna(row["holders_a"]) if kept is None else row["holders_a"] == kept
     for wrong in ("a2,29999,29999,n", "zz,30000,30000,n", "a3,30000,30000,n"):
-        listed.write_text(f"announcement_id,read_number,holders_a,note\n{wrong}\n")
+        listed.write_text(f"{head}{wrong}\n")
         with pytest.raises(SystemExit, match="does not|do not"):
             build.cmd_holders(_args(root, tag="v2"))
+
+
+@pytest.mark.parametrize("behind, total, quality", [
+    ("公司除A股股东外,公司另有H股46户。", 30046, "read_sum"),
+    ("股东总数:30,046,其中:A股:30,000;H股:46。另有H股股东46户", 30046, "read")])
+def test_a_listed_cell_takes_the_second_class_the_report_gives(root, behind, total, quality):
+    with sqlite3.connect(build.text_stores(root)[0]) as db:
+        db.execute("UPDATE filings SET text_z = ? WHERE announcement_id = 'a2'",
+                   (zlib.compress((ROW.format("30,000") + behind).encode()),))
+    build.HOLDERS_ONE_CLASS.write_text("announcement_id,read_number,holders_a,note\na2,30000,30000,n\n")
+    build.cmd_holders(_args(root))
+    row = _table(root).loc["a2"]
+    assert (row["holders"], row["holders_a"], row["quality"], row["quality_status"]) == (total, 30000, quality, "OK")
+    assert "||" in row["snippet"]
 
 
 def test_a_document_the_corrections_table_empties_keeps_no_number(root, monkeypatch, tmp_path):

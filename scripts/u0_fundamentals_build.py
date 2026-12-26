@@ -1073,7 +1073,8 @@ HOLDER_WORKERS = 3
 #: G4: the jumps beyond this factor are listed      G5: misreadings a blind reading of 240 rows may find
 HOLDERS_MIN_NUMBER, HOLDERS_MIN_EQUAL, HOLDERS_MIN_EQUAL_CELL = 0.97, 0.99, 0.98
 HOLDERS_JUMP, HOLDERS_MAX_MISREAD = 5.0, 1
-#: gate 3 also needs the vendor to hold this share of the table's numbers (v3, before the floor: 0.927)
+#: gate 3 also needs the vendor to hold this share of the table's numbers. The floor was set after v3 had been
+#: seen (0.927): it guards against a later loss and is no evidence for this table
 HOLDERS_MIN_COMPARED = 0.90
 HOLDERS_REPORT, HOLDERS_RAW = "RPT_HOLDERNUM_DET", "holder_counts_eastmoney"
 HOLDERS_PAGES, HOLDERS_REFETCH = "holder_pages.sqlite", ("pages_not_stored", "no_number")
@@ -1094,23 +1095,57 @@ def wrong_documents() -> set[str]:
     return set(blank.index[blank == len(FIELDS)])
 
 
-def mark_one_class(table: pd.DataFrame) -> None:
-    """The listed cells that count one share class: no total, the number under the A shares, in place.
+def mark_one_class(table: pd.DataFrame, root: Path) -> None:
+    """The listed cells that count one share class or do not add up, in place.
 
-    ``read_number`` in the list is what the reader takes from the cell; a row that is missing or reads
-    otherwise ends the build.
+    Where the report gives the other class as well (``holder_counts.second_classes``), ``holders`` is the
+    sum, or the total where the report prints it. Where it does not, ``holders`` is empty (``one_class``)
+    and ``holders_a`` holds the A count if the report says that it is one. A later number stays only if
+    the report prints it with classes that add up to it. ``read_number`` in the list is what the reader
+    takes from the cell; a row that is missing or reads otherwise ends the build.
     """
     listed = pd.read_csv(HOLDERS_ONE_CLASS, dtype=str, keep_default_na=False)
+    texts = holder_whole_texts(root, list(listed["announcement_id"]))
     place, problems = dict(zip(table["announcement_id"], table.index)), []
     for row in listed.itertuples():
         i = place.get(row.announcement_id)
         if i is None or pd.isna(table.at[i, "holders"]) or table.at[i, "holders"] != int(row.read_number):
             problems.append(row.announcement_id)
             continue
-        table.loc[i, ["holders", "holders_later", "later_date_kind"]] = pd.NA, pd.NA, None
-        table.loc[i, ["holders_a", "quality"]] = int(row.holders_a), "one_class"
+        text, later = texts.get(row.announcement_id, ""), table.at[i, "holders_later"]
+        if pd.notna(later) and not holder_counts.breakdown_adds_up(text, int(later)):
+            table.loc[i, ["holders_later", "later_date_kind"]] = pd.NA, None
+        a = int(row.holders_a) if row.holders_a else None
+        other = holder_counts.second_classes(text, a) if a else None
+        if other is None:
+            table.loc[i, ["holders", "holders_a"]] = pd.NA, pd.NA if a is None else a
+            table.at[i, "quality"] = "one_class"
+            continue
+        total = a + sum(other[0].values())
+        table.loc[i, ["holders", "holders_a"]] = total, a
+        table.at[i, "quality"] = "read" if holder_counts.breakdown_adds_up(text, total) else "read_sum"
+        table.at[i, "snippet"] = f"{table.at[i, 'snippet']} || {other[1]}"
     if problems:
         raise SystemExit(f"{HOLDERS_ONE_CLASS}: the table does not read these as listed: {problems}")
+
+
+def holder_whole_texts(root: Path, ids: list[str]) -> dict[str, str]:
+    """The stored text of each document and, behind it, the pages of it that were fetched again."""
+    texts: dict[str, str] = {}
+    for store in text_stores(root):
+        db = sqlite3.connect(read_only(store), uri=True)
+        for aid in ids:
+            if found := db.execute("SELECT text_z FROM filings WHERE announcement_id = ?", (aid,)).fetchone():
+                texts[aid] = zlib.decompress(found[0]).decode("utf-8", "replace") if found[0] else ""
+        db.close()
+    pages_store = root / "_raw" / HOLDERS_PAGES
+    if pages_store.exists():
+        db = sqlite3.connect(read_only(pages_store), uri=True)
+        for aid in list(texts):
+            if pages := holder_pages.stored_pages(db, aid):
+                texts[aid] += "\f。" + "\f".join(text for text, _ in pages)
+        db.close()
+    return texts
 
 
 def read_only(store: Path) -> str:
@@ -1307,7 +1342,7 @@ def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     table.loc[wrong, ["later_date_kind", "label", "snippet"]] = None
     table.loc[wrong, "quality"] = "wrong_document"
     table["other_values"] = [[] if w else v for v, w in zip(table["other_values"], wrong)]
-    mark_one_class(table)
+    mark_one_class(table, args.root)
     table["source"], table["source_endpoint"] = "cninfo", "static finalpage document"
     table["quality_status"] = np.where(table["holders"].notna(), "OK", "NO_VALUE")
     table = table.sort_values(["symbol", "report_period"]).reset_index(drop=True)
@@ -1379,17 +1414,20 @@ def holder_gates(table: pd.DataFrame, first: pd.DataFrame, master: pd.DataFrame)
                              "written_by": "the readers of holders_<tag>_for_readers, not by this program"}}
 
 
-def record_gates(manifest: Path, gates: dict) -> None:
-    """A manifest says passed only if every gate was run and passed."""
+def record_gates(manifest: Path, gates: dict, **extra) -> None:
+    """A manifest says passed only if every gate was run and passed; gates run later are merged into it."""
     body = json.loads(manifest.read_text(encoding="utf-8"))
-    status = {name: gate.get("status", "reported") for name, gate in gates.items()}
-    body["extra"]["gates"] = status
-    body["warnings"] = [*body["warnings"], *(f"{name} is {s}" for name, s in status.items() if s in ("NOT_RUN", "FAIL"))]
+    status = body["extra"].get("gates", {}) | {name: gate.get("status", "reported") for name, gate in gates.items()}
+    body["extra"] |= {"gates": status, **extra}
+    body["warnings"] = [w for w in body["warnings"] if not re.match(r"G\d_\w+ is ", w)] + [
+        f"{name} is {s}" for name, s in status.items() if s in ("NOT_RUN", "FAIL")]
     if "FAIL" in status.values():
         body["quality_status"] = "failed"
-    elif body["warnings"] and body["quality_status"] == "passed":
-        body["quality_status"] = "warning"
-    manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+    elif body["quality_status"] != "failed":
+        body["quality_status"] = "warning" if body["warnings"] else "passed"
+    unfinished = manifest.with_name(f".{manifest.name}.unfinished")
+    unfinished.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(unfinished, manifest)
 
 
 def unfinished_folder(out: Path, hint: str) -> Path:
@@ -1511,7 +1549,10 @@ def cmd_holders_second_source(args) -> int:
     result, differences = out / "second_source.json", out / "second_source_differences.csv"
     if result.exists():
         raise SystemExit(f"refusing to overwrite {result}")
-    table = pd.read_parquet(out / "holders.parquet")
+    table, table_sha = pd.read_parquet(out / "holders.parquet"), hash_file(out / "holders.parquet")
+    checks = json.loads((out / "checks.json").read_text(encoding="utf-8"))
+    if checks["table_sha256"] != table_sha:
+        raise SystemExit(f"{out / 'checks.json'} belongs to another table")
     ends = pd.date_range(table["report_period"].min(), table["report_period"].max(), freq="QE")
     raw = args.root / "_raw" / HOLDERS_RAW
     if args.allow_network:
@@ -1523,13 +1564,18 @@ def cmd_holders_second_source(args) -> int:
     for path, frame in ((differences, differ), (outliers, one_report_outliers(table, vendor))):
         frame.to_csv(path.with_name(f".{path.name}.unfinished"), index=False, encoding="utf-8-sig")
         os.replace(path.with_name(f".{path.name}.unfinished"), path)
-    unfinished = result.with_name(f".{result.name}.unfinished")
-    unfinished.write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "vendor": seen, **found,
-                                  "differences_sha256": hash_file(differences),
-                                  "misprints_known_only_afterwards_sha256": hash_file(outliers)},
-                                 ensure_ascii=False, indent=1),
-                      encoding="utf-8")
-    os.replace(unfinished, result)
+    verdict = json.dumps({"table_sha256": table_sha, "vendor": seen, **found,
+                          "differences_sha256": hash_file(differences),
+                          "misprints_known_only_afterwards_sha256": hash_file(outliers)}, ensure_ascii=False, indent=1)
+    # the manifest and the checks first: second_source.json, written last, says that the run is complete
+    name = "G3_equal_to_the_second_source"
+    record_gates(out / "holders.manifest.json", {name: found[name]},
+                 gate_3={"table_sha256": table_sha, "second_source_sha256": hashlib.sha256(verdict.encode()).hexdigest()})
+    checks["gates"][name] = found[name]
+    for path, content in ((out / "checks.json", json.dumps(checks, ensure_ascii=False, indent=1)), (result, verdict)):
+        unfinished = path.with_name(f".{path.name}.unfinished")
+        unfinished.write_text(content, encoding="utf-8")
+        os.replace(unfinished, path)
     gate = found["G3_equal_to_the_second_source"]
     print(json.dumps({**{k: v for k, v in gate.items() if k != "by_cell"},
                       **{k: v for k, v in found.items() if k != "G3_equal_to_the_second_source"}}, ensure_ascii=False))
@@ -1678,6 +1724,9 @@ def cmd_holders_sheet(args) -> None:
     """``<root>/holders_<tag>_for_readers/sheet_<n>.csv`` for blind readers; the program's answers go elsewhere."""
     folder, key = args.root / f"holders_{args.tag}_for_readers", args.root / f"holders_{args.tag}_reader_key"
     partial_folder, partial_key = (unfinished_folder(path, "move it aside") for path in (folder, key))
+    manifest = json.loads((args.root / f"holders_{args.tag}" / "holders.manifest.json").read_text(encoding="utf-8"))
+    if manifest["extra"]["gates"]["G3_equal_to_the_second_source"] == "FAIL":
+        raise SystemExit("gate 3 has failed for this table: no sheet for readers")
     table = pd.read_parquet(args.root / f"holders_{args.tag}" / "holders.parquet")
     sample = holder_sample(table)
     texts = holder_read_texts(args.root, sample)

@@ -5,7 +5,8 @@ from datetime import date
 
 import pytest
 
-from quantagent.data.ashare.holder_counts import LATER_KINDS, QUALITY, read_holders, read_number
+from quantagent.data.ashare.holder_counts import (LATER_KINDS, QUALITY, breakdown_adds_up, read_holders, read_number,
+                                                   second_classes)
 
 YEAR = date(2014, 12, 31)
 QUARTER = date(2024, 3, 31)
@@ -283,3 +284,52 @@ def test_a_wrapped_table_of_a_capital_is_not_read():
     assert read("报告期末股本" + values + "股东总数").holders is None
     assert read("报告期末普通股" + values + "总额").holders is None
     assert read("报告期末普通股" + values + "股东总数").holders == 1000000
+
+
+@pytest.mark.parametrize("text, a, other", [
+    ("报告期末普通股股东总数179,149(A股);33(H股) 年度报告", 179149, {"H": 33}),
+    ("股东总数97,223(A股))3,110(H股) 前十名", 97223, {"H": 3110}),
+    ("股东总数 325,694 (A 股) 46(H 股)", 325694, {"H": 46}),
+    ("94,553(其中A股股东数294,511户;H股股东数42户)披露日前303,233(其中A股股东数303,190户;H股股东数43户)", 294511, {"H": 42}),
+    ("公司A股股东户数为126,118户,H股登记股东户数为236户。", 126118, {"H": 236}),
+    ("股东总数A股:171,202户 报告期末表决权恢复的优先股股东 不适用 -3- H股:5,238户", 171202, {"H": 5238}),
+    ("股东总数(户)212,746名A股股东及566名H股登记股东", 212746, {"H": 566}),
+    ("股东总数64,587 持股情况。注4:除A股股东外,公司另有H股216户。", 64587, {"H": 216}),
+    ("股东总数:51,885,其中:A股:27,533;B股:24,352。", 27533, {"B": 24352}),
+])
+def test_the_second_class_is_found_as_the_reports_print_it(text, a, other):
+    assert second_classes(text, a)[0] == other
+
+
+@pytest.mark.parametrize("text, a", [
+    ("股东总数(户)A股:26,313;B股: 截至报告期末表决权恢复的优先股股东总数(户)0", 26313),
+    ("股东总数 24,453 年度报告披露日前上一月末 27,533", 24453),
+    ("126,118户,H股登记股东户数为236户。126,118户,H股股东237户", 126118),                # two numbers for one class
+    ("股东总数 5,000 户。" + "x" * 80 + "H股股东12户", 5000),                             # too far to belong to it
+    ("股东总数 5,000 H股:5,856,000股", 5000),
+])
+def test_a_second_class_that_is_not_there_or_not_clear_is_not_made_up(text, a):
+    assert second_classes(text, a) is None
+
+
+def test_a_total_is_printed_only_with_classes_that_add_up_to_it():
+    assert breakdown_adds_up("股东总数:51,885,其中:A股:27,533;B股:24,352", 51885)
+    assert breakdown_adds_up("303,233(其中A股股东数303,190户;H股股东数43户)", 303233)
+    assert not breakdown_adds_up("94,553(其中A股股东数294,511户;H股股东数42户)", 94553)
+    assert not breakdown_adds_up("年度报告披露日前 27,533", 27533)
+
+
+def test_a_date_that_says_it_is_not_the_period_end_is_a_later_one():
+    reading = read("报告期末股东总数 3,000 户。年度报告披露日前一个月末(非报告期末)股东总数 9,000 户。")
+    assert (reading.holders, reading.holders_later) == (3000, 9000)
+    assert read("披露日前一个月末(非报告期末)股东总数 9,000 户").holders is None
+
+
+def test_an_amount_of_shares_written_apart_is_not_a_count():
+    assert read("股东总数为 2,500,000 股。").holders is None
+    assert read("股东总数 2,500 股东性质").holders == 2500
+
+
+def test_a_wrapped_table_of_preferred_holders_is_not_read():
+    values = " 12 本年度报告披露日 13 报告期末 0 年度报告披露日 0 股东总数"
+    assert read("报告期末优先股股" + values).holders is None

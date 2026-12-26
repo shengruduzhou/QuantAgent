@@ -110,6 +110,57 @@ _CLASS_COUNTS = (
 )
 
 
+#: the count of another share class that stands with the A count (text without white space): directly behind
+#: it ("179,149(A股);33(H股)"), a little further on, or in a note that says the company also has them
+_PAIR = re.compile(rf"(?:户|名)?\(A股\)\)?[、,;:]*(?P<n>{_NUM})(?:户|名)?\((?P<c>[HB])股\)")
+_BEHIND = (
+    re.compile(rf"(?<![A-Za-z])(?P<c>[HB])股(?:登记)?(?:股东)?(?:户数|人数|总数|数)?(?:为|:)?(?P<n>{_NUM})(?![\d,]*股|[\d.,]*%|年|月)"),
+    re.compile(rf"(?P<n>{_NUM})(?:户|名)(?P<c>[HB])股(?:登记)?股东"))
+_BESIDES = re.compile(rf"另有(?P<c>[HB])股(?:股东)?(?P<n>{_NUM})户")
+#: how far behind the A count its companion may stand, in characters without white space
+_CLASS_REACH = 60
+
+
+def _as_printed(number: int) -> str:
+    return rf"(?<![\d,.])(?:{number:,}|{number})(?!\d|,\d)"
+
+
+def second_classes(text: str, a: int) -> tuple[dict[str, int], str] | None:
+    """({"H" or "B": holders}, where they were read) for a report that prints ``a`` A-share holders.
+
+    None when the report gives no other class, or gives one class two different numbers.
+    """
+    flat, found, where = _Text(text).flat, {}, []
+
+    def note(match: re.Match, start: int, end: int) -> None:
+        number, values = int(match["n"].replace(",", "")), found.setdefault(match["c"], set())
+        if number not in values:
+            values.add(number)
+            where.append(flat[max(0, start - 30):end + 3])
+
+    for here in re.finditer(_as_printed(a), flat):
+        if pair := _PAIR.match(flat, here.end()):
+            note(pair, here.start(), pair.end())
+            continue
+        tail = flat[here.end():here.end() + _CLASS_REACH]
+        if hits := [m for pattern in _BEHIND if (m := pattern.search(tail))]:
+            first = min(hits, key=re.Match.start)
+            note(first, here.start(), here.end() + first.end())
+    for match in _BESIDES.finditer(flat):
+        note(match, match.start(), match.end())
+    if not found or any(len(values) != 1 for values in found.values()):
+        return None
+    return {name: values.pop() for name, values in found.items()}, " | ".join(where)
+
+
+def breakdown_adds_up(text: str, total: int) -> bool:
+    """Whether the report prints ``total`` followed by an A count and another class that add up to it."""
+    pattern = (rf"{_as_printed(total)}(?:户)?[,;(]*其中:?A股(?:股东)?(?:户数|数)?(?:为|:)?(?P<a>{_NUM})(?:户)?[;,、]+"
+               rf"[HB]股(?:股东)?(?:户数|数)?(?:为|:)?(?P<n>{_NUM})")
+    return any(int(m["a"].replace(",", "")) + int(m["n"].replace(",", "")) == total
+               for m in re.finditer(pattern, _Text(text).flat))
+
+
 @dataclass(frozen=True)
 class HolderReading:
     holders: int | None = None              # at the period end
@@ -172,7 +223,7 @@ def read_number(text: str) -> tuple[int | None, str | None, int]:
     tight = rest.lstrip()
     if not grouped and re.match(r"20\d\d\s*年\s*(?:\d{1,2}\s*月|末|底)", text):
         return None, "no_number", used              # a date, not a count
-    if re.match(r"股(?!东)", rest):
+    if re.match(r"股(?!东)|\s+股(?!\s*[\u4e00-\u9fff])", rest):
         return None, "uncertain_digits", used       # "2,500,000股" is an amount of shares
     if tight[:1] in ("%", "万", "亿") and tight[:2] not in ("万元", "亿元"):
         return None, "uncertain_digits", used
@@ -233,7 +284,7 @@ def _when(label: str, period: date) -> str | None:
         return "month_end_before_publication" if month_end else \
             "fifth_session_before_publication" if fifth else "stated_date"
     said = list(_LATER.finditer(label))
-    if not said or any(m.start() >= said[-1].end() for m in _END_AGAIN.finditer(label)):
+    if not said or ("非报告期" not in label and any(m.start() >= said[-1].end() for m in _END_AGAIN.finditer(label))):
         return "end"
     if month_end:
         return "month_end_before_publication"
@@ -312,8 +363,9 @@ def split_mentions(text: str) -> list[Mention]:
         for match in pattern.finditer(doc.flat):
             # the labels wrap, and a page can end inside them: the table's title or the rest of its labels must
             # name holders, and the words before the first value must not name a capital
+            last = "m" if "m" in match.groupdict() else "n"
             if not re.search(r"股东|东总数", doc.flat[max(0, match.start() - 120):match.end() + 400]) or re.search(
-                    r"股本|股份", doc.flat[match.start():match.start("n")]):
+                    r"股本|股份|优先", doc.flat[match.start():match.start(last)]):
                 continue
             window = doc.flat[match.start():match.end() + 200]
             later = "fifth_session_before_publication" if re.search(r"第[五5]个?交易日", window) else \
@@ -535,4 +587,5 @@ def read_holders(text: str | None, period: date, lowest: int = PLAUSIBLE[0],
         split_label=split)
 
 
-__all__ = ["LATER_KINDS", "PLAUSIBLE", "QUALITY", "HolderReading", "Mention", "mentions", "read_holders", "read_number", "split_mentions"]
+__all__ = ["LATER_KINDS", "PLAUSIBLE", "QUALITY", "HolderReading", "Mention", "breakdown_adds_up", "mentions", "read_holders",
+           "read_number", "second_classes", "split_mentions"]
