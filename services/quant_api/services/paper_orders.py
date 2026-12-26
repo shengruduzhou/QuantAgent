@@ -48,13 +48,13 @@ from datetime import datetime, timezone
 import fcntl
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import socket
 from threading import Event, RLock, Thread
 from typing import Any, Callable, Mapping
 
-import pandas as pd
 from pyarrow import ArrowException
 
 from quantagent.domain.idempotency import IdempotencyStore, IdempotencyStoreCorruption
@@ -87,10 +87,6 @@ from quantagent.paper.broker import (
     PaperBroker,
 )
 from quantagent.paper import orders as po
-from quantagent.paper.continuous_execution import (
-    ContinuousPaperExecutionBlocked,
-    _apply_session_corporate_actions,
-)
 from quantagent.paper.risk import RiskEngine, RiskLimits, load_industry_map
 from quantagent.paper.portfolio import Portfolio
 from quantagent.safety.operating_mode import (
@@ -712,12 +708,15 @@ class PaperOrderService:
         if request.symbol not in self.market.stocks() and not self._held().get(request.symbol):
             return "not_in_panel", f"the local panel has no prices of {request.symbol}"
         sell = request.normalised_side == "SELL"
+        if not sell and (why := self.market.not_to_buy(request.symbol, self.market.next_session())):
+            return why, f"{request.symbol} cannot be bought: {REASONS[why]}"
         lots = self.manager._exchange_quantity_rejection(WireOrder(
             "preview", request.symbol, OrderSide.SELL if sell else OrderSide.BUY, int(request.quantity), OrderType.LIMIT))
         return ("invalid_lot", lots) if lots else None
 
     def preview(self, symbol: str, side: str, quantity: int, limit_price: float | None = None) -> dict[str, Any]:
         """What an order would cost at the last close, for which session it is, and what would refuse it. Writes nothing."""
+        self._require_current()
         request = PaperOrderRequest("preview", "preview", symbol, side, quantity, limit_price, "", signal_id="preview")
         request.validate()
         with self._lock:
@@ -734,11 +733,14 @@ class PaperOrderService:
                 "symbol": symbol, "name": self.market.name(symbol), "side": request.normalised_side, "quantity": int(quantity),
                 "limitPrice": limit_price, "session": session, "sendable": never is None,
                 "refusals": [reason_of(never[0])] if never else [reason_of(MARKET_DATA_INVALID)] if broken else [],
-                "last": None, "estimate": None, "industry": None}
+                "last": None, "announced": None, "estimate": None, "industry": None}
             if bar is None or (never and never[0] == "not_in_panel"):
                 return answer
             last, day = self.market.close_before(symbol, session)
             answer["last"] = {"close": last, "date": day}
+            # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
+            if announced := self.market.announced(symbol, session)[0]:
+                answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
             order = po.Order(symbol, request.normalised_side, float(quantity), po.MARKETABLE_LIMIT, bar.last_price, board=bar.board)
             if (fill := self.broker.quote(order, bar)) is not None:
                 answer["estimate"] = self._economics(fill) | {
@@ -750,6 +752,9 @@ class PaperOrderService:
             answer["industry"] = self.broker.industry_map.get(symbol)
             if not never and (refused := self.broker.would_refuse(order, bar)):
                 answer["refusals"] = [reason_of(refused)]
+            elif (fill and order.side == po.BUY and answer["estimate"]["cashAfter"] < 0  # the limits do not count the costs
+                  and fill.price <= (limit_price or math.inf)):
+                answer["refusals"] = [reason_of("cash_available")]
             return answer
 
     @staticmethod
@@ -834,11 +839,11 @@ class PaperOrderService:
         unknown = sorted(symbol for symbol, credit in credits.items() if credit is None)
         if unknown:
             # Without evidence an ex-date would look like a loss: the account keeps its last measured value instead.
-            self.blocked = {"session": session, "symbols": unknown}
+            self.blocked = {"session": session, "symbols": unknown, "unread": self._unread_dividends(session)}
             return None
         self.blocked = None
         self._book_ex_dates(session, credits)
-        for symbol, (cash, shares) in credits.items():
+        for symbol, (cash, shares, _) in credits.items():
             self.broker.marks[symbol] = (closing[symbol] - cash) / (1 + shares)
         keys = [key for key, day in self._waiting().items() if day == session]
         ordered = [str(self.claims.get(key).payload["request"]["symbol"]) for key in keys]
@@ -857,24 +862,23 @@ class PaperOrderService:
         self._closing = {symbol: self.broker.marks[symbol] for symbol in self._held()}
         return results
 
-    def _book_ex_dates(self, session: str, credits: Mapping[str, tuple[float, float]]) -> None:
-        """Dividends and new shares, once each. New shares that no whole number of a lot can express are booked in cash."""
-        for symbol, (cash, shares) in credits.items():
-            if not cash and not shares:
-                continue
-            reference = (self._closing[symbol] - cash) / (1 + shares)
+    def _unread_dividends(self, session: str) -> list[str]:
+        return sorted(symbol for symbol, price in self._closing.items()
+                      if self.market.unread(symbol, session, before=self.closed, previous_close=price))
 
-            def booked(cash: float, shares: float) -> None:
-                _apply_session_corporate_actions(
-                    self.broker, pd.DataFrame([{
-                        "symbol": symbol, "trade_date": session, "ca_cash_per_share": cash, "ca_share_ratio": shares,
-                        "close": self.market.close_on(symbol, session) or reference}]),
-                    as_of=session, canonical=self.ledger, initial_cash=self.initial_cash)
+    def dividends_to_read(self) -> list[str]:
+        """The stocks held whose dividend pages must be read before this account can go through its next session."""
+        session = next((day for day in self.market.sessions() if self.closed and day > self.closed), None)
+        return self._unread_dividends(session) if session else []
 
-            try:
-                booked(cash, shares)
-            except ContinuousPaperExecutionBlocked:
-                booked(cash + shares * reference, 0.0)
+    def _book_ex_dates(self, session: str, credits: Mapping[str, tuple[float, float, str]]) -> None:
+        """Dividends and new shares, once each: whole shares, and the fraction in cash at the close, as the evaluator does."""
+        done = {(action.symbol, action.ex_date) for _, action in self.ledger.corporate_actions()}
+        for symbol, (cash, shares, basis) in credits.items():
+            if basis and (symbol, session) not in done:
+                self.broker.apply_corporate_action(
+                    symbol, share_ratio=1 + shares, cash_per_share=cash, ex_date=session, basis=basis,
+                    fraction_price=self.market.close_on(symbol, session) or (self._closing[symbol] - cash) / (1 + shares))
 
     def _classify(self, symbols: list[str], session: str) -> None:
         """The industries of these stocks as dated for the session, unless the owner gave a table."""
@@ -944,6 +948,8 @@ class PaperOrderService:
             return self._trade(key, request)
         if self._signal_taken(request, key):
             return self._refuse(key, "signal_reused")
+        if request.normalised_side == "BUY" and (why := self.market.not_to_buy(request.symbol, request.trade_date)):
+            return self._refuse(key, why)
         try:
             return self._trade(key, request)
         except STOPS:
@@ -1047,7 +1053,9 @@ class PaperOrderService:
             None,
         )
         if match is not None and self.market and not match.is_terminal:
-            # Its session is over and nobody works on it any more: what is left of it ends on the chain too.
+            # Its session is over and nobody works on it any more: what is left of it ends on the chain too, from where
+            # the file has it. A fill that did not reach the file is still in the book in memory.
+            self.broker.book = self.manager.book = book
             match = self._end(match, why or ("rest_interrupted" if match.fills else "interrupted"))
         if match is None:
             resolved = self.claims.resolve(
@@ -1247,12 +1255,15 @@ class PaperOrderService:
                 "weight": None if price is None or not nav else position.market_value(price) / nav})
         return rows
 
-    def _written_off(self, chain: CanonicalLedger) -> list[dict[str, Any]]:
-        """The holdings that a delisting ended, as the chain has them, the newest first."""
+    def _corporate_actions(self, chain: CanonicalLedger) -> list[dict[str, Any]]:
+        """What ex-dates and delistings did to the holdings, as the chain has them, the newest first."""
         return [
             {"symbol": action.symbol, "name": self.market.name(action.symbol), "session": action.ex_date,
-             "delistedOn": action.written_off["delistedOn"], "shares": action.written_off["shares"], "close": action.written_off["close"]}
-            for _, action in reversed(chain.corporate_actions()) if action.written_off]
+             "basis": how["basis"], "shares": how["shares"],
+             "cash": how["shares"] * action.cash_per_share + how.get("cashInLieu", 0.0),
+             "newShares": math.floor(how["shares"] * action.share_ratio + 1e-9) - how["shares"],
+             "delistedOn": how.get("delistedOn"), "close": how.get("close")}
+            for _, action in reversed(chain.corporate_actions()) if (how := action.booked)]
 
     def _progress(self) -> dict[str, Any]:
         """How far the account has come, what it waits for, and what stops it."""
@@ -1263,7 +1274,7 @@ class PaperOrderService:
         return {
             "nextSession": following, "calendarError": error, "panelSession": self.market.last_session(),
             "closedSession": self.closed, "stocks": len(self.market.stocks()), "waiting": len(self._waiting()),
-            "blocked": self.blocked, "workerError": self.worker_error}
+            "blocked": self.blocked, "delistingNoticesError": self.market.notices(), "workerError": self.worker_error}
 
     def account(self, prices: Mapping[str, float] | None = None) -> dict[str, Any]:
         """Cash, positions, PnL and NAV, all replayed from the ledger.
@@ -1289,7 +1300,8 @@ class PaperOrderService:
         _, state = chain.replay(initial_cash=self.initial_cash)
         known = self.broker.marks if self.market and prices is None else prices
         return state.to_dict() | state.valuation(dict(known or {})) | ({
-            "holdings": self._holdings(), "writtenOff": self._written_off(chain), "progress": self._progress()} if self.market else {}) | {
+            "holdings": self._holdings(), "corporateActions": self._corporate_actions(chain),
+            "latentDividendTax": self.broker.latent_dividend_tax(self.closed) if self.closed else 0.0, "progress": self._progress()} if self.market else {}) | {
             "initialCash": self.initial_cash,
             "mode": self.mode.to_dict(),
             "writable": self.writable,

@@ -119,8 +119,20 @@ export interface PaperHolding {
   writeOffDue: boolean;
 }
 
-/** A holding that a delisting ended, at nothing, as the evaluator ends it. */
-export interface PaperWriteOff { symbol: string; name: string | null; session: string; delistedOn: string; shares: number; close: number | null }
+/** What an ex-date or a delisting did to a holding. */
+export interface PaperCorporateAction {
+  symbol: string;
+  name: string | null;
+  session: string;
+  /** As announced; at the value of the price step, with nothing announced that explains it; or at nothing after a delisting period. */
+  basis: "corporate_action" | "factor_value_equivalent" | "delisting_writeoff";
+  /** Held before. */
+  shares: number;
+  cash: number;
+  newShares: number;
+  delistedOn: string | null;
+  close: number | null;
+}
 
 /** How far the account has come through the sessions, and what stops it. */
 export interface PaperProgress {
@@ -132,8 +144,10 @@ export interface PaperProgress {
   /** How many stocks an order can be entered for. */
   stocks: number;
   waiting: number;
-  /** Nothing says whether these holdings went ex on that session. */
-  blocked: { session: string; symbols: string[] } | null;
+  /** Nothing says whether these holdings went ex on that session; of the ``unread`` ones only how remains to be read. */
+  blocked: { session: string; symbols: string[]; unread: string[] } | null;
+  /** Why nobody knows which stocks are in a delisting period. */
+  delistingNoticesError: string | null;
   workerError: string | null;
 }
 
@@ -160,6 +174,8 @@ export interface PaperPreview {
   /** What would refuse the order at that price. */
   refusals: PaperReason[];
   last: { close: number; date: string } | null;
+  /** Per share, for an ex-date on that session; the estimate does not count it. */
+  announced: { cash: number; newShares: number } | null;
   estimate: (PaperEconomics & { quantity: number; cashAfter: number }) | null;
   industry: string | null;
 }
@@ -195,13 +211,16 @@ export interface PaperAccount {
   cash: number;
   realisedPnl: number;
   totalFees: number;
+  totalSlippage: number;
+  /** Due if everything were sold now; the net value does not deduct it. */
+  latentDividendTax: number;
   /** Shares held, by symbol. */
   positions: Record<string, number>;
   initialCash: number;
   mode: PaperOperatingMode;
   writable: boolean;
   holdings: PaperHolding[];
-  writtenOff: PaperWriteOff[];
+  corporateActions: PaperCorporateAction[];
   progress: PaperProgress;
   accountIdentity: PaperAccountIdentity;
   riskState: PaperRiskState;

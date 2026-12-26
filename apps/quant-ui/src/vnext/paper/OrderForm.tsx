@@ -27,7 +27,7 @@ const figure = (text: string, whole: boolean): string | null => {
 
 /** What the order would cost at the last close. The price of its own session is not known to anyone yet. */
 function Estimate({ preview }: { preview: PaperPreview }): JSX.Element {
-  const { last, estimate, session, refusals, sendable, limitPrice } = preview;
+  const { last, announced, estimate, session, refusals, sendable, limitPrice } = preview;
   return (
     <>
       <dl className="atlas-facts" data-columns="2">
@@ -40,7 +40,8 @@ function Estimate({ preview }: { preview: PaperPreview }): JSX.Element {
           <Fact label={t("成交后的现金")}>{t("{0} 元", formatNumber(estimate.cashAfter))}<small>{t("没有计入其他等待中的委托")}</small></Fact>
         </> : null}
       </dl>
-      {refusals.length ? <p className="paper-warning" role="status">{sendable ? t("按最近的收盘价，这笔委托会被拒绝：{0}。", refusals.map(({ text }) => text).join(t("；"))) : t("不能提交：{0}。", refusals.map(({ text }) => text).join(t("；")))}</p>
+      {announced ? <p className="paper-warning" role="status">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变，限价可能因此被拒绝。这里的估计和检查仍按最近的收盘价。", formatNumber(announced.cash, 3), formatNumber(announced.newShares, 3))}</p> : null}
+      {refusals.length ? <p className="paper-warning" role="status">{sendable ? t("按最近的收盘价，这笔委托会被拒绝：{0}。没有计入其他等待中的委托。", refusals.map(({ text }) => text).join(t("；"))) : t("不能提交：{0}。", refusals.map(({ text }) => text).join(t("；")))}</p>
         : limitPrice && estimate && (preview.side === "BUY" ? estimate.price > limitPrice : estimate.price < limitPrice)
           ? <p className="paper-warning" role="status">{t("按最近的收盘价，估计成交价达不到限价。当天仍达不到就不成交。")}</p> : null}
     </>
@@ -76,7 +77,7 @@ export function OrderForm({ progress, writable }: { progress: PaperProgress; wri
           <div className="atlas-form">
             <SelectField label={t("买卖")} value={side} options={[["BUY", t("买入")], ["SELL", t("卖出")]]} onChange={(next) => change({ side: next })} />
             <TextField label={t("股数")} hint={t("买入按 100 股一手")} inputMode="decimal" value={quantity ? String(quantity) : ""} parse={(text) => figure(text, true)} onCommit={(text) => change({ quantity: Number(text) })} />
-            <TextField label={t("限价（元）")} hint={t("可以不填。成交价含滑点，也不能越过它")} inputMode="decimal" value={limitPrice ? String(limitPrice) : ""} parse={(text) => figure(text, false)} onCommit={(text) => change({ limitPrice: Number(text) || null })} />
+            <TextField label={t("限价（元）")} hint={t("可以不填。成交价含滑点，也不能越过它；金额、现金和仓位的上限按限价算")} inputMode="decimal" value={limitPrice ? String(limitPrice) : ""} parse={(text) => figure(text, false)} onCommit={(text) => change({ limitPrice: Number(text) || null })} />
           </div>
           {!symbol || !quantity ? <p>{t("选好股票、填好股数，这里会先列出价格和成本。")}</p>
             : query.error ? <p role="alert">{query.error.message}</p>
@@ -85,6 +86,15 @@ export function OrderForm({ progress, writable }: { progress: PaperProgress; wri
           <button type="submit" className="atlas-action" data-variant="primary" disabled={!writable || !preview?.sendable || send.isPending}>{send.isPending ? t("正在提交") : side === "BUY" ? t("提交买入委托") : t("提交卖出委托")}</button>
           {send.error ? <p role="alert">{send.error.message}</p> : send.data ? <p role="status">{tx("已提交，等 {0} 的收盘价。在下面的委托里可以撤回。", send.data.data.request.tradeDate)}</p> : null}
         </form>
+        <details>
+          <summary>{t("成交和记账的约定")}</summary>
+          <ul>
+            <li>{t("按当天收盘价成交，每笔最多成交当天成交量的十分之一；部分买入时可能带零股。")}</li>
+            <li>{t("同一天的委托按提交的先后处理：先提交的买入用不到后提交的卖出换来的现金。")}</li>
+            <li>{t("送转的新股在除权日当天就能卖，评估器要等到下一个交易日。连零股一起卖出全部持仓时，如果当天多出新股，这笔委托会被拒绝，要按新的股数再提交。")}</li>
+            <li>{t("现金没有利息。这个账户没有对照的基准。")}</li>
+          </ul>
+        </details>
       </div>
     </section>
   );

@@ -44,7 +44,7 @@
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
-收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行。
+收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行；网页账户持有股票时，接着运行 `dividends --held`（§3）。
 
 一分钟行情 `scripts/u0_minute_bars.py capture --allow-network` 也没有 cron 行（项目所有者尚未决定）：腾讯只留最近五个交易日，隔一周不取就永久缺，所以每个周末须手工运行一次（约 90 分钟，每秒约一次请求）。
 建议的 cron 行：`0 10 * * 6 cd /home/shanhefu/QuantAgent && timeout -k 30 10800 AI_quant_venv/bin/python3 scripts/u0_minute_bars.py capture --allow-network >> runtime/data/u0/minute_1m/capture.log 2>&1`。
@@ -275,12 +275,21 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
 - 连续循环未提供行业图（`--sector-map`）时一切 BUY 被拒绝 `industry_unmeasured`；网页账户默认读带日期的
   `u0/pit/industry_sw/`，`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先，`run_quant_ui.sh` 不再代为指定。
 - 分红送转：连续循环在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）；网页账户按同一规则（`credit_of_step`）自己判断。
-- **网页账户持有股票时，每个交易日收盘后、当天之内要运行** `scripts/u0_eod_snapshot.py capture --allow-network`（见 §1，尚无 cron 行，是否排程待所有者决定）。
-  它的 `prev_close` 说明那天有没有除权除息；缺了它，又没有在那天之后取得的复权因子，账户就停在前一天，等待中的委托也不成交。
+- **网页账户持有股票时，每个交易日收盘后、当天之内要运行** `scripts/u0_eod_snapshot.py capture --allow-network`（见 §1，尚无 cron 行，是否排程待所有者决定），
+  接着运行 `scripts/u0_pit_intervals.py dividends --held --allow-network`。合成一行（只是建议，未排程）：
+  `cd /home/shanhefu/QuantAgent && P=AI_quant_venv/bin/python3; $P scripts/u0_eod_snapshot.py capture --allow-network; $P scripts/u0_pit_intervals.py dividends --held --allow-network`
+- **`dividends --held`** 只读账户持有、当天除权除息而分红页面还没有读过的股票（新浪，每只一页，多数日子没有，退出码 0；有页面没读到为 4，另一次运行还没结束为 73），写入 `runtime/data/u0/dividends_held/`，不碰 `pit*/`。
+  快照只说明价格变了多少，不说明是现金还是新股：没有对得上的记录，前一交易日收盘之后也没有读过它的页面，账户就停在前一天，不猜。读过而仍没有对得上的记录（重整转增、配股），按价值记为现金，页面标明“按价值记账”，卖出时不扣红利税；
+  评估器对这种情形照扣（`_apply_corporate_actions`，`src/quantagent/backtest/ashare_execution_simulator_impl.py`）。送转按全部持股取整，不足一股的部分按收盘价付现金，不扣税，与评估器相同。
+  新浪的北交所分红行多数没有数值，这些按价值记账。
+  每次只管账户接下来的那个交易日：隔了几天才运行，就每过一个除权日再运行一次，直到账户不再停住。
+  页面一直读不到，多半是网页改版，所有股票会同时读不到：修 `SinaSource.dividends`（`src/quantagent/data/ashare/sources.py`）。修好之前账户停在那天之前，委托等待，收盘集合竞价开始前可以撤回；已经过了的那天的委托撤不回，账户恢复后按那天的收盘价处理。
+- **收盘快照的作用**：它的 `prev_close` 说明那天有没有除权除息；缺了它，又没有在那天之后取得的复权因子，账户就停在前一天，等待中的委托也不成交。
   错过的快照不能补采，只能在之后的日子重取全市场，写入新的文件夹（两张表连同 manifest，`failed` 为 0 才算数；不写 `pit/`）：
   `$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样。账户下一分钟自动接着处理。
 - **持有的股票离开市场**：退市日期取 `pit/delisting_intervals.parquet` 与每日刷新的 `pit/delisting_fresh/`。有退市整理期公告的，在退市日之后的第一个交易日按 0 核销，
   与前向评估相同（`fresh_blind_daily.with_delisting_rows`）；没有公告的（换股吸收合并、低于一元等）和当天快照里已经查不到的，保持最后收盘价，页面写明，不妨碍其他委托。
+  公司一公告退市整理期，网页账户就不再接受买入，卖出不受限；公告文件读不到时，一律不接受买入，也暂不核销，页面写明；卖出照常。
   2026-12-26 用真实行情核对 8 只：000004、002731、002808、002898、300029 核销；000016、002717、601198 保持最后收盘价。
 - **一笔委托出错只结束这一笔**，原因写在委托表；账本、日历或磁盘出错时整个账户停下，页面写明，每分钟再试。
 - 两个服务指向同一个账户时，后启动的只读：读账户、委托和撤单都答 409，要到持有写锁的那个服务上操作。

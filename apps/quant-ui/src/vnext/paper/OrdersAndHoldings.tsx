@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { cancelPaperOrder, type PaperAccount, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
+import { cancelPaperOrder, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
 import { StateView } from "../../components/StateView";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { chinaTime, formatNumber, formatPercent, signed } from "../../utils/format";
@@ -67,12 +67,12 @@ function delistedText(row: PaperHolding): string {
     : t("{0} 已于 {1} 退市，没有退市整理期的公告。持有人得到了什么（换股、现金，还是转到退市板块）本机没有记录，所以不核销，一直按最后收盘价计值，可能偏高。它不影响其他委托，你在这里没有要做的事。", row.name ?? row.symbol, row.delisted);
 }
 
-export function Holdings({ account: { holdings, writtenOff, progress } }: { account: PaperAccount }): JSX.Element {
+export function Holdings({ account: { holdings, progress } }: { account: PaperAccount }): JSX.Element {
   const old = (row: PaperHolding): boolean => row.priceDate !== progress.closedSession;
   return (
     <section className="atlas-surface" aria-labelledby="paper-holdings-title">
       <header className="atlas-surface-header"><h2 id="paper-holdings-title">{t("持仓")}</h2>{progress.closedSession ? <small>{t("{0} 收盘，元", progress.closedSession)}</small> : null}</header>
-      {holdings.length ? <DataTable
+      <DataTable
         label={t("持仓")} rows={holdings} rowKey={(row) => row.symbol} note={(row) => [row.symbol, row.industry].filter(Boolean).join(" · ")}
         columns={[
           { header: t("证券"), cell: (row) => row.name ?? row.symbol },
@@ -83,12 +83,36 @@ export function Holdings({ account: { holdings, writtenOff, progress } }: { acco
           { header: t("浮动盈亏"), numeric: true, cell: (row) => (row.profit === null ? t("未测量") : <span data-market={direction(row.profit)}>{signed(row.profit)}</span>) },
           { header: t("占净值"), numeric: true, cell: (row) => (row.weight === null ? t("未测量") : formatPercent(row.weight, 1)) },
         ]}
-      /> : null}
+      />
       <div className="atlas-surface-body">
-        {holdings.filter((row) => row.delisted).map((row) => <p key={row.symbol}>{delistedText(row)}</p>)}
-        {writtenOff.map((row) => <p key={`${row.symbol}/${row.session}`}>{t("{0} 已于 {1} 退市，{2} 按 0 核销 {3} 股，按最后收盘价值 {4} 元。退市整理期结束时还持有的股票一律按 0 计，与评估器的规则相同。", row.name ?? row.symbol, row.delistedOn, row.session, formatNumber(row.shares, 0), row.close === null ? t("未测量") : formatNumber(row.shares * row.close))}</p>)}
-        <p>{t("分红和送转在除权除息日入账。要知道那天有没有，当天收盘后须手工运行 scripts/u0_eod_snapshot.py capture --allow-network；没有运行，账户就停在前一天。")}</p>
+        {holdings.filter((row) => row.writeOffDue || (row.delisted && !progress.delistingNoticesError)).map((row) => <p key={row.symbol}>{delistedText(row)}</p>)}
+        <p>{t("分红和送转在除权除息日入账。要知道那天有没有，当天收盘后须手工运行 scripts/u0_eod_snapshot.py capture --allow-network，再运行 scripts/u0_pit_intervals.py dividends --held --allow-network；缺了需要的数据，账户就停在前一天。")}</p>
       </div>
+    </section>
+  );
+}
+
+function Booked({ row }: { row: PaperCorporateAction }): JSX.Element {
+  if (row.basis === "delisting_writeoff") return <>{t("按 0 核销 {0} 股", formatNumber(row.shares, 0))}{" "}<small>{t("{0} 退市，按最后收盘价值 {1} 元", row.delistedOn, row.close === null ? t("未测量") : formatNumber(row.shares * row.close))}</small></>;
+  if (row.basis === "factor_value_equivalent") return <>{t("按价值记账")}{" "}<small>{t("没有对得上的分红送转记录，价格的变动折成现金，不扣红利税")}</small></>;
+  return <>{row.newShares ? t("新股 {0} 股", formatNumber(row.newShares, 0)) : t("分红")}{" "}<small>{t("除权前持有 {0} 股", formatNumber(row.shares, 0))}</small></>;
+}
+
+/** What changed the account without an order: with the orders above it adds up to the cash. */
+export function CorporateActions({ rows }: { rows: PaperCorporateAction[] }): JSX.Element {
+  return (
+    <section className="atlas-surface" aria-labelledby="paper-actions-title">
+      <header className="atlas-surface-header"><h2 id="paper-actions-title">{t("除权除息与核销")}</h2><small>{t("元")}</small></header>
+      <DataTable
+        label={t("除权除息与核销")} rows={rows} rowKey={(row) => `${row.symbol}/${row.session}/${row.basis}`} note={(row) => row.symbol} height="list"
+        columns={[
+          { header: t("证券"), cell: (row) => row.name ?? row.symbol },
+          { header: t("日期"), short: true, cell: (row) => row.session },
+          { header: t("入账"), cell: (row) => <Booked row={row} /> },
+          { header: t("现金变化"), numeric: true, cell: (row) => (row.cash ? signed(row.cash) : "") },
+        ]}
+      />
+      <div className="atlas-surface-body"><p>{t("已实现盈亏包含税前的分红，红利税在卖出时扣。退市整理期结束时还持有的股票一律按 0 计，与评估器的规则相同。")}</p></div>
     </section>
   );
 }

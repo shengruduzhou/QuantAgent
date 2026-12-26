@@ -8,7 +8,7 @@ import { beijingTime, formatNumber, formatPercent } from "../../utils/format";
 import { WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { ExecutionEvidence } from "./ExecutionEvidence";
 import { OrderForm } from "./OrderForm";
-import { Holdings, Submissions } from "./OrdersAndHoldings";
+import { CorporateActions, Holdings, Submissions } from "./OrdersAndHoldings";
 import { VenueRuleTable } from "./VenueRuleTable";
 import { accountBlockers, killSwitchView, reasonText, type Blocker } from "./accountState";
 import { buildVenueRuleRows, checkName, sessionLoss, type VenueRule } from "./venueRules";
@@ -69,6 +69,7 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const measure = (value: number | null, limit: number | null | undefined, reason: string | undefined): { value: string; detail: string } =>
     value === null ? { value: t("未测量"), detail: reasonText(reason) } : { value: formatPercent(value), detail: against(limit) };
   const blockers = accountBlockers(account);
+  const stale = holdings.reduce((sum, row) => sum + (row.priceDate === progress.closedSession ? 0 : row.value ?? 0), 0);
   return (
     <>
       <section className="atlas-surface" data-rail={!blockers.length ? undefined : risk.killSwitch.active || !risk.riskEngineAttached ? "danger" : "warning"} aria-labelledby="paper-orders-title">
@@ -78,9 +79,9 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
         </ul>
       </section>
       <WorkbenchMetricStrip metrics={[
-        { label: t("净值（元）"), value: risk.nav === null ? t("未测量") : formatNumber(risk.nav), detail: risk.nav === null ? reasonText(risk.reasons.nav) : t("已实现盈亏 {0}", formatNumber(account.realisedPnl)) },
-        { label: t("现金（元）"), value: formatNumber(account.cash), detail: t("累计费用 {0}", formatNumber(account.totalFees)) },
-        { label: t("持仓"), value: t("{0} 只", holdings.length), detail: progress.closedSession ? t("按 {0} 的收盘价估值", progress.closedSession) : undefined },
+        { label: t("净值（元）"), value: risk.nav === null ? t("未测量") : formatNumber(risk.nav), detail: risk.nav === null ? reasonText(risk.reasons.nav) : account.latentDividendTax ? t("已实现盈亏 {0}；没有扣除全部卖出时要交的红利税 {1}", formatNumber(account.realisedPnl), formatNumber(account.latentDividendTax)) : t("已实现盈亏 {0}", formatNumber(account.realisedPnl)) },
+        { label: t("现金（元）"), value: formatNumber(account.cash), detail: t("累计成本 {0}：费用 {1}，滑点 {2}", formatNumber(account.totalFees + account.totalSlippage), formatNumber(account.totalFees), formatNumber(account.totalSlippage)) },
+        { label: t("持仓"), value: t("{0} 只", holdings.length), detail: !progress.closedSession ? undefined : stale ? t("按 {0} 的收盘价估值，其中 {1} 元按更早的收盘价", progress.closedSession, formatNumber(stale)) : t("按 {0} 的收盘价估值", progress.closedSession) },
         { label: t("回撤"), ...measure(risk.drawdownFromPeak, limits?.max_drawdown, risk.reasons.drawdownFromPeak ?? risk.reasons.riskEngine) },
         { label: t("当日亏损"), ...measure(loss, limits?.max_daily_loss_fraction, risk.reasons.riskEngine ?? risk.reasons.nav ?? risk.reasons.sessionStartEquity) },
         { label: t("当日换手"), ...measure(turnover, limits?.max_daily_turnover, risk.reasons.riskEngine ?? risk.reasons.sessionTurnover ?? risk.reasons.nav) },
@@ -89,7 +90,8 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
         <div className="atlas-stack">
           <OrderForm progress={progress} writable={account.writable} />
           <Submissions />
-          {holdings.length || account.writtenOff.length ? <Holdings account={account} /> : null}
+          {holdings.length ? <Holdings account={account} /> : null}
+          {account.corporateActions.length ? <CorporateActions rows={account.corporateActions} /> : null}
           <section className="atlas-surface" aria-label={t("限额")}>
             {rules.data?.data.length ? <VenueRuleTable rows={buildVenueRuleRows(rules.data.data, account)} />
               : <StateView state={rules.isPending ? "loading" : "error"} title={rules.isPending ? undefined : t("读不到限额")} detail={rules.error?.message ?? t("正在读取限额。")} />}

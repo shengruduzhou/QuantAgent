@@ -69,9 +69,12 @@ describe("the account", () => {
 
   test("an account that cannot go on says which day and which stocks stop it, and what to run", async () => {
     const { progress } = paperAccount();
-    open(paperAccount({ progress: { ...progress, blocked: { session: "2026-10-09", symbols: ["600519.SH"] }, workerError: "OSError: disk full", calendarError: "交易日历不可读：OSError", nextSession: null } }));
+    open(paperAccount({ progress: { ...progress, blocked: { session: "2026-10-09", symbols: ["000001.SZ", "600519.SH"], unread: ["000001.SZ"] }, delistingNoticesError: "no such file", workerError: "OSError: disk full", calendarError: "交易日历不可读：OSError", nextSession: null } }));
     const said = await screen.findByRole("region", { name: "现在能不能下单" });
     expect(said).toHaveTextContent("账户停在 2026-10-09 之前：查不到 600519.SH 那天有没有除权除息");
+    expect(said).toHaveTextContent("000001.SZ 那天除权除息，还没有读过它的分红页面");
+    expect(said).toHaveTextContent("运行 scripts/u0_pit_intervals.py dividends --held --allow-network");
+    expect(said).toHaveTextContent("读不到公司的退市整理期公告");
     expect(said).toHaveTextContent("u0_eod_snapshot.py capture --allow-network");
     expect(said).toHaveTextContent("u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>");
     expect(said).toHaveTextContent("处理委托时出错：OSError: disk full");
@@ -79,20 +82,44 @@ describe("the account", () => {
     expect(said).not.toHaveTextContent("现在提交的委托");
   });
 
-  test("a holding that left the market says what becomes of it, and what became of the last one", async () => {
-    const { holdings } = paperAccount();
+  test("a holding that left the market says what becomes of it", async () => {
+    const { holdings, progress } = paperAccount();
     open(paperAccount({
       holdings: [{ ...holdings[0], name: "东兴证券", delisted: "2026-09-29" }, { ...holdings[1], name: "萃华退", delisted: "2026-09-30", writeOffDue: true }],
-      writtenOff: [{ symbol: "000004.SZ", name: "国华退", session: "2026-07-15", delistedOn: "2026-07-14", shares: 1_000, close: 0.51 }],
     }));
     const said = await screen.findByRole("region", { name: "持仓" });
     expect(said).toHaveTextContent("东兴证券 已于 2026-09-29 退市，没有退市整理期的公告。");
     expect(said).toHaveTextContent("它不影响其他委托，你在这里没有要做的事。");
     expect(said).toHaveTextContent("萃华退 已于 2026-09-30 退市，下一个交易日按 0 核销。");
-    expect(said).toHaveTextContent("国华退 已于 2026-07-14 退市，2026-07-15 按 0 核销 1,000 股，按最后收盘价值 510.00 元。");
     cleanup();
-    open(paperAccount({ holdings: [], writtenOff: [{ symbol: "000004.SZ", name: null, session: "2026-07-15", delistedOn: "2026-07-14", shares: 1_000, close: 0.51 }] }));
-    expect(await screen.findByRole("region", { name: "持仓" })).toHaveTextContent("000004.SZ 已于 2026-07-14 退市");
+    open(paperAccount({ holdings: [{ ...holdings[0], delisted: "2026-09-29" }], progress: { ...progress, delistingNoticesError: "no such file" } }));
+    expect(await screen.findByRole("region", { name: "持仓" })).not.toHaveTextContent("没有退市整理期的公告"); // nobody could read them
+  });
+
+  test("what changed the account without an order is listed with its cash, its shares and its basis", async () => {
+    const row = { name: null, session: "2026-07-15", shares: 1_000, cash: 0, newShares: 0, delistedOn: null, close: null };
+    open(paperAccount({ holdings: [], corporateActions: [
+      { ...row, symbol: "000004.SZ", name: "国华退", basis: "delisting_writeoff", delistedOn: "2026-07-14", close: 0.51 },
+      { ...row, symbol: "001210.SZ", basis: "corporate_action", cash: 250, newShares: 400 },
+      { ...row, symbol: "600519.SH", basis: "corporate_action", cash: 27_000 },
+      { ...row, symbol: "000972.SZ", basis: "factor_value_equivalent", cash: 95.24 }] }));
+    const said = await screen.findByRole("region", { name: "除权除息与核销" });
+    const [, ...rows] = within(said).getAllByRole("row").map((each) => each.textContent);
+    expect(rows).toEqual([
+      "国华退 000004.SZ2026-07-15按 0 核销 1,000 股 2026-07-14 退市，按最后收盘价值 510.00 元",
+      "001210.SZ 001210.SZ2026-07-15新股 400 股 除权前持有 1,000 股+250.00",
+      "600519.SH 600519.SH2026-07-15分红 除权前持有 1,000 股+27,000.00",
+      "000972.SZ 000972.SZ2026-07-15按价值记账 没有对得上的分红送转记录，价格的变动折成现金，不扣红利税+95.24",
+    ]);
+    expect(said).toHaveTextContent("已实现盈亏包含税前的分红");
+  });
+
+  test("the figures say what they leave out", async () => {
+    open(paperAccount({ latentDividendTax: 480 }));
+    await screen.findByText("熔断已就位，没有触发");
+    expect(metric("净值（元）")).toHaveTextContent("没有扣除全部卖出时要交的红利税 480.00");
+    expect(metric("现金（元）")).toHaveTextContent("累计成本 100.00：费用 12.50，滑点 87.50");
+    expect(metric("持仓")).toHaveTextContent("按 2026-09-30 的收盘价估值，其中 306,000.00 元按更早的收盘价");
   });
 
   test("a tripped switch leads with its reason, its time and how to clear it", async () => {
@@ -112,7 +139,7 @@ describe("the account", () => {
   test("a daily-loss halt is a one-session stop, not the kill switch", async () => {
     open(paperAccount({}, { dailyLossHalt: { active: true, session: "2026-09-30", limitCny: 51_000 } }));
     expect(await screen.findByText("熔断已就位，没有触发")).toBeInTheDocument();
-    expect(orders()).toHaveTextContent("今天停止买入。下一个交易日自动恢复。");
+    expect(orders()).toHaveTextContent("2026-09-30 的亏损超过上限，那天停止了买入。只影响那一天，下一个交易日照常。");
   });
 
   test("without a risk engine every reading is unmeasured, never 0 or standing by", async () => {
@@ -170,7 +197,7 @@ describe("the account", () => {
 describe("an order", () => {
   const PREVIEW: PaperPreview = {
     symbol: "600519.SH", name: "贵州茅台", side: "BUY", quantity: 100, limitPrice: null, session: "2026-10-09", sendable: true, refusals: [], industry: "食品饮料",
-    last: { close: 1_530, date: "2026-09-30" },
+    last: { close: 1_530, date: "2026-09-30" }, announced: null,
     estimate: { price: 1_531.224, notional: 153_122.4, quantity: 100, cash: -153_200, cashAfter: 246_800, costs: { slippage: 122.4, commission: 38.28, stampDuty: 0, transferFee: 1.53, impact: 5, dividendTax: 0 } },
   };
   const FILLED: PaperSubmission = {
@@ -236,8 +263,13 @@ describe("an order", () => {
     cleanup();
     open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, refusals: [{ code: "cash_available", text: "现金不够" }] });
     await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("按最近的收盘价，这笔委托会被拒绝：现金不够。"));
+    await waitFor(() => expect(form()).toHaveTextContent("按最近的收盘价，这笔委托会被拒绝：现金不够。没有计入其他等待中的委托。"));
     expect(within(form()).getByRole("button", { name: "提交买入委托" })).toBeEnabled();
+    expect(form()).not.toHaveTextContent("除权除息，公告");
+    cleanup();
+    open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, announced: { cash: 0.25, newShares: 0.4 } });
+    await fill();
+    await waitFor(() => expect(form()).toHaveTextContent("那天除权除息，公告为每股现金 0.250 元、送转 0.400 股，参考价会变，限价可能因此被拒绝。"));
   });
 
   test("a waiting order can be cancelled; a finished one shows price, costs, cash and reason", async () => {

@@ -178,7 +178,18 @@ def test_tencent_vendor_error_code_is_a_permanent_failure():
     ("", "TRANSIENT", 0), (" \r\n", "TRANSIENT", 0),                    # on 2026-12-26 such a page ended the download
     ("<html>busy</html>", RETRY_PERMANENT, 0),
     ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权除息日</th><th>股权登记日</th></tr>"
-     "<tr><td>2026-06-20</td><td>0</td><td>4</td><td>2.5</td><td>2026-06-29</td><td>2026-06-26</td></tr></table>", "OK", 1)])
+     "<tr><td>2026-06-20</td><td>0</td><td>4</td><td>2.5</td><td>2026-06-29</td><td>2026-06-26</td></tr></table>", "OK", 1),
+    # The page has another layout: that is not a stock without dividends.
+    ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权日</th></tr>"
+     "<tr><td>2026-06-20</td><td>0</td><td>4</td><td>2.5</td><td>2026-06-29</td></tr></table>", RETRY_PERMANENT, 0),
+    ("<table id='sharebonus_1'><thead><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权日</th></tr></thead>"
+     "<tbody></tbody></table>", RETRY_PERMANENT, 0),
+    ("<table id='sharebonus_1'><thead><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权除息日</th></tr></thead>"
+     "<tbody></tbody></table>", "EMPTY", 0),
+    ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>资本公积</th><th>派息</th><th>除权除息日</th></tr>"
+     "<tr><td>2026-06-20</td><td>0</td><td>4</td><td>2.5</td><td>2026-06-29</td></tr></table>", RETRY_PERMANENT, 0),
+    ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权除息日</th></tr>"
+     "<tr><td colspan='5'>暂时没有数据！</td></tr></table>", "EMPTY", 0)])
 def test_a_page_without_text_says_nothing_about_dividends(page, retry_class, rows):
     from quantagent.data.ashare.sources import SinaSource
 

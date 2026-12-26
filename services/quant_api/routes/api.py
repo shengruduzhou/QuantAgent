@@ -890,6 +890,8 @@ def preview_paper_order(
     """What an order would cost at the last close, and for which session it would be. Writes nothing."""
     try:
         return response(services(request).paper_orders.preview(symbol, side, quantity, limit_price))
+    except WriterLockUnavailable as exc:
+        raise HTTPException(409, str(exc))
     except SubmissionRejected as exc:
         raise HTTPException(422, refusal(exc))
 
