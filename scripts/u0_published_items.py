@@ -50,10 +50,11 @@ def pinned(data: Path) -> dict[str, str]:
     return found
 
 
-def named_in(catalogue: Path) -> set[str]:
-    """The columns that the item-by-item table takes into this group."""
+def named_in(catalogue: Path) -> dict[str, dict]:
+    """The columns that the item-by-item table takes into this group, with its line, formula and what it changes, word for word."""
     with catalogue.open(encoding="utf-8", newline="") as f:
-        return {name for row in csv.DictReader(f) if row["verdict"] == "in" and row["group"] == "乙" for name in row["columns"].split()}
+        return {name: {"line": n, "formula": row["formula"], "changed": row["changed"]}
+                for n, row in enumerate(csv.DictReader(f), 2) if row["verdict"] == "in" and row["group"] == "乙" for name in row["columns"].split()}
 
 
 def code_files() -> dict[str, str]:
@@ -116,7 +117,7 @@ def write_proof(folder: Path, identical: bool, cells: dict[str, int], planned: d
 
 
 def cmd_build(args: argparse.Namespace) -> None:
-    if other := named_in(args.catalogue) ^ set(pi.ITEMS):
+    if other := (told := named_in(args.catalogue)).keys() ^ set(pi.ITEMS):
         raise SystemExit(f"refusing to build: only one of the program and {args.catalogue} has {sorted(other)}")
     before, code, started = pinned(args.data), code_state(), perf_counter()
     unfinished = args.out.with_name(f".{args.out.name}.unfinished")
@@ -141,7 +142,7 @@ def cmd_build(args: argparse.Namespace) -> None:
         symbols=tuple(p.symbols), universe="Shanghai and Shenzhen A shares of the certified panels, delisted ones included", raw_paths=tuple(INPUTS),
         output_paths=tuple(hashes), row_count=int(np.isfinite(p.close[:, first:]).sum()), column_count=len(pi.ITEMS), content_hashes=hashes,
         warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered",),
-        extra={**code, "code_sha256": code_files(), "catalogue_sha256": hash_file(args.catalogue), "file_sha256": hashes, "inputs": before, "gates": {}, "items": {k: vars(v) for k, v in pi.ITEMS.items()}, "build": usage(started)},
+        extra={**code, "code_sha256": code_files(), "catalogue_sha256": hash_file(args.catalogue), "file_sha256": hashes, "inputs": before, "gates": {}, "items": {k: vars(v) | {"in_the_table": told[k]} for k, v in pi.ITEMS.items()}, "build": usage(started)},
     ).write(unfinished / UNCHECKED)
     os.replace(unfinished, args.out)
     print(f"{args.out}: {len(p.symbols)} stocks x {len(p.sessions) - first} sessions x {len(hashes) - 2} items", usage(started))

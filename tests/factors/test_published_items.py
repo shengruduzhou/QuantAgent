@@ -1,6 +1,7 @@
 """The published trading characteristics: against a second, plain program, against truncated files, and against planted faults."""
 from __future__ import annotations
 
+import dataclasses
 import functools
 import math
 import sys
@@ -271,7 +272,7 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         out["beta_w3"], out["iv_w3"] = b[0], deviation(e)
         out["price_delay"] = 1 - r_squared(y, x[:1]) / r_squared(y, x)
 
-    out |= {"r_80_20": r(80, 20), "r_140_20": r(140, 20), "r_200_20": r(200, 20), "r_240_20": r(240, 20), "r_20_0": r(20, 0), "r_720_240": r(720, 240),
+    out |= {"r_80_20": r(80, 20), "r_140_20": r(140, 20), "r_200_20": r(200, 20), "r_250_20": r(250, 20), "r_20_0": r(20, 0), "r_750_250": r(750, 250),
             "momentum_change": r(140, 20) - r(260, 140), "season_1": r(250, 230), "season_23": mean([r(500, 480), r(750, 730)])}
     spans = {}
     for start, stop in ((230, 0), (480, 250), (730, 500)):                             # sessions ago; the oldest span has 20 sessions, the others 21
@@ -284,8 +285,8 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         out["season_other_1"] = mean(spans[230])
     if spans[480] and spans[730]:
         out["season_other_23"] = mean(spans[480] + spans[730])
-    v = [s.close[d] for d in days(250) if s.traded[d]]
-    out["high_250"] = s.close[j] / max(v) if len(v) >= 187.5 else NONE
+    v = [s.close[d] for d in days(250) if not isnan(s.close[d])]                      # also on a halted day, which has the last one
+    out["high_250"] = s.close[j] / max(v) if trades(s, j - 249, j) >= 187.5 else NONE
     if v := of(s.ret, 20):
         best = sorted(v, reverse=True)
         out["max5_20"], out["max1_20"] = mean(best[:5]), best[0]
@@ -343,8 +344,8 @@ def _others(out: dict[str, float], s: Stock, j: int, stocks: list[Stock], indust
     peers = [x for x, name in zip(stocks, industries) if mine is not None and name == mine and x.universe[j]]
     sizes = [log(x.cap[j]) for x in peers if not isnan(x.cap[j])]
     out["size_ia"] = log(s.cap[j]) - mean(sizes) if len(sizes) >= 5 else NONE
-    year = [x.close[j - 20] / x.close[j - 240] - 1 for x in peers if j >= 240 and not isnan(x.close[j - 240]) and trades(x, j - 239, j - 20) >= 165]
-    out["industry_240_20"] = mean(year) if len(year) >= 5 else NONE
+    year = [x.close[j - 20] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250]) and trades(x, j - 249, j - 20) >= 172.5]
+    out["industry_250_20"] = mean(year) if len(year) >= 5 else NONE
     for name, k in (("industry_120", 120), ("industry_leaders_20", 20)):
         found = [(x.cap[j - k], x.close[j] / x.close[j - k] - 1) for x in peers if j >= k and not isnan(x.cap[j - k] + x.close[j - k]) and trades(x, j - k + 1, j) >= 0.75 * k]
         if len(found) >= 5:
@@ -478,6 +479,15 @@ def test_the_arrays_are_those_of_the_plain_program(built, truth):
     assert all({0.0, 1.0} <= set(values[name]) for name in ("dividend_start", "dividend_stop")) and max(values["lm_20"]) > 5
 
 
+def test_the_highest_close_is_also_that_of_a_halted_day(built):
+    """The halt at the start of the window carries a price from before it."""
+    i, j = NAMES.index(PLAIN), 1200
+    close, traded = built[0].close.copy(), built[0].traded.copy()
+    close[i, j - 249:j - 239], traded[i, j - 249:j - 239] = 1000.0, False
+    p = dataclasses.replace(built[0], close=close, traded=traded)
+    assert pi.of_stock(p, i, FIRST, pi.market(built[0], FIRST))["high_250"][j - FIRST] == close[i, j] / 1000.0
+
+
 def test_the_cost_of_a_stock_that_hardly_trades_is_cut(built):
     market = pi.market(built[0], FIRST)
     assert 0 < market.capped.sum() < market.counted.sum() / 50
@@ -527,11 +537,11 @@ FAULTS = {
     "windows end one session later": ("length)[first:]\n\n\ndef _blocks", "length)[np.minimum(np.arange(first, len(x)) + 1, len(x) - 1)]\n\n\ndef _blocks",
                                       {"turn_20", "ami_250", "max5_20", "iv_w3", "beta_m36"}, True),
     "past returns end one session later": ("    known = _shift(days, b)", "    close = np.concatenate([close[..., 1:], close[..., -1:]], axis=-1)\n    known = _shift(days, b)",
-                                           {"r_20_0", "r_720_240", "industry_120"}, True),
+                                           {"r_20_0", "r_750_250", "industry_120"}, True),
     "a halted day is a return of zero": ("known = traded & np.isfinite(ret)", "known = np.isfinite(ret)", {"iv_20", "tv_20", "beta_250", "ts_20", "beta_fp"}, False),
     "a halted day is a turnover of zero": ("usable, x = window(traded & np.isfinite(x), k), window(x, k)", "usable, x = window(np.isfinite(x), k), window(x, k)",
                                            {"turn_20", "vturn_120", "cvdtv_250", "dtv_20"}, False),
-    "raw instead of adjusted prices": ("_carry(np.where(traded, raw * factor, np.nan))", "_carry(np.where(traded, raw, np.nan))", {"r_20_0", "r_240_20", "high_250", "iv_250"}, False),
+    "raw instead of adjusted prices": ("_carry(np.where(traded, raw * factor, np.nan))", "_carry(np.where(traded, raw, np.nan))", {"r_20_0", "r_250_20", "high_250", "iv_250"}, False),
     "the adjusted price for the raw one": ('out["price"] = p.raw_close[i, first:]', 'out["price"] = p.close[i, first:]', {"price"}, False),
     "the market weighted by the value of the same day": ("w = p.market_cap[:, j - 1]", "w = p.market_cap[:, j]", {"beta_250", "iv_20", "cs_20", "price_delay", "beta_m36"}, False),
     "the market weighted equally": ("w = p.market_cap[:, j - 1]", "w = np.ones(len(r))", {"beta_250", "iv_20", "beta_w3", "beta_ret"}, False),
@@ -563,14 +573,26 @@ FAULTS = {
     "innovations fitted to the whole sample": ("    b = _slopes(dy, *dx)[0]\n    return", "    b = _slopes(dy, *dx)[0][-1:]\n    return", {"beta_ret", "beta_lcc", "beta_net"}, True),
     "costs without the size of the market": ("size = _shift(value, MONTH) / value[min(MONTH, count) - 1]", "size = _shift(value, MONTH) * 0 + 1", {"beta_lcc", "beta_lrc", "beta_net"}, False),
     "no cap on the cost": ("MOST_COST, MILLION = 0.25, 0.30, 30.0,", "MOST_COST, MILLION = 0.25, 0.30, 3e9,", {"beta_lcc", "beta_lcr", "beta_net"}, False),
+    "the market's illiquidity over the stocks of another day": ("inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(x)", "inside = p.universe[:, j - MONTH] & np.isfinite(w) & np.isfinite(x)",
+                                                               {"beta_lcc", "beta_lrc", "beta_net"}, False),
     "a step of the factor is a dividend": ('.where(panel["ca_basis"].eq(DIVIDEND), 0.0)', "", {"dividend_yield", "dividend_start"}, False),
     "dividends on the shares after the ex-day": ("cash * _before(total)", "cash * total", {"dividend_yield"}, False),
     "the size of the universe for that of the market": ("value[j] = now[np.isfinite(now)].sum()", "value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()", {"beta_lcc", "beta_lrc", "beta_net"}, False),
     "the median of the industry": (
         "= _of_industry(p, j, months[:, j])", "= [np.median(v) if c >= 0 and len(v := months[(p.industry[:, j] == c) & p.universe[:, j] & np.isfinite(months[:, j]), j]) >= 5 else np.nan "
-        "for c in p.industry[:, j]]", {"industry_240_20"}, False),
-    "the year of an industry weighted by value": ("_of_industry(p, j, months[:, j])", "_of_industry(p, j, months[:, j], p.market_cap[:, j - 240])", {"industry_240_20"}, False),
-    "the year of an industry with the newest month": ('_past(p.close, p.traded, *PAST["r_240_20"])', "_past(p.close, p.traded, 240, 0)", {"industry_240_20"}, False),
+        "for c in p.industry[:, j]]", {"industry_250_20"}, False),
+    "the year of an industry weighted by value": ("_of_industry(p, j, months[:, j])", "_of_industry(p, j, months[:, j], p.market_cap[:, j - 250])", {"industry_250_20"}, False),
+    "the year of an industry with the newest month": ('_past(p.close, p.traded, *PAST["r_250_20"])', "_past(p.close, p.traded, 250, 0)", {"industry_250_20"}, False),
+    "twelve months of 240 sessions": ('"r_250_20": (250, 20)', '"r_250_20": (240, 20)', {"r_250_20", "industry_250_20"}, False),
+    "three years of 720 sessions": ('"r_750_250": (750, 250)', '"r_750_250": (720, 240)', {"r_750_250"}, False),
+    "the share of an industry that leads is rounded down": ("lead = place < -(-LEADERS[0] * count[of] // LEADERS[1])", "lead = place < LEADERS[0] * count[of] // LEADERS[1]", {"industry_leaders_20"}, False),
+    "the leaders are a share of the stocks without a value too": ("lead = place < -(-LEADERS[0] * count[of]", "lead = place < -(-LEADERS[0] * np.bincount(code[p.universe[:, j] & (code >= 0)], minlength=size)[of]",
+                                                                  {"industry_leaders_20"}, False),
+    "a three-day return with a day that is not usable": (" & (_shift(known.astype(float), 1) == 1) & (_shift(known.astype(float), 2) == 1)", "", {"beta_fp"}, False),
+    "Dimson's beta on fourteen days": ("    n = _enough(inner, MONTH)\n", "    n = np.where(_sum(inner) >= 14, _sum(inner), np.nan)\n", {"beta_dm_20"}, False),
+    "the delay by adjusted R2": ("1 - _slopes(dy, dx[0])[1] / _slopes(dy, *dx)[1]", "1 - ((1 - (1 - _slopes(dy, dx[0])[1] / _sum(dy * dy)) * (n - 1) / (n - 2)) / "
+                                 "(1 - (1 - _slopes(dy, *dx)[1] / _sum(dy * dy)) * (n - 1) / (n - 6)))", {"price_delay"}, False),
+    "skewness with the variance of n - 1": ("(_sum(d * d) / n) ** 1.5", "(_sum(d * d) / (n - 1)) ** 1.5", {"ts_20", "isc_20"}, False),
     "the shares of the start of the window": ("/ p.tradable[i, first:]", "/ _shift(p.tradable[i], QUARTER - 1)[first:]", {"turn_60_now"}, False),
     "mean turnover for volume over the shares of today": ("window(p.volume[i], QUARTER), 0.0)) / _enough(usable, QUARTER) / p.tradable[i, first:]",
                                                           "window(turnover, QUARTER), 0.0)) / _enough(usable, QUARTER)", {"turn_60_now"}, False),
@@ -622,7 +644,7 @@ def files(tmp_path, world, monkeypatch):
 
 
 def _catalogue(path: Path, names) -> Path:
-    path.write_text("\n".join(["verdict,group,columns", f"in,乙,{' '.join(names)}", "out,乙,no_item", "in,甲,another_group"]), encoding="utf-8")
+    path.write_text("\n".join(["verdict,group,columns,formula,changed", f"in,乙,{' '.join(names)},f,c", "out,乙,no_item,,", "in,甲,another_group,,"]), encoding="utf-8")
     return path
 
 
@@ -660,8 +682,8 @@ def test_the_table_is_written_checked_and_loaded(files, built, monkeypatch):
 
 
 def test_a_program_with_other_items_than_the_table_builds_nothing(files, tmp_path):
-    files.catalogue = _catalogue(tmp_path / "other.csv", [*list(pi.ITEMS)[1:], "industry_250"])
-    with pytest.raises(SystemExit, match="industry_250"):
+    files.catalogue = _catalogue(tmp_path / "other.csv", [*list(pi.ITEMS)[1:], "industry_240_20"])
+    with pytest.raises(SystemExit, match="industry_240_20"):
         table.cmd_build(files)
     assert not files.out.parent.exists() or not files.out.exists()
 
