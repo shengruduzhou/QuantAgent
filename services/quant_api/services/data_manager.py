@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from statistics import median
 from typing import Any, Callable
@@ -48,6 +49,15 @@ class DataManagerService:
             "sizeBytes": path.stat().st_size,
             "modifiedAt": datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat(),
         } for path in files]
+
+    def extent(self, value: str, *, date_column: str, symbol_column: str) -> dict[str, Any]:
+        """Rows, stocks and period of a Parquet file: two of its columns, read once for each state of the file, so a page
+        can show them unasked. Without a period where the file has no such column."""
+        path = input_path(self.settings, value)
+        if path.suffix.lower() != ".parquet" or not path.is_file():
+            raise ValueError("runtime 里没有这个 Parquet 文件。")
+        state = path.stat()
+        return _extent(path, (state.st_mtime_ns, state.st_size), date_column, symbol_column)
 
     def coverage(self, value: str, *, date_column: str, symbol_column: str) -> dict[str, Any]:
         """Dates, stocks, duplicate keys and missing sessions of one file."""
@@ -114,6 +124,23 @@ class DataManagerService:
         } for (kind, symbol), days in gaps.groupby(["gap_kind", "symbol"])["trade_date"]]
         return {"since": BLIND_START, "through": bars["trade_date"].max().date().isoformat(),
                 "stocks": sorted(stocks, key=lambda row: (row["stopped"], row["symbol"])), "sourcePath": f"runtime/{PANEL.as_posix()}"}
+
+
+@lru_cache(maxsize=64)
+def _extent(path: Path, state: tuple[int, int], date_column: str, symbol_column: str) -> dict[str, Any]:
+    scan = pl.scan_parquet(path)
+    schema = scan.collect_schema()
+    if symbol_column not in schema:
+        raise ValueError(f"文件里没有 {symbol_column} 列，数不出有多少只股票。")
+    held = {"rows": pl.len(), "symbolCount": pl.col(symbol_column).drop_nulls().n_unique()}
+    if date_column in schema:
+        held |= {"dateStart": pl.col(date_column).min(), "dateEnd": pl.col(date_column).max()}
+    found = scan.select(**held).collect(engine="streaming")
+    ends = [column for column in ("dateStart", "dateEnd") if column in found.columns]
+    days = found.select(_stamp(column, schema[date_column]).dt.date() for column in ends).row(0, named=True) if ends else {}
+    first, last = days.get("dateStart"), days.get("dateEnd")
+    return {"rows": found["rows"].item(), "symbolCount": found["symbolCount"].item(),
+            "dateStart": first and first.isoformat(), "dateEnd": last and last.isoformat()}
 
 
 def _days(values: list[date]) -> dict[str, Any]:

@@ -90,6 +90,20 @@ def data_quarantine(request: Request) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
+@router.get("/data/extent")
+def data_extent(
+    request: Request,
+    path: str,
+    date_column: str = Query("trade_date", alias="dateColumn"),
+    symbol_column: str = Query("symbol", alias="symbolColumn"),
+) -> dict:
+    """What a Parquet file holds at a glance; ``/data/coverage`` reads every row."""
+    try:
+        return response(services(request).data_manager.extent(path, date_column=date_column, symbol_column=symbol_column))
+    except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.get("/data/coverage")
 def data_coverage(
     request: Request,

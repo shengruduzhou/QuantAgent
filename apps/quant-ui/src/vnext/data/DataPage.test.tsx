@@ -89,6 +89,28 @@ describe("datasets", () => {
     expect(within(inspector).queryByRole("button")).not.toBeInTheDocument();
   });
 
+  test("the period and the number of stocks stand there at once; a table without days has nothing to look for gaps in", async () => {
+    const extent = { rows: 15_654_904, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-24" };
+    const fetchMock = open("/runtime?view=data&dataset=market_panel", { "/data/extent": extent, "/data/coverage": COVERAGE });
+    const inspector = await detail("选中的数据集");
+    await waitFor(() => expect(inspector).toHaveTextContent("日期1999-11-10 至 2026-12-24规模3,872 只股票，15,654,904 行检查覆盖和重复"));
+    expect(calls(fetchMock, "/data/extent")[0]).toContain("path=runtime%2Fpanel.parquet&dateColumn=trade_date&symbolColumn=symbol");
+    expect(calls(fetchMock, "/data/coverage")).toHaveLength(0);
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    await waitFor(() => expect(inspector).toHaveTextContent("重复没有"));
+    expect(within(inspector).getAllByText("规模")).toHaveLength(1); // the full check stands in its place
+    cleanup();
+
+    open("/runtime?view=data&dataset=market_panel", { "/data/extent": { ...extent, dateStart: null, dateEnd: null } });
+    await waitFor(async () => expect(await detail("选中的数据集")).toHaveTextContent("规模3,872 只股票"));
+    expect(screen.queryByRole("button", { name: "检查覆盖和重复" })).toBeNull();
+    cleanup();
+
+    open("/runtime?view=data&dataset=market_panel", { "/data/extent": new Response(JSON.stringify({ detail: "这里存着盲测的打分和归档，揭盲前不能读。" }), { status: 422 }) });
+    await waitFor(async () => expect(await detail("选中的数据集")).toHaveTextContent("日期和规模这里存着盲测的打分和归档，揭盲前不能读。"));
+    expect(screen.queryByRole("button", { name: "检查覆盖和重复" })).toBeNull(); // it could only say the same
+  });
+
   test("a coverage check runs only when asked and names each gap", async () => {
     const fetchMock = open("/runtime?view=data&dataset=market_panel", { "/data/coverage": COVERAGE });
     const inspector = await detail("选中的数据集");

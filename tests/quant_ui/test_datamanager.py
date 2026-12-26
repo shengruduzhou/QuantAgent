@@ -97,6 +97,28 @@ def test_the_missing_days_have_names_and_add_up_to_what_the_healthcheck_counts(q
     assert counted["trailing_unexplained_symbols"] == sum(row["stopped"] for row in said["stocks"])
 
 
+def test_period_and_stocks_are_read_from_two_columns_and_anew_when_the_file_changes(quant_ui_settings) -> None:
+    app, file = create_app(quant_ui_settings), quant_ui_settings.runtime_root / "data/panel.parquet"
+    file.parent.mkdir(parents=True, exist_ok=True)
+
+    def extent(frame: pl.DataFrame, path: str = "runtime/data/panel.parquet"):
+        frame.write_parquet(file)
+        answer = request(app, "GET", "/api/data/extent", params={"path": path})
+        return answer.json()["data"] if answer.status_code == 200 else answer.json()["detail"]
+
+    bars = pl.DataFrame({"symbol": ["b", "a", "a", None], "trade_date": [datetime(2026, 1, 6), datetime(2026, 1, 5), datetime(2026, 1, 6), datetime(2026, 1, 6)]})
+    assert extent(bars) == {"rows": 4, "symbolCount": 2, "dateStart": "2026-01-05", "dateEnd": "2026-01-06"}
+    longer = pl.concat([bars, pl.DataFrame({"symbol": ["c"], "trade_date": [datetime(2026, 1, 7)]})])
+    assert extent(longer) == {"rows": 5, "symbolCount": 3, "dateStart": "2026-01-05", "dateEnd": "2026-01-07"}
+    zoned = bars.with_columns(pl.col("trade_date").dt.replace_time_zone("Asia/Shanghai").dt.convert_time_zone("UTC"))
+    assert extent(zoned)["dateStart"] == "2026-01-05"
+    assert extent(bars.with_columns(pl.col("trade_date").dt.strftime("%Y%m%d")))["dateEnd"] == "2026-01-06"
+    assert extent(bars.drop("trade_date")) == {"rows": 4, "symbolCount": 2, "dateStart": None, "dateEnd": None}
+    assert "没有 symbol 列" in extent(bars.drop("symbol"))
+    assert "没有这个 Parquet 文件" in extent(bars, "runtime/data/none.parquet")
+    assert "盲测" in extent(bars, "runtime/paper/fresh_blind/daily/composite_forward.parquet")
+
+
 def test_coverage_reads_the_shanghai_day_of_a_zoned_timestamp(quant_ui_settings) -> None:
     write_calendar(quant_ui_settings, ["2026-01-05", "2026-01-06"])
     path = quant_ui_settings.runtime_root / "data" / "zoned.parquet"

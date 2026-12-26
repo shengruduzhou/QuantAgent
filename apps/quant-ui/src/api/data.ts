@@ -47,6 +47,9 @@ interface Days {
   latest: string[];
 }
 
+/** `GET /api/data/extent`. No period where the file has no column of dates. */
+export type DataExtent = Pick<DataCoverage, "rows" | "symbolCount"> & { dateStart: string | null; dateEnd: string | null };
+
 export interface DataCoverage {
   path: string;
   rows: number;

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { DataCoverage } from "../../api/data";
+import type { DataCoverage, DataExtent } from "../../api/data";
 import { useApi } from "../../hooks/useApi";
 import { formatNumber, formatPercent } from "../../utils/format";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
@@ -63,18 +63,30 @@ function Findings({ coverage, scoredFrom }: { coverage: DataCoverage; scoredFrom
   );
 }
 
-/** Reads every row of the table, so it runs only when asked. */
+/** Period and size stand there at once. Gaps and duplicates need every row of the table, so they are looked for only when asked,
+ *  and not in a table that has no days or may not be read. */
 export function Coverage({ path, dateColumn, symbolColumn, scoredFrom }: { path: string; scoredFrom?: string | null } & KeyColumns): JSX.Element {
   const [asked, setAsked] = useState(false);
+  const extent = useApi<DataExtent>(["data-extent"], path.endsWith(".parquet") ? "/data/extent" : null, { path, dateColumn, symbolColumn });
   const check = useApi<DataCoverage>(["data-coverage"], asked ? "/data/coverage" : null, { path, dateColumn, symbolColumn });
   if (check.data) return <Findings coverage={check.data.data} scoredFrom={scoredFrom} />;
+  const held = extent.data?.data;
   return (
     <>
-      <div className="atlas-row">
-        <button type="button" className="atlas-action" disabled={check.isFetching} onClick={() => (asked ? void check.refetch() : setAsked(true))}>
-          {check.isFetching ? t("正在检查") : t("检查覆盖和重复")}
-        </button>
-      </div>
+      {extent.error ? <dl className="atlas-facts"><Fact label={t("日期和规模")}>{extent.error.message}</Fact></dl> : null}
+      {held ? (
+        <dl className="atlas-facts">
+          {held.dateStart ? <Fact label={t("日期")}>{t("{0} 至 {1}", held.dateStart, held.dateEnd)}</Fact> : null}
+          <Fact label={t("规模")}>{t("{0} 只股票，{1} 行", count(held.symbolCount), count(held.rows))}</Fact>
+        </dl>
+      ) : null}
+      {extent.error || (held && !held.dateStart) ? null : (
+        <div className="atlas-row">
+          <button type="button" className="atlas-action" disabled={check.isFetching} onClick={() => (asked ? void check.refetch() : setAsked(true))}>
+            {check.isFetching ? t("正在检查") : t("检查覆盖和重复")}
+          </button>
+        </div>
+      )}
       {check.error && !check.isFetching ? <TruthNotice tone="warning">{check.error.message}</TruthNotice> : null}
     </>
   );
