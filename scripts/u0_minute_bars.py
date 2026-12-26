@@ -403,6 +403,8 @@ def reason(raw: Path, row: dict, panel: pd.Series | None, bar: int, column: str 
     said = {**row, "trade_date": f"{row['trade_date']:%Y-%m-%d}", "minutes with a trade": int(traded.sum()), "of them in the bar": len(mine)}
     if panel is not None:
         said |= {"panel low": float(panel["low"]), "panel high": float(panel["high"]), "sessions since listing": int(panel["age"])}
+    if not len(mine):                            # only a faulty table has a value here
+        return said | {"reason": "the table holds a value of a bar in which no minute traded"}
     if column is None:
         largest = mine.loc[mine["volume"].idxmax()]
         said |= {"largest minute": f"{largest['timestamp']:%H:%M}", "its share of the day": float(largest["volume"] / day["volume"].sum())}
@@ -446,7 +448,8 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
         whole += ones
         price = pd.concat([price, one]).sort_values("ratio", key=np.abs, ascending=False, kind="stable").head(EXTREMES)
         volume = pd.concat([volume, other]).sort_values(["share", "day_volume"], ascending=False, kind="stable").head(EXTREMES)
-    rows_of = panel.set_index(["symbol", "trade_date"])
+    listed = [part for part in (price, volume) if part is not None]
+    rows_of = panel[panel["symbol"].isin(pd.concat(listed)["symbol"] if listed else [])].set_index(["symbol", "trade_date"])
 
     def look(row: dict, bar: int, column: str | None) -> dict:
         key = (row["symbol"], row["trade_date"])
@@ -479,8 +482,9 @@ def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers
     extremes, coverage = panel_gates(raw, data, table, start, end)
     gates |= {"4 extreme values": {"passed": None, "note": "listed with what the minutes say; to be read before the audits", **extremes},
               "5 coverage of the scoring universe": coverage}
-    built, passed = all(gate["passed"] for name, gate in gates.items() if name[0] in "123"), coverage["passed"]
-    said = {"passed": built and passed, "tables": {"hourly bars": hash_file(table)}, "panels": panel_hashes(data), "gates": gates}
+    built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
+    passed = built and coverage["passed"]
+    said = {"passed": passed, "tables": {"hourly bars": hash_file(table)}, "panels": panel_hashes(data), "gates": gates}
     (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
     for name, gate in gates.items():
         print({True: "PASS", False: "FAIL", None: "READ"}[gate["passed"]], name)
@@ -500,10 +504,10 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
     gates = checks["gates"]
     manifest = build_manifest_for_frame(
         dataset_name="hourly_bars", vendor=REPO, frame=keys, output_paths=[table], start_date=start, end_date=end,
-        symbols=sorted(keys["symbol"].astype(str).unique()), pit_violation_count=int((early | late).sum()),
+        symbols=sorted(map(str, keys["symbol"].unique())), pit_violation_count=int((early | late).sum()),
         warnings=() if gates["5 coverage of the scoring universe"]["passed"] else ("coverage_of_the_scoring_universe_too_low",),
         extra={"file_sha256": checks["tables"]["hourly bars"], "revision": REVISION, "license": held["license"], "providers": held["providers"],
-               "rows_by_status": keys["quality_status"].astype(str).value_counts().to_dict(), "raw_manifest_sha256": hash_file(raw / "manifest.json"),
+               "rows_by_status": {str(k): int(v) for k, v in keys["quality_status"].value_counts().items() if v}, "raw_manifest_sha256": hash_file(raw / "manifest.json"),
                "daily_table_sha256": hash_file(data / MINUTES), "panels": checks["panels"],
                "gates": {name: gate["passed"] for name, gate in gates.items()}, "checks_sha256": hash_file(target.with_name("checks.json")),
                "cut_sha256": {day: gates["3 cut days"][day]["sha256"] for day in CUT_DAYS}})
