@@ -6,6 +6,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { useMarketDay } from "../../api/dashboard";
 import { beijingTime, formatNumber, signed } from "../../utils/format";
 import { WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
+import { Command } from "../workbench/parts";
 import { ExecutionEvidence } from "./ExecutionEvidence";
 import { OrderForm } from "./OrderForm";
 import { CorporateActions, DoneOrders, Holdings, WaitingOrders } from "./OrdersAndHoldings";
@@ -80,7 +81,7 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
         <section className="atlas-surface" data-rail={risk.killSwitch.active || !risk.riskEngineAttached ? "danger" : "warning"} aria-labelledby="paper-orders-title">
           <header className="atlas-surface-header"><h2 id="paper-orders-title">{t("现在能不能下单")}</h2></header>
           <ul className="paper-blockers">
-            {blockers.map(({ text, next }) => <li key={text}><strong>{text}</strong><span>{next}</span></li>)}
+            {blockers.map(({ text, next, commands }) => <li key={text}><strong>{text}</strong><span>{next}</span>{commands?.map((command) => <Command key={command}>{`${account.shell} ${command}`}</Command>)}</li>)}
             {possible ? <li><span>{possible}</span></li> : null}
           </ul>
         </section>
@@ -127,7 +128,7 @@ export function PaperAccountPage(): JSX.Element {
         : !readable ? (
           <div className="atlas-empty" role="alert">
             <strong>{t("读不到纸面账户")}</strong>
-            <p>{t("{0}。净值、回撤和熔断都是未知，不能当作没有触发。", query.error?.message ?? t("响应里缺少账户身份或风险状态"))}</p>
+            <p>{t("{0}。净值、回撤和熔断都是未知，不能当作没有触发。", query.error?.message.replace(/[。.]$/, "") ?? t("响应里缺少账户身份或风险状态"))}</p>
             <button type="button" className="atlas-action" onClick={() => void query.refetch()}>{t("重新读取")}</button>
           </div>
         ) : <AccountView account={readable} />}

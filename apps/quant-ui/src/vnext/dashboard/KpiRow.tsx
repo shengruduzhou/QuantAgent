@@ -8,6 +8,7 @@ import { t } from "../../i18n";
 import { formatBytes, formatNumber } from "../../utils/format";
 import type { GovernanceStatus } from "../governance/blindTest";
 import { DATASET, type Tone } from "../operations/labels";
+import { evidenceDue } from "../paper/accountState";
 import { QUESTION } from "../runs/ResearchQuestions";
 import { points } from "./GoalInterval";
 
@@ -30,12 +31,13 @@ export function KpiRow({ operations, show }: { operations: OperationsHealthView;
   const interval = measured?.excess ? [QUESTION[measured.status].label, points(measured.excess.low), points(measured.excess.high)] : null;
   const open = register?.decisions?.open.length ?? null;
   const nav = account?.riskState?.nav ?? null;
+  const due = account && evidenceDue(account);
   const gpu = load?.gpus?.[0];
   const tiles: Tile[] = [
     { label: t("行情截至"), value: prices?.coveredThrough ?? null, note: prices ? (prices.sessionsBehind ? t("落后 {0} 个交易日", prices.sessionsBehind) : DATASET[prices.status].label) : UNKNOWN, tone: prices ? DATASET[prices.status].tone : "warning", to: "/runtime" },
     { label: t("盲测窗口交易日"), value: sessions === null ? null : needed ? `${sessions} / ${needed}` : String(sessions), note: sessions !== null && needed && sessions >= needed ? t("天数够了，还有别的条件") : needed ? t("满 {0} 天才能揭盲", needed) : UNKNOWN, progress: sessions !== null && needed ? sessions / needed : undefined, to: "/governance#first-read" },
     { label: t("回测年化超额（百分点）"), value: measured?.excess ? points(measured.excess.point) : null, note: !interval ? UNKNOWN : goal === null ? t("{0}。95% 区间 {1} 至 {2}", ...interval) : t("{0}。95% 区间 {1} 至 {2}，目标 {3}", ...interval, goal), tone: "warning", to: measured?.backtestId ? `/backtests?run=${measured.backtestId}` : "/runs" },
-    { label: t("纸面账户净值（元）"), value: nav === null ? null : formatNumber(nav, 0), note: account ? t("持仓 {0} 只", Object.keys(account.positions ?? {}).length) : UNKNOWN, to: "/paper" },
+    { label: t("纸面账户净值（元）"), value: nav === null ? null : formatNumber(nav, 0), note: account ? [t("持仓 {0} 只", Object.keys(account.positions ?? {}).length), due?.words].filter(Boolean).join(t("；")) : UNKNOWN, tone: due?.tone, to: "/paper" },
     { label: t("等你决定"), value: open === null ? null : t("{0} 项", open), note: open === null ? UNKNOWN : open ? t("在对话里答复") : t("没有待办"), tone: open ? "warning" : undefined, to: "/#decisions" },
     { label: t("可用磁盘"), value: load?.diskFreeBytes == null ? null : formatBytes(load.diskFreeBytes), note: gpu ? t("显卡负载 {0}%", formatNumber(gpu.utilizationPercent, 0)) : t("没有读到显卡"), progress: load?.diskFreeBytes != null && load.diskTotalBytes ? 1 - load.diskFreeBytes / load.diskTotalBytes : undefined, to: "/runtime?view=cleanup" },
   ];

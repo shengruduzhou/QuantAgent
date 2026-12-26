@@ -200,7 +200,10 @@ export interface PaperPreview {
   last: { close: number; date: string } | null;
   /** Per share, for an ex-date on that session; the estimate does not count it. */
   announced: { cash: number; newShares: number } | null;
-  estimate: (PaperEconomics & { quantity: number; cashAfter: number }) | null;
+  /** ``others`` waiting orders would fill up to that session as well; the cash after all of them. */
+  estimate: (PaperEconomics & { quantity: number; cashAfter: number; others: number; cashAfterAll: number }) | null;
+  /** The most shares, in whole lots, that nothing would refuse; only for a purchase that is too large. */
+  most: number | null;
   industry: string | null;
   held: number;
   sellable: number;
@@ -223,8 +226,8 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
-  /** What would refuse a waiting order at the last close, without the other waiting ones. */
-  expected: PaperReason[];
+  /** What would refuse a waiting order at the last close, without the other waiting ones; null while nobody can tell. */
+  expected: PaperReason[] | null;
   fill: PaperEconomics | null;
 }
 
@@ -235,6 +238,8 @@ export interface PaperOrderDraft {
   side: PaperSide;
   quantity: number;
   limitPrice: number | null;
+  /** The session its estimate was for: when that has passed, the server refuses it instead of taking the next one. */
+  tradeDate: string;
 }
 
 export interface PaperAccount {
@@ -252,6 +257,8 @@ export interface PaperAccount {
   holdings: PaperHolding[];
   corporateActions: PaperCorporateAction[];
   progress: PaperProgress;
+  /** What stands before a script of the repository to run it from any folder. */
+  shell: string;
   accountIdentity: PaperAccountIdentity;
   riskState: PaperRiskState;
 }
@@ -262,8 +269,8 @@ export function fetchPaperAccount(signal?: AbortSignal): Promise<ApiResponse<Pap
   return apiGet<PaperAccount>(PAPER_ACCOUNT_PATH, undefined, signal);
 }
 
-/** The server names the session; the run "web" marks what a person entered here. */
-export function sendPaperOrder({ key, ...order }: PaperOrderDraft): Promise<ApiResponse<{ request: { tradeDate: string } }>> {
+/** The run "web" marks what a person entered here. */
+export function sendPaperOrder({ key, ...order }: PaperOrderDraft): Promise<ApiResponse<unknown>> {
   return apiPost("/paper/orders", { ...order, idempotencyKey: key, signalId: `web-${key}`, runId: "web" });
 }
 
@@ -292,6 +299,8 @@ const REASON_TEXT: Array<[prefix: string, text: string]> = [
 
 /** Whether a request was answered at all: without an answer nobody here knows what it did. */
 export const unanswered = (error: Error): boolean => !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+/** "平安银行（000001.SZ）", in a sentence: the name alone does not say which stock it is. */
+export const stockWords = ({ symbol, name }: { symbol: string; name: string | null }): string => (name ? t("{0}（{1}）", name, symbol) : symbol);
 /** "invalid_lot: 股数不合规" without the code of the reason. */
 export const inWords = (error: Error): string => error.message.replace(/^[a-z_]+: /, "");
 

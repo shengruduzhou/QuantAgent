@@ -5,17 +5,23 @@ this is the one place that translates it. A reason nobody has written down here 
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable, Mapping
+
 REASONS: dict[str, str] = {
     # Before it is accepted
     "not_in_panel": "本机日行情里没有这只股票，不能下单",
-    "invalid_lot": "股数不合规：买入按 100 股一手，只有一次卖出全部持仓时才能带零股",
+    "invalid_lot": "股数不合规：买入和卖出都按 100 股一手，零股只能随全部持仓一次卖出",
     "delisted": "这只股票已经退市，不能下单",
     "not_ordered_yet": "{0}还不能下单：它们的日行情还没有通过验收",
-    "more_than_held": "卖不了这么多：持有 {0} 股，其中可卖 {1} 股；算上更早的交易日还在等待的买入也不够",
+    "more_than_held": "卖不了这么多：你持有 {0} 股，最多能卖 {1} 股",
+    "more_than_bought": "卖不了这么多：你持有 {0} 股，等待中的买入全部成交后最多能卖 {1} 股",
+    "nothing_to_sell": "那天没有可以卖的：你没有持有这只股票，当天买入的要到下一个交易日才能卖",
     "leaving": "公司已公告退市整理期，不接受买入；持有的可以卖出，到期还没卖的按 0 核销",
     "notices_unreadable": "读不到公司的退市整理期公告，不知道哪些股票即将退市，所以不接受买入；卖出不受影响",
     "signal_reused": "这个信号编号已经用在另一笔委托上；同一个信号只能下一笔",
-    "session_mismatch": "委托只能针对下一个交易日",
+    "session_mismatch": "委托日期已经变了：现在提交的算下一个交易日。看过新的估计再提交一次",
+    "limit_tick": "限价最多两位小数，报价以 0.01 元为单位",
     "calendar_unreadable": "交易日历读不出来，或没有覆盖到下一个交易日，无法确定委托是哪一天的",
     "too_late_to_cancel": "收盘集合竞价已经开始，不能再撤",
     "read_only": "另一个进程持有这个账户的写锁。本服务只知道自己启动时的持仓和限额，所以不显示账户",
@@ -31,7 +37,10 @@ REASONS: dict[str, str] = {
     "volume_cap": "超过当天成交量的 10%，只成交了一部分，其余作废",
     "no_liquidity": "那天几乎没有成交量",
     "limit_outside_band": "限价超出当天的涨跌停范围",
+    "limit_outside_this_band": "限价超出当天的涨跌停范围：按最近的收盘价算是 {0} 至 {1} 元",
     "not_settled": "可卖的股数不够：没有持有这么多，或者是当天才买的",
+    "not_bought_yet": "现在只持有 {0} 股，等 {1} 的买入（{2} 股）入账后才够卖",
+    "new_shares_first": "现在只持有 {0} 股，等公告的新股入账后才够卖",
     "too_many_orders": "同一只股票同一天的委托太多",
     "outside_session": "不在交易时段内",
     # The limits of the account
@@ -80,17 +89,46 @@ _SAID: tuple[tuple[str, str], ...] = (
 _RISK = "portfolio risk rejected: "
 
 
+def _money(value: float) -> str:
+    return f"{value:,.2f}".removesuffix(".00")
+
+
+def _percent(share: float) -> str:
+    """To a hundredth of a percent, upwards: 10.0003% breaks a limit of 10% and has to read so."""
+    return f"{math.ceil(share * 1e4 - 1e-6) / 100:g}%"
+
+
+#: The limits of the account with what one order comes to and the limit itself, and how both are written.
+_MEASURED: dict[str, tuple[str, Callable[[float], str]]] = {
+    "order_notional": ("超过单笔金额上限：这笔 {0} 元，上限 {1} 元", _money),
+    "order_shares": ("超过单笔股数上限：这笔 {0} 股，上限 {1} 股", "{:,.0f}".format),
+    "fat_finger": ("限价离上一个收盘价太远：相差 {0}，最多 {1}", _percent),
+    "cash_available": ("现金不够：这笔要 {0} 元，现金有 {1} 元", _money),
+    "single_name_weight": ("超过一只股票占净值的上限：成交后占 {0}，上限 {1}", _percent),
+    "industry_weight": ("超过一个行业占净值的上限：成交后占 {0}，上限 {1}", _percent),
+    "daily_turnover": ("超过当日换手上限：当天合计为净值的 {0}，上限 {1}", _percent),
+}
+#: What fewer shares would cure.
+AMOUNTS = frozenset({*_MEASURED, "participation"} - {"fat_finger"})
+
+
 def reason(code: str, *values: str) -> dict[str, str]:
     """``{"code", "text"}`` with its values: the numbers somebody needs to do better."""
     return {"code": code, "text": REASONS[code].format(*values)}
 
 
-def reason_of(said: str | None) -> dict[str, str] | None:
-    """``{"code", "text"}`` of a reason as the ledger keeps it; None where there is none."""
+def reason_of(said: str | None, figures: Mapping[str, tuple[float, float]] = {}) -> dict[str, str] | None:
+    """``{"code", "text"}`` of a reason as the ledger keeps it; None where there is none. ``figures``: what an order
+    comes to and the limit, by check, where it is asked before the order is sent."""
     if not said:
         return None
-    if _RISK in said:
-        codes = said.split(_RISK, 1)[1].split(",")
-        return {"code": ",".join(codes), "text": "；".join(REASONS.get(code, code) for code in codes)}
-    code = said if said in REASONS else next((code for part, code in _SAID if part in said), said)
-    return {"code": code, "text": REASONS.get(code, said)}
+    codes = said.split(_RISK, 1)[1].split(",") if _RISK in said else [
+        said if said in REASONS else next((code for part, code in _SAID if part in said), said)]
+
+    def words(code: str) -> str:
+        if code in figures and code in _MEASURED:
+            text, written = _MEASURED[code]
+            return text.format(*map(written, figures[code]))
+        return REASONS.get(code, code)
+
+    return {"code": ",".join(codes), "text": "；".join(map(words, codes))}

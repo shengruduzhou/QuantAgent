@@ -96,7 +96,7 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import REASONS, reason, reason_of
+from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, reason, reason_of
 
 logger = logging.getLogger(__name__)
 
@@ -710,19 +710,25 @@ class PaperOrderService:
         if request.symbol not in self.market.stocks() and not self._held().get(request.symbol):
             kind = self.market.why_not_followed(request.symbol)
             return reason("not_ordered_yet", kind) | {"code": "not_in_panel"} if kind else reason("not_in_panel")
+        if request.limit_price and abs(request.limit_price * 100 - round(request.limit_price * 100)) > 1e-6:
+            return reason("limit_tick")
         sell = request.normalised_side == "SELL"
-        if sell and request.quantity > self._most_to_sell(request.symbol, session):
-            position = self.broker.portfolio.position(request.symbol)
-            return reason("more_than_held", f"{position.total:,.0f}", f"{position.sellable:,.0f}")
-        if not sell and (why := self.market.not_to_buy(request.symbol, session)):
+        if sell:
+            most, awaited = self._most_to_sell(request.symbol, session)
+            if request.quantity > most:
+                text = "nothing_to_sell" if not most else "more_than_bought" if awaited else "more_than_held"
+                return reason(text, f"{self._held().get(request.symbol, 0):,.0f}", f"{most:,.0f}") | {"code": "more_than_held"}
+            if request.quantity == most:  # everything there will be: such a sale may take an odd lot along
+                return None
+        elif why := self.market.not_to_buy(request.symbol, session):
             return reason(why)
         lots = self.manager._exchange_quantity_rejection(WireOrder(
             "preview", request.symbol, OrderSide.SELL if sell else OrderSide.BUY, int(request.quantity), OrderType.LIMIT))
         return reason("invalid_lot") if lots else None
 
-    def _most_to_sell(self, symbol: str, session: str) -> float:
+    def _most_to_sell(self, symbol: str, session: str) -> tuple[float, dict[str, float]]:
         """What could be there to sell on that session: the shares held, every purchase that waits for an earlier one,
-        and the new shares announced for the days until then."""
+        and the new shares announced for the days until then. Beside it those purchases, by day."""
         bought: dict[str, float] = {}
         for key, day in self._waiting().items():
             asked = self.claims.get(key).payload["request"]
@@ -734,7 +740,7 @@ class PaperOrderService:
                 if shares and day != self.closed and (terms := self.market.announced(symbol, day)[0]):
                     shares = math.floor(shares * (1 + terms[1]) + 1e-9)
                 shares += bought.get(day, 0.0)
-        return shares
+        return shares, bought
 
     def _judge(self, request: PaperOrderRequest, session: str) -> tuple[bool, list[dict[str, str]], Any, Any]:
         """Whether an order can be entered, what would refuse it as things stand, and the last bar with the fill it would
@@ -751,13 +757,49 @@ class PaperOrderService:
         fill = self.broker.quote(po.Order(request.symbol, side, quantity, po.MARKETABLE_LIMIT, bar.last_price, board=bar.board), bar)
         order = po.Order(request.symbol, side, quantity, po.LIMIT if limit else po.MARKETABLE_LIMIT,
                          limit or (fill.price if fill else bar.last_price), board=bar.board)
-        order.is_full_liquidation = side == po.SELL and quantity == self._held().get(request.symbol)
+        order.is_full_liquidation = side == po.SELL and quantity in (self._held().get(request.symbol), self._most_to_sell(request.symbol, session)[0])
         self._classify([request.symbol, *self._held()], session)
-        refused = self.broker.would_refuse(order, bar)
-        if (not refused and fill and side == po.BUY and self.broker.portfolio.cash + fill.cash_delta < 0  # the limits do not count the costs
-                and fill.price <= (limit or math.inf)):
-            refused = "cash_available"
-        return True, [reason_of(refused)] if refused else [], bar, fill
+        refused, failed = self.broker.would_refuse(order, bar)
+        figures = {check.name: (check.measured, check.limit) for check in failed}
+        if side == po.BUY:
+            cash, needed = self.broker.portfolio.cash, max(quantity * order.limit_price, -fill.cash_delta if fill else 0.0)
+            figures["cash_available"] = needed, cash
+            if not refused and fill and needed > cash and fill.price <= (limit or math.inf):  # the limits do not count the costs
+                refused = "cash_available"
+        return True, [self._in_figures(reason_of(refused, figures), request, session, bar)] if refused else [], bar, fill
+
+    def _in_figures(self, why: dict[str, str], request: PaperOrderRequest, session: str, bar: MarketSnapshot) -> dict[str, str]:
+        """A refusal by the exchange's rules with the numbers of this order; the account's limits have theirs already."""
+        held = self._held().get(request.symbol, 0.0)
+        if why["code"] == "limit_outside_band":
+            band = bar.limits()
+            better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}")
+        elif why["code"] == "not_settled" and request.quantity > held:  # it can be there by then, or it would not be entered
+            awaited = self._most_to_sell(request.symbol, session)[1]
+            better = reason("not_bought_yet" if awaited else "new_shares_first", f"{held:,.0f}", "、".join(awaited), f"{sum(awaited.values()):,.0f}")
+        else:
+            return why
+        return better | {"code": why["code"]}
+
+    def _most_to_buy(self, request: PaperOrderRequest, session: str) -> int:
+        """The most shares, in whole lots, of an order like this one, which is too large, that nothing would refuse."""
+        fits, refused = 0, int(request.quantity) // 100
+        while refused - fits > 1:
+            middle = (fits + refused) // 2
+            if self._judge(replace(request, quantity=middle * 100), session)[1]:
+                refused = middle
+            else:
+                fits = middle
+        return fits * 100
+
+    def _others(self, session: str) -> tuple[int, float]:
+        """How many waiting orders would fill up to that session at the last close, and what they would do to the cash."""
+        fills = []
+        for key, day in self._waiting().items():
+            if day <= session:
+                _, refusals, _, fill = self._judge(PaperOrderRequest.from_dict(self.claims.get(key).payload["request"]), day)
+                fills += [fill.cash_delta] if fill and not refusals else []
+        return len(fills), sum(fills)
 
     def preview(self, symbol: str, side: str, quantity: int, limit_price: float | None = None) -> dict[str, Any]:
         """What an order would cost at the last close, for which session it is, and what would refuse it. Writes nothing."""
@@ -773,7 +815,7 @@ class PaperOrderService:
             answer: dict[str, Any] = {
                 "symbol": symbol, "name": self.market.name(symbol), "side": request.normalised_side, "quantity": int(quantity),
                 "limitPrice": limit_price, "session": session, "sendable": sendable, "refusals": refusals,
-                "last": None, "announced": None, "estimate": None, "industry": None,
+                "last": None, "announced": None, "estimate": None, "industry": None, "most": None,
                 "held": self.broker.portfolio.position(symbol).total, "sellable": self.broker.portfolio.position(symbol).sellable}
             if bar is None:
                 return answer
@@ -782,9 +824,12 @@ class PaperOrderService:
             # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
             if announced := self.market.announced(symbol, session)[0]:
                 answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
+            if refusals and request.normalised_side == "BUY" and AMOUNTS.issuperset(refusals[0]["code"].split(",")):
+                answer["most"] = self._most_to_buy(request, session)
             if fill is not None:
+                after, (others, theirs) = self.broker.portfolio.cash + fill.cash_delta, self._others(session)
                 answer["estimate"] = self._economics(fill) | {
-                    "quantity": int(fill.quantity), "cashAfter": self.broker.portfolio.cash + fill.cash_delta}
+                    "quantity": int(fill.quantity), "cashAfter": after, "others": others, "cashAfterAll": after + theirs}
             return answer
 
     @staticmethod
@@ -1260,13 +1305,21 @@ class PaperOrderService:
             "why": None if state == "filled" else reason_of(record.payload.get("reason")),
             "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
             "sessionOver": waits and self.market.over(request.trade_date),
-            "expected": self._judge(request, request.trade_date)[1] if waits else [],
+            "expected": self._against(request) if waits else [],
             "fill": {
                 "price": record.payload.get("averagePrice"),
                 "notional": sum(fill["notional"] for fill in mine), "cash": sum(fill["cash"] for fill in mine),
                 "costs": {kind: sum(fill["costs"][kind] for fill in mine) for kind in mine[0]["costs"]},
             } if mine else None,
         }
+
+    def _against(self, request: PaperOrderRequest) -> list[dict[str, str]] | None:
+        """What would refuse a waiting order as things stand. None while something it takes to know that cannot be read:
+        the order still waits, and can still be taken back."""
+        try:
+            return self._judge(request, request.trade_date)[1]
+        except (OSError, ValueError, KeyError, CalendarUnreadable):
+            return None
 
     def _holdings(self) -> list[dict[str, Any]]:
         """Each holding at the last price this account has gone through, with the day of that price."""

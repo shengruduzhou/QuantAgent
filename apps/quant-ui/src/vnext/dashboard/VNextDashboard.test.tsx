@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
+import { paperAccount } from "../../test/paperAccount";
 import { REGISTER } from "../../test/register";
 import { recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
@@ -19,7 +20,7 @@ const withdrawn = { standing: "withdrawn", standingReasons: ["在执行时钟修
 function serve(routes: Record<string, unknown>): QueryClient {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = Object.keys(routes).find((route) => String(input).includes(route));
-    const data = path ? routes[path] : [];
+    const data = path ? routes[path] : String(input).includes("/paper/account") ? paperAccount() : [];
     return data === "down"
       ? new Response(JSON.stringify({ detail: "Quant API unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } })
       : new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });

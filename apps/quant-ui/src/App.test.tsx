@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { operationsHealth } from "./test/operationsHealth";
+import { paperAccount } from "./test/paperAccount";
 
 vi.mock("./components/EChart", () => ({
   EChart: () => <div data-testid="chart" />,
@@ -20,7 +21,7 @@ afterEach(() => {
 function installFetchMock(found: unknown[] = []): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/api/search") ? { query: "", groups: found } : [];
+    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,

@@ -1,12 +1,14 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
+import { usePaperAccount } from "../../hooks/usePaperAccount";
 import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
 import { chinaTime } from "../../utils/format";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
+import { evidenceDue, evidenceLine } from "../paper/accountState";
 import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
 
@@ -39,6 +41,14 @@ function NextRuns(): JSX.Element | null {
 function Todo({ text }: { text: string | null }): JSX.Element | null {
   const [, short, more] = /^(.*?[：:。.])(.*)$/.exec(text ?? "") ?? [null, text, ""];
   return short ? <p><strong>{short}</strong>{more}</p> : null;
+}
+
+/** What a trading evening asks of the reader while stocks are held: a session missed cannot be made up. */
+function HeldStocks(): JSX.Element | null {
+  const { data, isError } = usePaperAccount();
+  const account = isError ? undefined : data?.data;
+  const due = account && evidenceDue(account);
+  return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to="/paper">{t("看要运行的命令")}</Link></p> : null;
 }
 
 function Finding({ finding }: { finding: HealthFinding }): JSX.Element {
@@ -78,7 +88,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline ? <div className="ops-todo"><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
+      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
 
       {latestRun ? (
         <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>

@@ -18,9 +18,10 @@ export const paidKinds = (costs: Costs): string =>
 const share = (rate: number): string => `${Number((rate * 100).toPrecision(3))}%`;
 /** How each of them is worked out, and where it shows. */
 export const costRules = (rates: PaperCostRates): string[] => [
-  t("滑点：买入按收盘价加 {0} 成交，卖出按减 {0}。它已经在成交价里，不再另扣。", share(rates.slippage)),
+  t("滑点：买入按收盘价上浮 {0} 成交，卖出按收盘价下浮 {0} 成交；已经含在成交价里，不再另扣。", share(rates.slippage)),
   t("佣金：成交金额的 {0}，每笔最低 {1} 元。", share(rates.commission), formatNumber(rates.leastCommission, 0)),
   t("印花税：只有卖出收，成交金额的 {0}。过户费：买卖都收，成交金额的 {1}。", share(rates.stampDuty), share(rates.transferFee)),
   t("冲击成本：大单自己会推动价格。按成交金额的 {0} 乘以“占当天成交量的比例”的平方根算，另从现金里扣，不改成交价。", share(rates.impact)),
   t("红利税：卖出时补扣，持有不超过一个月扣分红的 20%，不超过一年扣 10%，更久不扣。"),
+  t("各项分别四舍五入到分，相加可能和合计差 0.01 元。"),
 ];

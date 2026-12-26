@@ -481,6 +481,13 @@
 .vnext-shell .file-cell { display: block; max-width: 26em; overflow: hidden; font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .atlas-command { display: block; flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-2) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
+
+/* Under a finger: 44px to press, and letters of 16px in a field, below which iOS zooms in. */
+@media (pointer: coarse) {
+  .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding-block: 13px; }
+  .vnext-shell :is(input, select, textarea) { font-size: max(1rem, var(--vnx-text-body)); }
+}
 
 @container pane (max-width: 760px) {
   .vnext-shell .data-table :is(td, th) { padding-inline: var(--vnx-space-2); }

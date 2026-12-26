@@ -62,7 +62,7 @@ from quantagent.paper.portfolio import (
     InsufficientSellable,
     Portfolio,
 )
-from quantagent.paper.risk import SCOPE_GLOBAL, KillSwitch, RiskDecision, RiskEngine
+from quantagent.paper.risk import SCOPE_GLOBAL, KillSwitch, RiskCheck, RiskDecision, RiskEngine
 
 
 class InvalidMarketSnapshot(ValueError):
@@ -427,8 +427,9 @@ class PaperBroker:
         """Whether portfolio-level limits are enforced on this venue."""
         return self.risk_engine is not None
 
-    def _validate(self, order: Order, market: MarketSnapshot, *, record: bool = True) -> str | None:
-        """Return a rejection reason, or None when the order may proceed."""
+    def _validate(self, order: Order, market: MarketSnapshot, *, record: bool = True,
+                  failed: list[RiskCheck] | None = None) -> str | None:
+        """Return a rejection reason, or None when the order may proceed. ``failed`` receives the limits it breaks."""
         blocking = self.kill_switch.blocking(order.side, order.strategy_id)
         if blocking:
             # PORTFOLIO scope is reduce-only: a SELL passes, a BUY does not.
@@ -508,13 +509,17 @@ class PaperBroker:
             if record:
                 self.last_order_decision = decision
             if not decision.approved:
+                if failed is not None:
+                    failed.extend(check for check in decision.checks if not check.passed)
                 return "portfolio risk rejected: " + ",".join(decision.failed)
 
         return None
 
-    def would_refuse(self, order: Order, market: MarketSnapshot) -> str | None:
-        """What `submit` would refuse this order with at the opening of this bar's session; nothing is recorded."""
-        return self._validate(order, market, record=False)
+    def would_refuse(self, order: Order, market: MarketSnapshot) -> tuple[str | None, list[RiskCheck]]:
+        """What `submit` would refuse this order with at the opening of this bar's session, and the account's limits it
+        breaks with what was measured; nothing is recorded."""
+        failed: list[RiskCheck] = []
+        return self._validate(order, market, record=False, failed=failed), failed
 
     # -- marks and sessions ------------------------------------------------
     def restore_session(self, session: str, marks: Mapping[str, Sequence[Any]]) -> None:

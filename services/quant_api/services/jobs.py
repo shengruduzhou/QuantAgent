@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -419,6 +420,12 @@ def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[
     if unreadable:
         raise ValueError(f"有 {unreadable} 项不是股票代码。要写成 600519.SH 这样，文件里一行一个。")
     return codes
+
+
+def shell_prefix(project_root: Path) -> str:
+    """What stands before one of this repository's scripts to run it from any folder, with the Python of this server."""
+    python = Path(sys.executable)
+    return f"cd {shlex.quote(str(project_root))} && {shlex.quote(str(python.relative_to(project_root) if python.is_relative_to(project_root) else python))}"
 
 
 def command_line(project_root: Path, command_id: str, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
