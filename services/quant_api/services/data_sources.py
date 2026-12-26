@@ -122,6 +122,7 @@ class DataSourcesService:
         # What is only needed while the paper account holds stocks is left out where it is known to hold none.
         steps = [step for step in told["steps"] if step.get("while") != "holding" or self._holding(due or today) is not False]
         return {"often": told["often"], "note": told["note"], "done": done, "through": answer["dateEnd"], "next": due, "until": until,
+                "canWait": told["due"] not in KEPT_FROM,
                 "steps": [{"does": step.get("does"), "command": self._command([run.format(**names) for run in step["run"]])} for step in steps]}
 
     def _command(self, runs: list[str]) -> str:

@@ -508,6 +508,9 @@ describe("sources", () => {
       return [row?.querySelector("summary")?.textContent, inspector];
     };
     const [said, inspector] = await box(["2026-12-23", "2026-12-28", "2026-12-29"], "2026-12-25");
+    // The panel was due four days earlier, but it can wait: today's snapshot is gone tomorrow. Both are due, so both stand open.
+    const due = within(screen.getByRole("region", { name: "要你做的" })).getAllByRole("group") as HTMLDetailsElement[];
+    expect(due.map((group) => [group.querySelector("strong")?.textContent, group.querySelector("em")?.textContent, group.open])).toEqual([["收盘快照", "今天要做", true], ["之后的行情面板", "原定 2026-12-26，还没做", true]]);
     expect(said).toBe("收盘快照今天要做上一次 2026-12-25每个交易日，北京时间 16:20 到 24 点漏了 2 天，补不回来：2026-12-28、2026-12-29");
     expect(inspector).toHaveTextContent("日期2026-12-22 至 2026-12-25漏了 3 天，补不回来：2026-12-23、2026-12-28、2026-12-29规模");
     cleanup();

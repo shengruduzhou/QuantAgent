@@ -290,7 +290,8 @@
 .vnext-shell .source-work summary > strong::before { content: "▸"; flex: 0 0 1.2em; color: var(--vnx-muted); }
 .vnext-shell .source-work details[open] > summary > strong::before { content: "▾"; }
 .vnext-shell .source-work summary small { display: inline-block; }
-.vnext-shell .source-work summary > .ops-state { grid-column: 1 / -1; padding-left: 1.2em; }
+.vnext-shell .source-work summary > .ops-state { grid-column: 1 / -1; align-items: baseline; padding-left: 1.2em; }
+.vnext-shell .source-work summary > .ops-state > svg { flex: none; align-self: center; }
 .vnext-shell:lang(en) .source-work summary { grid-template-columns: 19.4em 12.2em 11.2em minmax(0, 1fr); }
 .vnext-shell .source-work em { font-style: normal; font-weight: 600; color: var(--vnx-warning); }
 .vnext-shell .source-work :is(p, ol) { margin: 0 0 var(--vnx-space-2); }
@@ -299,6 +300,8 @@
 @container pane (max-width: 900px) {
   .vnext-shell .source-work summary, .vnext-shell:lang(en) .source-work summary { grid-template-columns: max-content minmax(0, 1fr); }
   .vnext-shell .source-work summary > :is(strong, :nth-child(n + 4)) { grid-column: 1 / -1; }
+  .vnext-shell .source-work summary > .ops-state { padding-left: 0; }
+  .vnext-shell .source-work summary > .ops-state > svg { align-self: flex-start; margin-top: 0.2em; }
 }
 
 /* A row of the table has two lines: the result and its reason get the room. */

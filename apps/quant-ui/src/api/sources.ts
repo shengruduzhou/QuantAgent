@@ -67,6 +67,8 @@ export interface ByHand {
   next: string | null;
   /** The session before whose opening it has to be done, where it cannot be made up for later. */
   until: string | null;
+  /** Whether what was missed can still be fetched later. */
+  canWait: boolean;
   steps: Array<{ does: string | null; command: string }>;
 }
 

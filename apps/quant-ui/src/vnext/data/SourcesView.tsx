@@ -116,16 +116,19 @@ function Next({ day }: { day: string | null }): JSX.Element {
 
 /** What no job does: how often, when it was last done, when it is due, and the commands. */
 function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
+  const isDue = (next: string | null): boolean => next !== null && next <= chinaToday();
+  // First what is due and lost for good if it is not done now, then the others by their day.
+  const place = ({ next, canWait }: DataSource["byHand"] & object): string => `${isDue(next) && !canWait ? 0 : 1} ${next ?? ""}`;
   // What was missed since the last time stands here until the next time; from then on it is a fact of the source.
   const work = sources.flatMap(({ id, label, lost, byHand }) => (byHand ? [{ id, label, ...byHand, lost: lost.filter((day) => day > (byHand.through ?? "")) }] : []))
-    .sort((left, right) => (left.next ?? "").localeCompare(right.next ?? ""));
+    .sort((left, right) => place(left).localeCompare(place(right)));
   if (!work.length) return null;
   return (
     <section id="by-hand" className="atlas-surface" aria-labelledby="by-hand-title">
       <header className="atlas-surface-header"><h2 id="by-hand-title">{t("要你做的")}</h2><small>{t("没有定时任务替你做这些。日期是北京时间")}</small></header>
       <div className="source-work">
         {work.map(({ id, label, often, note, done, through, next, until, steps, lost }, index) => (
-          <details key={id} open={!index}>
+          <details key={id} open={!index || isDue(next)}>
             <summary>
               <strong>{label}</strong>
               <Next day={next} />
@@ -133,7 +136,7 @@ function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
               <span>{often}{until ? <> <small>{t("最迟 {0}开盘前", withWeekday(until))}</small></> : null}</span>
               {lost.length ? <span className="ops-state" data-tone="danger"><StateIcon tone="danger" /><span><Lost days={lost} /></span></span> : null}
             </summary>
-            <p>{note}{gap}{through ? t("现在的数据到 {0}。", through) : null}</p>
+            <p><Days>{note}</Days>{gap}{through ? <Days>{t("现在的数据到 {0}。", through)}</Days> : null}</p>
             {steps.length > 1 ? <ol>{steps.map(({ does, command }) => <li key={command}>{does}<Command>{command}</Command></li>)}</ol> : steps.map(({ does, command }) => <div key={command}>{does}<Command>{command}</Command></div>)}
           </details>
         ))}
@@ -212,7 +215,7 @@ function Found({ check }: { check: SourceCheck }): JSX.Element {
     !check.inPart || check.state === "unmeasured" ? null : check.reached === null ? t("没有比到每一行") : t("只比了 {0} 的行", formatPercent(Math.min(check.reached, 0.999), 1)),
     check.unnamed && check.state !== "unmeasured" ? t("检查文件没有写明查的是哪一版") : null,
   ].filter(Boolean);
-  return <small>{parts.map((words, index) => <Fragment key={index}>{index ? " · " : null}{words}</Fragment>)}{check.minor ? <span>{t("为什么整个来源不算没通过：{0}", check.minor)}</span> : null}</small>;
+  return <small>{parts.map((words, index) => <Fragment key={index}>{index ? " · " : null}{words}</Fragment>)}{check.minor ? <span><Days>{t("为什么整个来源不算没通过：{0}", check.minor)}</Days></span> : null}</small>;
 }
 
 function Checks({ source: { checks, problem, checksPaths } }: { source: DataSource }): JSX.Element {

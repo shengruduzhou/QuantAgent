@@ -489,7 +489,7 @@ def test_when_a_source_has_to_be_renewed_by_hand(shown, calendar, source, now, n
         manifest.pop("end_date"), manifest.pop("session")
     files = {f"{folder}/{table['manifest']}": manifest for table in configured["tables"]}
     hand = shown(files, datetime.fromisoformat(now).replace(tzinfo=CHINA), **configured)["byHand"]
-    assert (hand["done"], hand["next"], hand["until"]) == ("2026-12-25", next_day, until)
+    assert (hand["done"], hand["next"], hand["until"], hand["canWait"]) == ("2026-12-25", next_day, until, source not in {"closing-snapshots", "live-minutes"})
     assert all(f"--through {next_day}" in step["command"] for step in hand["steps"] if "--through" in step["command"])
 
 
@@ -605,7 +605,7 @@ def test_one_known_day_of_one_index_only_limits_the_table_and_any_other_fails_it
 def test_index_levels_that_were_missed_stay_due_and_are_never_lost(shown, calendar, now, last, next_day) -> None:
     source = shown(_levels("v1" if last == "2026-12-25" else last, last), datetime.fromisoformat(now).replace(tzinfo=CHINA), **LEVELS)
     assert (source["byHand"]["next"], source["byHand"]["until"], source["byHand"]["through"], source["lost"]) == (next_day, None, last, [])
-    assert [step["command"].split("python3 ")[-1] for step in source["byHand"]["steps"]] == ["scripts/u0_index_levels.py --allow-network"]
+    assert [step["command"].split("python3 ")[-1] for step in source["byHand"]["steps"]] == ["scripts/u0_index_levels.py --allow-network"] and source["byHand"]["canWait"]
 
 
 @pytest.mark.parametrize("held", [True, False, None])

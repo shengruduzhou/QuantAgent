@@ -215,7 +215,7 @@
       "supplier": "中证指数公司的网站；深证成指来自国证指数网",
       "terms": "中证指数公司只准私人使用；国证指数网没有写明，照同样处理",
       "limits": [
-        "三个指数都没有第二来源可以核对，只查过发布方自己的数前后合不合。",
+        "没有第二来源可以核对，只查过发布方自己的数：每天齐全，开收在高低之间，涨跌对得上。",
         "中证全指在 2011-08-02 变了，发布方却写没有涨跌：这一行标为可疑，公式不读它。",
         "这里没有北交所自己的指数，北交所的股票拿中证全指当大盘。",
         "当天的点位，北京时间 18:00 以后才算知道。",
@@ -235,9 +235,9 @@
       "tables": [{"table": "indexes.parquet", "manifest": "indexes.manifest.json"}],
       "check_file": "indexes.manifest.json",
       "checks": [
-        {"label": "上证指数：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "000001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "000001", "rows"]]},
-        {"label": "深证成指：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "399001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "399001", "rows"]]},
-        {"label": "中证全指：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "000985", "verdict"], "minor": {"why": "不合的那一天标为可疑，公式不读它。", "values": [["extra", "gates", "000985", "wrong", "*"]], "most": 1}, "figure": "查了 {0:,} 天，{1:,} 天不合", "values": [["extra", "gates", "000985", "rows"], ["extra", "gates", "000985", "wrong", "*"]], "take": "max"}
+        {"label": "上证指数：点位前后合得上", "at": ["extra", "gates", "000001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "000001", "rows"]]},
+        {"label": "深证成指：点位前后合得上", "at": ["extra", "gates", "399001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "399001", "rows"]]},
+        {"label": "中证全指：点位前后合得上", "at": ["extra", "gates", "000985", "verdict"], "minor": {"why": "不合的那一天标为可疑，公式不读它。", "values": [["extra", "gates", "000985", "wrong", "*"]], "most": 1}, "figure": "查了 {0:,} 天，{1:,} 天不合", "values": [["extra", "gates", "000985", "rows"], ["extra", "gates", "000985", "wrong", "*"]], "take": "max"}
       ]
     },
     {
@@ -345,7 +345,7 @@
       "checks": [
         {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_a_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_a_row", "without_a_row"]]},
         {"label": "已上市公司的报告几乎都读到了户数", "at": ["gates", "G2_number_among_listed_companies_by_year_and_type", "status"], "figure": "{0:.1%} 有数", "values": [["gates", "G2_number_among_listed_companies_by_year_and_type", "with_a_number_overall"]]},
-        {"label": "和东方财富的数相同", "at": ["gates", "G3_equal_to_the_second_source", "status"], "figure": "比了 {0:,} 行，占 {1:.1%}；其中 {2:.1%} 相同", "values": [["gates", "G3_equal_to_the_second_source", "compared"], ["gates", "G3_equal_to_the_second_source", "share_compared"], ["gates", "G3_equal_to_the_second_source", "share_equal"]],
+        {"label": "和东方财富的数相同", "at": ["gates", "G3_equal_to_the_second_source", "status"], "figure": "比了 {0:,} 行，其中 {1:.1%} 相同", "values": [["gates", "G3_equal_to_the_second_source", "compared"], ["gates", "G3_equal_to_the_second_source", "share_equal"]],
          "compared": {"values": [["gates", "G3_equal_to_the_second_source", "share_compared"]]}},
         {"label": "两名读者不看表格、照着原文重读，读数都对", "at": ["gates", "G5_blind_reading", "status"]}
       ]

@@ -33,12 +33,12 @@ export const SOURCES: DataSources = {
     }),
     source("closing-snapshots", "收盘快照", {
       result: "limited", terms: null, dateStart: "2026-12-22", dateEnd: "2026-12-25", by: "day", apart: [DAYS],
-      byHand: { often: "每个交易日，北京时间 16:20 到 24 点", note: "漏了一天就补不回来。", done: "2026-12-25", through: "2026-12-25", next: "2026-12-28", until: null, steps: [{ does: null, command: "cd /srv/quant && python3 scripts/snapshot.py" }] },
+      byHand: { often: "每个交易日，北京时间 16:20 到 24 点", note: "漏了一天就补不回来。", done: "2026-12-25", through: "2026-12-25", next: "2026-12-28", until: null, canWait: false, steps: [{ does: null, command: "cd /srv/quant && python3 scripts/snapshot.py" }] },
       checks: [check("价格相同", "limited", { by: "day", parts: 4, apart: [DAYS] }), check("停牌和深交所的登记相同", "unmeasured", { by: "day", parts: 4, apart: [{ ...DAYS, count: 4, runs: [["2026-12-22", "2026-12-25"]] }] })],
     }),
     source("later-panel", "之后的行情面板", {
       dateStart: "2026-07-24", dateEnd: "2026-12-25", result: "limited", by: "day", apart: WRONG,
-      byHand: { often: "每月一次", note: "两步依次做。", done: "2026-12-26", through: "2026-12-25", next: "2026-12-26", until: "2026-12-29", steps: [{ does: "取日线。", command: "cd /srv/quant && python3 scripts/panel.py fetch" }, { does: "接成一张表。", command: "cd /srv/quant && python3 scripts/panel.py assemble" }] },
+      byHand: { often: "每月一次", note: "两步依次做。", done: "2026-12-26", through: "2026-12-25", next: "2026-12-26", until: "2026-12-29", canWait: true, steps: [{ does: "取日线。", command: "cd /srv/quant && python3 scripts/panel.py fetch" }, { does: "接成一张表。", command: "cd /srv/quant && python3 scripts/panel.py assemble" }] },
       checks: [check("没有重复", "passed"), check("昨收相同", "failed", { by: "day", parts: 105, apart: WRONG })],
     }),
     source("capital", "历史股本", { subject: "公司", dateStart: "1984-07-03" }),
