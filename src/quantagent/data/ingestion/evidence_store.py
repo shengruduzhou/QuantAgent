@@ -136,9 +136,10 @@ def build_evidence_quality_report(
     duplicate_rate = 0.0
     if not frame.empty and "raw_hash" in frame.columns:
         duplicate_rate = float(frame["raw_hash"].duplicated().mean())
-    pit_violation_count = 0
-    if as_of_date and "available_at" in frame.columns:
-        pit_violation_count = int((pd.to_datetime(frame["available_at"], errors="coerce") > pd.Timestamp(as_of_date)).sum())
+    #: None where nothing was compared. A row whose time cannot be read is not known to have been there.
+    pit_violation_count = None
+    if as_of_date and not frame.empty and "available_at" in frame.columns:
+        pit_violation_count = int((~(pd.to_datetime(frame["available_at"], errors="coerce") <= pd.Timestamp(as_of_date))).sum())
     reliability = 0.0
     if "source_reliability" in frame.columns and not frame.empty:
         reliability = float(pd.to_numeric(frame["source_reliability"], errors="coerce").fillna(0.0).mean())

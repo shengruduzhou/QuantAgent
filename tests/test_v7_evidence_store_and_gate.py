@@ -102,3 +102,11 @@ def test_evidence_quality_report_counts_duplicates_missing_columns_and_pit():
     assert report["pit_violation_count"] == 1
     assert report["source_reliability_mean"] == 0.6
     assert report["missing_columns"] == ["source"]
+
+
+def test_evidence_that_was_compared_with_no_day_has_no_count_of_early_rows():
+    frame = pd.DataFrame([{"available_at": "2026-05-10", "raw_hash": "h1"}, {"available_at": "not a day", "raw_hash": "h2"}])
+    assert build_evidence_quality_report(frame)["pit_violation_count"] is None
+    assert build_evidence_quality_report(frame.iloc[:0], as_of_date="2026-05-14")["pit_violation_count"] is None
+    assert build_evidence_quality_report(frame.drop(columns="available_at"), as_of_date="2026-05-14")["pit_violation_count"] is None
+    assert build_evidence_quality_report(frame, as_of_date="2026-05-14")["pit_violation_count"] == 1        # nobody knows when it was there
