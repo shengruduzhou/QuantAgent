@@ -37,7 +37,7 @@ from math import log2
 
 LISTS = ("all", "free")
 LIST_QUALITY = (
-    "complete",       # ten rows, each fits its own arithmetic
+    "complete",       # ten rows, each has a name and fits its own arithmetic
     "fewer_than_ten", # every printed row fits, the table ends before the tenth
     "partly",         # some rows are missing or do not fit
     "unreadable",     # the table is there, no row could be read
@@ -990,6 +990,9 @@ def read_all(table: Table, known: frozenset[str] | set[str] = frozenset()) -> Re
     if "start" in table.columns:                    # "7,027,026 5": the last number of a row and the number of the next row
         pairs = [p for n, p in enumerate(pairs) if p.decimals or "%" in table.text[p.start:p.end + 1] or not any(
             q.shares == p.shares and (q.decimals or "%" in table.text[q.start:q.end + 1]) for q in pairs[max(0, n - 2):n])]
+        if sum(p.decimals > 0 for p in pairs) > len(pairs) / 2:     # "1,836,000 / 3 / 武汉": no percentage, and a name follows
+            pairs = [p for p in pairs if p.decimals or p.order == "ps" or "%" in table.text[p.start:p.end + 1]
+                     or not re.match(r"\s*[\u4e00-\u9fffA-Z#(]", table.text[p.end:])]
     if sum(_fits(p, total, unit) for p in pairs) < MIN_FITTING or not MIN_TOTAL <= total <= MAX_TOTAL:
         reading.note = "no total" if pairs else None
         return reading
@@ -1012,15 +1015,17 @@ def read_all(table: Table, known: frozenset[str] | set[str] = frozenset()) -> Re
     only_pledges = bool(re.search(r"质押的?股份", header)) and after_pair == ["restricted"] and not re.search(r"状态|冻结|标记", header)
     rows: list[Holder] = []
     cells: list[list[str]] = []                     # the lines of each name
-    tail, waiting_nature, cut, last_pair = _Tail(end=_header_end(text[:pairs[0].start])), None, "", None
+    tail, waiting_nature, cut, last_pair, last_class = _Tail(end=_header_end(text[:pairs[0].start])), None, "", None, ""
     fitting = [p for p in pairs if _fits(p, total, unit)]
     for pair in pairs:
         if pair.start < tail.end:                   # a number already used by the row before
             continue
         behind = next((p.start for p in fitting if p.start >= pair.end), len(text))
         gap = text[tail.end:pair.start]
+        of_class = _CLASS_BEFORE.match(text[pair.end:pair.end + 20])
         if m := re.search(r"(?<=\s)[ABH]\s*股\s*$", plain(gap)):
-            gap = gap[:m.start()]                   # the class of the shares, in a cell before the number
+            gap, of_class = gap[:m.start()], m      # the class of the shares, in a cell before the number
+        class_above, last_class = last_class, re.sub(r"\s", "", of_class.group())[:1] if of_class else ""
         end, lead = _strip_lead(gap, len(before_pair), pair.order == "sp")
         nature = None
         if not nature_last and (m := _NATURE_END.search(gap[:end])):
@@ -1112,7 +1117,7 @@ def read_all(table: Table, known: frozenset[str] | set[str] = frozenset()) -> Re
             _add_states(rows[-1], again)
             reading.repeated += 1
             continue
-        if not lines and rows and rows[-1].shares and fits and "\f" not in piece and (
+        if not lines and rows and rows[-1].shares and fits and ("\f" not in piece or class_above == "A" and last_class == "H") and (
                 nature in (None, "") and "start" not in columns):
             # a second class of shares of the same holder, whose name is not printed again
             above, tail = rows[-1], _read_tail(text[:behind], pair.end, nature_last, len(after_pair) + 2, pair, False, table.scale, words_too)
@@ -1392,7 +1397,7 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
     first = rows[:10]
     if not good:
         reading.quality = "unreadable"
-    elif any(r.shares is None for r in first):
+    elif any(r.shares is None or not r.name for r in first):
         reading.quality = "partly"
     elif sum(r.percent or 0 for r in first) > 100.05:
         reading.quality, reading.note = "partly", "percentages add up to more than 100"
@@ -1570,7 +1575,7 @@ def _grade_free(reading: Reading, rows: list[Holder], listed: Reading | None = N
     first = reading.rows = rows[:10]
     if not order:
         reading.quality = "unreadable"
-    elif any(r.shares is None for r in first):
+    elif any(r.shares is None or not r.name for r in first):
         reading.quality = "partly"
     elif not reading.order_kept and any(r.row_quality == "read_by_order_only" for r in first):
         reading.quality = "partly"

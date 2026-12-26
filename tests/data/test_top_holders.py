@@ -991,3 +991,22 @@ def test_a_broken_number_moves_the_total_only_by_a_little() -> None:
     from quantagent.data.ashare.top_holders import _near, _Pair
     pair = lambda shares: _Pair(0, 1, shares, 50.0, 2, "ps", True)  # noqa: E731
     assert [_near(pair(n), 1e8) for n in (50_240_000, 49_760_000, 50_260_000, 49_740_000)] == [True, True, False, False]
+
+
+def test_h_shares_behind_a_page_end_and_a_list_with_a_nameless_line() -> None:
+    """601328 2023: the A shares end the page, the H shares begin the next. What only lacks its name there is no second class."""
+    header = "股东名称 报告期内增减（股） 期末持股数量（股） 比例(%) 股份类别 质押或冻结情况 股东性质"
+    line = "{} – {:,} {:.2f} {} 无 {}\n".format
+    for klass, quality, named in (("H 股", "complete", 10), ("A股", "partly", 9)):
+        text = line("某某理事会", 31_000_000, 31, "A股", "国家") + "\f\n" + line("", 8_000_000, 8, klass, "") + people(0, 9, lambda n, s: line(n, s, s / 1e6, "A股", "境内自然人"))
+        found = read_top_holders(table(text, header))["all"]
+        assert (found.quality, found.rows[0].shares) == (quality, 39_000_000 if klass == "H 股" else 31_000_000)
+        assert sum(bool(r.name) for r in found.rows[:10]) == named
+
+
+def test_the_number_of_the_next_row_is_no_percentage() -> None:
+    """920942: "5,508,000 1,836,000" ends the second row, and the 3 of the third stands alone on its line."""
+    line = lambda n, name, s: f"{n}\n{name} \n境内非国有法人 {s:,} 0 {s:,} {s / 1e6:.2f}% {s - 3_000_000:,} 3,000,000\n"  # noqa: E731
+    text = "".join(line(n, f"某某{c}有限公司", 12_000_000 - 500_000 * n) for n, c in enumerate("一二三四五六七八九十", 1))
+    found = read_top_holders(table(text, "股东 名称 股东 性质 期初持股数 持股 变动 期末持股数 期末持股比例% 期末持有限售股份数量 期末持有无限售股份数量"))["all"]
+    assert [r.name for r in found.rows] == [f"某某{c}有限公司" for c in "一二三四五六七八九十"] and found.quality == "complete"
