@@ -403,6 +403,7 @@
 .vnext-shell .atlas-facts[data-labels="wide"] { --facts-label: 14em; }
 .vnext-shell .atlas-facts[data-columns="2"] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); column-gap: var(--vnx-space-6); }
 .vnext-shell .atlas-facts[data-columns="2"] > div { align-content: start; }
+.vnext-shell .atlas-facts > div:has(.atlas-command) { grid-template-columns: minmax(0, 1fr); gap: 2px; } /* a command gets the whole width */
 .vnext-shell .atlas-facts dt { color: var(--vnx-muted); }
 .vnext-shell .atlas-facts dd { margin: 0; color: var(--vnx-text); overflow-wrap: anywhere; }
 .vnext-shell .atlas-facts dd small { display: block; }
