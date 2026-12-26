@@ -31,10 +31,10 @@ STUB = 0.01                                    # close of a stock on the day its
 PASSED, CANNOT_TELL, CLOSED = "PASS", "CANNOT TELL", "CLOSED"
 WORST_FIRST = (CLOSED, CANNOT_TELL, PASSED)
 
-# -- readings of section 8 that the statistician is asked about; each is this one line ------------------------------
-#: An upper limit of the anytime interval below zero ends the book by itself (True) or lets the owner end it (False).
-LOSS_BOUND_ENDS_THE_BOOK = False
-#: A look is judged once: a panel corrected later changes the months, not the verdict (True), or the look is judged again (False).
+# -- readings of section 8, decided by the statistician on 2026-12-26 -------------------------------------------------
+#: An upper limit of the anytime interval below zero ends the book, verdict CLOSED.
+LOSS_BOUND_ENDS_THE_BOOK = True
+#: A look is judged once: a panel corrected later changes the months, not the verdict; what the look would say now is shown beside it.
 A_LOOK_IS_JUDGED_ONCE = True
 #: Active return of the months before a book has its first list: both books are cash.
 BEFORE_THE_FIRST_LIST = 0.0
@@ -216,10 +216,13 @@ def process_failed(expected: Sequence[pd.Timestamp], have: Collection[pd.Timesta
 
 
 # -- gaps of the panel that touch a book -------------------------------------------------------------------------------
-def rounding_only(differences: pd.DataFrame) -> pd.Series:
-    """Differences from the published previous close that are the rounding of an ex-day price, not a wrong credit."""
+def rounding_only(differences: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
+    """Differences from the published previous close that are the rounding of an ex-day price. On a day without a credit in
+    our panel nothing was rounded: there a dividend is missing, however small."""
+    credited = panel.loc[panel["ca_cash_per_share"].ne(0) | panel["ca_share_ratio"].ne(0), KEYS]
+    booked = pd.MultiIndex.from_frame(differences[KEYS]).isin(pd.MultiIndex.from_frame(credited))
     apart = (pd.to_numeric(differences["ours"], errors="coerce") - pd.to_numeric(differences["published"], errors="coerce")).abs()
-    return differences["check"].eq("previous_close") & apart.le(ROUNDING + 1e-9)
+    return differences["check"].eq("previous_close") & apart.le(ROUNDING + 1e-9) & booked
 
 
 def gaps_in_use(evidence: pd.DataFrame, held: pd.DataFrame, wanted: pd.DataFrame, ordered: pd.DataFrame, treated: Mapping[str, dict],
@@ -263,7 +266,7 @@ def distance(d: pd.Series, sessions: int) -> dict:
     half = sigma * float(np.sqrt((2 * years + 1) / (2 * years ** 2) * np.log((2 * years + 1) / 0.01)))
     centre = float(d.mean() * 1200)
     return {"too_early": False, "months": len(d), "main_figure_pp_a_year": centre, "anytime_90": [centre - half, centre + half], "half_width": half,
-            "sigma": sigma, "realised_tracking_error": realised, "years": years, "may_end_early": centre + half < 0}
+            "sigma": sigma, "realised_tracking_error": realised, "years": years, "upper_limit_below_zero": centre + half < 0}
 
 
 def look(d: pd.Series) -> dict:
@@ -282,18 +285,28 @@ def ended_by(one: dict) -> str | None:
     return one["verdict"] if one["verdict"] == CLOSED or one["month"] == max(LOOKS) else None
 
 
-def judge(d: pd.Series, sessions: int, failed: bool) -> dict:
-    """One result: distance, the look if this is its month, and whether the book has ended with it."""
+def look_rank(one: dict) -> tuple:
+    return WORST_FIRST.index(one["verdict"]), one["estimate"]
+
+
+def judge(d: pd.Series, sessions: int, failed: bool, counted: dict | None = None) -> dict:
+    """One result: distance, the look if this is its month, and whether the book has ended with it.
+
+    ``counted``: what this look said when it was judged. It stands; today's figures are ``look_recomputed``.
+    A process that failed gives no verdict on the names, whatever a look says or said.
+    """
     out = {"distance": distance(d, sessions), "process_failed": failed}
     if len(d) in LOOKS:
         out["look"] = look(d)
-        if failed:                             # sections 3 and 8: an unqualified process gives no verdict on the names
+        if failed:
             out["look"]["verdict"] = CANNOT_TELL
+        if counted:
+            out |= {"look": counted, "look_recomputed": out["look"]}
     if failed:
         out["ended"] = CANNOT_TELL
     elif "look" in out and (verdict := ended_by(out["look"])):
         out["ended"] = verdict
-    elif LOSS_BOUND_ENDS_THE_BOOK and out["distance"].get("may_end_early"):
+    elif LOSS_BOUND_ENDS_THE_BOOK and out["distance"].get("upper_limit_below_zero"):
         out["ended"] = CLOSED
     return out
 
@@ -307,4 +320,4 @@ def worse(main: dict, other: dict) -> dict:
 
 
 __all__ = ["BEFORE_THE_FIRST_LIST", "LOOKS", "LeavingNames", "MAX_FLAGGED", "Unpriceable", "by_month", "consent", "distance", "ended_by", "flagged", "gaps_in_use",
-           "judge", "look", "permission", "process_failed", "ratio_steps", "rounding_only", "signals", "worse", "wrong_write_offs"]
+           "judge", "look", "look_rank", "permission", "process_failed", "ratio_steps", "rounding_only", "signals", "worse", "wrong_write_offs"]
