@@ -57,7 +57,7 @@ class DataSourcesService:
                     for table, row in zip(source["tables"], tables))
         checks = [_check(check, None if other and "file" not in check else read(check["file"]) if "file" in check else verdicts,
                          [folder.name for folder in folders if folder.is_dir()]) for check in source["checks"]]
-        rows, stocks = ([row[field] for row in tables] for field in ("rows", "stocks"))
+        rows, stocks = [row["rows"] for row in tables if row["counted"]], [row["stocks"] for row in tables]
         days = [day for row in tables for day in (row["dateStart"], row["dateEnd"]) if day]
         prefix, today = shell_prefix(self.settings.project_root), datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
         return {
@@ -86,6 +86,8 @@ class DataSourcesService:
         return {
             **facts[-1],
             "label": table.get("label"),
+            #: Not where all its rows stand in another table of the source too.
+            "counted": not table.get("subset", False),
             "tablePath": self._shown(path),
             "manifestPath": self._shown(manifests[-1]),
             "found": self._inside(path) and path.exists(),

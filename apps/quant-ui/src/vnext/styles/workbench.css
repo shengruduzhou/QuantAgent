@@ -215,3 +215,69 @@
 .vnext-shell .condition-list div { min-width: 0; line-height: 1.5; }
 .vnext-shell .condition-list small { display: block; }
 .vnext-shell .condition-list code { white-space: nowrap; }
+
+/* ------------------------------------------------ sources of the research data */
+
+/* Which source covers which years. The columns before the track have one width in every row, so that all bars hang on one axis;
+   the track itself draws the years and the two dates, and joins with the next one. */
+.vnext-shell .years { --subjects: 4.4em; --names: 12.6em; --states: 6.4em; --row: 28px; padding: var(--vnx-space-3) var(--vnx-space-4) var(--vnx-space-4); font-size: var(--vnx-text-body); }
+.vnext-shell:lang(en) .years { --subjects: 6.4em; --names: 19.6em; --states: 10em; }
+.vnext-shell :is(.years-head, .years li) { position: relative; display: grid; grid-template-columns: var(--names) var(--states) minmax(0, 1fr); align-items: center; }
+.vnext-shell :is(.years-head, .years ul) { margin: 0 0 0 var(--subjects); padding: 0; list-style: none; }
+.vnext-shell .years-head > div { position: relative; grid-column: -2; height: 5em; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
+.vnext-shell .years-head p { position: absolute; top: 1.6em; right: 0; bottom: 0; margin: 0; line-height: 1.5; white-space: nowrap; }
+.vnext-shell .years-head p[data-mark] { right: calc(100% - var(--returns)); padding-right: 6px; border-right: 1px solid var(--vnx-muted); }
+.vnext-shell .years-head p[data-mark="blind"] { top: 0; right: calc(100% - var(--blind)); }
+.vnext-shell .years-head b { position: absolute; bottom: 2px; padding: 0 3px; background: var(--vnx-surface-1); color: var(--vnx-muted); font-size: var(--vnx-text-micro); font-weight: 400; font-variant-numeric: tabular-nums; }
+.vnext-shell .years-head b:not(:first-of-type) { transform: translateX(-50%); }
+.vnext-shell .years-subject { position: relative; border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .years-subject > h3 { position: absolute; margin: 0; color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 600; line-height: var(--row); }
+.vnext-shell .years li[data-selected] { background: var(--vnx-surface-selected); }
+.vnext-shell .years li:hover { background: color-mix(in srgb, var(--vnx-primary) 8%, transparent); }
+.vnext-shell .years li > a { color: var(--vnx-primary); }
+.vnext-shell .years li > a::after { content: ""; position: absolute; inset: 0; z-index: 1; } /* the whole row leads there */
+.vnext-shell .years li > .ops-state { font-size: var(--vnx-text-small); }
+.vnext-shell .years-track {
+  --at-returns: var(--returns, -1px);
+  position: relative;
+  grid-column: -2;
+  align-self: stretch;
+  min-height: var(--row);
+  background:
+    linear-gradient(to right, transparent calc(var(--at-returns) - 1px), var(--vnx-muted) calc(var(--at-returns) - 1px) var(--at-returns), transparent var(--at-returns)),
+    linear-gradient(to right, transparent calc(var(--blind) - 1px), var(--vnx-muted) calc(var(--blind) - 1px) var(--blind), color-mix(in srgb, var(--vnx-muted) 14%, transparent) var(--blind)),
+    repeating-linear-gradient(to right, var(--vnx-line-soft) 0 1px, transparent 1px var(--step));
+}
+.vnext-shell .years-track > i { position: absolute; top: calc(50% - 4px); right: calc(100% - var(--to)); left: min(var(--from), 100% - 6px); height: 8px; min-width: 6px; border-radius: 4px; background: var(--vnx-muted); }
+.vnext-shell .years-track > i[data-tone="success"] { background: var(--vnx-success); }
+.vnext-shell .years-track > i[data-tone="warning"] { background: var(--vnx-warning); }
+.vnext-shell .years-track > i[data-tone="danger"] { background: var(--vnx-danger); }
+.vnext-shell .years-track > i[data-earlier] { border-radius: 0 4px 4px 0; mask-image: linear-gradient(to right, transparent, black 20px); } /* it began before the axis */
+.vnext-shell .years-track > em { display: grid; align-content: center; height: 100%; padding-left: var(--vnx-space-2); color: var(--vnx-muted); font-size: var(--vnx-text-small); font-style: normal; }
+/* The days of a bar, under the pointer and for the keyboard; the table below has them as text. */
+.vnext-shell .years-track > small { position: absolute; bottom: calc(50% + 9px); left: clamp(0px, (var(--from) + var(--to)) / 2 - 8em, 100% - 16em); z-index: 2; width: 16em; padding: var(--vnx-space-1) var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 6px 18px var(--vnx-shadow); text-align: center; opacity: 0; pointer-events: none; transition: opacity var(--vnx-fast) var(--vnx-ease); }
+.vnext-shell .years-track > small > strong { display: block; color: var(--vnx-text-bright); }
+.vnext-shell .years li:is(:hover, :has(a:focus-visible)) small { opacity: 1; }
+
+@container pane (max-width: 900px) {
+  .vnext-shell :is(.years-head, .years ul) { margin-left: 0; }
+  .vnext-shell :is(.years-head, .years li) { display: flex; flex-wrap: wrap; column-gap: var(--vnx-space-3); } /* a state that finds no room beside a long name goes below it */
+  .vnext-shell :is(.years-head > div, .years-track) { flex: 0 0 100%; min-height: 20px; }
+  .vnext-shell .years li > :is(a, .ops-state) { line-height: 24px; }
+  .vnext-shell .years-head b:nth-of-type(even) { display: none; }
+  .vnext-shell .years-subject > h3 { position: static; }
+}
+
+/* In the table a period breaks between its two days, and what stands under a name between its parts. */
+.vnext-shell .source-list .period { display: block; min-width: 8em; }
+.vnext-shell .source-list small > span { display: inline-block; }
+
+/* The checks of a source, and the questions that use it: one entry per line, its state with a word. */
+.vnext-shell :is(.source-checks, .source-questions) { margin: 0; padding: 0; list-style: none; font-size: var(--vnx-text-body); line-height: 1.5; }
+.vnext-shell :is(.source-checks, .source-questions) li { display: flex; gap: var(--vnx-space-2); padding: var(--vnx-space-2) 0; border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .source-checks .ops-state { flex: none; align-items: flex-start; }
+.vnext-shell .source-checks svg { margin-top: 3px; }
+.vnext-shell .source-checks small { display: block; overflow-wrap: anywhere; }
+.vnext-shell .source-questions li { align-items: baseline; justify-content: space-between; }
+.vnext-shell .source-questions .ops-link { font-size: inherit; }
+.vnext-shell .source-tables summary small { margin-left: var(--vnx-space-2); }

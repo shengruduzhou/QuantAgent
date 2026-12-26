@@ -1,6 +1,7 @@
 """The sources view: every figure comes from a manifest or a check file, and what cannot be read is never "passed"."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -28,12 +29,14 @@ def shown(empty_quant_ui_settings):
     """What the page gets for one source whose files are given by their place under runtime/."""
     settings = empty_quant_ui_settings
     service = DataSourcesService(settings)
+    clock = itertools.count(1_798_000_000_000_000_000, 1_000_000_000)  # the disk's own clock is too coarse for two writes in a row
 
     def view(files: dict[str, object], **source):
         for name, content in files.items():
             path = settings.runtime_root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+            os.utime(path, ns=(written := next(clock), written))
         configured = {"id": "x", "label": "X", "folder": "data/x", "tables": [{"table": "table.parquet", "manifest": "manifest.json"}],
                       "check_file": "checks.json", "checks": [], "used_by": [], **source}
         (settings.project_root / "configs").mkdir(exist_ok=True)
@@ -128,6 +131,16 @@ def test_one_folder_a_day_counts_together_and_a_day_nobody_compared_is_named(sho
     assert {field: source[field] for field in ("rows", "days", "dateStart", "dateEnd")} == {"rows": 15000, "days": 3, "dateStart": "2026-12-22", "dateEnd": "2026-12-24"}
     assert (source["tables"][0]["fingerprint"], source["tables"][0]["builtAt"]) == ("2026-12-24", "2026-12-24T15:31:06+00:00")
     assert [(check["state"], check["except"]) for check in source["checks"]] == [("limited", [{"state": "unchecked", "of": ["2026-12-22"]}]), ("passed", [])]
+
+
+def test_rows_that_stand_in_another_table_too_are_not_counted_twice(shown) -> None:
+    files = {f"data/x/{name}.json": {**MANIFEST, "row_count": rows} for name, rows in (("panel", 1200), ("train", 900), ("events", 50))}
+    tables = [{"label": name, "table": f"{name}.parquet", "manifest": f"{name}.json"} for name in ("panel", "train", "events")]
+    tables[1]["subset"] = True
+    source = shown({**files, **{f"data/x/{name}.parquet": "" for name in ("panel", "train", "events")}}, tables=tables)
+    assert source["rows"] == 1250 and [(table["rows"], table["counted"]) for table in source["tables"]] == [(1200, True), (900, False), (50, True)]
+    (missing := {**files["data/x/events.json"]}).pop("row_count")
+    assert shown({"data/x/events.json": missing}, tables=tables)["rows"] is None  # a sum without one of its parts is not a sum
 
 
 def test_nothing_outside_the_data_folder_is_read(shown, empty_quant_ui_settings) -> None:

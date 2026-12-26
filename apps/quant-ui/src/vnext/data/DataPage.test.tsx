@@ -8,6 +8,7 @@ import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
 import { REGISTER } from "../../test/register";
 import { JOB } from "../../test/run";
+import { SOURCES } from "../../test/sources";
 import { DataPage } from "./DataPage";
 import { keyColumns } from "./Coverage";
 
@@ -324,6 +325,101 @@ describe("fetching", () => {
     const history = await screen.findByRole("region", { name: "取数记录" });
     expect(within(history).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["下载日行情（TickFlow）", "导入或导出数据"]);
     expect(within(history).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/runtime?query=runtime%2Fdata%2Fimported%2F1-tickflow%2Fbars.parquet"]);
+  });
+});
+
+describe("sources", () => {
+  const show = async (path = "/runtime?view=sources", data: unknown = SOURCES): Promise<HTMLElement> => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-26T04:00:00Z"));
+    open(path, { "/data/sources": data });
+    return detail("选中的来源");
+  };
+  const picture = (): HTMLElement => screen.getByRole("region", { name: "每个来源覆盖的年份" });
+  const line = (name: string): HTMLElement => within(picture()).getByRole("link", { name }).closest("li") as HTMLElement;
+  const row = (name: string): HTMLElement => within(screen.getByRole("table", { name: "研究用的数据" })).getByRole("row", { name: new RegExp(`^${name}`) });
+
+  test("one axis of years for all sources, each with its state in words, and the two dates that bind research", async () => {
+    await show();
+    expect(picture()).toHaveTextContent("通过 1 个部分通过 2 个没有找到 1 个未知 1 个盲测从 2026-05-19 开始研究只用到 2025-08-29 的收益201020122014");
+    expect(within(picture()).getAllByRole("listitem").map((item) => item.querySelector("a")?.textContent)).toEqual(["研究面板", "历史股本", "业绩预告", "新闻文字稿", "资金流"]);
+    expect(within(picture()).getAllByRole("heading", { level: 3 }).map(({ textContent }) => textContent)).toEqual(["行情", "公司", "新闻", "资金"]);
+
+    const bar = line("研究面板").querySelector("i") as HTMLElement;
+    // The axis runs from 2010 to the end of 2026, seventeen years: 2194 of its 6209 days lie before 2016-01-04.
+    const place = (element: Element | null, name: string): string => (element as HTMLElement).style.getPropertyValue(name);
+    expect([place(bar.parentElement, "--from"), place(bar.parentElement, "--to")]).toEqual(["35.336%", "92.108%"]);
+    const axis = picture().querySelector(".years");
+    expect([place(axis, "--returns"), place(axis, "--blind")]).toEqual(["92.108%", "96.344%"]);
+    expect(bar).toHaveAttribute("data-tone", "warning");
+    expect(line("研究面板")).toHaveTextContent("研究面板部分通过2016-01-04 至 2025-08-2934 只股票，1,200 行");
+    expect(line("历史股本").querySelector("i")).toHaveAttribute("data-earlier"); // it began in 1984
+    expect(bar).not.toHaveAttribute("data-earlier");
+    expect(line("业绩预告")).toHaveTextContent("业绩预告未知起止日期没有记录");
+    expect(line("业绩预告").querySelector("i")).toBeNull();
+  });
+
+  test("the table keeps the order of the subjects and says the same as text; what is not known is not a zero", async () => {
+    await show();
+    expect(screen.getAllByRole("row").slice(1).map((item) => within(item).getByRole("link").textContent)).toEqual(["研究面板", "历史股本", "业绩预告", "新闻文字稿", "资金流"]);
+    expect(row("研究面板")).toHaveTextContent("研究面板 行情一行是：一只股票的一个交易日更新：已经完成，不再改动2016-01-04 至 2025-08-291,20034部分通过3 项里 1 项通过");
+    expect(row("业绩预告")).toHaveTextContent("未记录未记录未记录未知1 项里 0 项通过");
+    expect(row("新闻文字稿")).toHaveTextContent("1,200不按股票部分通过除 2016、2021 年外");
+    expect(row("历史股本")).toHaveTextContent("通过1 项检查");
+    expect(row("资金流")).toHaveTextContent("1,2002 张表34没有找到");
+  });
+
+  test("the chosen source: what did not pass first, each check in words, its limits, questions and files", async () => {
+    const inspector = await show();
+    expect(within(inspector).getByRole("heading", { level: 2 })).toHaveTextContent("研究面板");
+    expect(within(inspector).getByRole("list", { name: "检查结果" })).toHaveTextContent("ST 有证据未通过 · 7 行不知道每天都比对过部分通过 · 没有检查：2026-12-22、2026-12-25没有重复通过 · 重复 0 行");
+    expect(inspector).toHaveTextContent("来源交易所只供个人研究，不得再分发");
+    expect(inspector).toHaveTextContent("要运行的命令cd /srv/quant && python3 scripts/panel.py");
+    expect(inspector).toHaveTextContent("结果读自 runtime/data/panel.checks.json");
+    expect(inspector).toHaveTextContent("限制有一处不全。");
+    expect(await within(inspector).findByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/runs#E1");
+    expect(within(inspector).getByRole("link", { name: "GONE" })).toHaveAttribute("href", "/runs#GONE"); // a question the register does not know keeps its id
+    // The training table is part of the panel: its rows are named, but not counted a second time.
+    expect(inspector).toHaveTextContent("规模34 只股票，1,200 行来源");
+    expect(within(inspector).getAllByRole("group").map((files) => files.querySelector("summary")?.textContent)).toEqual(["训练用的表900 行2016-01-04 至 2025-08-29", "评估用的面板1,200 行2016-01-04 至 2025-08-29"]);
+    expect(within(inspector).getAllByRole("group")[1]).toHaveTextContent("文件runtime/data/panel.parquet生成时间2026-12-26 02:50（北京时间）指纹aaa111数字读自runtime/data/panel.json");
+  });
+
+  test("checks of another version, a missing file and unwritten terms are said", async () => {
+    const inspector = await show("/runtime?view=sources&source=notices");
+    expect(inspector).toHaveTextContent("业绩预告未知");
+    expect(inspector).toHaveTextContent("检查时用的是另一版文件，对现在这一版什么也没说，所以算作未知。");
+    expect(inspector).toHaveTextContent("日期未记录规模未记录来源交易所使用条件没有记录");
+    expect(inspector).toHaveTextContent("登记过的研究问题都还没有用到它。");
+    cleanup();
+
+    const lost = await show("/runtime?view=sources&source=flows");
+    expect(lost).toHaveTextContent("没有检查过。");
+    expect(lost).toHaveTextContent("规模34 只股票，1,200 行2 张表合计");
+    expect(within(lost).getAllByRole("group")[0]).toHaveTextContent("文件runtime/data/margin.parquet没有找到生成时间未记录指纹未记录");
+  });
+
+  test("a pressed source is in the address and comes into view, from the picture and from the table", async () => {
+    farBelow(["source"]);
+    await show();
+    fireEvent.click(within(picture()).getByRole("link", { name: "新闻文字稿" }));
+    await waitFor(async () => expect(await detail("选中的来源")).toHaveFocus());
+    expect(await detail("选中的来源")).toHaveTextContent("新闻文字稿部分通过");
+    expect(within(row("新闻文字稿")).getByRole("link")).toHaveAttribute("aria-current", "true");
+    fireEvent.click(within(row("历史股本")).getByRole("link"));
+    await waitFor(async () => expect(await detail("选中的来源")).toHaveTextContent("历史股本通过"));
+    expect(await detail("选中的来源")).toHaveTextContent("日期1984-07-03 至 2025-08-294 个交易日");
+    expect(line("历史股本")).toHaveAttribute("data-selected");
+  });
+
+  test("without the last day of returns no line is drawn; without the list there is an error, not an empty page", async () => {
+    await show("/runtime?view=sources", { ...SOURCES, returnsUntil: null });
+    expect(picture()).toHaveTextContent("读不到研究只用到哪天的收益");
+    expect((picture().querySelector(".years") as HTMLElement).style.getPropertyValue("--returns")).toBe("");
+    expect(picture()).toHaveTextContent("盲测从 2026-05-19 开始");
+    cleanup();
+    open("/runtime?view=sources", { "/data/sources": { ...SOURCES, sources: null } });
+    expect(await screen.findByText("读不到研究数据的来源")).toBeInTheDocument();
+    expect(screen.getByText("configs/data_sources.json")).toBeInTheDocument();
   });
 });
 

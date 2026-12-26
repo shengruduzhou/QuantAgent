@@ -47,6 +47,8 @@
   表格文件的卡片直接写时段、股票数和行数（`/data/extent`，只读两列）；缺口和重复要读全表，按了才查。
   「几只股票缺几天」给得出名单：代码、名称、天数、头尾两天（`/data/unexplained-gaps`，按健康检查的规则从面板、日历和停牌、退市记录现算，不读盲测目录）；健康检查和首页链接到那里。
   缺口补到哪一步、要所有者决定什么，只有 `configs/register.json` 说：待决事项用 `settles` 写明它了结健康检查的哪一项，那一项下面就写出这个问题并链接过去；健康检查自己的文字不提进度。
+- 研究用的数据从哪里来、有哪几年、检查通过没有，看 `/runtime?view=sources`。`configs/data_sources.json` 只写文字和读数的位置，不写任何数字；行数、日期和结果
+  在打开页面时读自各张表的清单和检查文件。读不到就写未知或没有找到，检查做在另一版文件上的也算未知，都不算通过。表换了文件夹，先改 `docs/DATA.md`，再改这里。
 - 同一个状态在各页只有一个说法：作废的任务一律写「完成，结果已作废」；委托多半会被拒绝时用琥珀色并写出原因，不用绿色。
   没有通过的检查是红色的叉，提醒是琥珀色的感叹号（`StateIcon`）；旁边总有字，窄屏上也有。
 - 从别的页面打开一次运行，直接到那次运行（`toRun`，地址带 `#chosen`），不停在它上面的研究问题；指定的运行不存在，也在那里说明。
@@ -170,7 +172,7 @@
 | 个股图表 `/stock-replay` | `/market/stocks/*`、`/search` | Fuyao；没有密钥时读本机日行情面板（不复权）。ST 和涨跌停始终取这个面板的最后一行，带日期。名称取 U0 证券主表（含退市）；行业分类里没有的写未知和分类的日期，主表和收盘快照里都没有的代码写没有找到 |
 | 纸面账户 `/paper` | `/paper/account`、`/paper/orders*`、`/paper/submissions`、`/paper/execution-evidence`、`/risk/rules`、`/market/day` | 纸面账本与当前生效的限额；价格只取本机日行情面板的原始收盘价，行业取带日期的申万一级表（`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先） |
 | 决策议事会 `/council` | `/council/*` | 智能体的名单、职责和标准来自 `services/council.py`；被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
-| 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
+| 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest；研究数据的来源见 `configs/data_sources.json` 和它点名的清单、检查文件 |
 | 上线条件 `/governance` | `/governance/status`、`/governance/production-readiness`、`/register` | 盲测登记与证书、`health.json`（揭盲的条件）、`configs/register.json`（偏离、它挡住的条件与决定）、认证面板证书、`configs/live_model_trust.json` |
 | 数据源密钥 `/settings` | `/connections`、`/operations/health` | 进程内存或环境变量，不落盘、不回显；本机已有数据的日期和首页同一来源 |
 

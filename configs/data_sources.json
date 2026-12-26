@@ -20,7 +20,7 @@
       "renewal": "已经完成，不再改动",
       "folder": "data/gold/full_universe_r33",
       "tables": [
-        {"label": "训练用的表", "table": "dataset.parquet", "manifest": "manifest.json", "checked": ["dataset_hash"]},
+        {"label": "训练用的表", "table": "dataset.parquet", "manifest": "manifest.json", "checked": ["dataset_hash"], "subset": true},
         {"label": "评估用的面板", "table": "execution_panel.parquet", "manifest": "execution_panel_manifest.json"}
       ],
       "check_file": "quality_certificate.json",
@@ -466,7 +466,7 @@
         {"label": "两个来源对 ST 的日子说法相同", "at": ["limits", "B1", "pass"], "figure": "{0:.3%} 相同", "values": [["limits", "B1", "value"]]},
         {"label": "说不清的日子很少", "at": ["limits", "A2", "pass"], "figure": "{0:,} 行不知道", "values": [[".SH", "unknown_rows"]]},
         {"label": "同样的方法用在深市，和深交所的登记相同", "at": ["limits", "V1_listed", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_listed", "st_rows"], ["limits", "V1_listed", "wrong_rows"]]},
-        {"label": "同上，只看后来退市的股票", "at": ["limits", "V1_delisted", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_delisted", "st_rows"], ["limits", "V1_delisted", "wrong_rows"]]},
+        {"label": "同样的方法用在深市后来退市的股票，和登记相同", "at": ["limits", "V1_delisted", "pass"], "figure": "{0:,} 行里错 {1:,} 行", "values": [["limits", "V1_delisted", "st_rows"], ["limits", "V1_delisted", "wrong_rows"]]},
         {"label": "和公告原文写的结束日相同", "at": ["limits", "A3", "pass"], "figure": "抽查 {0:,} 个，{1:,} 个相同", "values": [["limits", "A3", "ends"], ["limits", "A3", "exact_ends"]]},
         {"label": "和龙虎榜上写的状态相同", "at": ["limits", "A7", "pass"], "figure": "比了 {0:,} 行", "values": [["limits", "A7", "rows"]]},
         {"label": "最后一天和每日 ST 登记相同", "at": ["limits", "A6", "pass"], "figure": "比了 {0:,} 只股票", "values": [["limits", "A6", "compared"]]}
