@@ -56,6 +56,12 @@ def _strings(value) -> list[str]:
     return [value] if isinstance(value, str) and HAN.search(value) else []
 
 
+def test_a_void_result_has_one_english_name():
+    """作废 was "invalidated", "invalid", "void" and "lapsed", on pages that lead to each other."""
+    pages = json.loads((ROOT / "apps/quant-ui/src/i18n/en.json").read_text(encoding="utf-8"))
+    assert {zh: en for words in (WORDS, pages) for zh, en in words.items() if "作废" in zh and "void" not in en.lower()} == {}
+
+
 def test_every_text_of_the_services_has_an_english_version():
     missing = {f"{path.name}:{line}": text for path in SERVICES.rglob("*.py") for text, line in _texts(ast.parse(path.read_text(encoding="utf-8"))).items() if text not in WORDS}
     assert missing == {}

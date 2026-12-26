@@ -234,7 +234,7 @@ describe("an order", () => {
     expect(within(form()).getByRole("button", { name: "提交买入委托" })).toBeDisabled();
     await fill();
     await waitFor(() => expect(form()).toHaveTextContent("另付的费用44.81 元从现金里扣：佣金 38.28、过户费 1.53、冲击成本 5.00"));
-    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，整笔合计 122.40 元，不再另扣", "最近的收盘价1,530.00 元2026-09-30 的日行情，估计和检查都按它", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
+    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，其中滑点整笔合计 122.40 元，不再另扣", "最近的收盘价1,530.00 元2026-09-30 的日行情，估计和检查都按它", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
     fireEvent.click(within(form()).getByRole("button", { name: "提交买入委托" }));
     await waitFor(() => expect(form()).toHaveTextContent("已提交：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。"));
     expect(document.activeElement).toHaveTextContent("已提交：买入 100 股 贵州茅台");
@@ -297,7 +297,7 @@ describe("an order", () => {
     const fetch = open(paperAccount(), NEVER_RUN, [WAITING, FILLED]);
     const [, waiting] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     const [, filled] = within(screen.getByRole("table", { name: "已结束的委托" })).getAllByRole("row");
-    expect(filled).toHaveTextContent("平安银行 000001.SZ · 2026-09-29 20:00买入 5,000 股 限价 11.202026-09-30部分成交3,000 股，每股 11.000，已含滑点，整笔合计 26.40另付费用 5.33：佣金 5.00、过户费 0.33超过当天成交量的 10%−33,005.33");
+    expect(filled).toHaveTextContent("平安银行 000001.SZ · 2026-09-29 20:00买入 5,000 股 限价 11.202026-09-30部分成交3,000 股，每股 11.000 元，已含滑点；其中滑点整笔合计 26.40 元另付费用 5.33：佣金 5.00、过户费 0.33超过当天成交量的 10%−33,005.33");
     expect(within(filled).queryByRole("button")).toBeNull();
     fireEvent.click(within(waiting).getByRole("button", { name: "撤回：买入 5,000 股 平安银行（000001.SZ），委托日期 2026-10-09" }));
     await waitFor(() => expect(posts(fetch)).toEqual([["/api/paper/orders/b/cancel", { idempotencyKey: "b", runId: "web" }]]));

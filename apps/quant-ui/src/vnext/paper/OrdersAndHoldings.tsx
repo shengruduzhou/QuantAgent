@@ -38,7 +38,7 @@ function Outcome({ row, byHand = false, children }: { row: PaperSubmission; byHa
       {children}
       {row.expected?.length ? <small>{standsAgainst(row.expected)}</small> : !row.expected ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
       {wait ? <small>{wait}</small> : null}
-      {row.fill ? <small>{t("{0} 股，每股 {1}，已含滑点，整笔合计 {2}", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
+      {row.fill ? <small>{t("{0} 股，每股 {1} 元，已含滑点；其中滑点整笔合计 {2} 元", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
       {row.fill ? <small>{t("另付费用 {0}：{1}", formatNumber(paid(row.fill.costs)), paidKinds(row.fill.costs))}</small> : null}
       {row.why ? <small>{row.why.text}</small> : null}
     </span>
