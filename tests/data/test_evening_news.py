@@ -83,6 +83,17 @@ def test_a_day_is_not_kept_when_a_page_is_neither_an_item_nor_gone(tmp_path, ans
     assert not list(tmp_path.rglob("*.gz"))
 
 
+@pytest.mark.parametrize("line", ["更新时间：2016年03月01日 21:27", "更新时间：</em>2016年03月01日 21:27"])
+def test_a_page_without_the_exact_time_is_known_when_the_minute_of_its_line_is_over(tmp_path, line):
+    page = OLD.replace("fdate", "other").replace("<div>其他</div>", f"<p><em>{line}</p>")
+    assert rows_of(tmp_path / "a", archive(c=served(page))).loc[2, ["published_at", "available_at"]].tolist() == [pd.Timestamp("2016-03-01 21:27:59")] * 2
+    twice = page.replace("</html>", line + "</html>")
+    unreadable = page.replace("other", "fdate")
+    assert "fdate" in unreadable and pd.isna([news.item(one)["published_at"] for one in (twice, unreadable)]).all()
+    both = OLD.format(AT_SEVEN).replace("<div>其他</div>", f"<p><em>{line}</p>")
+    assert rows_of(tmp_path / "b", archive(c=served(both))).loc[2, "published_at"] == pd.Timestamp("2016-03-01 19:09:13")
+
+
 @pytest.mark.parametrize("answer", [refused(404), refused(410), served(LOST)])
 def test_of_a_page_that_is_gone_the_title_stays_and_it_is_never_known(tmp_path, answer):
     lost = rows_of(tmp_path, archive(c=answer)).loc[2]
@@ -233,13 +244,12 @@ def test_a_day_with_few_items_or_the_items_of_another_day_does_not_pass(tmp_path
     assert news.build(tmp_path / "twice", tmp_path / "out", both, []) == 4 and verdicts(tmp_path / "out") == {"2016": ("FAIL", "FAIL")}
 
 
-@pytest.mark.parametrize("recording", [LOST, "<html><title>《新闻联播》 20160301 21:00_CCTV节目官网-CCTV-1_央视网(cctv.com)</title></html>"])
-def test_the_whole_programme_needs_no_text_and_a_page_has_the_title_of_its_list(tmp_path, recording):
+def test_the_whole_programme_needs_no_text_and_a_page_has_the_title_of_its_list(tmp_path):
     source, index = archive(), news.INDEX.format(DAY)
     source.pages[index] = served(source.pages[index].text.replace("[视频]国务院公布《决定》", "《新闻联播》 20160301 19:00", 1))
-    source.pages[f"https://{link('a')}"] = served(recording)
+    source.pages[f"https://{link('a')}"] = served(LOST)
     rows = rows_of(tmp_path / "raw", source)
-    assert rows["quality_status"].tolist() == ["PROGRAMME", *["OK"] * 5] and pd.isna(rows.loc[0, "available_at"])
+    assert rows["quality_status"].tolist() == ["PROGRAMME", *["OK"] * 5]
     assert news.build(tmp_path / "raw", tmp_path / "out", DAYS, []) == 0
     source.pages[f"https://{link('b')}"] = served(OLD.format(AT_SEVEN).replace("《决定》", "《办法》"))
     news.fetch(tmp_path / "other", DAYS, source)

@@ -46,6 +46,8 @@ MIN_ITEMS, MIN_SHARE = 5, 0.98
 
 LINK = re.compile(r'href="https?://(tv\.cctv\.com/\d{4}/\d\d/\d\d/VIDE\w+\.shtml)"')
 CHANGED = re.compile(r"var fdate\s*=\s*'(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d)'")
+#: Some pages of 2016 have only this line, once. On all 2,702 pages of the first 200 days with both it is the same time, to the minute.
+CHANGED_LINE = re.compile(r"更新时间：(?:</em>)?(\d{4})年(\d\d)月(\d\d)日 (\d\d:\d\d)")
 LEAD = re.compile(r"^央视网消息\s*[(（]\s*新闻联播\s*[)）]\s*[:：]?\s*")
 PROGRAMME = re.compile(r"《新闻联播》\s*\d{8}")
 TAG = re.compile(r"</?[A-Za-z!][^<>]*>")          # 《实施<促进科技成果转化法>若干规定》 names a law, not a tag
@@ -95,9 +97,10 @@ def item(page: str) -> dict:
     body = between(page, "<!--repaste.body.begin-->", "<!--repaste.body.end-->")
     for old in ("content_area", "cnt_bd"):
         body = body or between(between(page, f'<div class="{old}"', "</div>") + "</div>", ">", "</div>")
-    changed = CHANGED.search(page)
+    exact, lines = CHANGED.search(page), CHANGED_LINE.findall(page)
+    changed = exact[1] if exact else "{}/{}/{} {}:59".format(*lines[0]) if len(lines) == 1 and "fdate" not in page else None
     return {"title": title_of(between(page, "<title>", "</title>")), "text": plain(body),
-            "published_at": pd.to_datetime(changed[1] if changed else None, format="%Y/%m/%d %H:%M:%S", errors="coerce")}
+            "published_at": pd.to_datetime(changed, format="%Y/%m/%d %H:%M:%S", errors="coerce")}
 
 
 def ask(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None]:
@@ -107,11 +110,10 @@ def ask(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None]:
     if not index.ok or not links:
         return {}, index.error or "no item in the list"
     items = []
-    for link, name in links.items():
+    for link in links:
         page = client.get(f"https://{link}", encoding="utf-8")
         whole = item(page.text) if page.ok and page.text.rstrip().endswith("</html>") else {"title": ""}
-        # the page of the whole programme may print no time, and its row is no item
-        if not gone(page.status_code, page.text) and not (whole["title"] and (pd.notna(whole["published_at"]) or PROGRAMME.match(name))):
+        if not gone(page.status_code, page.text) and not (whole["title"] and pd.notna(whole["published_at"])):
             return {}, f"{link}: {page.error or 'neither an item nor a page that is gone'}"
         items.append({"url": f"https://{link}", "status": page.status_code, "retrieved_at": page.retrieved_at, "html": page.text})
     if all(gone(one["status"], one["html"]) for one in items):
