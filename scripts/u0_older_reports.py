@@ -73,7 +73,7 @@ def main() -> None:
     parser.add_argument("--root", type=Path, default=build.DEFAULT_ROOT)
     parser.add_argument("--trial", type=int, help="fetch: only that many, drawn at random")
     args = parser.parse_args()
-    args.threads, args.workers, args.stop_at = 3, 1, time(5, 45)
+    args.threads, args.workers, args.stop_at = 6, 2, time(5, 45)          # the pace is kept however many wait for an answer
     {"list": cmd_list, "fetch": cmd_fetch}[args.command](args)
 
 
