@@ -144,3 +144,31 @@ test("a #block followed in the second pane scrolls that pane, also when the main
   fireEvent.click(screen.getByText("go"));
   await waitFor(() => expect(second().scrollTop).toBe(1_992));
 });
+
+test("a reload keeps the main pane's tab of a page that the second pane shows as well", async () => {
+  split("h", "c", [tab("b", "/runtime?view=sources"), tab("c", "/runtime?view=cleanup"), tab("h", "/help")]);
+  await within(main()).findByRole("heading", { level: 1, name: "帮助中心" });
+  expect(tabs()).toEqual(["/runtime?view=sources", "/runtime?view=cleanup", "/help"]);
+});
+
+test("closing the main pane's tab never falls back to the second pane's", async () => {
+  split("m", "s", [tab("home", "/", true), tab("s", "/backtests?run=1"), tab("m", "/help")]);
+  fireEvent.click(await screen.findByRole("button", { name: "关闭 帮助中心" }));
+  await waitFor(() => expect(browser()).toBe("/"));
+  expect(main()).toHaveAccessibleName("今日总览 主工作区");
+  expect(secondAt()).toBe("/backtests?run=1");
+  cleanup();
+
+  split("m", "s", [tab("s", "/backtests?run=1"), tab("m", "/help")]); // nothing else to go to
+  fireEvent.click(await screen.findByRole("button", { name: "关闭 帮助中心" }));
+  await waitFor(() => expect(main()).toHaveAccessibleName("今日总览 主工作区"));
+  expect(tabs()).toEqual(["/backtests?run=1", "/"]);
+  expect(secondAt()).toBe("/backtests?run=1");
+  cleanup();
+
+  split("m", "home", [tab("home", "/", true), tab("m", "/help")]); // the start page is what the second pane shows
+  fireEvent.click(await screen.findByRole("button", { name: "关闭 帮助中心" }));
+  await waitFor(() => expect(main()).toHaveAccessibleName("今日总览 主工作区"));
+  expect(tabs()).toEqual(["/", "/"]);
+  expect(screen.getAllByRole("button", { name: "关闭 今日总览" })).toHaveLength(1); // the new one can be closed again
+});

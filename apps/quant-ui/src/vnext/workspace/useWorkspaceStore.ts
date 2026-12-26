@@ -63,10 +63,10 @@ function isTab(value: unknown): value is WorkspaceTab {
 /** A pinned tab keeps its address: another one of its page opens beside it. The start page, pinned from the beginning, has one tab. */
 const keeps = (tab: WorkspaceTab): boolean => tab.pinned && tab.moduleId !== moduleForVNextPath("/").id;
 
-/** One tab for a page, with the page's last address. Copies, pinned tabs and the one in the second pane stay. */
+/** One tab for a page, with the page's last address. Copies and pinned tabs stay; the one in the second pane stays and counts for neither. */
 function onePerPage(tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | undefined): WorkspaceTab[] {
   return tabs.filter((tab, index) => tab.id === activeTabId || tab.id === splitTabId || tab.copy || tab.pinned
-    || !tabs.some((other, at) => other.moduleId === tab.moduleId && !other.copy && !keeps(other) && (at > index || other.id === activeTabId)));
+    || !tabs.some((other, at) => other.moduleId === tab.moduleId && other.id !== splitTabId && !other.copy && !keeps(other) && (at > index || other.id === activeTabId)));
 }
 
 function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
@@ -223,16 +223,26 @@ export function useWorkspaceStore() {
       const target = current.tabs.find((tab) => tab.id === tabId);
       if (!target || target.pinned) return current;
       let tabs = current.tabs.filter((tab) => tab.id !== tabId);
-      if (!tabs.length) tabs = [createTab("/", true)];
-      const fallback = tabs[Math.max(0, Math.min(current.tabs.findIndex((tab) => tab.id === tabId) - 1, tabs.length - 1))];
-      const activeTabId = current.activeTabId === tabId ? fallback.id : current.activeTabId;
-      if (current.activeTabId === tabId) window.setTimeout(() => navigate(fallback.path), 0);
+      const split = current.split?.tabId === tabId ? null : current.split;
+      let activeTabId = current.activeTabId;
+      if (activeTabId === tabId || !tabs.length) {
+        // The tab before it, else the first one left: never the second pane's, which nobody pressed.
+        const own = tabs.filter((tab) => tab.id !== split?.tabId);
+        const before = own.filter((tab) => current.tabs.indexOf(tab) < current.tabs.indexOf(target));
+        let fallback = before[before.length - 1] ?? own[0];
+        if (!fallback) {
+          fallback = createTab("/", !tabs.some((tab) => tab.pinned && tab.moduleId === moduleForVNextPath("/").id));
+          tabs = [...tabs, fallback];
+        }
+        activeTabId = fallback.id;
+        window.setTimeout(() => navigate(fallback.path), 0);
+      }
       return {
         ...current,
         tabs,
         activeTabId,
         closedTabs: [target, ...current.closedTabs].slice(0, MAX_CLOSED_TABS),
-        split: current.split?.tabId === tabId ? null : current.split,
+        split,
       };
     });
   }, [navigate]);
