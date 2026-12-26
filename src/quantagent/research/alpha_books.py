@@ -13,7 +13,7 @@ from quantagent.research.alpha_steps import EVERY, TEST_YEARS, Store
 from quantagent.research.alpha_study import BETA
 
 NAMES, BONUS, INDUSTRY_SLACK, SIZE_SLACK, BETA_RANGE = 250, 0.30, 0.05, 0.10, (0.9, 1.1)
-TILT_GAP = 1e-3                                  # with limits on tilts the best list may take over ten minutes to prove; this costs at most 0.001 of a mean percentile
+TILT_GAP = 1e-3                                  # with limits on tilts the best list may take over ten minutes to prove; this costs at most 0.001 of the objective: the mean percentile of the list with the bonus for held stocks
 PARTICIPATION, ADV_SESSIONS = 0.10, 20           # GOVERNANCE R4
 
 

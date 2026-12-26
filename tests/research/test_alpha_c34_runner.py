@@ -57,7 +57,12 @@ class Bench:
         self.items, self.reading = tmp_path / "items", tmp_path / "g5_reading.json"
         self.items.write_text("items")
         self.reading.write_text("read")
+        self.sheet = tmp_path / "sheet.csv"
+        self.sheet.write_text("sheet")
         monkeypatch.setattr(runner, "READING", self.reading)
+        monkeypatch.setattr(runner, "SHEET", self.sheet)
+        monkeypatch.setattr(runner, "STORE", tmp_path / "store.json")
+        monkeypatch.setattr(runner.company, "SHEET_SHA256", runner.hash_file(self.sheet))
         monkeypatch.setattr(runner.company, "SHA256", runner.hash_file(self.items))
         monkeypatch.setattr(runner.company, "READING_SHA256", runner.hash_file(self.reading))
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"first round": study.pins, "company items": self.items})
@@ -77,6 +82,7 @@ class Bench:
             runner.keep_json(self.first / f"sealed/found/{year}.json", {"main": {"accepted": [{"text": f"rank(ts_mean(ret1, {n}))"} for n in (5, 10)]}})
             runner.keep(self.first / f"sealed/scores/{year}.npz", lambda p: np.savez(p, main=np.ones((4, 3)), ridge=np.zeros((4, 3))))
         runner.keep(self.first / "store/close.npy", lambda p: p.write_text("prices"))
+        runner.keep_json(runner.STORE, {"close.npy": runner.hash_file(self.first / "store/close.npy")})
         runner.keep(self.first / "sealed/lists/main_0.parquet", lambda p: pd.DataFrame({"symbol": ["a"]}).to_parquet(p))
         for name in runner.REUSED:
             runner.keep(folder / name / "nav.parquet", lambda p, n=name: self.nav(*runner.first.BOOKS[n], extra=10).rename("nav").to_frame().to_parquet(p))
@@ -161,7 +167,10 @@ def test_what_is_run_follows_from_the_verdict_in_the_ledger(bench, verdict, hori
     assert result["less the first round's main model, pp (decides nothing)"]["estimate"] == pytest.approx(gap, abs=0.1)
     gap = np.log(bench.nav("main", 0, 8, 20.0) / bench.nav("flags", 0, 8, 20.0)).diff().mean() * 25_200
     assert result["contribution of the items: less the model with their missing flags alone, pp (decides nothing)"]["estimate"] == pytest.approx(gap, abs=0.1)
-    assert any("N = 396" in name for name in result["described"])        # and the 77 of the test of the items; its own entry is not in this ledger
+    excess = np.log(bench.nav("main", 0, 8, 20.0) / bench.nav(runner.EVERYONE, 0, 8, 0) / 0.03)
+    excess = excess.diff().fillna(excess.iloc[0])                # the 77 of the test of the items too; its own entry is not in this ledger
+    also = next(value for name, value in result["described"].items() if "N = 396" in name)
+    assert also == pytest.approx(runner.result.deflated(excess, 396), rel=1e-9) and also < runner.result.deflated(excess, 319)
     with pytest.raises(runner.guard.Refused):
         bench("run")                                             # one verdict
     assert len(bench.new()) == 4
@@ -193,7 +202,7 @@ def test_nothing_runs_before_the_registration_or_with_another_first_round(bench,
         with pytest.raises(runner.guard.Refused):
             bench.study(**wrong)
     bench.write_text()
-    for file, was in ((bench.items, "items"), (bench.reading, "read")):
+    for file, was in ((bench.items, "items"), (bench.reading, "read"), (bench.sheet, "sheet")):
         file.write_text("another")
         with pytest.raises(runner.guard.Refused):
             bench("run")
@@ -224,6 +233,74 @@ def test_only_the_files_the_ledger_names_are_pinned_and_read(bench, capfd) -> No
     assert "not the files the ledger names" in capfd.readouterr().out
 
 
+def test_the_store_is_the_one_the_searches_of_the_first_round_read(bench, capfd) -> None:
+    listed = json.loads((runner.REPO / "configs/alpha_c34_store_of_the_first_round.json").read_text())
+    assert len(listed) == 80 and {"close.npy", "y5.npy", "y20.npy", "exit20.npy", "universe.npy", "library_2025.npy", "sessions.parquet", "symbols.parquet"} < set(listed)
+    bench.first_round(real=True)
+    for name, text in (("close.npy", "other"), ("more.npy", "x")):
+        (bench.first / f"store/{name}").write_text(text)
+        with pytest.raises(runner.guard.Refused):
+            bench("pin")
+        assert f"['{name}']" in capfd.readouterr().out and not runner.PINS.exists()
+        (bench.first / "store/close.npy").write_text("prices")
+    (bench.first / "store/more.npy").unlink()
+    (bench.first / "store/close.npy").rename(bench.first / "store/shut.npy")
+    with pytest.raises(runner.guard.Refused):
+        bench("pin")
+    (bench.first / "store/shut.npy").rename(bench.first / "store/close.npy")
+    bench("pin")
+
+
+def test_a_step_by_hand_needs_the_code_of_the_last_start(bench) -> None:
+    bench.first_round(real=True)
+    bench("pin")
+    bench.write_text()
+    with pytest.raises(runner.guard.NotAuthorised):
+        bench.study(name="nothing").step()                       # no start
+    bench("run")
+    made = bench.out / "made_from.json"
+    with pytest.raises(AttributeError, match="make_nothing"):    # allowed: it goes on to the step itself
+        bench.study(name="nothing", made_from=made).step()
+    study = bench.study(name="nothing", made_from=made)
+    study.made_from["code"]["scripts/alpha_c34.py"] = "another"
+    with pytest.raises(runner.guard.NotAuthorised):
+        study.step()
+
+
+def test_what_a_finished_step_wrote_is_looked_at_before_it_is_used_again(bench, capfd) -> None:
+    bench.first_round()
+    bench("pin")
+    bench.fails = "main_2_8"
+    with pytest.raises(SystemExit):
+        bench("run")
+    path = bench.out / "sealed/lists/main_3.parquet"
+    assert runner.read_json(bench.out / "done/lists.json")["made"]["sealed/lists/main_3.parquet"] == runner.hash_file(path)
+    was, bench.fails, bench.calls = path.read_bytes(), "", []
+    path.write_bytes(was + b" ")
+    with pytest.raises(runner.guard.Refused):
+        bench("run")
+    assert bench.calls == [] and "what the step lists wrote was changed" in capfd.readouterr().out
+    path.write_bytes(was)
+    bench("run")
+    assert set(bench.calls) == set(runner.BOOKS)
+
+
+def test_a_verdict_that_fails_shows_where_and_no_figure(bench, capfd, monkeypatch) -> None:
+    bench.first_round(real=True)
+    bench("pin")
+    bench.write_text()
+
+    def gates(*args, **how):
+        raise KeyError(f"excess {1234 / 100} of main_0_8")
+
+    monkeypatch.setattr(runner.result, "gates", gates)
+    with pytest.raises(runner.guard.Refused) as stop:
+        bench("run")
+    said = capfd.readouterr().out
+    assert "in weigh" in said and "'excess # of main_0_8'" in said and "12.34" not in said and stop.value.__suppress_context__
+    assert [r["trials"] for r in bench.new()] == [0, 2, 0]
+
+
 def test_a_step_that_fails_leaves_no_price(bench, capfd) -> None:
     bench.first_round()
     bench("pin")
@@ -249,6 +326,7 @@ def test_a_failed_step_or_book_tells_its_cause_without_a_figure(bench, capfd, fa
     said = capfd.readouterr().out
     assert stop.value.code == 4 and "quantagent.errors.BadBook: main_0_8 earned # (#(#), # #) up to #\n" in said
     assert not any(figure in said for figure in ("23.47", "2347", "2.347", "8.43", "1.65", "KeyError", "excess", "more"))
+    assert runner.without_figures("earned23 int64 year_2021 up_3 main_0") == "# # year_2021 # main_0"
     assert runner.cause(bench.tmp / "none.txt") == "no exception in its log"
     (bench.tmp / "killed.txt").write_text("ann +23.47%\n")
     assert runner.cause(bench.tmp / "killed.txt") == "no exception in its log"
@@ -310,7 +388,7 @@ def test_text_and_program_are_those_of_the_commit_named_before_the_verdict(bench
     final = commit(doc, text())
     monkeypatch.setattr(runner, "REPO", repo)
     monkeypatch.setattr(runner, "DOC", doc)
-    monkeypatch.setattr(runner, "PROGRAM", ("src",))
+    monkeypatch.setattr(runner, "PROGRAM", (runner.PROGRAM[0],))
     verdict = {"recorded_at": "2026-12-27T00:00:00+00:00"}
     study = SimpleNamespace(of_the_first=lambda kind: verdict)
     commit(named, "nothing\n")

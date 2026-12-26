@@ -48,10 +48,12 @@ FIRST = first.DATA.parent / "archives/audits/cycle33/alpha_c33_run"
 PINS = REPO / "configs/alpha_c34_first_round.json"
 #: one line of this file, written before the first round's verdict, names the commit that holds the final text and program
 NAMED, FINAL = "docs/research/ledgers/EXPERIMENT_LEDGER.md", r"^\W*ALPHA_C34 定稿提交：`([0-9a-f]{40})`"
-PROGRAM = ("src", *(f"scripts/{name}.py" for name in ("alpha_c34", "alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol")))
+#: sha256 of every file of the first round's store, written down while its searches were running, before any of its results
+STORE = REPO / "configs/alpha_c34_store_of_the_first_round.json"
+PROGRAM = (":(glob)src/**/*.py", "configs/alpha_c34_store_of_the_first_round.json", *(f"scripts/{name}.py" for name in ("alpha_c34", "alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol")))
 FUND = first.DATA / "u0/fundamentals"
 ITEMS, REGISTERED = first.DATA / company.FOLDER / "company_fields.parquet", FUND / "v6_20261226a/slow_characteristics.parquet"
-READING = ITEMS.with_name("g5_reading.json")     # extreme values against the reports themselves, by two readers who did not build the table
+READING, SHEET = ITEMS.with_name("g5_reading.json"), ITEMS.parent / "reading/sheet.csv"     # extreme values against the reports themselves, by two readers who did not build the table
 MAIN, FLAGS, BEFORE, EVERYONE = "main", "flags", "first", first.EVERYONE
 #: five phases of the main model, the first at 15 bps too, the model that has only the missing flags of the items, and the first
 #: round's own list, which must earn to the last digit what it earned then
@@ -59,12 +61,17 @@ BOOKS = {name: book for name, book in first.BOOKS.items() if book[0] == MAIN} | 
 REUSED = [*(name for name, book in first.BOOKS.items() if book[0] == EVERYONE), "main_0_8"]
 
 
+def without_figures(text: str) -> str:
+    """Every word with a digit in it is blotted out unless it names a book, a list or a step."""
+    return re.sub(r"[\w.,+\-%]*\d[\w.,+\-%]*", lambda word: word[0] if re.fullmatch(r"(main|flags|first|everyone|year|control)(_\d+)+", word[0]) else "#", text)
+
+
 def cause(log: Path) -> str:
-    """The last exception of a sealed log, its type and the first line of its message. Every word with a digit in it is blotted out
-    unless it is a name such as main_0_8: the log of a book also holds what the book earned, and a message may quote it."""
+    """The last exception of a sealed log, its type and the first line of its message, without figures: the log of a book also
+    holds what the book earned, and a message may quote it."""
     last = log.read_text(errors="replace").rpartition("Traceback (most recent call last):\n") if log.exists() else ("", "", "")
     line = next((line for line in last[2].splitlines() if line[:1].strip()), "") if last[1] else ""
-    return re.sub(r"[\w.,+\-%]*\d[\w.,+\-%]*", lambda word: word[0] if re.fullmatch(r"[A-Za-z_]\w*", word[0]) else "#", line) or "no exception in its log"
+    return without_figures(line) or "no exception in its log"
 
 
 class Study(first.Study):
@@ -90,8 +97,8 @@ class Study(first.Study):
         return {**super().code(), "scripts/alpha_c34.py": hash_file(REPO / "scripts/alpha_c34.py")}
 
     def problems(self) -> list[str]:
-        found = [self.made_from["inputs"].get("company items"), hash_file(READING) if READING.exists() else None]     # seen now, not after the start
-        return super().problems() + self.not_final() + ([] if found == [company.SHA256, company.READING_SHA256] else ["the company items or the record of their reading are not what the loader names"])
+        found = [self.made_from["inputs"].get("company items"), *(hash_file(path) if path.exists() else None for path in (READING, SHEET))]     # seen now, not after the start
+        return super().problems() + self.not_final() + ([] if found == [company.SHA256, company.READING_SHA256, company.SHEET_SHA256] else ["the company items, the record of their reading or its sheet are not what the loader names"])
 
     def not_final(self) -> list[str]:
         """In what the text or the program is not that of the commit named before the first round's verdict (section 1)."""
@@ -108,7 +115,7 @@ class Study(first.Study):
         text, final = DOC.read_text(), git("show", f"{named[0]}:{DOC.relative_to(REPO)}")
         found = [f"section {n} is not that of the final commit" for n in range(1, 11) if guard.section(text, n) != guard.section(final, n)]
         return found + [f"{path} is not that of the final commit, and section 11 does not say why" for path in git("diff", "--name-only", named[0], "--", *PROGRAM).split()
-                        if path.endswith(".py") and not re.search(rf"`{re.escape(path)}`：\S", guard.section(text, 11))]
+                        if not re.search(rf"`{re.escape(path)}`：\S", guard.section(text, 11))]
 
     def basis(self, step: str) -> str:
         return first.config_hash(self.made_from)                                    # after a correction every step once more
@@ -160,6 +167,9 @@ class Study(first.Study):
         said = {**values, "sealed/lists/main_0.parquet": order["metrics"]["lists"]["main_0"]}
         if wrong := [name for name, digest in said.items() if files[name] != digest]:
             raise guard.Refused(f"not the files the ledger names: {wrong}")
+        store = {name.removeprefix("store/"): digest for name, digest in files.items() if name.startswith("store/")}
+        if self.real and (wrong := sorted({name for name, _ in store.items() ^ read_json(STORE).items()})):
+            raise guard.Refused(f"not the store the searches of the first round read: {wrong}")
         if other := [why for name in values if (why := self.other_days(self.first / name, first.BOOKS[Path(name).parent.name][1]))]:
             raise guard.Refused("the books of the first round cannot be set against those of this one: " + "; ".join(other))
         keep_json(self.pins, {"verdict": entry["verdict"], "record_hash": entry["record_hash"], "folder": str(folder), "files": files})
@@ -175,9 +185,28 @@ class Study(first.Study):
     def command(self, what: str, name: str) -> list[str]:
         return [*super().command(what, name), "--first", str(self.first), "--device", self.device]
 
+    def made(self, step: str) -> dict[str, str]:
+        """What a step wrote, by its sha256."""
+        what, _, year = step.partition("_")
+        files = {"store": [self.out / "store.json", *(self.out / "store").glob("*")], "lists": (self.kept / "lists").glob("*"),
+                 "year": (self.kept / f"found/{year}.json", self.kept / f"scores/{year}.npz"), "control": [self.kept / f"control/{year}.npz"]}[what]
+        return {str(path.relative_to(self.out)): hash_file(path) for path in sorted(files) if path.exists()}
+
+    def step(self) -> None:
+        started = [*self.entries("start"), *self.entries("continue")]
+        if self.real and (not started or started[-1]["config_hash"] != first.config_hash(self.made_from)):
+            raise guard.NotAuthorised("the last start in the ledger was not made with this code and these inputs")
+        super().step()
+
     def child(self, step: str) -> None:
+        done = self.out / f"done/{step}.json"
+        said = read_json(done) if done.exists() else {}
+        if said.get("basis") == self.basis(step) and "made" in said and said["made"] != self.made(step):
+            raise guard.Refused(f"what the step {step} wrote was changed or lost since")
         try:
             super().child(step)
+            if "made" not in (said := read_json(done)):
+                keep_json(done, {**said, "made": self.made(step)})
         except SystemExit as stop:
             if stop.code == 4:
                 print("cause:", cause(max((self.out / "logs").glob(f"{step}_*"), key=lambda p: int(p.name.rpartition("_")[2])) / "log.txt"), flush=True)
@@ -287,6 +316,12 @@ class Study(first.Study):
 
     # -- the verdict ------------------------------------------------------------------------------
     def judge(self, folder: Path) -> tuple[dict, str]:
+        try:
+            return self.weigh(folder)
+        except Exception as error:               # nothing is in the ledger yet, so no figure may be on the console
+            raise guard.Refused(f"the verdict was not reached\n{guard.places(error)}{without_figures(str(error))}") from None
+
+    def weigh(self, folder: Path) -> tuple[dict, str]:
         def log(path: Path, who: str) -> pd.Series:
             return result.daily_log(pd.read_parquet(path)["nav"], first.CASH[EVERYONE if who == EVERYONE else "book"])
 

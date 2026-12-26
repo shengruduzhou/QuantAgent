@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -19,6 +22,9 @@ from quantagent.research import alpha_second as second  # noqa: E402
 from quantagent.research import alpha_steps as steps  # noqa: E402
 from tests.research.test_alpha_steps import FEATURES, STOCKS, store  # noqa: E402,F401  the made-up market of the first round
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import alpha_c34 as runner  # noqa: E402
+
 A, B = second.DESIGNS["EFFECTIVE"], second.DESIGNS["CANNOT TELL"]
 ACCEPTED = ["first_half_hour_ret", "rank(ts_mean(twap / close, 5))"]
 
@@ -30,7 +36,7 @@ def table(store):  # noqa: F811
     rows = pd.MultiIndex.from_product([store.symbols, store.sessions], names=["symbol", "trade_date"]).to_frame(index=False)
     for name in second.ITEMS:
         rows[name] = np.where(g.random(len(rows)) < 0.1, np.nan, g.normal(size=len(rows)))
-    quarter = pd.to_datetime(np.where(g.random(len(rows)) < 0.3, "2015-12-31", "2016-03-31"))
+    quarter = pd.to_datetime(g.choice(["2015-03-31", "2015-12-31", "2016-03-31"], len(rows), p=[0.3, 0.3, 0.4]))       # one quarter of two years
     return rows.assign(report_period=quarter, report_overdue=0.0, days_since_report=1.0)
 
 
@@ -66,7 +72,8 @@ def test_without_the_items_the_scores_of_the_first_round_come_out_again(store, m
     assert got["main"].shape == before["main"].shape and np.abs(got["main"] - before["main"]).max() > 0.01        # the items do change them
     assert np.abs(got["flags"] - before["main"]).max() > 0.001 and np.abs(got["flags"] - got["main"]).max() > 0.01
     other = second.WithItems(more.folder, shutil.copytree(more.more, tmp_path / "other"))
-    other.add("roe_q", np.where(np.isfinite(more["roe_q"]), -np.asarray(more["roe_q"]), np.nan).astype(np.float32))
+    for name in second.ITEMS:
+        other.add(name, np.where(np.isfinite(more[name]), -np.asarray(more[name]), np.nan).astype(np.float32))
     again, _ = second.year_scores(other, 2020, ACCEPTED, before, A, "cpu")
     assert np.array_equal(again["flags"], got["flags"]) and not np.array_equal(again["main"], got["main"])         # it sees no value of an item
     for model in before:                                         # one of the two blends is enough to stop
@@ -75,6 +82,23 @@ def test_without_the_items_the_scores_of_the_first_round_come_out_again(store, m
             second.year_scores(more, 2020, ACCEPTED, other, A, "cpu")
     with pytest.raises(ValueError, match="not those of the first round"):                                         # another formula
         second.year_scores(more, 2020, ACCEPTED[:1], before, A, "cpu")
+
+
+def test_the_constants_are_the_registered_ones() -> None:
+    assert (second.STYLE_SLACK, second.SMALLEST, books.TILT_GAP) == (0.05, 30, 1e-3)
+    assert second.DESIGNS == {"EFFECTIVE": second.Design((5, 20), False), "CANNOT TELL": second.Design((20, 60), True)}
+    assert (second.SAME, second.SAME_SHARE, second.SAME_AT_MOST, second.DIGITS, second.COMPARED) == (1e-5, 0.999, 0.01, 1e-5, 0.95)
+
+
+def test_each_model_gets_the_columns_the_text_names(monkeypatch) -> None:
+    given, same = [], np.zeros((4, 3))
+    monkeypatch.setattr(second, "Training", lambda store, year, device, horizons=(5, 20): horizons)
+    monkeypatch.setattr(second, "scores", lambda training, texts: given.append((training, {k: list(v) for k, v in texts.items()})) or dict.fromkeys([*texts, "ridge"], same))
+    places, flags = ["earnings_yield_q", "roe_q", "roa_change_4q"], ["missing_earnings_yield_q", "missing_roe_q", "missing_roa_change_4q"]
+    control, own = {"main": ACCEPTED}, {"second": [*ACCEPTED, *places, *flags], "flags": [*ACCEPTED, *flags]}
+    for design in (A, B):
+        second.year_scores(None, 2020, ACCEPTED, {"main": same, "ridge": same}, design, "cpu")
+    assert given == [((5, 20), control | own), ((5, 20), control), ((20, 60), own)]
 
 
 def test_a_few_cells_a_rank_apart_are_the_same_scores_and_more_are_not() -> None:
@@ -293,3 +317,57 @@ def test_every_list_keeps_the_limit_on_the_styles(store) -> None:  # noqa: F811
 
 def test_a_verdict_has_one_design() -> None:
     assert second.DESIGNS == {"EFFECTIVE": second.Design((5, 20), False), "CANNOT TELL": second.Design((20, 60), True)}
+
+
+# -- the steps of the runner on the made-up market ---------------------------------------------------
+
+@pytest.mark.parametrize("seed", [None, 5])
+def test_the_store_and_a_year_are_made_from_what_the_loader_gives(store, table, tmp_path, monkeypatch, seed) -> None:  # noqa: F811
+    """``make_store`` and ``make_year`` themselves; only the readers of the real files are replaced. ``seed`` None: the labels of the study."""
+    first, asked, year = tmp_path / "first", [], 2020
+    shutil.copytree(store.folder, first / "store")
+    runner.keep_json(first / f"sealed/found/{year}.json", {"main": {"accepted": [{"text": t} for t in ACCEPTED]}, "prices": {"accepted": [{"text": "rank(ret1)"}]}})
+    runner.keep(first / f"sealed/scores/{year}.npz", lambda p: np.savez(p, **first_round(store, year), prices=np.ones(3)))
+    names = [str(p.relative_to(first)) for p in first.rglob("*") if p.is_file()]
+    runner.keep_json(first / "pins.json", {"verdict": "CANNOT TELL", "record_hash": "r", "files": {name: runner.hash_file(first / name) for name in names}})
+    for name, rows in (("ITEMS", table), ("REGISTERED", month_ends(table))):
+        monkeypatch.setattr(runner, name, tmp_path / f"{name}.parquet")
+        rows.to_parquet(tmp_path / f"{name}.parquet")
+    inputs = {f"panel from {day}": f"sha of {day}" for day in runner.fields.PANELS}
+    monkeypatch.setattr(runner.Study, "made_from", {"inputs": inputs})
+    monkeypatch.setattr(runner.Study, "design", B)
+    monkeypatch.setattr(runner.company, "load", lambda *args, **how: asked.append((args, how)) or arrays(table, args[1], args[2]))
+    g = np.random.default_rng(6)
+    bars = table.loc[table["trade_date"] >= steps.TRAINING_FROM, ["symbol", "trade_date"]].assign(volume=1e6, adjust_factor=1.0, gap_classification=GAP_TRADED)
+    bars["close"] = 10 * np.exp(pd.Series(g.normal(0, 0.02, len(bars)), bars.index).groupby(bars["symbol"]).cumsum())
+    labels = _stored(bars.reset_index(drop=True))
+    asked_for = []
+    monkeypatch.setattr(second, "panel_rows", lambda data, start, end, columns: asked_for.append((start, end)) or bars[columns].reset_index(drop=True))
+    monkeypatch.setattr(second, "read_labelled", lambda path, columns, filters: labels.assign(eligible_for_training=True, entry_feasible=True))
+    study = runner.Study(SimpleNamespace(rehearsal=5, ledger=tmp_path / "ledger.jsonl", out=tmp_path / "out", first=first, device="cpu", made_from=None, command="step", because=None, name=None))
+    study.rehearsal = seed
+
+    study.make_store()
+    (args, how), = asked                                          # every sha256 is the loader's own: none is handed over, and none is switched off
+    assert how == {} and len(args) == 5 and args[0] == runner.first.DATA and args[1].equals(store.symbols) and args[2].equals(store.sessions)
+    assert np.array_equal(args[3], store["universe"]) and args[4] == {path: f"sha of {day}" for day, path in runner.fields.PANELS.items()}
+    want = second.WithItems(store.folder, tmp_path / "want")
+    add(want, table, month_ends(table))
+    for name in second.INPUTS:
+        assert np.array_equal(study.store[name], want[name], equal_nan=True)
+    assert asked_for == [("2016-01-04", steps.LAST_DAY)] and set(runner.read_json(tmp_path / "out/store.json")) == {"items", "labels"}
+    real = steps.label_rows(second.long_labels(bars.reset_index(drop=True), labels).assign(eligible_for_training=True, entry_feasible=True), store.symbols, store.sessions, (60,))
+    known = np.isfinite(real["y60"])
+    assert known.sum() > 50_000 and np.array_equal(np.isfinite(study.store["y60"]), known) and np.array_equal(study.store["exit60"], real["exit60"])
+    link = np.corrcoef(study.store["y60"][known], real["y60"][known])[0, 1]
+    assert link == pytest.approx(1) if seed is None else abs(link) < 0.02                              # a rehearsal never sees a true label
+
+    study.make_year(year)                                        # with the formulas of "prices" the control would stop it
+    kept = runner.read_json(tmp_path / f"out/sealed/found/{year}.json")
+    assert kept["accepted by the first round"] == ACCEPTED and kept["control"]["main"] == {"same": 1.0, "largest": 0.0}
+    want, _ = second.year_scores(study.store, year, ACCEPTED, first_round(store, year), B, "cpu")
+    with np.load(tmp_path / f"out/sealed/scores/{year}.npz") as own:
+        assert set(own) == {"main", "flags"} and all(np.array_equal(own[model], want[model]) for model in own)
+    (first / "store/close.npy").write_bytes(b"other")
+    with pytest.raises(runner.guard.Refused):
+        study.make_store()
