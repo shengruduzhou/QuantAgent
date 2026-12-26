@@ -34,7 +34,7 @@ class Stock:
         self.industries = [] if members is None else sorted(zip(*(members[c] for c in ("start_date", "end_date", "available_at", "industry"))), key=lambda r: r[0])
         total, tradable = (self._shares(shares, c) for c in ("total_shares", "listed_a_shares"))
         opened = None if pd.isna(listed) else min((n for d, n in calendar.items() if d >= listed), default=None)
-        last_close = last_cap = shares_before = NONE
+        last_close, last_cap, days = NONE, NONE, list(place)
         before = None                            # the session of the row before
         columns = ("trade_date", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st", "is_suspended", "buy_excluded", "delisting_writeoff",
                    "ca_cash_per_share", "ca_basis")
@@ -42,6 +42,7 @@ class Stock:
             if gone is True:
                 continue
             j = place[day]
+            shares_before = total(days[j - 1]) if j else NONE                          # in the order of time
             shares_now, tradable_now = total(day), tradable(day)
             if volume > 0:
                 self.traded[j] = True
@@ -59,7 +60,7 @@ class Stock:
                     self.age[j] = (day - listed).days
                 self.listed[j] = calendar[day] - opened
                 self.universe[j] = volume > 0 and st is False and halted is False and barred is False and self.listed[j] >= 60
-            before, shares_before = j, shares_now
+            before = j
 
     @staticmethod
     def _shares(rows, column):
