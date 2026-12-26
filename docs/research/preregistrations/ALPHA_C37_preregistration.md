@@ -117,16 +117,16 @@
 - **事后眼光仍从四处进来**：定义取自 2022、2024 年的论文（样本到 2020 年）；四个学习器的选择依据是在 2012–2020 年 A 股上比较过的研究，Qlib 的配置也在 2017–2020 年上比较过；60 日目标与 0.30 加分用到 E1 已知的成本；丙、丁两组是我们在 2026 年选的。读文献、写设计的人与模型都知道 2026 年的行情。只有前向检验能去掉它。
 
 ## 11. 出处
-每一处由文献调查的读者打开原文摘录；第二组核对者重新打开的结果登记时补入。
+每一处由文献调查的七名读者打开原文摘录，另两名核对者把 229 处引文重新打开：200 处属实，27 处说得过头，1 处说错，1 处打不开；下表已照他们的更正写。设计没有因此改动。
 
 | 用在哪里 | 出处 |
 |---|---|
-| 目录与中国定义 | [Hou、Qiao、Zhang 2024](https://eng.pbcsf.tsinghua.edu.cn/dfiles/wp6.pdf) 附录 B；[Leippold、Wang、Zhou 2022](https://ideas.repec.org/a/eee/jfinec/v145y2022i2p64-82.html) 附录 C |
+| 目录与中国定义 | [Hou、Qiao、Zhang 2024](https://eng.pbcsf.tsinghua.edu.cn/dfiles/wp6.pdf) 附录 B；[Leippold、Wang、Zhou 2022](https://ideas.repec.org/a/eee/jfinec/v145y2022i2p64-82.html) 附录 C；后者没有收的 Green、Hand、Zhang 项目：名称见 [arXiv 2509.04812](https://arxiv.org/pdf/2509.04812) 表 3，公式见由原作者程序改写的[公开程序](https://feng-cityuhk.github.io/EquityCharacteristicsSAS) |
 | 多数公开指标在 A 股不成立（469 个里 83%），所以不挑 | [Li、Liu、Liu、Wei 2024](https://ideas.repec.org/a/inm/ormnsc/v70y2024i8p5066-5090.html) |
 | 异常换手（中国版目录所加，2016 年已公开） | [Pan、Tang、Xu 2016](https://ideas.repec.org/a/oup/revfin/v20y2016i5p1835-1865..html)；[Liu、Stambaugh、Yuan 2019](https://faculty.wharton.upenn.edu/wp-content/uploads/2018/03/Size-and-Value-in-China.pdf) |
-| 小网络在 A 股只做多一侧毛收益最高（2012–2020，成本前） | Leippold 等，同上 |
+| 小网络在 A 股只做多一侧毛收益最高（2012–2020，成本前） | Leippold 等，同上。扣成本的只有含最小 30% 股票的全样本，且不计冲击成本；与本轮相近的最大 70% 没有做过扣成本的检验。**反面证据**：[Qlib 基准](https://raw.githubusercontent.com/microsoft/qlib/main/examples/benchmarks/README.md)同一页里，沪深 300 上前馈网络好于线性模型，中证 500 上相反（年 0.43%，线性 3.82%，LightGBM 12.84%）——所以四个学习器等权，不挑 |
 | 等权合成、不拟合权重 | [Kalsbach 等](https://mediatum.ub.tum.de/doc/1702048/document.pdf)；[Robeco 2024](https://www.robeco.com/en-me/insights/2024/12/better-by-design-why-human-choices-matter-for-return-predictions-via-machine-learning) |
-| GRU 读原始日线 | [Qlib 基准](https://raw.githubusercontent.com/microsoft/qlib/main/examples/benchmarks/README.md)；其余多为券商自报 |
+| GRU 读原始日线 | Qlib 基准，同上：只有沪深 300 的结果；其余多为券商自报 |
 | 较长的预测期 | [Blitz 等](https://www.robeco.com/en-au/insights/2023/07/the-term-structure-of-machine-learning-alpha)（非中国） |
 | 秩相关损失对做多一侧没有帮助 | [arXiv 2605.00501](https://arxiv.org/pdf/2605.00501) |
 | 公募、私募实际多赚多少 | [海通 2024 年回顾](https://finance.sina.com.cn/stock/stockzmt/2025-01-10/doc-ineemsei6522422.shtml)；[国金 2024 年总结](https://pdf.dfcfw.com/pdf/H301_AP202501051641811775_1.pdf)；[界面新闻 2026](https://www.jiemian.com/article/14852974.html) |
