@@ -330,3 +330,45 @@ def test_new_reports_are_added_and_old_rows_stay(store, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         app.step(root, "tables", app.fetch_statements(signal, root, listing, 1))
     assert not (root / "tables").exists()
+
+
+@pytest.mark.parametrize(("wrong", "edited", "verdict"), [(False, False, "PASS"), (True, False, "NOT A PROOF"), (False, True, None)])
+def test_a_proof_needs_the_same_names_and_code_that_did_not_change(desk, tmp_path, monkeypatch, wrong, edited, verdict):
+    """24 signal days whose lists are stubbed: one wrong name fails it, and an edit during the run voids it."""
+    days = pd.bdate_range("2025-01-02", periods=24)
+    run = tmp_path / "run"
+    run.mkdir()
+    for which in app.BOOKS:
+        pd.DataFrame({"trade_date": days, "symbol": "A"}).to_parquet(run / f"main_{which}.parquet")
+    (run / "lists.json").write_text(json.dumps({"files": {f"main_{w}.parquet": app.hash_file(run / f"main_{w}.parquet") for w in app.BOOKS}}))
+    empty = tmp_path / "data/u0"
+    for name in ("pit/industry_sw/industry_sw", "pit/share_capital/share_capital", "security_master",
+                 f"fundamentals/{rules.TABLES}/periodic_reports", f"fundamentals/{rules.TABLES}/first_reported_values"):
+        (empty / name).parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"available_at": days[:1]}).to_parquet(empty / f"{name}.parquet")
+    panel = tmp_path / "data" / rules.MAIN.panel
+    panel.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({c: [days[0]] if c == "trade_date" else [0] for c in F.PRICE_COLUMNS}).to_parquet(panel)
+
+    class Lists:
+        def names(self, market, which):
+            return pd.DataFrame({"symbol": ["B" if wrong else "A"]})
+
+    calls = iter([{"code": 1}, {"code": 2}])
+    monkeypatch.setattr(app, "REGISTERED_RUN", run)
+    monkeypatch.setattr(app, "DATA", tmp_path / "data")
+    monkeypatch.setattr(app, "U0", empty)
+    monkeypatch.setattr(app, "sessions", lambda: pd.bdate_range("2024-11-01", "2025-06-30"))
+    monkeypatch.setattr(app.forward, "day_market", lambda *a, **k: None)
+    monkeypatch.setattr(app.forward, "day_items", lambda *a: None)
+    monkeypatch.setattr(app.forward, "day_books", lambda *a: Lists())
+    before = len(app.entries("proof"))
+    if edited:
+        monkeypatch.setattr(app, "fingerprint", lambda: next(calls))
+    if verdict == "PASS":
+        app.main(["prove"])
+    else:
+        with pytest.raises(SystemExit):
+            app.main(["prove"])
+    written = app.entries("proof")[before:]
+    assert [e["verdict"] for e in written] == ([verdict] if verdict else [])

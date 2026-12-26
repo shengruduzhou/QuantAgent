@@ -125,6 +125,7 @@ def alone():
 # -- prove -----------------------------------------------------------------------------------------
 def cmd_prove(args) -> None:
     """The forward program on the certified panel, day by day, against the lists of the registered run."""
+    code, dirty = fingerprint(), uncommitted()              # before the work: what is certified is what was loaded
     wanted, given = {}, json.loads((REGISTERED_RUN / "lists.json").read_text())["files"]
     for which in BOOKS:
         path = REGISTERED_RUN / f"main_{which}.parquet"
@@ -154,8 +155,8 @@ def cmd_prove(args) -> None:
         held = names["strategy"]
         print(compared[-1], flush=True)
     differ = sum(row[f"{w}_differ"] for row in compared for w in BOOKS)
-    code = fingerprint()
-    dirty = uncommitted()
+    if fingerprint() != code:
+        raise Refused("the code changed while the proof ran")
     verdict = "PASS" if not differ and len(days) >= 24 and not dirty else "NOT A PROOF"
     if not dirty:
         with alone():
