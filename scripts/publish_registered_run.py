@@ -88,12 +88,14 @@ def alpha_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dic
     books = {f"{who}_0_8": {"nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
              for who in ("main", "everyone")}
     interval = [excess["low"] / 100, excess["high"] / 100]
+    gates = {GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}
+    if excess["estimate"] <= 0:              # the share of a loss says nothing; the ledger keeps the figure
+        gates["other_days"].update(value=None, no_excess=True)
     return folder, books, {
         **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": "walk_forward_oos",
         "excess": {"point": excess["estimate"] / 100, "ci95": interval},
         "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
-                     "growth_10_above": {"pass": gap >= 10, "value": gap},
-                     **{GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}},
+                     "growth_10_above": {"pass": gap >= 10, "value": gap}, **gates},
     }
 
 

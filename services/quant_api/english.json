@@ -136,11 +136,13 @@
  "不认识健康检查记录的版本（{0}）": "Unrecognized health check record version ({0})",
  "不超过": "at most",
  "不通过": "failed",
+ "与对照相差 {0} 个百分点": "{0} percentage points against the comparison",
  "中金微观结构": "CICC microstructure",
  "中金量价": "CICC price-volume",
  "为 {0} 只股票构建训练数据约需 {1} GiB，本机能用的约 {2} GiB。请先用不超过 {3} 只股票。": "Building training data for {0} {0:stock|stocks} needs about {1} GiB; this machine has about {2} GiB available. Use no more than {3} stocks for now.",
  "为日内做 T 读资金流，从未运行成功": "Reads money flow for intraday T trading. It has never run successfully",
  "主席不能绕过它们：{0}。": "The chair cannot bypass them: {0}.",
+ "主结果没有多赚，无从比较": "The main result earns nothing extra, so there is nothing to compare with",
  "之后仍读不到深交所登记，三市都没有新行情，也没有盲测下单。": "If the Shenzhen exchange register still cannot be read after that, none of the three exchanges gets new prices, and no blinded-test orders are placed.",
  "之后行情补数拒绝运行，每日流水线停止。": "After it, the price catch-up refuses to run and the daily pipeline stops.",
  "买入后一个行业占权益的比例；没有行业归属时拒绝全部买入。": "Share of equity in one industry after buying; without an industry table all buys are rejected.",
@@ -1143,7 +1145,6 @@
  "验证段 rank IC {0:.4f}，要求至少 {1:g}": "Validation period rank IC {0:.4f}; at least {1:g} required",
  "验证段 t 值 {0:.2f}，要求至少 {1:g}，和噪声分不开": "Validation period t-value {0:.2f}; at least {1:g} required, cannot be told apart from noise",
  "验证段算不出来：{0}": "Validation period cannot be computed: {0}",
- "高 {0} 个百分点": "{0} percentage points higher",
  "（{0} 之后是盲测期，不能用）": " (the period after {0} is the blinded test and cannot be used)",
  "，95% 区间 {:+.2f} 到 {:+.2f}": ", 95% interval {:+.2f} to {:+.2f}"
 }

@@ -172,7 +172,7 @@ def test_a_pass_needs_the_checksum_of_its_verdict_and_a_comparison_needs_a_verdi
     assert {(row["standing"], row["isReference"], row["preregistration"]) for row in page(home).values()} == {("unverified", False, None)}
 
 
-def searched(home: Path, outcome: str, low: float = 1.0, high: float = 9.0, gap: float = 6.5, met: bool = False) -> dict:
+def searched(home: Path, outcome: str, low: float = 1.0, high: float = 9.0, gap: float = 6.5, met: bool = False, estimate: float = 5.0) -> dict:
     """The factor study as its runner leaves it: two of the sixteen books, the lists beside the attempts, the evaluator's record one level down."""
     old, _ = sealed(home, pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"]))
     folder = home / "archives/alpha/sealed/attempt1"
@@ -190,7 +190,7 @@ def searched(home: Path, outcome: str, low: float = 1.0, high: float = 9.0, gap:
     gates = alpha_result.gates(strategy, benchmark, dear=(strategy - 1e-5, benchmark), phases={1: strategy - benchmark}, trials=317, turnover=0.0214,
                                lists={"industry": 0.121, "name": 0.0051, "names": 196.0, "capacity": 456_789_012.3}, capital=3e7)
     gates = {name: {**gate, "pass": met or gate["pass"]} for name, gate in gates.items()}
-    found = {"net excess a year, pp": {"estimate": 5.0, "low": low, "high": high}, "difference of yearly growth, pp": gap, "gates": gates, "folder": str(folder),
+    found = {"net excess a year, pp": {"estimate": estimate, "low": low, "high": high}, "difference of yearly growth, pp": gap, "gates": gates, "folder": str(folder),
              "net values": {f"{name}_8": hash_file(folder / f"{name}_8/nav.parquet") for name in ("main_0", "everyone_0")}}
     lists = {path.stem: hash_file(path) for path in (folder.parent / "lists").glob("*.parquet")}
     window = {"start": "2019-01-01", "end": "2025-08-29"}
@@ -213,7 +213,7 @@ def test_the_factor_study_shows_every_condition_in_plain_words(home: Path) -> No
     assert [item["passed"] for item in judged["criteria"]] == [True, False, *(gate["pass"] for gate in gates.values())]
     measured = {item["id"]: item["measured"] for item in judged["criteria"]}
     assert len(measured) == 16 and None not in measured.values()
-    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("高 6.50 个百分点", "约 456.79 百万元", "最少 196 只", "换手 2.14%")
+    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("与对照相差 6.50 个百分点", "约 456.79 百万元", "最少 196 只", "换手 2.14%")
     words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"]
     assert [text for text in words if CHINESE.search(translate(text))] == []
     assert not {item["id"] for item in judged["criteria"]} & {item["label"] for item in judged["criteria"]}
@@ -295,6 +295,16 @@ def test_a_condition_nobody_could_compute_is_not_met_and_says_so(home: Path) -> 
     publish.main(["ALPHA_C33"])
     shown = {item["id"]: item for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
     assert (shown["capacity"]["passed"], shown["capacity"]["measured"]) == (False, "算不出来") and not CHINESE.search(translate("算不出来"))
+
+
+def test_a_round_that_lost_shows_its_difference_and_no_share_of_a_loss(home: Path) -> None:
+    searched(home, "CLOSED (this configuration)", -4.0, 1.5, gap=-1.2, estimate=-1.3)
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
+    publish.main(["ALPHA_C33"])
+    shown = {item["id"]: item["measured"] for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
+    assert shown["growth_10_above"] == "与对照相差 −1.20 个百分点" and shown["other_days"] == "主结果没有多赚，无从比较"
+    assert not CHINESE.search(translate(shown["growth_10_above"]) + translate(shown["other_days"]))
 
 
 def test_only_a_failure_stands_without_the_checksum_of_its_verdict(home: Path) -> None:

@@ -47,13 +47,13 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                              (("family", "同类试验"), ("library", "全部试验"))),
     # ALPHA_C33, section 7 of its registration
     "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
-    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "高 {0} 个百分点", (("value", ""),)),
+    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "与对照相差 {0} 个百分点", (("value", ""),)),
     "dsr": ("扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
     "losing_years": ("输给对照的年份不超过四成", "占 {0}%", (("value", ""),)),
     "other_days": ("换四种调仓日重做，多赚的中位数至少是主结果的六成", "是主结果的 {0}%", (("value", ""),)),
     "both_halves": ("2019 至 2021 年、2022 至 2025 年，两段都跑赢对照", "较弱的一段每年 {0} 个百分点", (("value", ""),)),
     "cost_decay": ("滑点从 0.08% 升到 0.15%，年化收益最多少四成", "少 {0}%", (("value", ""),)),
-    "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照", "高 {0} 个百分点", (("value", ""),)),
+    "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照", "与对照相差 {0} 个百分点", (("value", ""),)),
     "turnover": ("每天的换手不超过净值的 35%", "换手 {0}%", (("value", ""),)),
     "holding": ("平均至少持有 3 个交易日", "平均持有 {0} 个交易日", (("value", ""),)),
     "median_fall": ("每年的最大回撤，中位数不超过 20%", "回撤 {0}%", (("value", ""),)),
@@ -230,5 +230,6 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
         elif any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
             measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)
     if measured is None and "value" in item:
-        measured = "算不出来"  # not met, and the reader sees that no figure stands behind it
+        # not met, and the reader sees that no figure stands behind it
+        measured = "主结果没有多赚，无从比较" if item.get("no_excess") else "算不出来"
     return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}
