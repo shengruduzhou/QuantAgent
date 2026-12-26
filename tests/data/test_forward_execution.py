@@ -62,7 +62,10 @@ def test_a_stock_without_a_certified_page_takes_only_the_later_ratio():
 @pytest.mark.parametrize("newer,reason", [
     ([("000990.SZ", "2026-07-28", 2.02)], "no level"),                                                 # its history is gone: no false doubling
     ([("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-27", 2.1)], "ex-days"),                 # the step of 07-23, moved to 07-27
-    ([("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-22", 2.1), ("000990.SZ", "2026-07-23", 2.2)], "ex-days")])
+    ([("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-22", 2.1), ("000990.SZ", "2026-07-23", 2.2)], "ex-days"),
+    ([("000990.SZ", "2020-01-02", 1.9), ("000990.SZ", "2021-06-01", 2.0), ("000990.SZ", "2026-07-23", 2.1)], "ex-days"),      # an old step the certified page lacks
+    ([("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-23", float("nan")), ("000990.SZ", "2026-07-28", 2.2)], "positive"),
+    ([("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-23", 2.1), ("000990.SZ", "2026-07-28", 0.0)], "positive")])
 def test_pages_that_cannot_be_joined_give_no_step_and_no_buy(newer, reason):
     certified = factors(("000990.SZ", "2020-01-02", 2.0), ("000990.SZ", "2026-07-23", 2.1))
     joined, moved, doubtful = forward.continue_factors(certified, factors(*newer), JOIN)
@@ -99,9 +102,9 @@ def test_records_come_from_one_table_on_each_side_of_the_join():
 
 
 def test_nothing_is_bought_on_a_day_after_the_factor_page_was_read():
-    # 06:59 UTC is one minute before the close in China: that day is not known yet. A minute later it is.
-    assert forward.known_until(factors(("920002.BJ", "2026-01-01", 1.0), read="2026-07-27T06:59:00+00:00"))["920002.BJ"] == pd.Timestamp("2026-07-26")
-    until = forward.known_until(factors(("920002.BJ", "2026-01-01", 1.0), read="2026-07-27T07:00:00+00:00"),
+    # Read on 07-27 in China, in the evening: that day is not known yet. After midnight there it is.
+    assert forward.known_until(factors(("920002.BJ", "2026-01-01", 1.0), read="2026-07-27T15:59:00+00:00"))["920002.BJ"] == pd.Timestamp("2026-07-26")
+    until = forward.known_until(factors(("920002.BJ", "2026-01-01", 1.0), read="2026-07-27T16:00:00+00:00"),
                                 factors(("920002.BJ", "2026-01-01", 1.0), read="2026-07-01T00:00:00+00:00"))
     panel = forward.exclude_unknown_adjustment(panel_of([10.0] * 4), until)
     assert panel["buy_excluded"].tolist() == [False, False, False, True]
@@ -201,6 +204,8 @@ def test_a_complete_panel_is_read_and_an_incomplete_one_only_with_every_gap_name
         forward.load_forward_panel(folder, accepted={**every, "st_unknown": ["A"]})
     later, _ = forward.load_forward_panel(folder, accepted={**every, "st_unknown": ["B"]}, since="2026-07-27")   # A's gap is older
     assert later["trade_date"].tolist() == [DAYS[2]]
+    old = written(tmp_path / "c", differences=[("A", DAYS[0], "previous_close")])
+    assert len(forward.load_forward_panel(old, since="2026-07-27")[0]) == 1                                     # nor does an older difference count
 
 
 @pytest.mark.parametrize("name", [forward.PANEL_FILE, forward.MISSING_FILE, forward.DIFFERENCES_FILE])

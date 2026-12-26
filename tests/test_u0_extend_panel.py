@@ -1046,15 +1046,22 @@ def test_dividends_of_a_stock_with_an_empty_factor_page_come_from_its_notices(ev
     for folder in ("pit", "pit_2026-08-30"):
         path = evidence.U0 / folder / "adjust_factors.parquet"
         table = pd.read_parquet(path)
-        table[table["symbol"].ne("688244.SH")].to_parquet(path)
+        # The vendor's page was read again weeks later and holds no day at all: that says nothing about dividends.
+        table.assign(effective_date=table["effective_date"].where(table["symbol"].ne("688244.SH"))).to_parquet(path)
+    path = evidence.U0 / "pit_2026-08-30/corporate_actions.parquet"
+    vendor = pd.read_parquet(path)
+    pd.concat([vendor, vendor.assign(symbol="688244.SH", cash_dividend_per_share=0.5)]).to_parquet(path)       # the same dividend, not a second one
     source = {"title": "t", "date": "2026-07-20", "url": "u", "sha256": "a" * 64, "quote": "q"}
-    table = {"schema": notices.SCHEMA, "stocks": {"688244.SH": {"searched_at": "2026-07-28T09:00:00+00:00", "distributions": [
-        {"ex_date": "2026-07-28", "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.499, "source": source}]}}}
+    table = {"schema": notices.SCHEMA, "stocks": {symbol: {"searched_at": "2026-07-28T09:00:00+00:00", "distributions": [
+        {"ex_date": day, "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.499, "source": source}]}
+        for symbol, day in (("688244.SH", "2026-07-28"), ("000655.SZ", "2026-07-27"))}}
     path = tmp_path / "notices.json"
     path.write_text(json.dumps(table))
     monkeypatch.setattr(notices, "load_notice_distributions", lambda real=notices.load_notice_distributions: real(path))
     execution(evidence, monkeypatch)
-    rows = pd.read_parquet(evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{forward.PANEL_FILE}").set_index("symbol").loc["688244.SH"]
+    panel = pd.read_parquet(evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{forward.PANEL_FILE}").set_index("symbol")
+    assert panel.loc["000655.SZ", "adjust_factor"].tolist() == [2.0, 2.0, 2.02, 2.02]              # a stock with a page of its own: the page counts
+    rows = panel.loc["688244.SH"]
     before = rows["close"].iloc[1]
     assert rows["ca_cash_per_share"].tolist() == [0.0, 0.0, 0.5, 0.0] and rows["ca_basis"].iloc[2] == "corporate_action"
     assert rows["adjust_factor"].iloc[2] == pytest.approx(before / (before - 0.499))

@@ -287,7 +287,7 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
   - 时间：`fetch` 在工作日 05:45–13:10 JST 自行停下，把配额让给 06:00 链，其间也拒绝启动；周五晚上开始最省事。`<日>` 必须已收盘。
   - `fetch` 退出码：0 全部有回答；2 没写 `--allow-network`；1 拒绝（让出时段内、`<日>` 未收盘，屏幕写明）；73 另一个取数程序占着配额；75 还有剩余（中断、到时）⇒ 原样再运行，已取的不重取。0 之前不要 `assemble`。
   - `assemble`、`execution` 退出码：0 `COMPLETE`；4 已写出但 `INCOMPLETE`，缺口按类列在 manifest（`gaps`）；其他为拒绝，屏幕写明原因。
-  - 因子与分红送转在 `<日>` 收盘（北京 15:00）之后读才算知道当天；沪市、北交所的 ST 证据由平日 06:00 链续到前一交易日，所以 `execution` 放在下一个 06:00 链之后。
+  - 因子与分红送转须在 `<日>` 的次日或更晚读：读到的页面只算知道前一天为止的除权（新浪几点补上当天的台阶没有量过）；沪市、北交所的 ST 证据由平日 06:00 链续到前一交易日，所以 `execution` 放在下一个 06:00 链之后。
   - **新退市**：看 manifest 的 `written_off`；某只的 `kind` 是 `unknown`（不当作零）时，查巨潮公告，在 `configs/delisting_outcomes.json` 加一行（换股与现金类须附公告、sha256 与原文；同时改 `counts`、`register` 与登记表副本），再运行。表中退市日与登记表不同则拒绝。
   - **689009.SH**：在巨潮查它有没有新的权益分派公告，写入 `configs/notice_distributions.json`，并把 `searched_at` 改成查询的时间；不改，它在旧时间之后重新变为不可买。
 

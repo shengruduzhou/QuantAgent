@@ -817,9 +817,11 @@ def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.T
                    "table": notice_distributions.TABLE.name, "table_sha256": _sha256(notice_distributions.TABLE),
                    "searched_at": {s: searched[s] for s in sorted(set(pages["symbol"]))},
                    "ex_days": {str(s): [str(d.date()) for d in days if start < d <= through] for s, days in by_hand.groupby("symbol")["ex_date"]}}})
-    known = forward.known_until(table["certified_factors"], table["adjust_factors"], pages)
+    known = forward.known_until(table["certified_factors"], table["adjust_factors"])
     known[known.index.isin(doubtful.index)] = start
-    return inputs, known
+    # Known from its notices means known to the day of the last search, whatever an empty vendor page says.
+    by_notices = notice_distributions.searched_until(searched[searched.index.isin(pages["symbol"])])
+    return inputs, pd.concat([known.drop(by_notices.index, errors="ignore"), by_notices])
 
 
 def one_vendor_seams(panel: pd.DataFrame) -> pd.DataFrame:

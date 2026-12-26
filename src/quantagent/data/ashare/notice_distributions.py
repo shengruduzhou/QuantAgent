@@ -15,6 +15,7 @@ from quantagent.data.ashare.delisting_outcomes import documented
 
 SCHEMA = "notice_distributions/1"
 TABLE = Path(__file__).resolve().parents[4] / "configs/notice_distributions.json"
+FIELDS = {"ex_date", "cash_dividend_per_share", "reference_cash_per_share", "source"}   #: cash only: bonus shares are not foreseen
 
 
 def load_notice_distributions(path: str | Path = TABLE) -> tuple[pd.DataFrame, pd.Series]:
@@ -24,6 +25,8 @@ def load_notice_distributions(path: str | Path = TABLE) -> tuple[pd.DataFrame, p
         raise ValueError(f"{path} is not {SCHEMA}")
     searched = pd.Series({s: v["searched_at"] for s, v in said["stocks"].items()}, dtype=object)
     rows = pd.DataFrame([{"symbol": s, **r} for s, v in said["stocks"].items() for r in v["distributions"]])
+    if unknown := set(rows.columns) - {"symbol"} - FIELDS:
+        raise ValueError(f"{path}: nothing reads {sorted(unknown)}")
     rows["ex_date"] = pd.to_datetime(rows["ex_date"])
     cash, reference = rows["cash_dividend_per_share"], rows["reference_cash_per_share"]
     problems = {
@@ -47,17 +50,20 @@ def factor_pages(rows: pd.DataFrame, searched: pd.Series, closes: pd.DataFrame) 
     """The factor page the vendor does not have, for the days ``closes`` (``symbol, trade_date, close``) reaches back to.
 
     ``symbol, effective_date, hfq_factor, retrieved_at``: level 1 at the first close, then for each distribution
-    previous close / (previous close - reference amount).
+    previous close / (previous close - reference amount). Two ex-days since the same close are refused: read them by hand.
     """
     pages = []
     for symbol, read in searched.items():
         own = closes[closes["symbol"].eq(symbol)].sort_values("trade_date")
         if own.empty:
             continue
-        level = 1.0
+        level, since = 1.0, None
         page = [(symbol, own["trade_date"].iloc[0], level)]
         for row in rows[rows["symbol"].eq(symbol) & rows["ex_date"].gt(own["trade_date"].iloc[0])].sort_values("ex_date").itertuples():
-            before = float(own.loc[own["trade_date"] < row.ex_date, "close"].iloc[-1])
+            last = own[own["trade_date"] < row.ex_date].iloc[-1]
+            if last["trade_date"] == since:
+                raise ValueError(f"{symbol}: two ex-days since the close of {since:%Y-%m-%d}")
+            since, before = last["trade_date"], float(last["close"])
             level *= before / (before - row.reference_cash_per_share)
             page.append((symbol, row.ex_date, level))
         pages.append(pd.DataFrame(page, columns=["symbol", "effective_date", "hfq_factor"]).assign(retrieved_at=read))
@@ -66,4 +72,9 @@ def factor_pages(rows: pd.DataFrame, searched: pd.Series, closes: pd.DataFrame) 
     return pd.concat(pages, ignore_index=True) if pages else empty
 
 
-__all__ = ["TABLE", "factor_pages", "load_notice_distributions"]
+def searched_until(searched: pd.Series) -> pd.Series:
+    """Day (China) of each stock's last search. A distribution is announced before its ex-day, so that day itself is known."""
+    return pd.to_datetime(searched, utc=True).dt.tz_convert("Asia/Shanghai").dt.tz_localize(None).dt.normalize()
+
+
+__all__ = ["TABLE", "factor_pages", "load_notice_distributions", "searched_until"]

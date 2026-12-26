@@ -26,8 +26,6 @@ ADJUSTMENT_UNKNOWN = "adjustment_unknown"
 DATASET = "u0_forward_execution_panel"
 PANEL_FILE, MANIFEST_FILE = "forward_holdout_execution.parquet", "execution_panel_manifest.json"
 MISSING_FILE, DIFFERENCES_FILE = "missing_evidence.parquet", "published_differences.parquet"
-#: Before the join both factor pages must name the same ex-days for this long; else a step may have moved across it.
-JOIN_OVERLAP = pd.Timedelta(days=30)
 LARGE_STEP = 0.05
 #: Listed, but no reason to call the panel incomplete: the row says itself that the limit is unknown.
 NOT_BLOCKING = frozenset({"limit_undecided"})
@@ -39,12 +37,11 @@ def _level_at(factors: pd.DataFrame, day: pd.Timestamp) -> pd.Series:
     return known.groupby("symbol")["hfq_factor"].last()
 
 
-def _recent_ex_days(factors: pd.DataFrame, join: pd.Timestamp) -> dict[str, frozenset]:
-    """Days within ``JOIN_OVERLAP`` before the join on which each stock's factor changed."""
+def _ex_days(factors: pd.DataFrame, join: pd.Timestamp) -> dict[str, frozenset]:
+    """Days up to the join on which each stock's factor changed."""
     rows = factors.sort_values(["symbol", "effective_date"], kind="mergesort")
     ratio = rows["hfq_factor"] / rows.groupby("symbol")["hfq_factor"].shift()
-    recent = rows["effective_date"].gt(join - JOIN_OVERLAP) & rows["effective_date"].le(join)
-    steps = rows[recent & (ratio - 1.0).abs().gt(1e-9)]
+    steps = rows[rows["effective_date"].le(join) & (ratio - 1.0).abs().gt(1e-9)]
     return steps.groupby("symbol")["effective_date"].agg(frozenset).to_dict()
 
 
@@ -54,18 +51,19 @@ def continue_factors(certified: pd.DataFrame, newer: pd.DataFrame, join: pd.Time
     A vendor that restates an old step moves the level of every later one. Only the ratio of a
     later step to the level at the join is taken, so the restatement makes no step of its own.
     Where that ratio cannot be trusted, the later steps are left out and the stock is named with the
-    reason: the newer page has no level at the join, or the two pages differ in the last ex-days before
-    it (a step moved across the join would be counted twice). Nothing after the join is known of such a stock.
+    reason: the newer page has no level at the join or a factor that is no positive number, or the two pages
+    differ in an ex-day before the join (a step moved across it would be counted twice). Nothing after the join is known of such a stock.
     """
     old, new = (t.assign(effective_date=t["effective_date"].astype("datetime64[ns]")).dropna(subset=["effective_date"])
                 for t in (certified, newer))
     old, late = old[old["effective_date"] <= join], new[new["effective_date"] > join]
     ours, theirs = _level_at(old, join), _level_at(new, join)
     both = ours.index.intersection(theirs.index)
-    ours_recent, theirs_recent = _recent_ex_days(old, join), _recent_ex_days(new, join)
+    our_days, their_days = _ex_days(old, join), _ex_days(new, join)
     doubtful = {s: "the newer page has no level at the join" for s in ours.index.intersection(late["symbol"]).difference(theirs.index)}
-    doubtful |= {s: "the two pages differ in the last ex-days before the join" for s in both
-                 if ours_recent.get(s, frozenset()) != theirs_recent.get(s, frozenset())}
+    doubtful |= {s: "the two pages differ in the ex-days before the join" for s in both
+                 if our_days.get(s, frozenset()) != their_days.get(s, frozenset())}
+    doubtful |= dict.fromkeys(new.loc[~new["hfq_factor"].gt(0), "symbol"], "the newer page has a factor that is no positive number")
     late = late[~late["symbol"].isin(doubtful)]
     # Without a certified page the panel is at level 1 up to the join.
     scale = late["symbol"].map(ours).astype(float).fillna(1.0).to_numpy() / late["symbol"].map(theirs).astype(float).fillna(1.0).to_numpy()
@@ -89,13 +87,13 @@ def valued_records(certified: pd.DataFrame, newer: pd.DataFrame, join: pd.Timest
 
 
 def known_until(*tables: pd.DataFrame) -> pd.Series:
-    """Last day (China) that was over when each stock's factor page was read: later steps are unknown, not absent.
+    """The day (China) before each stock's factor page was read: later steps are unknown, not absent.
 
-    A page read before the close of a day (15:00) says nothing certain about that day.
+    When the vendor enters the step of an ex-day has never been measured, so a page says nothing certain about its own day.
     """
     read = pd.concat([t[["symbol", "retrieved_at"]] for t in tables], ignore_index=True)
     china = pd.to_datetime(read["retrieved_at"], utc=True, format="ISO8601").dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
-    day = (china - pd.Timedelta(hours=15)).dt.normalize()
+    day = china.dt.normalize() - pd.Timedelta(days=1)
     return day.groupby(read["symbol"].astype(str)).max()
 
 
