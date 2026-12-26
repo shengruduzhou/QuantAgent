@@ -607,10 +607,19 @@ def test_a_terminated_run_takes_its_book_and_its_folder_with_it(world, monkeypat
 
 
 def test_a_killed_run_takes_its_book_with_it(tmp_path):
-    child = "import os, sys, time, fund_value_book as b; b.tied_to(int(sys.argv[1])); print(os.getpid(), flush=True); time.sleep(60)"
-    parent = subprocess.Popen([sys.executable, "-c", f"import os, subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}, str(os.getpid())])"],
-                              stdout=subprocess.PIPE, text=True, env=os.environ | {"PYTHONPATH": f"{app.REPO}/src:{app.REPO}/scripts"})
-    pid = int(parent.stdout.readline())
+    (tmp_path / "strategy").mkdir()
+    child = ("import os, sys, time, fund_value_book as b\n"
+             "def wait(*a, **k): open('pid.new', 'w').write(str(os.getpid())); os.rename('pid.new', 'pid'); time.sleep(60)\n"
+             "b.baseline_protocol.evaluate = wait\nb.one_book(*sys.argv[1:])")
+    given = [str(tmp_path), "strategy", "1", "2024-01-01", "2024-01-02"]
+    parent = subprocess.Popen([sys.executable, "-c", f"import os, subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}, *{given!r}, str(os.getpid())])"],
+                              env=os.environ | {"PYTHONPATH": f"{app.REPO}/src:{app.REPO}/scripts"})
+    note = tmp_path / "strategy/pid"
+    for _ in range(600):
+        if note.exists():
+            break
+        time.sleep(0.05)
+    pid = int(note.read_text())
     assert alive(pid)
     parent.kill()
     parent.wait()
