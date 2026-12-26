@@ -6,6 +6,8 @@ const SETTLED_MS = 5_000;
 const GAP = 8;
 /** As much of a block as a reader notices: its title and the first lines. */
 const NOTICED = 160;
+/** What the shell puts every page into. Two of them can stand side by side, with the same page in both. */
+const PANE = ".vnext-workspace-pane";
 
 /** What scrolls the page: its pane, and in a low window the whole shell. */
 function scrollerOf(block: HTMLElement): HTMLElement | null {
@@ -52,15 +54,12 @@ export function bring(page: HTMLElement, find: () => HTMLElement | null, pressed
  * `block` is the id it has on the page. Once `shown` is what was pressed, the reader is brought there; a page that loads with it open is left alone.
  */
 export function useOpened(block: string | undefined, shown: string | null | undefined): (name: string, from: Element) => void {
-  const [press, setPress] = useState<{ name: string; page: HTMLElement } | null>(null);
+  const [press, setPress] = useState<{ name: string; pane: HTMLElement } | null>(null);
   const done = useRef(press);
   useEffect(() => {
     if (!block || !press || press === done.current || press.name !== shown) return undefined;
     done.current = press;
-    return bring(press.page, () => press.page.querySelector<HTMLElement>(`#${block}`), true);
+    return bring(press.pane, () => press.pane.querySelector<HTMLElement>(`#${block}`), true);
   }, [block, press, shown]);
-  return (name, from) => {
-    const page = from.closest<HTMLElement>(".page");
-    if (page) setPress({ name, page });
-  };
+  return (name, from) => setPress({ name, pane: from.closest<HTMLElement>(PANE) ?? document.body });
 }

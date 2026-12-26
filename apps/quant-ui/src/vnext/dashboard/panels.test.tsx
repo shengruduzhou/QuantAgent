@@ -100,11 +100,12 @@ test("an industry opens its stocks, and closes again", async () => {
   expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
 });
 
-const Paged = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}><div className="page">{children}</div></main>;
+const InPane = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}>{children}</main>;
+const BANKS = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY };
 
 test("the stocks of a pressed industry come into view with the focus; closed, the focus is back on the tile", async () => {
   farBelow(["industry-stocks"]);
-  show(<Paged><MarketToday /></Paged>, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY });
+  show(<InPane><VNextDashboard /></InPane>, BANKS);
   fireEvent.click(await screen.findByRole("button", { name: /银行/ }));
   const stocks = await screen.findByRole("group", { name: "银行的股票，涨幅大的在前" });
   await waitFor(() => expect(stocks).toHaveFocus());
@@ -116,7 +117,7 @@ test("the stocks of a pressed industry come into view with the focus; closed, th
 
 test("an industry that the address opens does not move the page", async () => {
   farBelow(["industry-stocks"]);
-  show(<Paged><MarketToday /></Paged>, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY }, "/?industry=银行");
+  show(<InPane><VNextDashboard /></InPane>, BANKS, "/?industry=银行");
   await screen.findByRole("table", { name: "银行的股票" });
   expect(document.querySelector(".pane")!.scrollTop).toBe(0);
   expect(document.body).toHaveFocus();

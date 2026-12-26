@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
@@ -26,12 +26,10 @@ function List({ first = "a", late = false }: { first?: string; late?: boolean })
     if (late) setTimeout(() => setShown(name)); else setShown(name);
   };
   return (
-    <main className="pane" style={{ overflowY: "auto" }}>
-      <div className="page">
-        {["a", "b"].map((name) => <button type="button" key={name} onClick={press(name)}>{name}</button>)}
-        <button type="button" onClick={() => setShown("b")}>link</button>
-        <section id="detail" key={shown}>{shown}<p id="grows" /></section>
-      </div>
+    <main className="pane vnext-workspace-pane" style={{ overflowY: "auto" }}>
+      {["a", "b"].map((name) => <button type="button" key={name} onClick={press(name)}>{name}</button>)}
+      <button type="button" onClick={() => setShown("b")}>link</button>
+      <section id="detail" key={shown}>{shown}<p id="grows" /></section>
     </main>
   );
 }
@@ -49,6 +47,15 @@ test("what a press opens far below comes into view with the focus, the item that
   pane().scrollTop = 0;
   press("b");
   expect(pane().scrollTop).toBe(1_992);
+});
+
+test("with the same page twice side by side, the one that was pressed moves", () => {
+  farBelow(["detail"]);
+  render(<><List /><List /></>);
+  const [left, right] = document.querySelectorAll<HTMLElement>(".pane");
+  fireEvent.click(within(right).getByRole("button", { name: "b" }));
+  expect([left.scrollTop, right.scrollTop]).toEqual([0, 1_992]);
+  expect(within(right).getByText("b", { selector: "section" })).toHaveFocus();
 });
 
 test("a page that loads with it open, and one that changes for another reason, is left alone", () => {
