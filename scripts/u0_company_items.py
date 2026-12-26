@@ -113,8 +113,11 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
             if differ := int((~((one == other) | np.isnan(one) & np.isnan(other))).sum()):
                 unequal[name] = differ
         out[str(cut.date())] = {"sessions": n, "listed_shares_same": same_shares, "differences": unequal, "filled": cells}
-    early = {str(cuts[0].date())}                                                      # before four quarters of readings and three years of prices
-    good = all(not c["differences"] and c["listed_shares_same"] and (day in early or all(c["filled"].values())) for day, c in out.items())
+    # nothing can be asked before four quarters of readings and three years of prices, and no rank of growth before the reports of 2017
+    def empty(day: str, filled: dict) -> list[str]:
+        return [] if day == str(cuts[0].date()) else [n for n, x in filled.items() if not x and (n != "sales_growth_rank" or day > "2018-04-30")]
+
+    good = all(not c["differences"] and c["listed_shares_same"] and not empty(day, c["filled"]) for day, c in out.items())
     return {"passed": bool(out) and good, "cuts": out}
 
 
