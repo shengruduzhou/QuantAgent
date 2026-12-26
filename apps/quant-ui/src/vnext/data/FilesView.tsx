@@ -23,7 +23,7 @@ const folder = (path: string): string => path.slice(0, path.lastIndexOf("/"));
 function FileTable({ files, selected, onSelect }: { files: RuntimeFile[]; selected: string; onSelect: (id: string) => void }): JSX.Element {
   return (
     <DataTable
-      label={t("文件")} rows={files} rowKey={({ id }) => id} note={({ path }) => <Path>{folder(path)}</Path>} selected={selected} onSelect={onSelect} height="page"
+      label={t("文件")} rows={files} rowKey={({ id }) => id} note={({ path }) => <Path>{folder(path)}</Path>} selected={selected} onSelect={onSelect} opens="file" height="page"
       columns={[
         { header: t("文件"), cell: ({ name }) => name },
         { header: t("类型"), minor: true, cell: ({ kind }) => kindLabel(kind) },
@@ -37,7 +37,7 @@ function FileTable({ files, selected, onSelect }: { files: RuntimeFile[]; select
 function FileDetail({ file, preview }: { file: RuntimeFile; preview: FilePreview | null | undefined }): JSX.Element {
   const keys = preview && "rows" in preview ? keyColumns(preview.columns.map(({ name }) => name)) : null;
   return (
-    <aside className="atlas-surface" aria-label={t("选中的文件")}>
+    <aside id="file" className="atlas-surface" aria-label={t("选中的文件")}>
       <header className="atlas-surface-header"><h2>{file.name}</h2><small>{kindLabel(file.kind)}</small></header>
       <div className="atlas-surface-body">
         {file.issues.map(({ code, message }) => <TruthNotice key={code} tone="warning">{message}</TruthNotice>)}

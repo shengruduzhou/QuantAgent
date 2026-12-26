@@ -3,14 +3,17 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { operationsHealth } from "../../test/operationsHealth";
+import { farBelow } from "../../test/farBelow";
+import { healthyPipeline, operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
+import { REGISTER } from "../../test/register";
 import { Feedback } from "../shell/Feedback";
 import { Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
 import { GoalInterval } from "./GoalInterval";
 import { KpiRow } from "./KpiRow";
 import { moved, readLayout, type PanelPlace } from "./layout";
 import { MarketToday } from "./MarketToday";
+import { OpenDecisions } from "./OwnerPanels";
 import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { VNextDashboard } from "./VNextDashboard";
 
@@ -18,6 +21,7 @@ vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel:
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -37,7 +41,7 @@ const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
   industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
-  tracked: { date: "2026-12-21", stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
+  tracked: { date: "2026-12-21", sessionsBehind: 0, stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
 };
 const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
 
@@ -67,12 +71,16 @@ test("the headline is the whole market's where the day has a snapshot, and each 
   expect(panel).toHaveTextContent("行业按截至 2025-08-29 的申万一级分类");
 });
 
-test("the newest closing snapshot leads, and the tracked stocks say how far they reach", async () => {
-  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
+test.each([
+  [1, "到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。"],
+  [3, "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。"], // no promise for the next noon
+  [null, "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
+])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind", async (sessionsBehind, said) => {
+  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
   const panel = await screen.findByRole("region", { name: "市场" });
   await waitFor(() => expect(within(panel).getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("市场2026-12-22"));
-  expect(panel).toHaveTextContent("到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。");
-  expect(panel).toHaveTextContent("另有 2 只没有行业归属。");
+  expect(within(panel).getByText(said)).toBeInTheDocument();
+  expect(panel).toHaveTextContent("另有 2 只不在这份分类里，行业未知。");
 });
 
 test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
@@ -90,6 +98,29 @@ test("an industry opens its stocks, and closes again", async () => {
   expect(await screen.findByRole("table", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
   fireEvent.click(tile);
   expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
+});
+
+const InPane = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}>{children}</main>;
+const BANKS = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY };
+
+test("the stocks of a pressed industry come into view with the focus; closed, the focus is back on the tile", async () => {
+  farBelow(["industry-stocks"]);
+  show(<InPane><VNextDashboard /></InPane>, BANKS);
+  fireEvent.click(await screen.findByRole("button", { name: /银行/ }));
+  const stocks = await screen.findByRole("group", { name: "银行的股票，涨幅大的在前" });
+  await waitFor(() => expect(stocks).toHaveFocus());
+  expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
+  fireEvent.click(within(stocks).getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("group", { name: "银行的股票，涨幅大的在前" })).toBeNull();
+  expect(screen.getByRole("button", { name: /银行/ })).toHaveFocus();
+});
+
+test("an industry that the address opens does not move the page", async () => {
+  farBelow(["industry-stocks"]);
+  show(<InPane><VNextDashboard /></InPane>, BANKS, "/?industry=银行");
+  await screen.findByRole("table", { name: "银行的股票" });
+  expect(document.querySelector(".pane")!.scrollTop).toBe(0);
+  expect(document.body).toHaveFocus();
 });
 
 test("a link from a stock opens its industry: the first ten stocks, then all of them", async () => {
@@ -145,7 +176,7 @@ test.each([
 ])("what the held stocks need this evening stands first on the start page, and only then", async (part, words, tone) => {
   const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
   const { progress } = paperAccount();
-  show(<><KpiRow operations={operations} show={vi.fn()} /><PipelineHealthPanel view={operations} /></>, { "/paper/account": paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, ...part } } }) });
+  show(<><KpiRow operations={operations} show={vi.fn()} /><PipelineHealthPanel view={operations} show={vi.fn()} /></>, { "/paper/account": paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, ...part } } }) });
   const note = await screen.findByText(`持仓 2 只；${words}`);
   expect(note.dataset.tone).toBe(tone);
   const todo = screen.getByRole("region", { name: /^每日流水线/ }).querySelector(".ops-todo") as HTMLElement;
@@ -158,6 +189,26 @@ test("a measured load is a number and a bar", async () => {
   const meters = await screen.findAllByRole("meter");
   expect(meters.map((meter) => [meter.getAttribute("aria-label"), meter.getAttribute("aria-valuenow"), meter.dataset.tone])).toEqual([["处理器", "0", undefined], ["内存", "93", "warning"]]);
   expect(screen.getByRole("region", { name: "本机负载" })).toHaveTextContent("处理器0%内存93%磁盘剩 0");
+});
+
+const [asked] = REGISTER.decisions!.open;
+test.each([
+  ["2099-12-28", 3, "等你决定的有 3 件，最早一件最迟 2099-12-28 答复。"],
+  ["2026-01-02", 2, "等你决定的有 2 件，最早一件的期限 2026-01-02 已经过了。"],
+  [undefined, 1, "等你决定的有 1 件。"],
+])("a pipeline that is not healthy says how many answers it waits for: first due %s", async (neededBy, count, said) => {
+  const open = Array.from({ length: count }, (_, index) => ({ ...asked, id: `q${index}`, neededBy: index ? undefined : neededBy }));
+  const bring = vi.fn();
+  show(<PipelineHealthPanel view={{ status: "failed", health: operationsHealth(), retry: () => undefined }} show={bring} />, { "/register": { ...REGISTER, decisions: { open, answered: [] } } });
+  const line = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent?.startsWith(said) === true);
+  fireEvent.click(within(line).getByRole("link", { name: "看要决定什么" }));
+  expect(bring).toHaveBeenCalledWith("decisions"); // hidden, it comes back
+});
+
+test("a healthy pipeline asks for nothing", async () => {
+  show(<><OpenDecisions /><PipelineHealthPanel view={{ status: "healthy", health: operationsHealth(healthyPipeline), retry: () => undefined }} show={vi.fn()} /></>, { "/register": REGISTER });
+  await screen.findByText(asked.question); // the register has been read
+  expect(screen.queryByText(/等你决定的有/)).toBeNull();
 });
 
 test("a withdrawn run is withdrawn on the start page too, although its job succeeded", async () => {

@@ -57,6 +57,13 @@ export function useSubject<T extends Result>(
   };
 }
 
+const CHOSEN = "chosen";
+
+/** What a page shows of the chosen result, with the reason when it is withdrawn. A press in the list leads here. */
+export function Chosen({ children }: { children: ReactNode }): JSX.Element {
+  return <div id={CHOSEN} className="atlas-stack" role="group" aria-label={t("选中的结果")}>{children}</div>;
+}
+
 /** The one list of results: what it is, its verdict, then its figures. */
 export function ResultTable<T extends Result>({ label, results, columns, name, note, subjectId, onSelect }: {
   label: string;
@@ -69,7 +76,7 @@ export function ResultTable<T extends Result>({ label, results, columns, name, n
 }): JSX.Element {
   return (
     <DataTable
-      label={label} rows={results} rowKey={({ id }) => id} note={note} selected={subjectId} onSelect={onSelect} height="list"
+      label={label} rows={results} rowKey={({ id }) => id} note={note} selected={subjectId} onSelect={onSelect} opens={CHOSEN} height="list"
       withdrawn={({ standing }) => standing === "withdrawn"}
       columns={[{ header: t("名称"), cell: name }, { header: t("结论"), short: true, cell: (result) => <StandingChip result={result} /> }, ...columns]}
     />

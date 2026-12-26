@@ -57,7 +57,7 @@ describe("the account", () => {
     open(paperAccount());
     expect(await screen.findByText("纸面熔断：未触发")).toBeInTheDocument();
     expect(screen.getByText("实盘已禁用")).toBeInTheDocument();
-    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。");
+    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。结果在 2026-10-12 中午前后（北京时间）能看到。");
     await waitFor(() => expect(screen.getByRole("region", { name: "下一笔纸面委托" })).toHaveTextContent("能下单的股票有 3,639 只，其中 7 只在 2026-09-30 没有成交。还不能下单：科创板、北交所。"));
     expect(orders()).not.toHaveAttribute("data-rail");
     expect(await limit(/^当日亏损/)).toHaveTextContent("5%1.96%已用 39%2026-09-30");
@@ -69,6 +69,13 @@ describe("the account", () => {
     const limits = await screen.findByRole("table", { name: "纸面账户限额" });
     expect(within(limits).getByRole("row", { name: /回撤熔断 .*在限额内 20% 4\.76% 已用 24% 2026-09-30 收盘/ })).toBeInTheDocument();
     expect(within(limits).getByRole("row", { name: /单笔金额 .*逐笔检查 200,000 元 —/ })).toBeInTheDocument();
+  });
+
+  test("a result has no day where the calendar does not know the next one", async () => {
+    const { progress } = paperAccount();
+    open(paperAccount({ progress: { ...progress, resultOn: null } }));
+    await screen.findByText("纸面熔断：未触发");
+    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。");
   });
 
   test("an account that cannot go on says which day and which stocks stop it, and what to run", async () => {
@@ -205,16 +212,16 @@ describe("the account", () => {
 describe("an order", () => {
   const PREVIEW: PaperPreview = {
     symbol: "600519.SH", name: "贵州茅台", side: "BUY", quantity: 100, limitPrice: null, session: "2026-10-09", sendable: true, refusals: [], industry: "食品饮料",
-    last: { close: 1_530, date: "2026-09-30" }, announced: null, held: 0, sellable: 0,
+    last: { close: 1_530, date: "2026-09-30" }, newer: null, announced: null, held: 0, sellable: 0,
     most: null,
     estimate: { price: 1_531.224, notional: 153_122.4, quantity: 100, cash: -153_200, cashAfter: 246_800, others: 0, cashAfterAll: 246_800, costs: { slippage: 122.4, commission: 38.28, stampDuty: 0, transferFee: 1.53, impact: 5, dividendTax: 0 } },
   };
   const FILLED: PaperSubmission = {
     idempotencyKey: "a", runId: "web", enteredAt: "2026-09-29T12:00:00+00:00", symbol: "000001.SZ", name: "平安银行", side: "BUY", quantity: 5_000, limitPrice: 11.2, session: "2026-09-30",
-    state: "partly_filled", filledQuantity: 3_000, why: { code: "volume_cap", text: "超过当天成交量的 10%" }, cancellable: false, sessionOver: false, expected: [],
+    state: "partly_filled", filledQuantity: 3_000, why: { code: "volume_cap", text: "超过当天成交量的 10%" }, cancellable: false, sessionOver: false, resultOn: null, expected: [],
     fill: { price: 11, notional: 33_000, cash: -33_005.33, costs: { slippage: 26.4, commission: 5, stampDuty: 0, transferFee: 0.33, impact: 0, dividendTax: 0 } },
   };
-  const WAITING: PaperSubmission = { ...FILLED, idempotencyKey: "b", state: "waiting", filledQuantity: 0, session: "2026-10-09", why: null, cancellable: true, fill: null };
+  const WAITING: PaperSubmission = { ...FILLED, idempotencyKey: "b", state: "waiting", filledQuantity: 0, session: "2026-10-09", why: null, cancellable: true, resultOn: "2026-10-12", fill: null };
   const form = (): HTMLElement => screen.getByRole("region", { name: "下一笔纸面委托" });
   const posts = (fetch: ReturnType<typeof vi.fn>): Array<[string, Record<string, unknown>]> =>
     fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => [new URL(String(url)).pathname, JSON.parse(String(init.body))]);
@@ -235,7 +242,7 @@ describe("an order", () => {
     expect(within(form()).getByRole("button", { name: "提交买入委托" })).toBeDisabled();
     await fill();
     await waitFor(() => expect(form()).toHaveTextContent("另付的费用44.81 元从现金里扣：佣金 38.28、过户费 1.53、冲击成本 5.00"));
-    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，整笔合计 122.40 元，不再另扣", "最近收盘价1,530.00 元2026-09-30", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
+    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，整笔合计 122.40 元，不再另扣", "最近的收盘价（日行情）1,530.00 元2026-09-30，估计和检查都按它", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
     fireEvent.click(within(form()).getByRole("button", { name: "提交买入委托" }));
     await waitFor(() => expect(form()).toHaveTextContent("已提交：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。"));
     expect(document.activeElement).toHaveTextContent("已提交：买入 100 股 贵州茅台");
@@ -243,6 +250,17 @@ describe("an order", () => {
     expect(path).toBe("/api/paper/orders");
     expect(sent).toMatchObject({ symbol: "600519.SH", side: "BUY", quantity: 100, limitPrice: null, tradeDate: "2026-10-09", runId: "web", signalId: `web-${String(sent.idempotencyKey)}` });
     expect(within(form()).getByLabelText("股数")).toHaveValue("");
+  });
+
+  test("a newer price than the one it is estimated by stands beside it, with its day", async () => {
+    open(paperAccount(), NEVER_RUN, [], PREVIEW);
+    await fill();
+    await waitFor(() => expect(form()).toHaveTextContent("最近的收盘价（日行情）"));
+    expect(form()).not.toHaveTextContent("最新价");
+    cleanup();
+    open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, newer: { close: 1_538.5, date: "2026-10-08" } });
+    await fill();
+    await waitFor(() => expect(form()).toHaveTextContent("最近的收盘价（日行情）1,530.00 元2026-09-30，估计和检查都按它最新价（收盘快照）1,538.50 元2026-10-08，还不能用来计价，只供参考估计成交价1,531.224 元"));
   });
 
   test("sent again after a lost answer it is the same order; changed, it is another", async () => {
@@ -505,13 +523,18 @@ describe("an order", () => {
 
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
     const against = { ...WAITING, idempotencyKey: "c", expected: [{ code: "cash_available", text: "现金不够" }] };
-    open(paperAccount(), NEVER_RUN, [against, { ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30" }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null }]);
-    const [, refused, over, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
+    const over = { ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30" };
+    open(paperAccount(), NEVER_RUN, [against, { ...over, resultOn: "2099-10-09" }, { ...over, idempotencyKey: "f", resultOn: null }, { ...over, idempotencyKey: "g", resultOn: "2026-10-09" }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null, resultOn: null }]);
+    const [, refused, dated, undated, late, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     expect(refused).toHaveTextContent("按最近的收盘价会被拒绝：现金不够。");
     expect(unknown).toHaveTextContent("要用的数据现在读不出来，不知道会不会被拒绝。");
-    expect(over).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。");
+    expect(refused).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。");
+    expect(unknown).not.toHaveTextContent("结果在");
+    expect(dated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般在 2099-10-09 中午（北京时间 12 点，日本时间 13 点左右）。");
+    expect(late).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。本该在 2026-10-09 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。"); // a day that has passed is no promise
+    expect(undated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。");
     expect(auction).toHaveTextContent("收盘集合竞价已经开始，不能再撤回。");
-    expect([refused, over, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 1]);
+    expect([refused, dated, undated, late, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 0, 0, 1]);
   });
 
   test("the finished orders come twenty at a time", async () => {

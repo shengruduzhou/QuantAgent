@@ -256,11 +256,11 @@ test("what limits a passed test stands beside its number, and a running one says
 });
 
 test("counts made while the result files are being read again say so", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: { refreshing: String(input).includes("/models") } }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: { refreshing: true } }), { status: 200, headers: { "Content-Type": "application/json" } })));
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
   const counts = await screen.findByRole("table", { name: "各结论的数量" });
-  await waitFor(() => expect(within(counts).getByRole("row", { name: /^模型/ })).toHaveTextContent("正在重新读取结果文件，数字可能还会变"));
-  expect(within(counts).getByRole("row", { name: /^回测/ })).not.toHaveTextContent("正在重新读取");
+  await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent("正在重新读取结果文件，数字可能还会变"));
+  expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("正在重新读取"); // read from their folders for every answer, not from the index
 });
 
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {

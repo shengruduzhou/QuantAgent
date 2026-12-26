@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../../api/data";
 import type { JobSummary } from "../../api/types";
+import { farBelow } from "../../test/farBelow";
 import { operationsHealth } from "../../test/operationsHealth";
 import { JOB } from "../../test/run";
 import { DataPage } from "./DataPage";
@@ -11,6 +12,7 @@ import { keyColumns } from "./Coverage";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -49,7 +51,7 @@ function open(path: string, routes: Record<string, Answer>): ReturnType<typeof v
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}><DataPage /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}><main className="pane" style={{ overflowY: "auto" }}><DataPage /></main></MemoryRouter>
     </QueryClientProvider>,
   );
   return fetchMock;
@@ -66,6 +68,16 @@ const calls = (fetchMock: ReturnType<typeof vi.fn>, path: string): string[] => f
 const detail = (name: string): Promise<HTMLElement> => screen.findByRole("complementary", { name });
 
 describe("datasets", () => {
+  test("a pressed dataset comes into view with the focus; a link from another page opens the page at its top", async () => {
+    farBelow(["dataset"]);
+    open("/runtime?view=data&dataset=market_panel", {});
+    await detail("选中的数据集");
+    expect(document.body).toHaveFocus();
+    fireEvent.click(screen.getByRole("link", { name: "证券主表" }));
+    await waitFor(async () => expect(await detail("选中的数据集")).toHaveFocus());
+    expect(await detail("选中的数据集")).toHaveTextContent("证券主表过期");
+  });
+
   test("the most overdue dataset comes first, with who refreshes it", async () => {
     open("/runtime", {});
     const inspector = await detail("选中的数据集");

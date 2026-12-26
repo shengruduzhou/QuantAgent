@@ -10,7 +10,7 @@ import { DiscoveryLauncher } from "../vnext/factors/DiscoveryLauncher";
 import { DiscoveryResult } from "../vnext/factors/DiscoveryResult";
 import { FactorDetail } from "../vnext/factors/FactorDetail";
 import { LastJob } from "../vnext/operations/JobReport";
-import { ResultTable, useSubject } from "../vnext/research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import { DataTable, type Column } from "../vnext/workbench/DataTable";
 import { SegmentedTabs, TruthNotice, WorkbenchHeader } from "../vnext/workbench/InstitutionalWorkbench";
@@ -42,13 +42,13 @@ function FactorTable({ factors, selected, horizon, onSelect }: {
 }): JSX.Element {
   return (
     <DataTable
-      label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} height="page"
+      label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} opens="factor" height="page" withdrawn={(factor) => shownIn(factor) === "reservation"}
       columns={[
         { header: t("因子"), short: true, cell: ({ name }) => name },
         { header: t("说明"), minor: true, cell: ({ description, family }) => description ?? family },
         { header: <><Term id="rank-ic">rank IC</Term>{horizon}</>, numeric: true, cell: ({ state, rankIc, note }) => (state === "measured" ? `${formatNumber(rankIc, 4)}${note ? " †" : ""}` : STATES[state]) },
         { header: <Term id="icir">ICIR</Term>, numeric: true, cell: ({ state, icir }) => (state === "measured" ? formatNumber(icir) : "") },
-        { header: t("交易日"), numeric: true, cell: ({ state, dates }) => (state === "measured" ? formatNumber(dates, 0) : "") },
+        { header: t("交易日"), numeric: true, fact: true, cell: ({ state, dates }) => (state === "measured" ? formatNumber(dates, 0) : "") },
       ]}
     />
   );
@@ -134,7 +134,7 @@ export function FactorCenterPage(): JSX.Element {
             <header className="atlas-surface-header"><h2>{t("因子发现")}</h2></header>
             <ResultTable label={t("因子发现记录")} results={listed} columns={RUN_COLUMNS} name={({ path }) => path.split("/").at(-1)} subjectId={subject.id} onSelect={select} />
           </section>
-          <DiscoveryResult key={subject.id} run={subject} />
+          <Chosen><DiscoveryResult key={subject.id} run={subject} /></Chosen>
         </>
       ) : null}
       {library.data && discoveries.data ? <details className="atlas-disclosure"><summary>{t("寻找新因子")}</summary>{launcher}</details> : null}

@@ -3,11 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Factor, FactorDiscovery, FactorLibrary, FactorReview, JobSummary } from "../api/types";
+import { farBelow } from "../test/farBelow";
 import { JOB } from "../test/run";
 import { FactorCenterPage } from "./FactorCenterPage";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -24,7 +26,7 @@ const factor = (name: string, change: Partial<Factor> = {}): Factor => ({
 const LIBRARY: FactorLibrary = {
   factors: [
     factor("alpha040", { state: "measured", rankIc: 0.0673, icir: 0.69, dates: 2333, evaluation: EVALUATION.id, description: "Negative volatility rank",
-      formula: "-rank(std(high, 10)) * corr(high, volume, 10)", rises: ["成交量与 20 日均量之比"], falls: ["最高价与成交量的 10 日相关"] }),
+      formula: "-rank(std(high, 10)) * corr(high, volume, 10)", rises: ["成交量与 20 日均量之比"], falls: ["最高价与成交量（排名）的 10 日相关（波动越大，影响越大）"] }),
     factor("alpha002", { state: "measured", rankIc: -0.05, icir: -0.4, dates: 2333, evaluation: EVALUATION.id }),
     factor("alpha048", { state: "not_computable", note: "公式要用行业分类或市值，还没有接入", evaluation: EVALUATION.id }),
     factor("cicc_mmt_ret_1d", { family: "中金量价", alias: "alpha102" }),
@@ -60,7 +62,7 @@ function open({ library = LIBRARY, discoveries = [], jobs = [], reviews = [], pa
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}><FactorCenterPage /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}><main className="pane" style={{ overflowY: "auto" }}><FactorCenterPage /></main></MemoryRouter>
     </QueryClientProvider>,
   );
   return fetchMock;
@@ -85,10 +87,28 @@ test("measured factors come first, with their sign explained and their file name
   expect(await detail()).toHaveTextContent("要反着用");
 });
 
+test("a pressed factor comes into view with the focus; a page that opens with one stays at its top", async () => {
+  farBelow(["factor"]);
+  open({ path: "/factors?factor=alpha002" });
+  await detail();
+  expect(document.body).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
+  expect(await detail()).toHaveTextContent("Negative volatility rank");
+  expect(await detail()).toHaveFocus();
+  expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
+});
+
+test("a pressed discovery run comes into view with the focus", async () => {
+  farBelow(["chosen"]);
+  open({ discoveries: [DISCOVERY, { ...DISCOVERY, id: "job_2", path: "runtime/reports/factor_discovery/run_2" }] });
+  fireEvent.click(await screen.findByRole("button", { name: "run_2" }));
+  await waitFor(() => expect(screen.getByRole("group", { name: "选中的结果" })).toHaveFocus());
+});
+
 test("a factor says what a high value means, and shows its formula; one nobody explained claims nothing", async () => {
   open();
   const lines = within((await within(await detail()).findByText("因子值越高，表示")).nextElementSibling as HTMLElement).getAllByRole("listitem");
-  expect(lines.map((line) => line.textContent)).toEqual(["最高价与成交量的 10 日相关越低", "成交量与 20 日均量之比越高"]);
+  expect(lines.map((line) => line.textContent)).toEqual(["最高价与成交量（排名）的 10 日相关越低（波动越大，影响越大）", "成交量与 20 日均量之比越高"]);
   expect(await detail()).toHaveTextContent("-rank(std(high, 10)) * corr(high, volume, 10)");
   fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
   expect(await detail()).toHaveTextContent("没有文字说明，看代码");
@@ -202,6 +222,25 @@ test("a reading that is known to be wrong is never ranked among the others: a gr
   fireEvent.change(list.getByRole("searchbox"), { target: { value: "alpha04" } });
   expect(names()).toEqual(["alpha040", "alpha048", "alpha042"]);
   expect(list.getByText("† 的因子：均价没有复权，要重新评估。")).toBeInTheDocument();
+});
+
+test("a wrong reading is void: struck through, without a meaning, and no ground to approve the factor", async () => {
+  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0901, icir: 0.9, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
+  open({ library: { ...LIBRARY, factors: [wrong, ...LIBRARY.factors] }, path: "/factors?factor=alpha042" });
+  const panel = await detail();
+  expect(panel).toHaveTextContent("rank IC0.0901作废，等重新评估ICIR0.90作废，等重新评估交易日2,333 天");
+  expect(panel).not.toHaveTextContent("收益名次");
+  expect(panel.querySelectorAll('[data-withdrawn="true"] :is(.atlas-figure, [data-figure="true"])')).toHaveLength(2);
+  const row = screen.getByRole("row", { name: /alpha042/ });
+  expect(row).toHaveAttribute("data-withdrawn", "true");
+  expect(within(row).getByText("2,333")).toHaveAttribute("data-fact", "true"); // days counted, not a result
+  const answers = (): string[] => within(screen.getByRole("combobox", { name: "意见", hidden: true })).getAllByRole("option", { hidden: true }).map((option) => option.textContent ?? "");
+  expect(answers()).toEqual(["要修改", "反对使用", "建议停用"]);
+  fireEvent.click(screen.getByRole("button", { name: /已评估/ }));
+  fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
+  expect(await detail()).toHaveTextContent("之后 5 日的收益名次平均越靠前");
+  expect((await detail()).querySelector('[data-withdrawn="true"]')).toBeNull();
+  expect(answers()).toContain("赞成使用");
 });
 
 test("without such a reading there is no such group, and an abbreviation leads to what it means", async () => {

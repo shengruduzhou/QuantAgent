@@ -3,17 +3,26 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import stat as stat_module
 from threading import RLock, Thread
 import time
+from typing import Callable, TypeVar
+
 from services.quant_api.config import CLOSED_SUBTREES, ApiSettings, project_relative, stable_id
 from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
 
 
+logger = logging.getLogger(__name__)
+_Made = TypeVar("_Made")
+
 CACHE_SCHEMA_VERSION = 7
+
+#: After a walk that failed no other starts for this long. Each request started one, and a page that hears of a newer list asks every two seconds.
+RETRY_AFTER_SECONDS = 60
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
@@ -62,6 +71,8 @@ class RuntimeIndexer:
         self._lock = RLock()
         self._rebuild_lock = RLock()
         self._refreshing = False
+        #: When the last walk behind a request failed (`time.monotonic`); None after one that went through.
+        self._failed_at: float | None = None
         #: Bumped by invalidate(); a rebuild whose walk started before the bump
         #: cannot have seen the new artifacts, so it must not mark the index fresh.
         self._generation = 0
@@ -83,7 +94,7 @@ class RuntimeIndexer:
         return self._rebuild()
 
     def _refresh_in_background(self) -> None:
-        if self._refreshing:
+        if self._refreshing or (self._failed_at is not None and time.monotonic() - self._failed_at < RETRY_AFTER_SECONDS):
             return
         self._refreshing = True
 
@@ -96,6 +107,10 @@ class RuntimeIndexer:
                     with self._lock:
                         if self._generation == generation:
                             break
+                self._failed_at = None
+            except Exception:
+                self._failed_at = time.monotonic()
+                logger.exception("the runtime index could not be rebuilt; the last one stays, and the next try is in %d s at the earliest", RETRY_AFTER_SECONDS)
             finally:
                 self._refreshing = False
 
@@ -237,6 +252,14 @@ class RuntimeIndexer:
             self._indexed_at = 0.0
             if self.cache_path.exists():
                 self.cache_path.unlink()
+
+    def read(self, make: Callable[[], _Made]) -> tuple[_Made, str | None, bool]:
+        """What ``make`` reads from this index, from when that index is, and whether a newer one is being built or came meanwhile."""
+        self.scan()  # a walk that a reader has to wait for happens here, not between the two looks at the clock
+        before = self.indexed_at
+        made = make()
+        # In this order: a walk that ends between the two has already left its time.
+        return made, before, self.refreshing or self.indexed_at != before
 
     @property
     def refreshing(self) -> bool:

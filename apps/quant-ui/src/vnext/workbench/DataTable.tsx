@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useOpened } from "./bring";
 import { reveal } from "./reveal";
 
 /** Narrower than this is a phone, or a side column: every row is a card, a name and then its values with their labels. */
@@ -39,7 +40,7 @@ function fitOf(box: HTMLElement, last: Fit): Fit {
 }
 
 /** The one table. It asks how wide it is itself, so a side column, a split screen and a phone all get a form that fits. */
-export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, onSelect, withdrawn, height, cards = true }: {
+export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, onSelect, opens, withdrawn, height, cards = true }: {
   label: string;
   rows: readonly Row[];
   rowKey: (row: Row, index: number) => string;
@@ -50,6 +51,8 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   selected?: string;
   /** Makes rows choosable: by the name for the keyboard, anywhere in the row for the mouse. */
   onSelect?: (key: string) => void;
+  /** The id of the block that shows the chosen row. A press leads there when it is out of sight. */
+  opens?: string;
   withdrawn?: (row: Row) => boolean;
   /** A long list scrolls in its own box: a short one, or one that fills the page. */
   height?: "list" | "page";
@@ -64,6 +67,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   const folded = !stacked && (narrow || fit.needs > fit.width) ? others.filter(({ minor }) => minor) : [];
   const shown = others.filter((column) => !folded.includes(column));
   const compared = shown.filter(({ numeric }) => numeric).length > 1; // on a card, figures stand side by side; a single one is a line like the others
+  const pressed = useOpened(opens, selected);
 
   const measure = useCallback(() => {
     const frame = box.current;
@@ -92,7 +96,10 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   const state = (row: Row, key: string) => ({
     "data-selected": key === selected || undefined,
     "data-withdrawn": withdrawn?.(row) || undefined,
-    onClick: onSelect ? () => onSelect(key) : undefined,
+    onClick: onSelect ? (event: MouseEvent) => {
+      onSelect(key);
+      pressed(key, event.currentTarget);
+    } : undefined,
   });
 
   return (
