@@ -49,7 +49,7 @@ from quantagent.config.paths import quant_paths  # noqa: E402
 
 U0 = quant_paths().data_root / "u0"
 
-from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
+from quantagent.data.ashare import cninfo_halts, eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions, trading_day_cutoff  # noqa: E402
 from quantagent.data.ashare.contracts import QUALITY_SUSPECT  # noqa: E402
 from quantagent.data.ashare.env import redact  # noqa: E402
@@ -219,6 +219,43 @@ def halt_register(session: pd.Timestamp) -> dict[str, frozenset[str]]:
     return {exchange_halts.SUFFIX[exchange]: frozenset(
                 active.loc[active["source"].eq(exchange_halts.SOURCE[exchange]), "symbol"])
             for exchange, day in last_read.items() if pd.Timestamp(day) >= session}
+
+
+def _register_rows(session: pd.Timestamp, exchange: str) -> str:
+    """Hash of the register records that halt a name on ``session``; a later read of other days leaves it."""
+    table = pd.read_parquet(U0 / "pit/suspension_exchange/suspension_intervals.parquet")
+    active = table[table["source"].eq(exchange_halts.SOURCE[exchange])
+                   & pd.to_datetime(table["effective_start"]).le(session)
+                   & pd.to_datetime(table["effective_end"]).ge(session)]
+    return hashlib.sha256("".join(sorted(active["source_hash"].astype(str))).encode()).hexdigest()
+
+
+def register_for(session: pd.Timestamp, gone: set[str],
+                 recorded: dict | None = None) -> tuple[dict[str, set[str]], dict | None]:
+    """(names halted per exchange, delisted ones removed; which register each came from).
+
+    The second is None before ``cninfo_halts.FIRST_SESSION``: such a session is measured
+    as it always was. ``recorded`` is what an entry of the ledger says it used, so that it
+    is measured from the same readings; report 1798 has the last word where it differs.
+    """
+    register = {suffix: set(names) - gone for suffix, names in halt_register(session).items()}
+    if session < cninfo_halts.FIRST_SESSION:
+        return register, None
+    used = {suffix: {"source": exchange_halts.SOURCE[exchange], "sha256": _register_rows(session, exchange)}
+            for exchange, suffix in exchange_halts.SUFFIX.items() if suffix in register}
+    before = (recorded or {}).get("SZ", {})
+    if "SZ" not in register or before.get("source") == cninfo_halts.SOURCE:
+        try:
+            names, provenance = cninfo_halts.shenzhen(
+                cninfo_halts.Store(U0 / "pit/halts_cninfo"), session, open_sessions(),
+                captures=cninfo_halts.captures_in(_root() / "published"), delisted=delisting_dates(),
+                until=before.get("read_until"))
+        except cninfo_halts.NotRead as why:
+            print(f"cninfo's halts cannot stand in for {session.date()}: {why}", file=sys.stderr)
+        else:
+            if "SZ" not in register or register["SZ"] == names:
+                register["SZ"], used["SZ"] = set(names), provenance
+    return register, used
 
 
 def status_evidence(session: pd.Timestamp, previous: pd.DataFrame | None) -> eod.StatusEvidence:
@@ -463,7 +500,7 @@ def _staged(staging: Path) -> tuple[pd.DataFrame, pd.Series]:
     return bars, times.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
 
 
-def measure(session: pd.Timestamp, staging: Path) -> dict:
+def measure(session: pd.Timestamp, staging: Path, recorded: dict | None = None) -> dict:
     """ENG_EOD4 for one published session, from the files as they are now."""
     start, end = staging_window(staging)
     if not start < session <= end:
@@ -476,18 +513,20 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
     seen, tables = live_before(session)
+    register, used = register_for(session, gone, recorded)
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
         missing=missing_live(session), live_before=seen, delisted=gone,
-        register={suffix: names - gone for suffix, names in halt_register(session).items()})
+        register=register)
     # The tables searched are named, so one that disappears later is noticed when this is measured again.
     return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name,
-            "earlier_tables": tables, "snapshot_sha256": published_hash(session)}
+            "earlier_tables": tables, "snapshot_sha256": published_hash(session),
+            **({} if used is None else {"register_source": used})}
 
 
 def measure_again(entry: dict) -> dict | None:
     try:
-        return measure(pd.Timestamp(entry["session"]), Path(entry["bars"]))
+        return measure(pd.Timestamp(entry["session"]), Path(entry["bars"]), entry.get("register_source"))
     except (SystemExit, OSError, ValueError, KeyError) as exc:
         print(f"{entry['session']} cannot be measured again: {exc}", file=sys.stderr)
         return None
