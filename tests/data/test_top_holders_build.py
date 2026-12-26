@@ -229,6 +229,24 @@ def test_the_first_refusal_ends_the_questions(tmp_path, monkeypatch):
     assert Client.asked == 1 and db.execute("SELECT count(*) FROM answers").fetchone() == (0,)
 
 
+def test_a_late_answer_is_left_out_and_the_questions_go_on(tmp_path, monkeypatch):
+    class Client:
+        def __init__(self, **_):
+            self.asked = 0
+
+        def get_json(self, *_, **__):
+            self.asked += 1
+            if self.asked % 2:
+                return Namespace(ok=False, payload=None, retry_class="TRANSIENT", error="ReadTimeout: 30")
+            return Namespace(ok=True, payload={"result": None, "code": 9201}, retry_class=None, error=None)
+    waits = []
+    monkeypatch.setattr(build, "HttpClient", Client)
+    monkeypatch.setattr(build.time, "sleep", waits.append)
+    db = build.vendor_store(tmp_path / "a" / "answers.sqlite")
+    build.ask_vendor(db, [("R", "600001.SH", f"2016-0{i}-30") for i in range(1, 5)])
+    assert waits == [60, 60] and db.execute("SELECT count(*) FROM answers").fetchone() == (2,)
+
+
 def test_the_readers_do_not_get_the_answers_or_the_company(root):
     build.cmd_build(_args(root))
     build.cmd_sheet(_args(root))

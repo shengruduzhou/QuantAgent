@@ -229,7 +229,8 @@ def find_tables(body: str) -> list[Table]:
         end = _table_end(flat, stop, min(limit, stop + 4500))
         a, b = at[start], at[end - 1] + 1 if end - 1 < len(at) else len(text)
         in_wan = re.search(r"单位[:为]?万股|\(万股\)", flat[max(0, start - 90):stop + len(header)])
-        if re.search(r"境[内外]优先股", flat[stop:min(end, stop + 600)]):
+        if (re.search(r"境[内外]优先股", flat[stop:min(end, stop + 600)]) or flat[stop:end].count("优先股") > 2
+                or re.search(r"代码:?36\d{4}|(?<!\d)360\d{3}:|" + _TEN + r"优先股(?!.*(?:前(?:10|十)|适用|普通股))", flat[max(0, start - 60):start])):
             continue                                # holders of preferred shares under a title of another table
         found.append(Table(kind, body[a:b], text[a:b], a, _columns(header), 10_000 if in_wan else 1))
     return found
@@ -570,7 +571,7 @@ def join_name(raw: str) -> str:
 def name_key(name: str) -> str:
     """One spelling for comparisons: plain characters, no blanks, dashes or marks in front."""
     text = re.sub(r"\s+", "", plain(name)).upper()
-    return re.sub(r"[-_~·.,'\"“”‘’、#*]", "", text)
+    return re.sub(r"[-_~·•●.,'\"“”‘’、#*]", "", text)
 
 
 def _header_end(text: str) -> int:
@@ -928,13 +929,15 @@ _BAD_NAME = re.compile(r"^(?:[/]|0+[\u4e00-\u9fff]|\(?[ABH]股|其他|其它|未
 
 #: names that end inside a word: "中国工商银行股", "…－中欧潜力价值灵", "…集合资金信"
 _CUT_COMPANY = re.compile(r"(?:银行|保险|公司|集团|证券|科技)股$|(?:基金|资产|投资|企业)管$|资金信$|[\u4e00-\u9fff]{6}[的及与和]$")
-_CUT_PRODUCT = re.compile(r"(?:[\u4e00-\u9fff]资产|型证券|证券|[灵混开指定集发起联增优]|(?<!组)合)$")
+_CUT_PRODUCT = re.compile(r"(?:股票型|中证金|[自有客户]资|(?:计划|项目).*单|^(?:汇添|中融|前海|平安|浦发|浦银|中邮|工商|工银|鹏华|南方|嘉实|建设|国投|民生|华安|光大|富国|华泰|摩根|大成|北信|景顺|金鹰|交银|"
+                          r"国泰|华润|中欧|万家|易方|招商|广发|博时|华夏|银华|兴全|诺安|长信|长城|中银|建信|宁波|农银|中国|华宝|上投|天弘|国寿|社保|华鑫|云南|粤财)[\u4e00-\u9fff]?|"
+                          r"[\u4e00-\u9fff]资产|型证券|证券|[灵混开指定集发起联增优]|(?<!组)合)$")
 #: the names of two holders: "贵州黎阳航空发动机有限公司上海高毅资产管理合伙企业"
 _TWO_COMPANIES = re.compile(r"有限(?:责任)?公司[\u4e00-\u9fff]{4,}(?<!分)(?:有限公司|合伙企业(?:\(有限合伙\))?)$")
 
 
 #: what the cells beside a name leave in front of it: a state broken in two ("质/押"), a line, a class of shares
-_FRONT = re.compile(r"^(?:[─—=\\¬|+*]+(?=[^─—=\\¬|+*])|[质押类](?=[\u4e00-\u9fffA-Z]{4})(?!押)|(?:不详)+(?=.)|注\s*\d+(?=\S{4})|情形(?=.{4})|法人股(?=.{4})|"
+_FRONT = re.compile(r"^(?:[(（][ABH、]+或其他[)）]|[有无]限售条件的?[ABH]股-*\d{0,2}(?=\S{3})|(?:国内|境内)非国有法人(?=.{4})|[─—=\\¬|+*]+(?=[^─—=\\¬|+*])|[质押类](?=[\u4e00-\u9fffA-Z]{4})(?!押)|(?:不详)+(?=.)|注\s*\d+(?=\S{4})|情形(?=.{4})|法人股(?=.{4})|"
                     r"A\+H股(?=.)|人民币普通股(?=.{2})|国家(?=[A-Z]{4})|0(?=[\u4e00-\u9fff]))")
 #: and what follows it: the marks of notes, a class of shares, a nature printed without a blank
 _BACK = re.compile(r"(?:\s*[(（\[【]\s*注?\s*\d{0,2}\s*[)）\]】]|(?<=.{4})注\s*\d{0,2}|[⑴-⒇①-⑳]|(?<=[a-zA-Z\u4e00-\u9fff)）])\+|(?<=[A-Z]{3})0|(?<=[公司组合基金）)])(?:国有)?0?A股|"
@@ -944,6 +947,10 @@ _TWICE = re.compile(r"(证券投资基金|有限公司|资产管理计划|基金
 _TAIL_FIRST = re.compile(r"^(?:(?:交易型开放式指数|[票混合]*型)?证券投资基金|(?:年|期)?(?:员工持股)?计划|权?投资合伙企业|(?:企业)?\((?:有限合伙|LOF|QDII)\))(?=[^\s()-])")
 
 
+#: "…有限责任公司国有法人-H股"
+_NATURE_AND_CLASS = re.compile(r"(?<=[公司合伙金）)])(?P<n>国有法人|境外法人|境内法人|其他)?\s*[-－]\s*[ABH]\s*股$|(?<=[公司合伙金）)])(?P<o>[国境][有内外]法人)股$|(?<=.{4})/$|(?<=[司会])\d?,\d{1,2}$|(?<=^[\u4e00-\u9fff]{2})[ABH]股$|(?<=^[\u4e00-\u9fff]{3})[ABH]股$")
+
+
 def clean_name(row: Holder) -> None:
     """Take off a name what the cells beside it left; a nature found there is the row's if it has none."""
     before = None
@@ -951,8 +958,8 @@ def clean_name(row: Holder) -> None:
         before = row.name
         if (m := _FRONT.match(row.name)) and len(row.name) > m.end():
             row.name = row.name[m.end():]
-        if (m := _BACK.search(row.name)) and m.start() >= 2:
-            row.nature = row.nature or m["n"]
+        if (m := _NATURE_AND_CLASS.search(row.name) or _BACK.search(row.name)) and m.start() >= 2:
+            row.nature = row.nature or m["n"] or m.groupdict().get("o")
             row.name = row.name[:m.start()]
         row.name = _TWICE.sub(r"\1", row.name)
 
@@ -962,7 +969,7 @@ def name_doubt(name: str) -> bool:
     if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", text) and not re.match(r"公司|基金|计划|限公司|有限", text):
         return False                                # a person: "李国有"
     last = re.split(r"[-－—]", text)[-1]
-    if last != text and (len(last) == 1 or re.search(r"银行|基金", text[:-len(last)]) and _CUT_PRODUCT.search(last)):
+    if last != text and (len(last) == 1 or re.search(r"银行|基金|资产|证券", text[:-len(last)]) and _CUT_PRODUCT.search(last)):
         return True
     if _TAIL_FIRST.match(text) or _CUT_COMPANY.search(text) or _TWO_COMPANIES.search(text):
         return True
@@ -983,6 +990,36 @@ def _drop_index(rows: list[Holder], always: bool = False) -> None:
 _OTHER_TABLE = re.compile(r"金额|科目|流动资产|流动负债|应[收付](?:票据|账款|利息|款项)|预[收付]款|应交税费|税金及附加|投资收益|税[后前]|变动原因|变动比例|所致|现金流|收到的|支付的|财务费用|营业(?:收入|外|成本)|减值损失|增减比例|资产负债表|利润表|本期|货币资金")
 
 
+#: a cell of the class of shares alone, which is no name
+_ONLY_A_CLASS = re.compile(r"\W*(?:注\d?)?\W*(?:人民币(?:普(?:通股?)?)?|境[内外]上市外资股?|[ABH](?:[、和及+/][ABH])?股)(?:无|未知)?\W*")
+#: the class and the state that belong to the row above: "A股 无 重庆市水利投资(集团)有限公司"
+_CLASS_FIRST = re.compile(r"^[ABH]股[\s-]*(?P<w>无(?![锡限棣为])|未知)?(?=[^\s股、+/)）-]{3})")
+
+
+def _join_classes(rows: list[Holder]) -> int:
+    """How many rows were joined to the one above, in a list that prints the A and the H shares of a holder one below the other.
+
+    A class that stands behind the percentage begins the name of the next row and is taken off.
+    """
+    kept: list[Holder] = []
+    for row in rows:
+        above = kept[-1] if kept else None
+        if above and _ONLY_A_CLASS.fullmatch(row.name or "") and row.shares and above.shares and (
+                row.percent is not None and above.percent is not None and not re.search(r"[ABH]股", above.name or "")):
+            above.shares, above.percent = above.shares + row.shares, round(above.percent + row.percent, 8)
+            above.restricted = above.change = None  # printed for each class
+            above.printed = f"{above.printed} + {row.printed}"[:120]
+            continue
+        if m := _CLASS_FIRST.match(row.name or ""):
+            row.name = row.name[m.end():]
+            if m["w"] and above and above.state == "blank":
+                above.state = "none" if m["w"] == "无" else "unknown"
+        kept.append(row)
+    joined = len(rows) - len(kept)
+    rows[:] = kept
+    return joined
+
+
 def _grade(reading: Reading, rows: list[Holder]) -> None:
     if any(r.shares is None and _OTHER_TABLE.search(r.name) for r in rows):
         rows[:] = [r for r in rows if r.shares is not None or r.name and not _OTHER_TABLE.search(r.name)]
@@ -990,7 +1027,10 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
         for rank, row in enumerate(rows, 1):
             row.rank = rank
     _drop_index(rows)
-    for row in rows:
+    joined = _join_classes(rows)
+    reading.rows_printed = len(rows) + joined
+    for rank, row in enumerate(rows, 1):
+        row.rank = rank
         clean_name(row)
         if name_doubt(row.name):
             row.name_sure = False
@@ -1005,8 +1045,9 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
         reading.quality = "partly"
     elif sum(r.percent or 0 for r in first) > 100.05:
         reading.quality, reading.note = "partly", "percentages add up to more than 100"
-    elif len(rows) >= 10:
+    elif len(rows) + joined >= 10:
         reading.quality = "complete"
+        reading.note = "one holder fills two of the ten rows" if len(rows) < 10 else None
     else:
         reading.quality = "fewer_than_ten"
 
@@ -1050,7 +1091,7 @@ def read_free(table: Table, listed: Reading | None = None) -> Reading:
             parts = []
         if not parts and (same := re.compile(rf"\s*{re.escape(m['s'])}(?!\d)").match(text, end)):
             parts, end = [shares], same.end()       # the class column is blank or came elsewhere
-        if not classes and not parts and "," not in m["s"] and table.scale == 1:
+        if not classes and not parts and "," not in m["s"] and (table.scale == 1 or "." not in m["s"]):
             search_from = m.end()                   # a bare number inside a name ("沪深300")
             continue
         if rows and not text[name_from:start].strip() and shares and parts and (sum(p or 0 for p in parts) == shares or shares in parts):
@@ -1103,19 +1144,67 @@ def read_free(table: Table, listed: Reading | None = None) -> Reading:
     if not holders:
         return reading
     reading.rows_printed = len(holders)
-    _grade_free(reading, holders)
+    _grade_free(reading, holders, listed)
     return reading
 
 
-def _grade_free(reading: Reading, rows: list[Holder]) -> None:
+#: words of the statements of a company, which stand behind a table that the page end cut
+_MONEY_WORDS = re.compile(r"。|万元|万吨|产量|销量|同比|借款|募集资金|到账|应收|应付|现金|较上年|上年同期|较年初|科目|余额|资产处置|债券|所致|报告期|披露|《|\d月\d")
+
+
+def _without_other_rows(rows: list[Holder], listed: Reading | None) -> list[Holder]:
+    """The rows of holders: neither a class cell with the number of the row above, nor lines of the company's accounts.
+
+    A complete first list says how large the largest holding is; no holder can have more unrestricted shares than that.
+    """
+    kept: list[Holder] = []
+    for row in rows:
+        if kept and row.row_quality == "read_by_order_only" and row.shares == kept[-1].shares and _ONLY_A_CLASS.fullmatch(row.name):
+            kept[-1].row_quality = "read"
+        else:
+            kept.append(row)
+    known = {name_key(r.name) for r in (listed.rows if listed else []) if r.name}
+    largest = float("inf")
+    if listed and listed.quality == "complete":
+        held: dict[str, int] = {}                   # the A and the H shares of one holder may stand in two rows
+        for r in listed.rows:
+            key = name_key(r.name) if r.name and not _ONLY_A_CLASS.fullmatch(r.name) else next(reversed(held), "")
+            held[key] = held.get(key, 0) + r.shares
+        largest = max(held.values()) * 1.0001
+    loose = [(not r.share_classes or "，" in r.name) and name_key(r.name) not in known for r in kept]
+    strange = lambda r: _MONEY_WORDS.search(r.name) and not re.search(r"基金|资管|计划|公司$", r.name)  # noqa: E731
+    if any(is_loose and ((r.shares or 0) > largest or strange(r)) for r, is_loose in zip(kept, loose)):
+        kept = [r for r, is_loose in zip(kept, loose) if not is_loose or (
+            r.name and not strange(r) and not re.match(r"[-\d.,]", r.name) and (r.shares or 0) <= largest)]
+    for row in kept:
+        if row.shares and row.shares > largest:
+            row.shares, row.row_quality = None, "arithmetic_fails"
+    return kept
+
+
+def _as_in_the_first(reading: Reading, listed: Reading) -> int:
+    """How many holders have the shares that the first list gives them, or its unrestricted part."""
+    held = {name_key(r.name): (r.shares, r.shares - (r.restricted or 0)) for r in listed.rows if r.name and r.shares}
+    return sum(any(abs(r.shares - n) <= n / 1000 for n in held.get(name_key(r.name), ())) for r in reading.rows if r.shares)
+
+
+def _grade_free(reading: Reading, rows: list[Holder], listed: Reading | None = None) -> None:
+    for row in rows:                                # the percentage of the row above, where this list prints one
+        row.name = re.sub(r"^\s*(?:占比\s*[(（]?%[)）]?\s*|\d{1,2}\.\d{1,4}\s*%?\s*(?:人民币普通股)?\s*)(?=[\u4e00-\u9fff]{2}|[A-Z]{2})", "", row.name)
+    for row in rows:                                # the first holder below such lines: "…贷款增加" + "河南交通投资集团有限公司"
+        if (_OTHER_TABLE.search(row.name) or _MONEY_WORDS.search(row.name)) and row.shares:
+            mate = next((r for r in (listed.rows if listed else []) if r.name_sure and r.shares and r.shares >= row.shares
+                         and len(r.name) < len(row.name) and name_key(row.name).endswith(name_key(r.name))), None)
+            row.name = mate.name if mate else row.name
     if any(_OTHER_TABLE.search(r.name) for r in rows):
         # another table stands between the header and the rows
         rows[:] = [r for r in rows if not _OTHER_TABLE.search(r.name) and (r.name or r.shares is not None) and "." not in r.printed.replace(".00", "")]
         reading.rows_printed = len(rows)
-        for rank, row in enumerate(rows, 1):
-            row.rank = rank
     _drop_index(rows)
-    for row in rows:
+    rows[:] = _without_other_rows(rows, listed)
+    reading.rows_printed = len(rows)
+    for rank, row in enumerate(rows, 1):
+        row.rank = rank
         clean_name(row)
         if name_doubt(row.name):
             row.name_sure = False
@@ -1157,9 +1246,15 @@ def read_top_holders(text: str | None) -> dict[str, Reading]:
         for table in mine:
             if result[kind].quality != "complete":
                 apart = in_ten_thousands(table) if kind == "all" or result["all"].scale > 1 else None
+                if kind == "free" and apart:
+                    table = apart                   # the first list is one of 万股, and this one has the same fractions
                 for one in (table, apart, change_left_out(table) if kind == "all" else None):
                     if one is not None and result[kind].quality != "complete":
                         read = read_all(one) if kind == "all" else read_free(one, result["all"])
+                        if kind == "free" and one.scale == 1:       # 万股, and nothing says so
+                            other = read_free(replace(one, scale=10_000), result["all"])
+                            if _as_in_the_first(other, result["all"]) > _as_in_the_first(read, result["all"]):
+                                read = other
                         result[kind] = _better(result[kind], read)
     if any(not row.name_sure for row in result["all"].rows) and result["free"].rows:
         known = {name_key(row.name) for row in result["free"].rows if row.name_sure}

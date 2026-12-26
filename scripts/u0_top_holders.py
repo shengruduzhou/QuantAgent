@@ -19,6 +19,7 @@ import os
 import random
 import re
 import sqlite3
+import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -472,15 +473,22 @@ def vendor_store(path: Path) -> sqlite3.Connection:
 
 
 def ask_vendor(db: sqlite3.Connection, wanted: list[tuple[str, str, str]], limit: int | None = None) -> None:
-    """One question per report and list, at most one in 0.6 seconds; the first refusal ends the run and nothing is tried again."""
+    """One question per report and list, at most one in 0.6 seconds; the first refusal ends the run.
+
+    An answer that did not come in 30 seconds is no refusal: a minute later the next question follows, five times in a run at most.
+    """
     HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = 0.6
     client = HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
     have = set(db.execute("SELECT report, symbol, period FROM answers"))
-    todo = [w for w in wanted if w not in have][:limit]
+    todo, late = [w for w in wanted if w not in have][:limit], 0
     for n, (report, symbol, period) in enumerate(todo, 1):
         outcome = client.get_json(ENDPOINT, params={
             "reportName": report, "columns": "ALL", "source": "WEB", "client": "WEB", "sortColumns": "HOLDER_RANK", "sortTypes": "1",
             "filter": f"(SECUCODE=\"{symbol}\")(END_DATE='{period}')", "pageSize": "50", "pageNumber": "1"})
+        if not outcome.ok and "ReadTimeout" in str(outcome.error) and late < 5:
+            late += 1
+            time.sleep(60)
+            continue
         payload = outcome.payload or {}
         result = payload.get("result")
         if not outcome.ok or (not result and payload.get("code") != 9201):       # 9201: no data for this question

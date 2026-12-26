@@ -1,6 +1,8 @@
 """The reader of the ten largest shareholders, on short pieces of the forms the reports print."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from quantagent.data.ashare.holder_classes import CLASSES, classify
@@ -285,6 +287,8 @@ def test_the_number_of_a_note_behind_a_number() -> None:
     ("质浙江省能源集团有限公司", "浙江省能源集团有限公司", None), ("香港中央结算有限公司（注1）", "香港中央结算有限公司", None),
     ("中国石油化工集团公司A股", "中国石油化工集团公司", None), ("全国社保基金一一一组合1", "全国社保基金一一一组合", None),
     ("某某6号资产管理计划其他", "某某6号资产管理计划", "其他"), ("某某基金证券投资基金证券投资基金", "某某基金证券投资基金", None),
+    ("某某再保险有限责任公司国有法人-H股", "某某再保险有限责任公司", "国有法人"), ("某某控股有限公司-A股", "某某控股有限公司", None), ("张某某A股", "张某某", None),
+    ("无限售条件的A股--4中国某某集团", "中国某某集团", None), ("某某集团有限公司国有法人股", "某某集团有限公司", "国有法人"), ("某某结算有限公司3,5", "某某结算有限公司", None),
     ("林汝捷1", "林汝捷1", None), ("无锡某某有限公司", "无锡某某有限公司", None), ("某某投资中心（有限合伙）", "某某投资中心（有限合伙）", None),
     ("某某员工持股计划", "某某员工持股计划", None), ("质子投资", "质子投资", None), ("UBS AG", "UBS AG", None),
 ])
@@ -296,8 +300,47 @@ def test_what_the_cells_beside_a_name_leave_is_taken_off(printed, name, nature) 
 
 @pytest.mark.parametrize("name, doubt", [
     ("证券投资基金中国工商银行股份有限公司", True), ("中国工商银行股", True), ("博时基金－农业银行－博", True), ("中国工商银行股份有限公司－中欧潜力价值灵", True),
+    ("富国资产－宁波", True), ("华夏基金－农业银行－华夏中证金", True), ("中国人寿保险股份有限公司－传统", False), ("某某基金－吴国继", False), ("某某基金－自有资金", False),
     ("博时基金管理有限公司－社保基金四一九组合", False), ("广发基金－建设银行－中国人寿委托广发基金公司混合型组合", False), ("泰康人寿保险股份有限公司－分红－个人分红", False),
     ("王小明", False), ("UBS AG", False), ("香港中央结算有限公司", False),
 ])
 def test_names_that_are_cut_are_doubted(name, doubt) -> None:
     assert name_doubt(name) is doubt
+
+
+FREE_HEAD = "股东名称 持有无限售条件流通股的数量 股份种类 数量"
+_free_line = lambda n, s: f"{n} {s:,} 人民币普通股 {s:,}"  # noqa: E731
+
+
+def both(free_rows: str, all_rows: str | None = None, title: str = "前十名无限售条件股东持股情况") -> str:
+    return table(all_rows or people(0, 10, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,} 0 无 0")) + "\n" + table(free_rows, FREE_HEAD, title)
+
+
+def test_the_accounts_behind_a_cut_table_are_no_holders() -> None:
+    lines = "短期借款 2,705,000,000.00 1,870,000,000.00 835,000,000.00 44.65 主要为本期流资贷款增加\n"
+    read = read_top_holders(both(lines + people(0, 10, _free_line)))["free"]
+    assert read.quality == "complete" and all("借款" not in r.name for r in read.rows)
+    assert read.rows[0].shares == max(r.shares for r in read.rows)
+
+
+def test_no_holder_has_more_free_shares_than_the_largest_holder_has() -> None:
+    rows = people(0, 10, _free_line).split("\n")
+    rows[1] = re.sub(r"\d[\d,]+", "999,999,999", rows[1])
+    read = read_top_holders(both("\n".join(rows)))["free"]
+    assert read.quality == "partly" and read.rows[1].shares is None and "999,999,999" in read.rows[1].printed
+
+
+def test_holders_of_preferred_shares_are_another_list() -> None:
+    line = lambda n, s: f"{n} 其他 {s:,} {s / 1e6:.2f} - -"  # noqa: E731
+    text = "（二）报告期末优先股股东总数及前十名优先股股东\n1、某某优 1（代码 360013）\n单位：股\n股东名称 股东性质 持股数量 持股比例 持有有限售条件股份数量 质押、标记或冻结的股份数量\n"
+    assert read_top_holders(text + people(0, 10, line))["all"].quality == "not_in_text"
+
+
+def test_the_h_shares_of_a_holder_below_its_a_shares() -> None:
+    line = lambda n, s: f"{n} 国有法人 A 股 {s:,} {s / 1e6:.2f} -"  # noqa: E731
+    rows = people(0, 10, line).split("\n")
+    rows.insert(1, "H 股 5,000,000 5.00 -")
+    read = read_top_holders(table("\n".join(rows), "股东名称 股东性质 股份类别 持股数量 持股比例 质押、标记或冻结的股份数量"))["all"]
+    plain_rows = read_top_holders(table(people(0, 10, line), "股东名称 股东性质 股份类别 持股数量 持股比例 质押、标记或冻结的股份数量"))["all"]
+    assert read.quality == "complete" and read.rows[0].shares == plain_rows.rows[0].shares + 5_000_000
+    assert [r.name for r in read.rows] == [r.name for r in plain_rows.rows]
