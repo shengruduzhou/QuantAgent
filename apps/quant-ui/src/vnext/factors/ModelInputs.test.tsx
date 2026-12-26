@@ -1,0 +1,101 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, expect, test, vi } from "vitest";
+import type { ModelInputs } from "../../api/types";
+import { FactorCenterPage } from "../../pages/FactorCenterPage";
+import { INPUTS } from "../../test/modelInputs";
+import { REGISTER } from "../../test/register";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const question = { id: "ALPHA_C37", kind: "edge", question: "混合模型能多赚多少？", status: "preparing", result: null, registration: null, backtestId: null };
+const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
+
+function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model" }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string } = {}): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status }] } : undefined;
+    if (data === undefined) return new Promise<Response>(() => undefined);
+    return new Response(JSON.stringify({ status: "ready", data, issues: url.includes("model-inputs") ? issues : [] }), { headers: { "Content-Type": "application/json" } });
+  }));
+  vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[path]}><FactorCenterPage /><Address /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const items = async (): Promise<HTMLElement> => screen.findByRole("table", { name: "逐项清单" });
+const named = (table: HTMLElement): string[] => within(table).getAllByRole("rowheader").map((cell) => cell.textContent ?? "");
+const press = (group: string, name: RegExp): void => { fireEvent.click(within(screen.getByRole("navigation", { name: group })).getByRole("button", { name })); };
+
+test("the address names the view, and the view says that nothing has been tested", async () => {
+  open();
+  expect(await screen.findByText("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")).toBeTruthy();
+  expect(screen.getByText("准备中")).toBeTruthy();
+  press("因子视图", /单因子读数/);
+  expect(screen.getByLabelText("地址").textContent).toBe("");
+  press("因子视图", /模型的输入/);
+  expect(screen.getByLabelText("地址").textContent).toBe("?view=model");
+});
+
+test("once the register has a verdict the page no longer says that nothing was tested", async () => {
+  open({ status: "inconclusive" });
+  expect(await screen.findByText("结论见研究问题。本页只列输入，不放任何业绩数字。")).toBeTruthy();
+});
+
+test("the groups show their columns and the state of their tables, unknown as unknown", async () => {
+  open();
+  const groups = await screen.findByRole("table", { name: "六组信息" });
+  const row = (name: RegExp): string => within(groups).getByRole("row", { name }).textContent ?? "";
+  expect(row(/公司财报/)).toContain("59");
+  expect(row(/公司财报/)).toContain("已建成，检查通过");
+  expect(row(/日内成交/)).toContain("未知");
+  expect(row(/日内成交/)).toContain("检查查的是另一版文件，不算数");
+  expect(row(/资金、持有人、公告/)).toContain("还有检查没做");
+  expect(row(/资金、持有人、公告/)).toContain("正在建");
+  expect(row(/公开研究里/)).toContain("还没有");
+  expect(within(screen.getByRole("table", { name: "四种学习方法" })).getAllByRole("cell", { name: "四分之一" })).toHaveLength(4);
+});
+
+test("filters narrow the list and the count follows them", async () => {
+  open();
+  expect(named(await items())).toHaveLength(5);
+  const count = (): string => screen.getByRole("status", { name: "筛选结果" }).textContent ?? "";
+  expect(count()).toBe("显示 5 项：进模型 3 项（5 列），并入另一项 1 项，不进模型 1 项。");
+  press("按进不进模型筛选", /不单独用/);
+  expect(count()).toBe("显示 2 项：进模型 0 项（0 列），并入另一项 1 项，不进模型 1 项。");
+  expect((await items()).textContent).toContain("按我们的口径算出来和「公司市值」完全一样，只留一列。");
+  press("按进不进模型筛选", /进和不进/);
+  press("按目录筛选", /第二份目录/);
+  expect(named(await items())).toEqual(["市值", "现金持有"]);
+  press("按目录筛选", /全部目录/);
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找指标" }), { target: { value: "alpha002" } });
+  expect(named(await items())).toEqual(["Alpha101"]);
+  expect(within(await items()).getByRole("link", { name: "alpha002" }).getAttribute("href")).toBe("/factors?factor=alpha002");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "没有这个" } });
+  expect(screen.getByText("没有匹配的项。")).toBeTruthy();
+});
+
+test("a group is chosen from the keyboard by its button and the list follows", async () => {
+  open();
+  const groups = await screen.findByRole("table", { name: "六组信息" });
+  const button = within(groups).getByRole("button", { name: /公开研究里/ });
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect(named(await items())).toEqual(["公司市值size", "换手率均值turn_20 turn_120"]);
+});
+
+test("a file that cannot be read is named and nothing is made up for it", async () => {
+  open({ inputs: { ...INPUTS, items: [] }, issues: [{ code: "input_table_unreadable", path: "configs/alpha_c37_catalogue.csv", message: "读不到这个文件" }] });
+  expect(await screen.findByText("没有逐项清单")).toBeTruthy();
+  expect(screen.getByText("有文件读不到，下面缺的部分写作未知，不是零：").closest(".iw-truth-notice")?.textContent).toContain("alpha_c37_catalogue.csv");
+  expect(screen.queryByRole("table", { name: "逐项清单" })).toBeNull();
+});

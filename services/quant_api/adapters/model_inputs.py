@@ -38,7 +38,7 @@ class ModelInputsAdapter:
         """The items, the number of columns of every group (None where its file is missing) and the data tables."""
         notes = read_json(NOTES, {})
         catalogue, own, library = self._table(CATALOGUE), self._table(OWN_COLUMNS), self._library()
-        issues = [{"source": path.as_posix(), "message": "读不到这个文件"}
+        issues = [{"code": "input_table_unreadable", "path": path.as_posix(), "message": "读不到这个文件"}
                   for path, found in ((CATALOGUE, catalogue), (OWN_COLUMNS, own), (LIBRARY, library)) if found is None]
         items = [_listed(row, notes) for row in catalogue or []]
         items += _own(own or [], notes)

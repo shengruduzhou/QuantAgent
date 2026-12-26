@@ -146,6 +146,7 @@
 .vnext-shell .data-table[data-height] { max-height: 340px; overflow-y: auto; }
 .vnext-shell .data-table[data-height="page"] { max-height: max(420px, calc(100vh - 330px)); }
 .vnext-shell .data-table[data-height]:has(> ul) { max-height: 70vh; }
+@media print { .vnext-shell .data-table[data-height] { max-height: none; overflow: visible; } }
 /* Columns go on to the right: the last visible ones fade. */
 .vnext-shell .data-table[data-more] { mask-image: linear-gradient(to left, transparent, black 48px); }
 
@@ -505,3 +506,9 @@
   .vnext-shell .data-table :is(td, th) { padding-inline: var(--vnx-space-2); }
   .vnext-shell .atlas-facts[data-labels="wide"] > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
+
+/* The model's inputs: a data table and its state stay together, names of factors run on and wrap. */
+.vnext-shell .model-table { display: block; }
+.vnext-shell .model-table + .model-table { margin-top: var(--vnx-space-3); }
+.vnext-shell .model-links { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); margin: var(--vnx-space-2) 0; }
+.vnext-shell .data-table details a.ops-link + a.ops-link { margin-left: var(--vnx-space-3); }

@@ -854,3 +854,37 @@ export interface CouncilReview {
   };
   overrides: CouncilOverride[];
 }
+
+/** A list an input of the hybrid model comes from: the two published catalogues (the second in two parts) or our own. */
+export type InputList = "HQZ" | "LWZ" | "GHZ" | "own";
+export interface InputItem {
+  id: string;
+  list: InputList;
+  /** The number of the item in its list; empty for our own columns. */
+  number: string;
+  /** A to F; empty for an item that is not taken in. */
+  group: string;
+  verdict: "in" | "same" | "out";
+  columns: string[];
+  titleZh: string;
+  titleEn: string;
+  /** What it measures, or why it is not used. Empty where nobody has written it. */
+  textZh: string;
+  textEn: string;
+  /** Word for word from the item-by-item table, in English, as are `change` and `reason`. */
+  formula: string;
+  change: string;
+  reason: string;
+  /** The column that stands for this item. */
+  sameAs: string | null;
+  sameKind: "equal" | "close" | "monotone" | null;
+  /** Names that the factor lab explains one by one. */
+  factors: string[];
+}
+export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "building" | "absent";
+export interface ModelInputs {
+  items: InputItem[];
+  /** By group, A to F. `columns` is null where a table that names them is missing. */
+  groups: Record<string, { columns: number | null; tables: Array<{ id: string; path: string; state: TableState }> }>;
+  sources: { catalogue: string; own: string; library: string };
+}

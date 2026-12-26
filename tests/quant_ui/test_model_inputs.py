@@ -68,7 +68,7 @@ def test_a_missing_table_is_missing_and_not_zero(empty_quant_ui_settings) -> Non
     _project(empty_quant_ui_settings, CATALOGUE, LIBRARY)
     answer = _view(empty_quant_ui_settings)
 
-    assert answer["status"] == "partial" and [issue["source"] for issue in answer["issues"]] == [OWN_COLUMNS.as_posix()]
+    assert answer["status"] == "partial" and [issue["path"] for issue in answer["issues"]] == [OWN_COLUMNS.as_posix()]
     columns = {group: entry["columns"] for group, entry in answer["data"]["groups"].items()}
     assert (columns["C"], columns["D"], columns["F"], columns["A"]) == (None, None, None, 59)
     assert set(_states(answer["data"]).values()) == {"absent"}
