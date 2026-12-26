@@ -50,6 +50,9 @@ export function chinaTime(at: string | number | null | undefined): string | null
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
 }
 
+/** The date in Beijing now. */
+export const chinaToday = (): string => (chinaTime(Date.now()) ?? "").slice(0, 10);
+
 /** The same where it stands alone or in a sentence: the reader's own clock may show another hour. */
 export function beijingTime(at: string | number | null | undefined): string | null {
   const time = chinaTime(at);

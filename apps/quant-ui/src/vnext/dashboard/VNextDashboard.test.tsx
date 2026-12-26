@@ -6,7 +6,7 @@ import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
 import { REGISTER } from "../../test/register";
-import { recentFailures } from "../../domain/jobs";
+import { jobLine, recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
 
 afterEach(() => {
@@ -71,12 +71,13 @@ describe("landing page", () => {
     const region = await pipelineRegion();
     expect(within(region).getByRole("heading", { level: 4 })).toHaveTextContent("行情完整性 从 2026-12-18 起有记录，共 3 个交易日");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
-    // "all results" are all of them: 1 finding, 1 that repeats the stages, 2 passed
-    expect(region).toHaveTextContent("共 4 项检查");
-    expect(region).toHaveTextContent("另有 1 项没通过：“当日各步骤”。原因见上方流水线。2 项通过：账本哈希链、当日是否运行。");
+    // "all results" are all of them; the one that repeats the stages is named, and not counted
+    expect(region).toHaveTextContent("健康检查2026-12-22 17:30，共 3 项检查：1 项失败，2 项通过");
+    expect(region).toHaveTextContent("“当日各步骤”也没有通过。说的是上面已经写出的问题，不另算一项。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
     serve({ "/operations/health": operationsHealth({ ...healthyPipeline, healthcheck: { ...cleanHealthcheck, checks: 3, passed: ["账本哈希链"], runAgainSince: ["当日各步骤", "候选 S1 下单与成交"] } }) });
     const overtaken = await pipelineRegion();
+    expect(overtaken).toHaveTextContent("共 3 项检查：2 项等下次检查，1 项通过");
     expect(overtaken).toHaveTextContent("2 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：当日各步骤、候选 S1 下单与成交。1 项通过：账本哈希链。");
     expect(overtaken).not.toHaveTextContent("见上面各阶段");
     cleanup();
@@ -86,12 +87,44 @@ describe("landing page", () => {
     expect(unknown).not.toHaveTextContent("项通过"); // what passed before says nothing about today
   });
 
+  test("a reminder beside a failed check is named with what it asks of the reader: nothing", async () => {
+    const failed = operationsHealth().pipeline.healthcheck.findings[0];
+    const reminder = { ...failed, id: "exchange_evidence", label: "交易所停复牌与退市登记", state: "warning" as const, todo: "不用你处理：每个工作日早上自动重读。", details: [{ text: "深市停复牌登记读取超时", raw: "x" }] };
+    const healthcheck = { ...cleanHealthcheck, status: "failed" as const, checks: 12, passed: Array.from({ length: 10 }, (_, at) => `检查 ${at}`), statedAbove: ["当日各步骤"], findings: [failed, reminder] };
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, reason: "运行跑完了，但 1 项检查失败：行情完整性；1 项提醒：交易所停复牌与退市登记", todo: failed.todo, healthcheck }) });
+    const region = await pipelineRegion();
+    expect(region.querySelector(".ops-todo")).toHaveTextContent("你不用做什么：选股照常进行。提醒：交易所停复牌与退市登记。不用你处理：每个工作日早上自动重读。");
+    expect(within(region).getByRole("list", { name: "没有通过的原因" })).not.toHaveTextContent("深市"); // the reasons are those of the failure
+    expect(region).toHaveTextContent("共 12 项检查：1 项失败，1 项提醒，10 项通过");
+    cleanup();
+    serve({ "/operations/health": operationsHealth({ ...healthyPipeline, status: "degraded", reason: "运行跑完了，有 1 项提醒：交易所停复牌与退市登记", todo: reminder.todo, healthcheck: { ...healthcheck, status: "warning", findings: [reminder] } }) });
+    expect((await pipelineRegion()).querySelector(".ops-todo")).toHaveTextContent(/^不用你处理：每个工作日早上自动重读。最近一次/); // said once
+  });
+
   test("an unreachable health endpoint is unknown, never healthy", async () => {
     serve({ "/operations/health": "down" });
     const region = await pipelineRegion();
     expect(region).toHaveTextContent("状态未知");
     expect(within(region).getByRole("alert")).toHaveTextContent("不要当作正常处理");
     expect(region).not.toHaveTextContent("正常。");
+  });
+
+  test("a recent job opens its run, under the name of the run and with the time it was started", async () => {
+    // Five rows named "策略全流程" that did nothing when pressed, each a minute later than in the drawer of jobs.
+    const run = (id: string, over: Partial<JobSummary> = {}): JobSummary => ({
+      id, runId: `run_${id}`, type: "strategy-pipeline", status: "succeeded", commandId: "run-full-real-training-v7", createdAt: "2026-08-01T03:38:57+00:00", finishedAt: "2026-08-01T03:39:39+00:00",
+      elapsedSeconds: 41, outputPaths: [], labels: { strategyName: "候选对照 · 短周期" }, ...over,
+    });
+    const jobs = [run("a"), run("b", { runId: null, labels: { strategyName: "端到端旅程" } }), run("c", { status: "failed", labels: {}, createdAt: "2026-07-31T21:52:54+00:00", failure: { code: "x", title: "可选的股票太少", detail: "", remediation: "", retryable: false, logTail: [] } })];
+    serve({ "/jobs": jobs });
+    const panel = within(await screen.findByRole("region", { name: "最近的任务" }));
+    const [first, second, third] = (await panel.findAllByRole("listitem"));
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a");
+    expect(first).toHaveTextContent("候选对照 · 短周期2026-08-01 11:38 · 用时 41 秒完成");
+    expect(first).toHaveTextContent(jobLine(jobs[0])); // the line that the drawer shows
+    expect(within(second).queryByRole("link")).toBeNull();
+    expect(second).toHaveTextContent("端到端旅程2026-08-01 11:38 · 用时 41 秒没有可以打开的页面，日志在底部的“任务”里完成");
+    expect(third).toHaveTextContent("策略全流程2026-08-01 05:52 · 可选的股票太少 · 用时 41 秒失败");
   });
 
   test("a failed refresh replaces the last healthy answer with unknown", async () => {
@@ -116,7 +149,7 @@ describe("landing page", () => {
     expect(rows[1]).toHaveTextContent("2026-07-26");
     expect(rows[1]).toHaveTextContent("过期");
     expect(rows[2]).toHaveTextContent("还差最近 1 个交易日，属于正常节奏"); // "current" with a day missing says so
-    expect(rows[2]).toHaveTextContent(/最新$/);
+    expect(rows[2]).toHaveTextContent(/最新1 项检查失败$/); // up to date is not the same as complete
     const deadline = screen.getByRole("region", { name: "硬性截止日" });
     expect(deadline).toHaveTextContent("2026-12-31");
     expect(deadline).toHaveTextContent(/ 还剩 7 个交易日/); // the state before it is a word of its own
@@ -252,15 +285,32 @@ test("what limits a passed test stands beside its number, and a running one says
   await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
-  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中，预计 2099-12-27 有结论");
+  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中。预计 2099-12-27 有结论。不用你做什么，结果出来后会写在这里。检验程序在工作台以外运行，这里看不到进度。");
+  cleanup();
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "registered", expected: "2099-12-27" }] } }); // nothing runs yet
+  const waiting = await screen.findByRole("region", { name: "研究结论" });
+  await waitFor(() => expect(waiting).toHaveTextContent("已登记，未运行。预计 2099-12-27 有结论。"));
+  expect(waiting).not.toHaveTextContent(/不用你做什么|看不到进度/);
 });
 
-test("counts made while the result files are being read again say so", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: { refreshing: true } }), { status: 200, headers: { "Content-Type": "application/json" } })));
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
-  const counts = await screen.findByRole("table", { name: "各结论的数量" });
-  await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent("正在重新读取结果文件，数字可能还会变"));
-  expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("正在重新读取"); // read from their folders for every answer, not from the index
+test.each([
+  ["while the result files are being read again", { refreshing: true, refreshFailed: false }, "正在重新读取结果文件，可能还缺最新的结果。"],
+  ["after an attempt to read them again that failed", { refreshing: false, refreshFailed: true }, "上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。"],
+])("counts made %s say so, until there are newer ones", async (_, state, said) => {
+  let index: Record<string, unknown> = { indexedAt: "2026-12-26T02:20:00+00:00", ...state };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: index }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+    const counts = await screen.findByRole("table", { name: "各结论的数量" });
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent(said));
+    expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("结果文件"); // read from their folders for every answer, not from the index
+    index = { indexedAt: "2026-12-26T02:21:00+00:00", refreshing: false, refreshFailed: false };
+    await vi.advanceTimersByTimeAsync(61_000); // nobody has to load the page again
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).not.toHaveTextContent("结果文件"));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {

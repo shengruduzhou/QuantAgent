@@ -61,27 +61,33 @@ class DatasetSpec:
     per_exchange: bool = False
     #: What a person has to run, as arguments of the project's Python. None where there is nothing to do by hand.
     command: str | None = None
+    #: The checks of the healthcheck that judge these rows.
+    checks: tuple[str, ...] = ()
+    #: The first day the daily scoring reads of a table that goes back further: it scores the blinded window anew from its
+    #: first session, with the history before it (scripts/score_segments.py).
+    scored_from: str | None = None
 
 
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
                 (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 05:00 自动开始，12:00 左右写完（scripts/catchup_supervisor.sh）"),
+                "每个工作日北京时间 05:00 自动开始，12:00 左右写完（scripts/catchup_supervisor.sh）",
+                checks=("panel_freshness", "panel_integrity"), scored_from="2025-03-14"),
     DatasetSpec("forward_scores", "前向打分", "下单",
                 (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py"),
+                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py", checks=("fidelity_certificate",)),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
                 (("data/u0/pit/st_pit_evidence.parquet", "end_date"),), "daily",
-                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
+                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True, checks=("st_register",)),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
                 "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
-                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
+                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）", checks=("exchange_evidence",)),
     DatasetSpec("eod_snapshot", "全市场收盘快照", "纸面账户有持仓时和基本面组合的纸面名单每天都要用；连续 20 个交易日对账通过后，也作行情中断时的备用来源",
                 ((_SNAPSHOTS, "session"),), "daily",
                 "没有定时任务，收盘后、北京时间 24:00 之前手工运行。漏掉的一天补不回来",
-                command="scripts/u0_eod_snapshot.py capture --allow-network"),
+                command="scripts/u0_eod_snapshot.py capture --allow-network", checks=("eod_snapshot",)),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),
                  ("data/u0/pit_*/corporate_actions_manifest.json", "generated")), "reference",
@@ -297,17 +303,18 @@ class OperationsHealthService:
     def _healthcheck(self, check: Healthcheck, latest: PipelineRun | None, findings: list[dict[str, Any]]) -> dict[str, Any]:
         listed, older = {row["id"] for row in findings}, _about_an_older_run(check, latest)
         unlisted = [row for row in check.checks if row["state"] != "ok" and row["id"] not in listed]
+        repeats = [row for row in unlisted if row["id"] not in older]
         return {
             "status": check.status,
             "reason": check.reason,
             "generatedAt": check.generated_at.isoformat() if check.generated_at else None,
             "lastWithoutFailures": check.last_without_failures,
-            "checks": len(check.checks),
+            # Every check is accounted for: the findings, the passed ones and those about a run that is no longer the latest.
+            # One that repeats what the run's stages already say is named, but it is no check of its own.
+            "checks": len(check.checks) - len(repeats),
             "findings": findings,
-            # Every check is accounted for: the passed ones, those that repeat what the run's stages already say,
-            # and those about a run that is no longer the latest.
             "passed": [_check_words(row)[0] for row in check.checks if row["state"] == "ok"],
-            "statedAbove": [_check_words(row)[0] for row in unlisted if row["id"] not in older],
+            "statedAbove": [_check_words(row)[0] for row in repeats],
             "runAgainSince": [_check_words(row)[0] for row in unlisted if row["id"] in older],
             "sourcePath": self._relative(self.health_record),
         }
@@ -340,6 +347,8 @@ class OperationsHealthService:
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
             "updatedBy": spec.updated_by,
             "command": f"{shell_prefix(self.settings.project_root)} {spec.command}" if spec.command else None,
+            "checks": list(spec.checks),
+            "scoredFrom": spec.scored_from,
             "coveredThrough": covered.isoformat() if covered else None,
             "sessionsBehind": behind,
             "sourcePath": self._relative(source),
@@ -412,18 +421,27 @@ def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
     if status == "failed":
         return status, reason, todo
     failed = [row for row in findings if row["state"] == "failed"] if check.status != "unknown" else []
+    warned = [row for row in findings if row["state"] != "failed"]
     if failed:
-        names, number = "、".join(row["label"] for row in failed), len(failed)
-        return "failed", (f"运行跑完了，但 {number} 项检查失败：{names}" if status != "unknown"
-                          else f"{reason}，而且 {number} 项检查失败：{names}"), failed[0]["todo"]
+        number, names = len(failed), _labels(failed)
+        if status == "unknown":
+            said = f"{reason}，而且 {number} 项检查失败：{names}"
+        elif warned:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}；{len(warned)} 项提醒：{_labels(warned)}"
+        else:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}"
+        return "failed", said, failed[0]["todo"]
     if status == "unknown":
         return status, reason, todo
     if check.status == "unknown":
         return "unknown", check.reason or "健康检查状态未知", "需要处理：确认 17:30 的健康检查有没有启动。没有它的记录，跑完也不算正常。"
-    if status == "healthy" and findings:
-        return ("degraded", f"运行跑完了，有 {len(findings)} 项提醒：{'、'.join(row['label'] for row in findings)}",
-                findings[0]["todo"])
+    if status == "healthy" and warned:
+        return "degraded", f"运行跑完了，有 {len(warned)} 项提醒：{_labels(warned)}", warned[0]["todo"]
     return status, reason, todo
+
+
+def _labels(findings: list[dict[str, Any]]) -> str:
+    return "、".join(row["label"] for row in findings)
 
 
 def _check_words(row: dict[str, Any]) -> tuple[str, str, str]:

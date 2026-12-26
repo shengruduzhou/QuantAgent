@@ -30,9 +30,13 @@ export function Feedback({ page }: { page: string }): JSX.Element {
   const notes = useApi<FeedbackNote[]>(["feedback"], open ? "/feedback" : null);
   const send = useMutation({
     mutationFn: () => apiPost<FeedbackNote>("/feedback", { page, kind, text: text.trim(), language, width: window.innerWidth }),
-    onSuccess: () => { setText(""); void client.invalidateQueries({ queryKey: ["feedback"] }); },
+    onSuccess: () => { setText(""); withdraw.reset(); void client.invalidateQueries({ queryKey: ["feedback"] }); },
   });
-  const withdraw = useMutation({ mutationFn: (id: string) => apiDelete(`/feedback/${id}`), onSettled: () => void client.invalidateQueries({ queryKey: ["feedback"] }) });
+  const withdraw = useMutation({
+    mutationFn: (id: string) => apiDelete(`/feedback/${id}`),
+    onSuccess: () => { send.reset(); field.current?.focus(); }, // the button that was pressed goes away with its remark
+    onSettled: () => void client.invalidateQueries({ queryKey: ["feedback"] }),
+  });
   useEffect(() => {
     if (!open) return undefined;
     field.current?.focus();
@@ -54,7 +58,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             <textarea ref={field} aria-label={t("内容")} rows={4} maxLength={2000} value={text} placeholder={t("哪里不对，或者想看到什么")} onChange={(event) => setText(event.target.value)} />
             <button type="submit" className="atlas-action" data-variant="primary" disabled={!text.trim() || send.isPending}>{send.isPending ? t("正在保存") : t("保存")}</button>
             {send.error ? <p role="alert">{send.error.message}</p> : null}
-            {send.isSuccess && !text ? <p role="status">{t("已保存。处理后在下面答复。")}</p> : null}
+            {text || !(send.isSuccess || withdraw.isSuccess) ? null : <p role="status">{withdraw.isSuccess ? t("已收回。") : t("已保存。处理后在下面答复。")}</p>}
           </form>
           {withdraw.error ? <p role="alert">{t("没有收回：{0}。", withdraw.error.message)}</p> : null}
           {notes.data?.data?.length ? (

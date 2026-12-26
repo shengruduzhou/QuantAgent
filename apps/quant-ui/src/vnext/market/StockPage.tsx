@@ -5,7 +5,7 @@ import type { IndustryDay } from "../../api/dashboard";
 import type { KlineBar } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { beijingTime, chinaTime, formatCompact, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 import { StockSearch } from "./StockSearch";
@@ -91,7 +91,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
         !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
         <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
-        { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaTime(new Date().toISOString())?.slice(0, 10) ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
+        { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaToday() ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
         { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
         { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
         { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },

@@ -1,6 +1,6 @@
 """What the market did, from what this machine holds: no download, and nothing about any strategy.
 
-The daily panel holds the stocks tracked here and gets a session at noon of the next working day. The closing
+The daily panel holds the stocks tracked here and gets a session at noon of the next weekday. The closing
 snapshot holds the whole market and is there the same evening. A page shows the newer one and says which it is."""
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import ApiSettings
+from services.quant_api.services.schedule import prices_on
 
 PANEL = Path("data/v7/silver/market_panel/market_panel.parquet")
 INDUSTRY = Path("data/u0/pit/industry_sw/industry_sw.parquet")
@@ -90,6 +91,7 @@ class MarketDayService:
             "date": newest.figures["date"],
             "wholeMarket": whole and {**whole.figures, "valueTradedBefore": self._value_before(whole.figures["date"]), "sourcePath": whole.source},
             "tracked": {"date": panel.figures["date"], "sessionsBehind": self._behind(panel.figures["date"], newest.figures["date"]),
+                        "pricesOn": prices_on(newest.figures["date"]),
                         "stocks": panel.figures["stocks"], "without": self._left_out(set(panel.rows.index))},
             "sessions": sessions,
             "industries": newest.industries,

@@ -10,7 +10,8 @@ const PATHS = ["/", "/market-intelligence", "/stock-replay?symbol=600519.SH", "/
 const phone = size === "phone";
 
 const browser = await chromium.launch();
-const context = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 1000 } });
+// A phone is touched: its controls are larger than those of a narrow window, and that is what cuts a title.
+const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 1000 } });
 await context.addInitScript(([lang, theme]) => {
   const tab = { id: "a", moduleId: "tour", path: location.pathname + location.search, title: "", context: {}, pinned: false, dirty: false, status: "idle", createdAt: 1 };
   localStorage.setItem("quantagent.language", lang);

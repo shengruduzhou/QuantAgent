@@ -19,7 +19,7 @@ const EVALUATION = {
 };
 
 const factor = (name: string, change: Partial<Factor> = {}): Factor => ({
-  name, alias: null, family: "Alpha101", description: null, formula: null, rises: [], falls: [], codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", note: null,
+  name, alias: null, family: "Alpha101", description: null, formula: null, rises: [], falls: [], codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", fault: null, note: null,
   rankIc: null, icir: null, dates: 0, evaluation: null, ...change,
 });
 
@@ -207,45 +207,60 @@ test("a run on other data is hidden until asked for", async () => {
   expect(screen.getByRole("region", { name: "候选因子" })).toHaveAttribute("data-withdrawn", "true");
 });
 
-test("a reading that is known to be wrong is never ranked among the others: a group of its own, and last in a search", async () => {
-  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0901, icir: 0.9, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
-  open({ library: { ...LIBRARY, factors: [wrong, ...LIBRARY.factors] }, path: "/factors?factor=alpha042" });
+const READ = { state: "measured", icir: 0.9, dates: 2333, evaluation: EVALUATION.id } as const;
+const DOUBTFUL = factor("alpha012", { ...READ, rankIc: 0.0802, fault: "volume", note: "没有调整成交量，要重新评估。" });
+const VOID = factor("alpha042", { ...READ, rankIc: 0.0901, fault: "average_price", note: "均价没有复权，要重新评估。" });
+const [first, second, ...without] = LIBRARY.factors;
+/** In the order of the server: what can be quoted, what is in doubt, what is void, what has no reading. */
+const MIXED: FactorLibrary = { ...LIBRARY, factors: [first, second, DOUBTFUL, VOID, ...without] };
+
+test("readings made with a wrong input stand in groups of their own, and the page says once what their marks mean", async () => {
+  open({ library: MIXED });
   const list = within(await screen.findByRole("region", { name: "因子列表" }));
-  const names = (): Array<string | null> => list.getAllByRole("rowheader").map((cell) => cell.textContent);
-  expect(names()).toEqual(["alpha042"]); // the link opens its group
-  expect(list.getByText("0.0901 †")).toBeInTheDocument();
-  expect(list.getByText("均价没有复权，要重新评估。")).toBeInTheDocument();
-  expect(screen.getByRole("complementary", { name: "选中的因子" })).toHaveTextContent("均价没有复权，要重新评估。");
-  fireEvent.click(list.getByRole("button", { name: /已评估/ }));
-  expect(names()).toEqual(["alpha040", "alpha002"]);
-  expect(list.queryByText("均价没有复权，要重新评估。")).toBeNull();
-  fireEvent.change(list.getByRole("searchbox"), { target: { value: "alpha04" } });
-  expect(names()).toEqual(["alpha040", "alpha048", "alpha042"]);
-  expect(list.getByText("† 的因子：均价没有复权，要重新评估。")).toBeInTheDocument();
+  const said = "4 个读数里 2 个可用。其余的输入有错，要重新评估，不能用来挑选因子。‡ 存疑 1 个：成交量在送转除权日会跳变，没有调整；影响多大没有量过。† 作废 1 个：成交均价没有复权，其他价格都复权了，所以读数不代表因子的定义。";
+  const groups = within(list.getByRole("navigation", { name: "评估状态" })).getAllByRole("button");
+  expect(groups.map((group) => group.textContent)).toEqual(["读数可用2", "读数存疑1", "读数作废1", "无法计算1", "没有评估1"]);
+  for (const [group, names, reading, struck] of [[0, ["alpha040", "alpha002"], "0.0673", null], [1, ["alpha012"], "0.0802 ‡", null], [2, ["alpha042"], "0.0901 †", "true"]] as const) {
+    fireEvent.click(groups[group]);
+    expect(listed()).toEqual(names);
+    expect(screen.getByRole("row", { name: new RegExp(names[0]) })).toHaveTextContent(reading);
+    expect(screen.getByRole("row", { name: new RegExp(names[0]) }).getAttribute("data-withdrawn")).toBe(struck);
+    expect(document.body.textContent!.split(said)).toHaveLength(2);
+  }
+  expect(screen.getByRole("row", { name: /alpha042/ }).querySelector('[data-fact="true"]')).toHaveTextContent("2,333"); // days counted, not a result
+  fireEvent.change(list.getByRole("searchbox"), { target: { value: "alpha0" } });
+  expect(listed()).toEqual(["alpha040", "alpha002", "alpha012", "alpha042", "alpha048"]);
+  expect(list.getByText("按 rank IC 的大小排列，不分正负；‡ 和 † 的排在可用的后面")).toBeInTheDocument();
 });
 
-test("a wrong reading is void: struck through, without a meaning, and no ground to approve the factor", async () => {
-  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0901, icir: 0.9, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
-  open({ library: { ...LIBRARY, factors: [wrong, ...LIBRARY.factors] }, path: "/factors?factor=alpha042" });
-  const panel = await detail();
-  expect(panel).toHaveTextContent("rank IC0.0901作废，等重新评估ICIR0.90作废，等重新评估交易日2,333 天");
-  expect(panel).not.toHaveTextContent("收益名次");
-  expect(panel.querySelectorAll('[data-withdrawn="true"] :is(.atlas-figure, [data-figure="true"])')).toHaveLength(2);
-  const row = screen.getByRole("row", { name: /alpha042/ });
-  expect(row).toHaveAttribute("data-withdrawn", "true");
-  expect(within(row).getByText("2,333")).toHaveAttribute("data-fact", "true"); // days counted, not a result
-  const answers = (): string[] => within(screen.getByRole("combobox", { name: "意见", hidden: true })).getAllByRole("option", { hidden: true }).map((option) => option.textContent ?? "");
-  expect(answers()).toEqual(["要修改", "反对使用", "建议停用"]);
-  fireEvent.click(screen.getByRole("button", { name: /已评估/ }));
-  fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
-  expect(await detail()).toHaveTextContent("之后 5 日的收益名次平均越靠前");
-  expect((await detail()).querySelector('[data-withdrawn="true"]')).toBeNull();
-  expect(answers()).toContain("赞成使用");
+test.each([[VOID, "读数作废", "作废，等重新评估", 2], [DOUBTFUL, "读数存疑", "存疑，等重新评估", 0]] as const)(
+  "a wrong reading has no meaning and is no ground to approve the factor; only a void one is struck through: $name", async (wrong, label, instead, struck) => {
+    open({ library: MIXED, path: `/factors?factor=${wrong.name}` });
+    const panel = await detail();
+    expect(listed()).toEqual([wrong.name]); // the link opens its group
+    expect(panel).toHaveTextContent(`${label}${wrong.note}rank IC${wrong.rankIc}${instead}ICIR0.90${instead}交易日2,333 天`);
+    expect(panel).not.toHaveTextContent("收益名次");
+    expect(panel.querySelectorAll('[data-withdrawn="true"] :is(.atlas-figure, [data-figure="true"])')).toHaveLength(struck);
+    const answers = (): string[] => within(screen.getByRole("combobox", { name: "意见", hidden: true })).getAllByRole("option", { hidden: true }).map((option) => option.textContent ?? "");
+    expect(answers()).toEqual(["要修改", "反对使用", "建议停用"]);
+    fireEvent.click(screen.getByRole("button", { name: /读数可用/ }));
+    fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
+    expect(await detail()).toHaveTextContent("之后 5 日的收益名次平均越靠前");
+    expect((await detail()).querySelector('[data-withdrawn="true"]')).toBeNull();
+    expect(answers()).toContain("赞成使用");
+  });
+
+test("when no reading can be used the page opens with those there are", async () => {
+  open({ library: { ...LIBRARY, factors: [VOID, ...without] } });
+  await detail();
+  expect(listed()).toEqual(["alpha042"]);
+  expect(screen.getByText(/1 个读数里 0 个可用/)).not.toHaveTextContent("存疑");
 });
 
 test("without such a reading there is no such group, and an abbreviation leads to what it means", async () => {
   open();
   const list = within(await screen.findByRole("region", { name: "因子列表" }));
-  expect(list.queryByRole("button", { name: /读数要重新评估/ })).toBeNull();
+  expect(list.queryByRole("button", { name: /读数存疑|读数作废/ })).toBeNull();
+  expect(list.queryByText(/个可用/)).toBeNull();
   expect(list.getByRole("link", { name: "rank IC" })).toHaveAttribute("href", "/help#rank-ic");
 });

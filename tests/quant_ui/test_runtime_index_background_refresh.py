@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from services.quant_api.runtime_indexer.indexer import RETRY_AFTER_SECONDS, RuntimeIndexer
+from services.quant_api.runtime_indexer.indexer import RuntimeIndexer
 
 
 @pytest.mark.parametrize(
@@ -87,14 +87,17 @@ def test_after_a_walk_that_failed_no_other_starts_for_a_minute(quant_ui_settings
     with caplog.at_level(logging.ERROR):
         assert indexer.scan() == first
         _until_quiet(indexer)
-    assert "the disk does not answer" in caplog.text and f"in {RETRY_AFTER_SECONDS} s" in caplog.text
+    assert "the disk does not answer" in caplog.text and "in 60 s" in caplog.text
     indexer.invalidate()  # a job ended: also this waits
     assert [indexer.scan() for _ in range(3)] == [first] * 3 and not indexer.refreshing and len(walks) == 1
-    indexer._failed_at -= RETRY_AFTER_SECONDS
+    indexer._failed_at -= 50
+    indexer.scan()
+    assert not indexer.refreshing and len(walks) == 1
+    indexer._failed_at -= 11  # and no longer than a minute
     indexer.scan()
     _until_quiet(indexer)
     assert len(walks) == 2
-    indexer._failed_at -= RETRY_AFTER_SECONDS
+    indexer._failed_at -= 61
     monkeypatch.setattr(indexer, "_walk", real_walk)
     indexer.scan()
     _until_quiet(indexer)

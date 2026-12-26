@@ -5,7 +5,7 @@ import { INCONCLUSIVE, STANDING } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
 import { Path } from "../workbench/parts";
 import { t } from "../../i18n";
-import { chinaTime } from "../../utils/format";
+import { chinaToday } from "../../utils/format";
 
 export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
   preparing: { label: t("准备中"), tone: "neutral" },
@@ -19,7 +19,10 @@ export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
 };
 
 /** When a verdict is expected, or that the day has passed without one. */
-export const expectedBy = (day: string): string => ((chinaTime(Date.now()) ?? "").slice(0, 10) > day ? t("原定 {0} 有结论，还没有", day) : t("预计 {0} 有结论", day));
+export const expectedBy = (day: string): string => (chinaToday() > day ? t("原定 {0} 有结论，还没有", day) : t("预计 {0} 有结论", day));
+
+/** What a study that is running asks of the reader. */
+export const NOTHING_TO_DO = t("不用你做什么，结果出来后会写在这里。");
 
 /** What holds a result back, one by one. */
 export function Limits({ limits }: { limits: string[] | undefined }): JSX.Element | null {
@@ -40,7 +43,7 @@ export function ResearchQuestions(): JSX.Element {
           columns={[
             { header: t("问题"), cell: ({ backtestId, question }) => (backtestId ? <Link to={`/backtests?run=${backtestId}`}>{question}</Link> : question) },
             { header: t("状态"), short: true, cell: ({ status, expected }) => <><span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span>{expected ? <small>{expectedBy(expected)}</small> : null}</> },
-            { header: t("结果"), cell: ({ result, limits, registration, source }) => { const written = registration ?? source; return <>{result ?? t("还没有结果")}{limits?.length ? <details><summary>{t("{0} 条限制", limits.length)}</summary><Limits limits={limits} /></details> : null}{written ? <small><Path>{written}</Path></small> : null}</>; } },
+            { header: t("结果"), cell: ({ status, result, limits, registration, source }) => { const written = registration ?? source; return <>{result ?? t("还没有结果")}{limits?.length ? <details><summary>{t("{0} 条限制", limits.length)}</summary><Limits limits={limits} /></details> : null}{status === "running" ? <small>{NOTHING_TO_DO}</small> : null}{written ? <small><Path>{written}</Path></small> : null}</>; } },
           ]}
         />
       ) : <p className="atlas-surface-body">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</p>}

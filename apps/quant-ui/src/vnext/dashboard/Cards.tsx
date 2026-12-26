@@ -4,12 +4,12 @@ import { Link } from "react-router-dom";
 import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
 import { describeReason } from "../../api/paperAccount";
 import type { ApiResponse, CouncilRoster } from "../../api/types";
-import { commandName, isActive, jobProgress, jobStatus } from "../../domain/jobs";
+import { commandName, isActive, jobLine, jobStatus } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobs } from "../../hooks/useJobs";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { t } from "../../i18n";
-import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
+import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
 import { accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { StandingChip } from "../research/standing";
@@ -78,22 +78,29 @@ export function PaperCard(): JSX.Element {
   );
 }
 
+/** A row opens its run. Where none is registered there is no page to open, and the row says where the job is. */
 export function RecentRuns(): JSX.Element {
   const query = useJobs();
   const jobs = query.isError ? undefined : query.data?.data;
   const shown = [...(jobs ?? [])].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 5);
   return (
-    <Panel id="jobs" title={t("最近的任务")} note={t("北京时间")} link={["/runs", t("全部")]}>
+    <Panel id="jobs" title={t("最近的任务")} note={t("启动时间，北京时间")} link={["/runs", t("全部")]}>
       {!jobs ? <Waiting pending={query.isPending} error={query.error} what={t("任务列表")} /> : shown.length ? (
         <ul className="ops-list">
           {shown.map((job) => {
             const state = jobStatus(job.status);
-            return (
-              <li key={job.id}>
-                <div><strong>{commandName(job.commandId)}</strong><small>{isActive(job) ? [job.stages?.at(-1)?.label, jobProgress(job)].filter(Boolean).join(" · ") || t("运行中") : job.failure?.title ?? chinaTime(job.finishedAt ?? job.createdAt)}</small></div>
+            const name = job.labels?.strategyName;
+            const row = (
+              <>
+                <div>
+                  <strong>{name ?? commandName(job.commandId)}</strong>
+                  <small>{jobLine(job)}</small>
+                  {job.runId ? null : <small>{t("没有可以打开的页面，日志在底部的“任务”里")}</small>}
+                </div>
                 {job.standing === "withdrawn" ? <StandingChip result={{ standing: "withdrawn" }} /> : <span className="ops-state" data-tone={state.tone}>{state.label}</span>}
-              </li>
+              </>
             );
+            return <li key={job.id}>{job.runId ? <Link to={`/runs?run=${job.runId}`}>{row}</Link> : row}</li>;
           })}
         </ul>
       ) : <p className="ops-body">{t("还没有任务。在策略实验室发起一次研究。")}</p>}

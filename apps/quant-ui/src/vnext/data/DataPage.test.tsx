@@ -21,11 +21,11 @@ const file = (name: string, change: Partial<RuntimeFile> = {}): RuntimeFile => (
   validationStatus: "unverified", manifestPath: null, producer: null, upstreamPaths: [], issues: [], fileCount: 1, ...change,
 });
 const index = (items: RuntimeFile[], change: Partial<FileIndex> = {}): FileIndex => ({
-  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", refreshing: false, ...change,
+  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", refreshing: false, refreshFailed: false, ...change,
 });
 const COVERAGE: DataCoverage = {
-  path: "runtime/panel.parquet", rows: 15_643_372, unreadableRows: 0, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-21", lastDayRows: 3_635, typicalDayRows: 3_637,
-  duplicateKeys: 0, missingSessions: { count: 119, latest: ["2016-03-10", "2016-03-09"] }, closedDays: { count: 0, latest: [] }, calendarIssue: null,
+  path: "runtime/panel.parquet", rows: 15_643_372, unreadableRows: 0, symbolCount: 3_872, lastDaySymbols: 3_632, dateStart: "1999-11-10", dateEnd: "2026-12-21", lastDayRows: 3_635, typicalDayRows: 3_637,
+  duplicateKeys: 0, missingSessions: { count: 119, first: "2000-05-08", latest: ["2016-03-10", "2016-03-09"] }, closedDays: { count: 0, first: null, latest: [] }, calendarIssue: null,
 };
 const CLEANUP: CleanupAnalysis = {
   runtimeSizeBytes: 103_000_000_000, diskFreeBytes: 160, diskTotalBytes: 1_000, usage: [{ path: "runtime/data/v7", sizeBytes: 66_000_000_000 }],
@@ -96,7 +96,9 @@ describe("datasets", () => {
 
     fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
 
-    await waitFor(() => expect(inspector).toHaveTextContent("缺的交易日119 天最近的是 2016-03-10、2016-03-09"));
+    await waitFor(() => expect(inspector).toHaveTextContent("整天缺失119 天这些日子整天都不在这个文件里，在 2000-05-08 到 2016-03-10 之间。每日打分只读 2025-03-14 起的行情，用不到它们。"));
+    expect(within(inspector).getByText("119 天")).not.toHaveAttribute("data-tone");
+    expect(inspector).toHaveTextContent("3,872 只股票，15,643,372 行这是 1999-11-10 以来出现过的全部股票；2026-12-21 有数据的是 3,632 只。");
     expect(calls(fetchMock, "/data/coverage")[0]).toContain("path=runtime%2Fpanel.parquet&dateColumn=trade_date&symbolColumn=symbol");
     expect(inspector).toHaveTextContent("重复没有");
     expect(inspector).toHaveTextContent("最后一天3,635 行");
@@ -105,16 +107,38 @@ describe("datasets", () => {
 
   test("a thin last day, closed days and an unknown calendar are not passed over", async () => {
     open("/runtime?dataset=market_panel", { "/data/coverage": {
-      ...COVERAGE, lastDayRows: 4_691, typicalDayRows: 5_320, duplicateKeys: 7, unreadableRows: 2, missingSessions: null, closedDays: { count: 1, latest: ["2026-01-03"] }, calendarIssue: "交易日历不可读",
+      ...COVERAGE, lastDayRows: 4_691, typicalDayRows: 5_320, duplicateKeys: 7, unreadableRows: 2, missingSessions: null, closedDays: { count: 1, first: "2026-01-03", latest: ["2026-01-03"] }, calendarIssue: "交易日历不可读",
     } });
     const inspector = await detail("选中的数据集");
     fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
 
     await waitFor(() => expect(inspector).toHaveTextContent("最后一天比平时少 12%"));
     expect(inspector).toHaveTextContent("重复7 行");
-    expect(inspector).toHaveTextContent("缺的交易日不知道交易日历不可读");
+    expect(inspector).toHaveTextContent("整天缺失不知道交易日历不可读");
     expect(inspector).toHaveTextContent("休市日1 天有数据");
     expect(inspector).toHaveTextContent("读不出的行2 行");
+  });
+
+  test.each([["2025-03-13", false], ["2025-03-14", true]])("a missing day the scoring reads is a problem, one before it is not: %s", async (day, problem) => {
+    open("/runtime?dataset=market_panel", { "/data/coverage": { ...COVERAGE, lastDaySymbols: COVERAGE.symbolCount, missingSessions: { count: 1, first: day, latest: [day] } } });
+    const inspector = await detail("选中的数据集");
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    const days = await within(inspector).findByText(problem ? "1 天" : /^1 天/);
+    expect(days.closest("[data-tone]")?.getAttribute("data-tone") ?? null).toBe(problem ? "warning" : null);
+    expect(inspector).toHaveTextContent(`这个文件里没有 ${day} 的任何一行。`);
+    expect(inspector.textContent?.includes("每日打分只读")).toBe(!problem);
+    expect(inspector).not.toHaveTextContent("出现过的全部股票"); // every stock has a row on the last day
+  });
+
+  test("an up-to-date dataset says what the healthcheck still holds against it, and where all of it stands", async () => {
+    open("/runtime?view=data&dataset=market_panel", {});
+    const inspector = await detail("选中的数据集");
+    expect(inspector).toHaveTextContent("日行情面板最新1 项检查失败");
+    expect(inspector).toHaveTextContent("健康检查里没有通过的行情完整性 从 2026-12-18 起有记录，共 3 个交易日6 只股票停止更新你不用做什么：选股照常进行。");
+    expect(within(inspector).getByRole("link", { name: "在今日总览看全部检查" })).toHaveAttribute("href", "/");
+    const list = screen.getByRole("table", { name: "数据新鲜度" });
+    expect(within(list).getByRole("row", { name: /日行情面板/ })).toHaveTextContent("最新1 项检查失败");
+    expect(within(list).getByRole("row", { name: /证券主表/ })).not.toHaveTextContent("检查失败");
   });
 
   test("a refused check says why and can be tried again", async () => {
@@ -164,12 +188,18 @@ describe("files", () => {
     let answers = 0;
     const written = file("bars.parquet", { path: "runtime/data/imported/1/bars.parquet" });
     open("/runtime?query=runtime%2Fdata%2Fimported%2F1%2Fbars.parquet", {
-      "/system/runtime-index": () => ((answers += 1) === 1 ? index([], { indexedAt: null, refreshing: true, kinds: {} }) : index([written])),
+      "/system/runtime-index": () => ((answers += 1) === 1 ? index([], { refreshing: true, kinds: {} }) : index([written])),
       "/system/runtime-index/": TABLE,
     });
     expect(await screen.findByText("还没有匹配的文件，列表正在更新，约几秒。")).toBeInTheDocument();
     expect(await screen.findByRole("complementary", { name: "选中的文件" }, { timeout: 3_000 })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
     expect(screen.getByText(/列表更新于/)).toBeInTheDocument();
+  });
+
+  test("after an attempt to read the folder again that failed, the list says from when it is", async () => {
+    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }) });
+    expect(await screen.findByText("上一次更新失败，列表停在 2026-12-23 09:00（北京时间），可能缺最新的文件")).toBeInTheDocument();
+    expect(screen.queryByText(/列表更新于/)).toBeNull();
   });
 
   test("a new search or kind starts at the first page and keeps the list while it loads", async () => {

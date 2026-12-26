@@ -1,4 +1,5 @@
 /** What /system/runtime-index, /data/* and /system/runtime-cleanup return. */
+import type { IndexState } from "./types";
 
 export interface RuntimeFile {
   id: string;
@@ -20,7 +21,7 @@ export interface RuntimeFile {
   fileCount: number;
 }
 
-export interface FileIndex {
+export interface FileIndex extends IndexState {
   items: RuntimeFile[];
   total: number;
   page: number;
@@ -28,9 +29,6 @@ export interface FileIndex {
   hasNext: boolean;
   /** Matches of each kind across the whole search, not only this page. */
   kinds: Record<string, number>;
-  indexedAt: string | null;
-  /** A newer list is being built; the one shown may miss the latest files. */
-  refreshing: boolean;
 }
 
 export interface TablePreview {
@@ -43,6 +41,8 @@ export type FilePreview = TablePreview | { text: string; truncated: boolean };
 
 interface Days {
   count: number;
+  /** The oldest one; null without any. */
+  first: string | null;
   /** Newest first. */
   latest: string[];
 }
@@ -52,6 +52,8 @@ export interface DataCoverage {
   rows: number;
   unreadableRows: number;
   symbolCount: number;
+  /** How many of them have a row on the last day. */
+  lastDaySymbols: number;
   dateStart: string;
   dateEnd: string;
   lastDayRows: number;

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import type { DatasetHealth, DatasetStatus, Deadline } from "../../api/operations";
+import type { DatasetHealth, DatasetStatus, Deadline, HealthFinding } from "../../api/operations";
 import { DATASET, DEADLINE } from "../operations/labels";
 import { useOpened } from "../workbench/bring";
 import { DataTable } from "../workbench/DataTable";
@@ -11,8 +11,25 @@ const WORST_FIRST: DatasetStatus[] = ["stale", "late", "unknown", "current", "sn
 export const worstFirst = (datasets: DatasetHealth[]): DatasetHealth[] =>
   [...datasets].sort((left, right) => WORST_FIRST.indexOf(left.status) - WORST_FIRST.indexOf(right.status));
 
-/** Each name opens the dataset on the data page; there `selected` marks it, and `opens` names the block that shows it. */
-export function DatasetFreshness({ datasets, selected, opens, title = t("数据新鲜度"), note }: { datasets: DatasetHealth[]; selected?: string; opens?: string; title?: string; note?: string }): JSX.Element {
+/** What the healthcheck still holds against a dataset. Its state only says how far it reaches. */
+export const openFindings = ({ checks }: DatasetHealth, findings: HealthFinding[]): HealthFinding[] => findings.filter(({ id }) => checks.includes(id));
+
+/** How far a dataset reaches, and how many checks of the healthcheck still speak against what is in it. */
+export function DatasetState({ status, findings }: { status: DatasetStatus; findings: HealthFinding[] }): JSX.Element {
+  const failed = findings.filter(({ state }) => state === "failed").length;
+  const warned = findings.length - failed;
+  return (
+    <>
+      <span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span>
+      {failed ? <small className="ops-state" data-tone="danger">{t("{0} 项检查失败", failed)}</small> : null}
+      {warned ? <small className="ops-state" data-tone="warning">{t("{0} 项提醒", warned)}</small> : null}
+    </>
+  );
+}
+
+/** Each name opens the dataset on the data page; there `selected` marks it, and `opens` names the block that shows it.
+ *  `findings` are those of the healthcheck. */
+export function DatasetFreshness({ datasets, findings, selected, opens, title = t("数据新鲜度"), note }: { datasets: DatasetHealth[]; findings: HealthFinding[]; selected?: string; opens?: string; title?: string; note?: string }): JSX.Element {
   const pressed = useOpened(opens, selected);
   return (
     <section className="atlas-surface" aria-labelledby="ops-data-title">
@@ -23,7 +40,7 @@ export function DatasetFreshness({ datasets, selected, opens, title = t("数据�
           { header: t("数据"), cell: ({ id, label, sourcePath }) => <Link to={`/runtime?view=data&dataset=${id}`} title={sourcePath ?? undefined} aria-current={id === selected || undefined} onClick={(event) => pressed(id, event.currentTarget)}>{label}</Link> },
           { header: t("用于"), minor: true, cell: ({ feeds }) => feeds },
           { header: t("覆盖到"), short: true, cell: ({ coveredThrough }) => coveredThrough ?? t("未知") },
-          { header: t("状态"), short: true, cell: ({ status }) => <span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span> },
+          { header: t("状态"), short: true, cell: (dataset) => <DatasetState status={dataset.status} findings={openFindings(dataset, findings)} /> },
         ]}
       />
     </section>

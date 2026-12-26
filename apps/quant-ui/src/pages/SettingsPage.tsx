@@ -66,7 +66,7 @@ export function SettingsPage(): JSX.Element {
       {connections.isPending ? <StateView state="loading" detail={t("正在读取连接状态。")} />
         : connections.isError || !items ? <StateView state="unavailable" title={t("连接状态未知")} detail={t("{0}。恢复 Quant API 后重新打开这一页。", connections.error?.message ?? t("接口没有返回内容"))} />
           : <div className="connection-grid">{items.map((item) => <Connection key={item.id} item={item} onChanged={connections.refetch} />)}</div>}
-      {health ? <DatasetFreshness datasets={health.datasets} title={t("本机已有的数据")} note={t("不用在这里填密钥")} /> : error ? <StateView state="error" title={t("读不到数据集状态")} detail={error} /> : null}
+      {health ? <DatasetFreshness datasets={health.datasets} findings={health.pipeline.healthcheck.findings} title={t("本机已有的数据")} note={t("不用在这里填密钥")} /> : error ? <StateView state="error" title={t("读不到数据集状态")} detail={error} /> : null}
     </div>
   );
 }

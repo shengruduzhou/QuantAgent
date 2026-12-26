@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -72,6 +72,12 @@ class ScheduleService:
 def next_start(job_id: str, now: datetime) -> datetime:
     """When a job starts next, Beijing time."""
     return _neighbour(next(job.at for job in JOBS if job.id == job_id), now.astimezone(BEIJING), 1)
+
+
+def prices_on(session: str) -> str:
+    """The day around whose noon the daily prices of a session are here: the next one from Monday to Friday. The price
+    update asks no calendar and runs on holidays too: it brought 2026-09-30 on October 1."""
+    return next_start("price_update", datetime.combine(date.fromisoformat(session), time(15), BEIJING)).date().isoformat()
 
 
 def _neighbour(at: time, now: datetime, step: int) -> datetime:

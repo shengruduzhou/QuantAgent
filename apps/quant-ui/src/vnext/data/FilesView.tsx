@@ -2,7 +2,7 @@ import { useDeferredValue, useState } from "react";
 import { Link } from "react-router-dom";
 import type { FileIndex, FilePreview, RuntimeFile } from "../../api/data";
 import { StateView } from "../../components/StateView";
-import { useApi } from "../../hooks/useApi";
+import { untilNewest, useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, formatBytes, formatNumber } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
@@ -104,11 +104,12 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   const [picked, setPicked] = useState("");
   const needle = useDeferredValue(text.trim());
   const index = useApi<FileIndex>(["runtime-files"], "/system/runtime-index", { query: needle, kind, page, pageSize: PAGE_SIZE }, {
-    keepPrevious: true, refetchInterval: (last) => (last?.data.refreshing ? 1_000 : false),
+    keepPrevious: true, refetchInterval: (last) => untilNewest(last?.data),
   });
   if (index.error) return <StateView state="error" title={t("读不到文件列表")} detail={index.error.message} />;
   if (!index.data) return <StateView state="loading" detail={t("正在读取文件列表。服务刚启动时要扫描一遍，约几秒。")} />;
-  const { items, total, kinds, indexedAt, refreshing, hasNext } = index.data.data;
+  const { items, total, kinds, indexedAt, refreshing, refreshFailed, hasNext } = index.data.data;
+  const read = beijingTime(indexedAt) ?? t("时间未知");
   const subject = items.find(({ id }) => id === picked) ?? items.find(({ path }) => path === needle) ?? items[0];
   const everything = Object.values(kinds).reduce((sum, value) => sum + value, 0);
   const search = (change: () => void): void => {
@@ -117,7 +118,7 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   };
   const list = (
     <section className="atlas-surface" aria-label={t("文件列表")}>
-      <header className="atlas-surface-header"><h2>{t("{0} {1} 个", needle ? t("找到") : t("共"), formatNumber(total, 0))}</h2><small>{refreshing ? t("正在更新列表") : t("列表更新于 {0}", beijingTime(indexedAt) ?? t("未知"))}</small></header>
+      <header className="atlas-surface-header"><h2>{t("{0} {1} 个", needle ? t("找到") : t("共"), formatNumber(total, 0))}</h2><small>{refreshing ? t("正在更新列表") : refreshFailed ? t("上一次更新失败，列表停在 {0}，可能缺最新的文件", read) : t("列表更新于 {0}", read)}</small></header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
           <Field label={t("查找")}>{(control) => <input {...control} type="search" value={text} placeholder={t("文件名或目录")} onChange={(event) => search(() => setText(event.target.value))} />}</Field>

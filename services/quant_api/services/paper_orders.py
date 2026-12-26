@@ -96,7 +96,8 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, reason, reason_of
+from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, recorded, short_of_limit
+from services.quant_api.services.schedule import prices_on
 
 logger = logging.getLogger(__name__)
 
@@ -744,8 +745,8 @@ class PaperOrderService:
         return shares, bought
 
     def _judge(self, request: PaperOrderRequest, session: str) -> tuple[bool, list[dict[str, str]], Any, Any]:
-        """Whether an order can be entered, what would refuse it as things stand, and the last bar with the fill it would
-        give. Other waiting orders do not count."""
+        """Whether an order can be entered, what would keep it from filling as things stand, and the last bar with the
+        fill it would give without its limit. Other waiting orders do not count."""
         if never := self._never_possible(request, session):
             return False, [never], None, None
         try:
@@ -767,7 +768,8 @@ class PaperOrderService:
             figures["cash_available"] = needed, cash
             if not refused and fill and needed > cash and fill.price <= (limit or math.inf):  # the limits do not count the costs
                 refused = "cash_available"
-        return True, [self._in_figures(reason_of(refused, figures), request, session, bar)] if refused else [], bar, fill
+        against = [self._in_figures(reason_of(refused, figures), request, session, bar)] if refused else []
+        return True, against + (short_of_limit(side, fill.price, limit) if fill and limit else []), bar, fill
 
     def _in_figures(self, why: dict[str, str], request: PaperOrderRequest, session: str, bar: MarketSnapshot) -> dict[str, str]:
         """A refusal by the exchange's rules with the numbers of this order; the account's limits have theirs already."""
@@ -791,7 +793,7 @@ class PaperOrderService:
         while refused - fits > 1:
             middle = (fits + refused) // 2
             _, refusals, _, fill = self._judge(replace(request, quantity=middle * 100), session)
-            if refusals or fill is None or fill.quantity < middle * 100:
+            if any(why["code"] != SHORT_OF_LIMIT for why in refusals) or fill is None or fill.quantity < middle * 100:
                 refused = middle
             else:
                 fits = middle
@@ -1251,7 +1253,7 @@ class PaperOrderService:
             "averagePrice": payload.get("averagePrice"),
             "canonicalOrderId": payload.get("canonicalOrderId"),
             "reason": payload.get("reason"),
-            "why": reason_of(payload.get("reason")),
+            "why": recorded(payload.get("reason"), str((payload.get("request") or {}).get("side") or "")),
             "duplicate": duplicate,
             "request": payload.get("request"),
         }
@@ -1306,10 +1308,10 @@ class PaperOrderService:
             "symbol": request.symbol, "name": self.market.name(request.symbol) if self.market else None,
             "side": request.normalised_side, "quantity": request.quantity, "limitPrice": request.limit_price,
             "session": request.trade_date, "state": state, "filledQuantity": filled,
-            "why": None if state == "filled" else reason_of(record.payload.get("reason")),
+            "why": None if state == "filled" else recorded(record.payload.get("reason"), request.side),
             "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
             "sessionOver": waits and self.market.over(request.trade_date),
-            "resultOn": self.market.session_after(request.trade_date) if waits else None,
+            "resultOn": prices_on(request.trade_date) if waits else None,
             "expected": self._against(request) if waits else [],
             "fill": {
                 "price": record.payload.get("averagePrice"),
@@ -1319,8 +1321,8 @@ class PaperOrderService:
         }
 
     def _against(self, request: PaperOrderRequest) -> list[dict[str, str]] | None:
-        """What would refuse a waiting order as things stand. None while something it takes to know that cannot be read:
-        the order still waits, and can still be taken back, whatever is wrong with a table."""
+        """What would keep a waiting order from filling as things stand. None while something it takes to know that cannot
+        be read: the order still waits, and can still be taken back, whatever is wrong with a table."""
         try:
             return self._judge(request, request.trade_date)[1]
         except Exception as error:
@@ -1366,7 +1368,7 @@ class PaperOrderService:
             following, error = None, str(exc)
         stocks, quiet = self.market.on_offer(following or self.closed or "")
         return {
-            "nextSession": following, "resultOn": following and self.market.session_after(following),
+            "nextSession": following, "resultOn": following and prices_on(following),
             "calendarError": error, "panelSession": self.market.last_session(),
             "closedSession": self.closed, "stocks": stocks, "stocksQuiet": quiet, "waiting": len(self._waiting()),
             "evidence": self._evidence(), "costRates": self._cost_rates(following),
