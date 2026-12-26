@@ -93,6 +93,15 @@ def test_a_placeholder_listing_date_is_unknown_and_the_dated_list_fills_it():
     assert pd.isna(dates["C"]) and "E" not in dates
 
 
+def test_a_lost_industry_is_named_only_when_the_name_could_be_chosen():
+    """600001 is old and lost; 600002 is young, 600003 has a row, 600004 is not in the vendor's file, 600005 is not listed."""
+    names = pd.Index([f"60000{i}.SH" for i in range(1, 6)])
+    market = SimpleNamespace(symbols=names, signals=pd.DatetimeIndex(["2026-12-31"]), listed=np.array([[True, True, True, True, False]]))
+    dates = pd.DataFrame({"symbol": names, "listing_date": pd.to_datetime(["2020-01-01", "2026-06-01", "2020-01-01", "2020-01-01", "2020-01-01"])})
+    known = pd.DataFrame({"symbol": ["600003.SH"]})
+    assert F.without_industry_row(market, dates, known, ["600001", "600002", "600003", "600005"]) == ["600001.SH"]
+
+
 CALENDAR = pd.DatetimeIndex([*pd.bdate_range("2026-11-02", "2026-12-31"), *pd.bdate_range("2027-01-04", "2027-02-05")])
 
 
