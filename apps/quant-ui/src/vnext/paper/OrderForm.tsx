@@ -5,7 +5,7 @@ import { useApi } from "../../hooks/useApi";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { formatNumber } from "../../utils/format";
 import { newId } from "../../utils/id";
-import { gap, t } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 import { StockSearch } from "../market/StockSearch";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
@@ -79,7 +79,7 @@ function Estimate({ preview: { last, estimate, session, sendable, quantity, side
     <dl className="atlas-facts paper-estimate">
       {sendable ? <Fact label={t("委托日期")}>{session}<small>{t("当天北京时间 14:57（日本时间 15:57）之前可以撤回")}</small></Fact> : null}
       {side === "SELL" ? <Fact label={t("现在持有")}>{t("{0} 股", formatNumber(held, 0))}<small>{t("其中可卖 {0} 股", formatNumber(sellable, 0))}</small></Fact> : null}
-      {last ? <Fact label={t("最近的收盘价")}>{t("{0} 元", formatNumber(last.close))}<small>{last.snapshot ? t("{0} 的收盘快照，估计和检查都按它", last.date) : t("{0} 的日行情，估计和检查都按它", last.date)}</small></Fact> : null}
+      {last ? <Fact label={t("最近的收盘价")}>{t("{0} 元", formatNumber(last.close))}<small>{last.snapshot ? tx("{0} 的收盘快照，估计和检查都按它", <time>{last.date}</time>) : tx("{0} 的日行情，估计和检查都按它", <time>{last.date}</time>)}</small></Fact> : null}
       {estimate ? <>
         <Fact label={t("估计成交价")}>{t("{0} 元", formatNumber(estimate.price, 3))}<small>{t("已含滑点，其中滑点整笔合计 {0} 元，不再另扣", formatNumber(estimate.costs.slippage))}</small></Fact>
         <Fact label={t("估计成交金额")}>{t("{0} 元", formatNumber(estimate.notional))}{last && estimate.quantity < quantity ? <small>{t("按 {0} 的成交量，只能成交 {1} 股", last.date, formatNumber(estimate.quantity, 0))}</small> : null}</Fact>
