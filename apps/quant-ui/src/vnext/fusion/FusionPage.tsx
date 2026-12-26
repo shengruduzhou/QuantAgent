@@ -5,7 +5,7 @@ import { useApi } from "../../hooks/useApi";
 import { useJobs } from "../../hooks/useJobs";
 import { chinaTime, formatPercent } from "../../utils/format";
 import { LastJob } from "../operations/JobReport";
-import { ResultTable, useSubject } from "../research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import type { Column } from "../workbench/DataTable";
 import { TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
@@ -54,8 +54,10 @@ export function FusionPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("搜索记录")}>
                 <ResultTable label={t("搜索记录")} results={listed} columns={COLUMNS} name={(search) => search.id} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <Detail key={subject.id} search={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <Detail key={subject.id} search={subject} />
+              </Chosen>
             </>
           ) : <TruthNotice>{t("{0}在下面选因子，启动一次。", withdrawn ? t("现有 {0} 次搜索全部作废。", withdrawn) : t("还没有做过融合搜索。"))}</TruthNotice>}
       {options.error ? <StateView state="error" title={t("读不到认证数据")} detail={options.error.message} />

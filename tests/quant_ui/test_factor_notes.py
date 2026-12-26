@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -107,6 +109,37 @@ def test_a_high_value_means_what_the_page_says(market):
                 if not sign * found > CLEAR:
                     wrong[name, words] = round(found, 3)
     assert wrong == {}
+
+
+#: These change the scale or the sign of what is inside them, or choose between it: the terms inside decide the value.
+THROUGH = {"rank", "scale", "sign", "abs", "log", "clip", "max", "min", "where"}
+COLUMNS = {"open", "high", "low", "close", "volume", "vwap", "returns"}
+
+
+def _terms(formula: str) -> set[tuple[frozenset, frozenset]]:
+    """The terms a formula multiplies, adds or compares, each by its columns and its numbers of days."""
+    def walk(node: ast.AST) -> set[tuple[frozenset, frozenset]]:
+        if isinstance(node, ast.Call) and node.func.id in THROUGH:
+            return set().union(*map(walk, node.args))
+        if isinstance(node, (ast.Call, ast.Name)):
+            inside = list(ast.walk(node))
+            columns = frozenset(each.id for each in inside if isinstance(each, ast.Name)) & COLUMNS
+            days = frozenset(each.value for call in inside if isinstance(call, ast.Call) for each in call.args if isinstance(each, ast.Constant))
+            return {(columns, days)} if columns else set()
+        return set().union(*map(walk, ast.iter_child_nodes(node)))
+    return walk(ast.parse(formula, mode="eval").body)
+
+
+def test_no_term_of_a_formula_is_left_out_of_what_a_high_value_means():
+    """alpha040 multiplies a correlation by the rank of the volatility: with the correlation alone the page explained half of it."""
+    assert _terms("-rank(std(high, 10)) * corr(high, volume, 10)") == {(frozenset({"high"}), frozenset({10})), (frozenset({"high", "volume"}), frozenset({10}))}
+    left_out = {}
+    for name, note in NOTES.items():
+        if note["formula"] is not None:
+            named = set().union(*(_terms(formula) for formula in [*note["rises"], *note["falls"]]))
+            if missing := _terms(note["formula"]) - named:
+                left_out[name] = [(sorted(columns), sorted(days)) for columns, days in missing]
+    assert left_out == {}
 
 
 def test_every_factor_that_runs_says_what_a_high_value_means():

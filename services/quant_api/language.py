@@ -2,7 +2,8 @@
 
 The services write Chinese. `english.json` maps each of their texts, with {0} for a value, to its English version,
 and a JSON answer is translated on its way out: nothing else in the API knows about languages. Names, raw log lines
-and texts without an entry stay as they are. `tests/quant_ui/test_language.py` fails when an entry is missing."""
+and texts without an entry stay as they are. The list is read again whenever its file changes, like the register of
+decisions beside it. `tests/quant_ui/test_language.py` fails when an entry is missing."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ ENGLISH = Path(__file__).with_name("english.json")
 #: ``falls`` with the quantities named there; `tests/quant_ui/test_factor_notes.py` holds all three against the code.
 FACTOR_NOTES = Path(__file__).with_name("factor_notes.json")
 CHINESE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")
+_CHARACTERS = re.compile(r"[\u3400-\u9fff]")
 _HOLE = re.compile(r"\{(\d+)(?::([^|{}]*)\|([^{}]*))?\}")
 #: What stands before a value that begins a sentence, a line or a quotation.
 _BEGINS = re.compile(r"(?:^|[.!?\n]|\")\s*$")
@@ -41,9 +43,31 @@ def factor_notes() -> dict[str, dict[str, Any]]:
     return json.loads(FACTOR_NOTES.read_text(encoding="utf-8"))
 
 
+#: What the word list has said since this program started, and which state of the file was read last.
+#: An entry that left the file stays here: the running code may still say it.
+_learned: dict[str, str] = {}
+_read_at: tuple[int, int] | None = None
+
+
+def _keep_up() -> None:
+    """Reads the word list again after its file changed. The register is read for every answer; a program that knew only
+    the words of its start showed whatever was written into the register later in Chinese."""
+    global _read_at
+    try:
+        found = ENGLISH.stat()
+        if _read_at == (now := (found.st_mtime_ns, found.st_size)):
+            return
+        _learned.update(json.loads(ENGLISH.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return  # it is being written; the next answer looks again
+    _read_at = now
+    for known in (_book, _names, translate):
+        known.cache_clear()
+
+
 @lru_cache(maxsize=1)
 def _book() -> tuple[dict[str, str], list[tuple[str, re.Pattern[str], str, list[int]]]]:
-    words: dict[str, str] = json.loads(ENGLISH.read_text(encoding="utf-8"))
+    words: dict[str, str] = dict(_learned or json.loads(ENGLISH.read_text(encoding="utf-8")))
     for note in factor_notes().values():
         words |= {note["zh"]: note["en"], **dict([*note["rises"].values(), *note["falls"].values()])}
     patterns = []
@@ -99,12 +123,14 @@ def translate(text: str) -> str:
     if inner := re.fullmatch(r"(.+?)\s*（([^（）]+)）", text, re.DOTALL):
         return f"{translate(inner[1])} ({_within(inner[2])})"
     for chinese, english in _BREAKS:
-        if chinese in text.rstrip(chinese):
-            first, *others = [part for part in text.split(chinese) if part.strip()]
-            goes_on = _within if english in {", ", "; ", ": "} else translate
-            return english.join([translate(first), *map(goes_on, others)]) + (english.rstrip() if text.endswith(chinese) else "")
-        if text.endswith(chinese):
-            return translate(text.rstrip(chinese)) + english.rstrip()
+        if chinese not in text:
+            continue
+        first, *others = [part for part in text.split(chinese) if part.strip()] or [""]
+        goes_on = _within if english in {", ", "; ", ": "} else translate
+        joined = english.join([translate(first), *map(goes_on, others)]) + (english.rstrip() if text.endswith(chinese) else "")
+        # A sentence of which the book knows no part stays as it was written; only a list of names gets English commas.
+        untold = _CHARACTERS.findall(text)
+        return text if untold and chinese != "、" and _CHARACTERS.findall(joined) == untold else joined
     words_apart = " ".join(map(translate, text.split(" "))) if " " in text else text
     return text if CHINESE.search(words_apart) else words_apart  # "跑赢的年份 3"; half a sentence is no help
 
@@ -113,6 +139,7 @@ def translate_json(body: bytes, keep: frozenset[str] = frozenset()) -> bytes:
     """Translates the texts of a JSON document, but no field name, nothing that stays as it is, and no field to keep."""
     if body.isascii() and rb"\u" not in body:
         return body
+    _keep_up()
     return json.dumps(_translated(json.loads(body), keep), ensure_ascii=False, separators=(",", ":")).encode()
 
 

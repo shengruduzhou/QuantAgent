@@ -11,9 +11,10 @@ import { useApi } from "../hooks/useApi";
 import { formatNumber, formatPercent } from "../utils/format";
 import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval";
 import { StateIcon } from "../vnext/operations/StateIcon";
+import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
-import { ResultTable, useSubject } from "../vnext/research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
@@ -152,6 +153,7 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
                 : <StateView state="error" title={t("读不到净值")} detail={equity.error?.message ?? t("净值文件是空的。")} />}
         </div>
       </section>
+      <AgainstIndexes run={run} />
       <Basis run={run} />
       {run.capabilities.trades ? <BacktestOrders key={run.id} backtestId={run.id} /> : null}
     </>
@@ -188,8 +190,10 @@ export function BacktestLabPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("回测列表")}>
                 <ResultTable label={t("回测列表")} results={listed} columns={columnsFor(runs)} name={titleOf} note={folderOf} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <BacktestDetail run={subject} control={controlOf(subject, runs)} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <BacktestDetail run={subject} control={controlOf(subject, runs)} />
+              </Chosen>
             </>
           )}
     </div>

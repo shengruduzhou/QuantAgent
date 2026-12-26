@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import hashlib
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import time
 
 import pandas as pd
@@ -23,6 +25,7 @@ from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from services.quant_api.services import feedback, market_day, schedule
 from services.quant_api.services.feedback import FeedbackService
+from services.quant_api.services.paper_market import PaperMarket
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,6 +85,48 @@ def test_a_stock_has_a_chart_without_a_data_key(client, runtime):
     assert (stock["asOf"], stock["adjustment"], stock["snapshot"]["prevClose"]) == ("2026-05-21", "none", 10.0)
     assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
     assert client.get("/api/market/stocks/Z.SZ/local").json()["status"] == "empty"
+
+
+def test_the_newest_price_of_a_stock_comes_from_the_snapshot_and_its_bars_do_not(client, runtime):
+    _priced(runtime)
+    _classified(runtime, ("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("H.SZ", "SW2021:银行", "SW2021", pd.NaT))
+    _snapshot(runtime, "2026-05-22", [("A.SZ", 12.1, 11.0, 4e8), ("688001.SH", 90.0, 100.0, 6e8)])
+    stock = client.get("/api/market/stocks/A.SZ/local").json()["data"]
+    assert (stock["asOf"], stock["barsThrough"], stock["bars"][-1]["datetime"]) == ("2026-05-22", "2026-05-21", "2026-05-21")
+    assert (stock["snapshot"]["lastPrice"], stock["snapshot"]["prevClose"], stock["flags"]) == (12.1, 11.0, {"st": False, "limit": "up"})
+    assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
+    assert (stock["industry"]["name"], stock["industry"]["date"], stock["industry"]["up"], stock["industry"]["stocks"]) == ("银行", "2026-05-22", 1, 1)
+    untracked = client.get("/api/market/stocks/688001.SH/local").json()["data"]  # a board the panel does not follow
+    assert (untracked["name"], untracked["snapshot"]["lastPrice"], untracked["bars"], untracked["barsThrough"]) == ("万科A", 90.0, [], None)
+    assert (untracked["industry"], untracked["industryAsOf"]) == (None, "2025-08-29")  # nobody has classed it since: unknown, not "in none"
+    # B did not trade that day: its last bar is the newest there is.
+    halted = client.get("/api/market/stocks/B.SZ/local").json()["data"]
+    assert (halted["asOf"], halted["snapshot"]["lastPrice"]) == ("2026-05-21", 5.0)
+
+
+def test_the_change_of_an_ex_date_stays_the_one_of_the_exchange_when_the_panel_has_the_day(client, runtime):
+    """In the evening the page said +4.76%; at noon of the next day, with the same close, +10% against the raw close before."""
+    _priced(runtime)
+    _snapshot(runtime, "2026-05-21", [("A.SZ", 11.0, 10.5, 4e8)])
+    stock = client.get("/api/market/stocks/A.SZ/local").json()["data"]
+    assert (stock["asOf"], stock["barsThrough"], stock["bars"][-1]["close"]) == ("2026-05-21", "2026-05-21", 11.0)
+    assert (stock["snapshot"]["prevClose"], stock["snapshot"]["changePercent"]) == (10.5, pytest.approx(4.7619, abs=1e-4))
+
+
+def test_a_code_nobody_knows_is_named_so(client, runtime):
+    asked = lambda symbol, **headers: client.get(f"/api/market/stocks/{symbol}/local", headers=headers).json()
+    assert asked("123456.SH")["issues"] == []  # without a security list nobody can say
+    _listed(runtime, ("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("G.SZ", "旧", "delisted", "SZ_Main", "1999-01-01"))
+    assert asked("123456.SH")["issues"][0]["message"] == "证券主表里没有 123456.SH。请核对代码，或者用名称查找。"
+    _priced(runtime)
+    _snapshot(runtime, "2026-05-22", [("A.SZ", 12.1, 11.0, 4e8), ("N.SZ", 9.0, 9.0, 1e8)])
+    unknown = asked("123456.sh")
+    assert (unknown["data"], [issue["code"] for issue in unknown["issues"]]) == (None, ["unknown_symbol"])
+    assert unknown["issues"][0]["message"] == "证券主表和 2026-05-22 的收盘快照里都没有 123456.SH。请核对代码，或者用名称查找。"
+    english = asked("123456.SH", **{"Accept-Language": "en"})["issues"][0]["message"]
+    assert english == "Neither the security master nor the closing snapshot of 2026-05-22 has 123456.SH. Check the code, or search by the Chinese name."
+    assert (asked("G.SZ")["data"], asked("G.SZ")["issues"]) == (None, [])  # known, but without prices on this machine
+    assert asked("N.SZ")["data"]["snapshot"]["lastPrice"] == 9.0  # listed after the list was made
 
 
 @pytest.mark.parametrize("groups,read", [
@@ -172,12 +217,30 @@ def test_unknown_flags_are_unknown_and_not_zero(client, runtime):
     assert [client.get("/api/market/day").json()["data"]["sessions"][-1][key] for key in ("limitUp", "limitDown")] == [None, None]
 
 
+def _bars(rows):
+    bars = pd.DataFrame(rows, columns=["symbol", "close", "prev_close", "amount"])
+    return bars.assign(open=bars["prev_close"], high=bars["close"], low=bars["prev_close"], volume=1e6)
+
+
+def _calendar(runtime, *days):
+    path = runtime / "data/u0/pit/trading_calendar.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"trade_date": pd.to_datetime(list(days))}).to_parquet(path, index=False)
+
+
+def _classified(runtime, *rows):
+    path = runtime / market_day.INDUSTRY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
+    (path.parent / "manifest.json").write_text('{"end_date": "2025-08-29"}', encoding="utf-8")
+
+
 def _snapshot(runtime, day, rows, limits=None):
     folder = runtime / market_day.SNAPSHOTS / day
     folder.mkdir(parents=True)
-    pd.DataFrame(rows, columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
-    pd.DataFrame(limits or [(row[0], round(row[2] * 1.1, 2), round(row[2] * 0.9, 2)) for row in rows],
-                 columns=["symbol", "limit_up", "limit_down"]).to_parquet(folder / "security_evidence.parquet", index=False)
+    _bars(rows).to_parquet(folder / "daily_bars.parquet", index=False)
+    pd.DataFrame(limits or [(row[0], round(row[2] * 1.1, 2), round(row[2] * 0.9, 2)) for row in rows], columns=["symbol", "limit_up", "limit_down"]
+                 ).assign(risk_warning=False, security_name="万  科Ａ", prev_close=[row[2] for row in rows]).to_parquet(folder / "security_evidence.parquet", index=False)
     files = {name: {"sha256": hashlib.sha256((folder / name).read_bytes()).hexdigest()} for name in ("daily_bars.parquet", "security_evidence.parquet")}
     (folder / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
     return folder
@@ -188,6 +251,7 @@ MONDAY = [("A.SZ", 11.0, 11.0, 4e8), ("B.SZ", 18.9, 18.0, 1e8), ("C.SH", 5.5, 5.
 
 def test_the_headline_counts_every_stock_that_traded_and_never_the_tracked_ones_in_silence(client, runtime):
     _panel(runtime, THREE_DAYS)
+    _calendar(runtime, "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22")
     assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
     _snapshot(runtime, "2026-12-21", MONDAY)
     day = client.get("/api/market/day").json()["data"]
@@ -200,36 +264,76 @@ def test_the_headline_counts_every_stock_that_traded_and_never_the_tracked_ones_
     assert friday.name not in whole["sourcePath"] and "2026-12-21" in whole["sourcePath"]
 
 
+def test_the_evening_shows_the_day_and_the_panel_keeps_its_own_date(client, runtime):
+    # The panel gets Tuesday at noon on Wednesday; the closing snapshot has it on Tuesday evening.
+    _panel(runtime, THREE_DAYS)
+    _calendar(runtime, "2026-12-18", "2026-12-21", "2026-12-22")
+    _classified(runtime, ("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("688001.SH", "SW2021:电子", "SW2021", pd.NaT), ("C.SH", "SW2021:电子", "SW2021", pd.NaT))
+    _snapshot(runtime, "2026-12-21", MONDAY)
+    _snapshot(runtime, "2026-12-22", [("A.SZ", 12.0, 11.0, 5e8), ("688001.SH", 99.0, 90.0, 7e8)])
+    day = client.get("/api/market/day").json()["data"]
+    assert (day["date"], day["wholeMarket"]["date"], day["wholeMarket"]["stocks"], day["wholeMarket"]["valueTradedBefore"]) == ("2026-12-22", "2026-12-22", 2, 2.1e9)
+    assert (day["tracked"]["date"], day["sessions"][-1]["date"]) == ("2026-12-21", "2026-12-21")
+    assert [(row["name"], row["stocks"], row["median"]) for row in day["industries"]["rows"]] == [("电子", 1, 0.1), ("银行", 1, 0.090909)]
+    assert [row["symbol"] for row in day["mostTraded"]] == ["688001.SH", "A.SZ"]
+    assert [(row["symbol"], row["name"]) for row in client.get("/api/market/industries/电子").json()["data"]] == [("688001.SH", "万科A")]
+
+
+@pytest.mark.parametrize(("held", "calendar", "behind"), [
+    (THREE_DAYS, ("2026-12-18", "2026-12-21", "2026-12-22"), 1),
+    (THREE_DAYS[:5], ("2026-12-18", "2026-12-21", "2026-12-22"), 2),
+    (THREE_DAYS, ("2026-12-18", "2026-12-21"), None),  # it ends too early to say
+    (THREE_DAYS, (), None),
+])
+def test_how_many_sessions_the_tracked_prices_lack_is_counted_in_the_calendar(client, runtime, held, calendar, behind):
+    _panel(runtime, held)
+    if calendar:
+        _calendar(runtime, *calendar)
+    _snapshot(runtime, "2026-12-22", [("A.SZ", 12.0, 11.0, 5e8)])
+    assert client.get("/api/market/day").json()["data"]["tracked"]["sessionsBehind"] == behind
+
+
+def test_only_a_folder_named_after_a_day_is_a_snapshot(client, runtime):
+    """A copy put aside under published/ broke the market page, and the paper account took its name for a day."""
+    _panel(runtime, THREE_DAYS)
+    folder = _snapshot(runtime, "2026-12-21", MONDAY)
+    for name in ("2026-12-21.bak", "2026-12-21 (1)", "20261222", "2026-13-45", "old-2026-12-21"):
+        shutil.copytree(folder, folder.with_name(name))
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"]["date"] == "2026-12-21"
+    assert PaperMarket(runtime).evidence([])[0] == "2026-12-21"
+
+
 def test_a_changed_table_is_no_snapshot_and_unknown_limits_are_not_zero(client, runtime):
     _panel(runtime, THREE_DAYS)
     folder = _snapshot(runtime, "2026-12-21", MONDAY, limits=[(row[0], None, None) for row in MONDAY])
     whole = client.get("/api/market/day").json()["data"]["wholeMarket"]
     assert (whole["limitUp"], whole["limitDown"], whole["up"]) == (None, None, 3)
-    pd.DataFrame(MONDAY[:2], columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
+    _bars(MONDAY[:2]).to_parquet(folder / "daily_bars.parquet", index=False)
     assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
+
+
+def _listed(runtime, *rows):
+    master = runtime / "data" / "u0" / "security_master.parquet"
+    master.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=["symbol", "name", "status", "board", "listing_date"]).assign(
+        listing_date=lambda table: pd.to_datetime(table["listing_date"])).to_parquet(master, index=False)
 
 
 def test_the_tracked_stocks_say_what_they_lack(client, runtime):
     _panel(runtime, THREE_DAYS)
-    master = runtime / "data" / "u0" / "security_master.parquet"
-    master.parent.mkdir(parents=True)
-    pd.DataFrame([("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("B.SZ", "乙", "listed", "ChiNext", "2020-09-25"), ("C.SH", "丙", "listed", "SH_Main", None),
-                  ("D.SH", "丁", "listed", "STAR", "2019-07-22"), ("E.SZ", "戊", "listed", "ChiNext", "2023-03-01")],
-                 columns=["symbol", "name", "status", "board", "listing_date"]).assign(listing_date=lambda rows: pd.to_datetime(rows["listing_date"])).to_parquet(master, index=False)
-    assert client.get("/api/market/day").json()["data"]["tracked"] == {"stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
+    _listed(runtime, ("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("B.SZ", "乙", "listed", "ChiNext", "2020-09-25"), ("C.SH", "丙", "listed", "SH_Main", None),
+            ("D.SH", "丁", "listed", "STAR", "2019-07-22"), ("E.SZ", "戊", "listed", "ChiNext", "2023-03-01"))
+    assert client.get("/api/market/day").json()["data"]["tracked"] == {
+        "date": "2026-12-21", "sessionsBehind": None, "stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
     english = client.get("/api/market/day", headers={"Accept-Language": "en"}).json()["data"]["tracked"]["without"]
     assert english == ["STAR", "stocks listed after 2020-09-25"]
 
 
 def test_industries_use_the_current_classification_only(client, runtime):
     _panel(runtime, THREE_DAYS)
-    path = runtime / market_day.INDUSTRY
-    path.parent.mkdir(parents=True)
-    pd.DataFrame([("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT),
-                  ("A.SZ", "SW2014:电子", "SW2014", pd.NaT), ("B.SZ", "SW2021:电子", "SW2021", pd.Timestamp("2023-07-03")),  # another system; left that industry
-                  ("C.SH", "SW2021:煤炭", "SW2021", pd.Timestamp("2024-07-01"))],
-                 columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
-    (path.parent / "manifest.json").write_text('{"end_date": "2025-08-29"}', encoding="utf-8")
+    _classified(runtime, ("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT),
+                ("A.SZ", "SW2014:电子", "SW2014", pd.NaT), ("B.SZ", "SW2021:电子", "SW2021", pd.Timestamp("2023-07-03")),  # another system; left that industry
+                ("C.SH", "SW2021:煤炭", "SW2021", pd.Timestamp("2024-07-01")))
     industries = client.get("/api/market/day").json()["data"]["industries"]
     assert (industries["unclassified"], industries["asOf"]) == (1, "2025-08-29")
     assert industries["rows"] == [{"name": "银行", "label": "银行", "stocks": 2, "up": 1, "median": 0.025, "valueTraded": 5e8}]
@@ -337,6 +441,59 @@ def test_only_notes_nobody_has_finished_with_use_up_the_room(client, monkeypatch
     service.answer(first, state="done", text="")
     service.answer(second, state="declined", text="")
     assert [client.post("/api/feedback", json=NOTE).status_code for _ in range(3)] == [201, 201, 422]
+
+
+def test_a_note_can_be_taken_back_until_somebody_has_decided_on_it(client, runtime):
+    kept, wrong = (client.post("/api/feedback", json=NOTE).json()["data"]["id"] for _ in range(2))
+    assert client.delete(f"/api/feedback/{wrong}").json()["data"] == {"id": wrong}
+    assert [note["id"] for note in client.get("/api/feedback").json()["data"]] == [kept]
+    assert client.delete(f"/api/feedback/{wrong}").status_code == 404
+    client.app.state.services.feedback.answer(kept, state="planned", text="")
+    refused = client.delete(f"/api/feedback/{kept}")
+    assert (refused.status_code, refused.json()["detail"]) == (409, "这条反馈已经有人处理，不能收回")
+    outside = runtime / "20261225T010203-abcdef.json"
+    outside.write_text(json.dumps({"state": "open"}), encoding="utf-8")
+    assert client.delete("/api/feedback/..%2F20261225T010203-abcdef").status_code == 404
+    assert client.delete("/api/feedback/20261225T010203-abcdef").status_code == 404 and outside.is_file()
+    assert [note["id"] for note in client.get("/api/feedback").json()["data"]] == [kept]
+
+
+def test_a_note_is_either_answered_or_taken_back(client, runtime, monkeypatch):
+    """The agents answer in a process of their own. A note taken back between their reading and their writing came back answered."""
+    note = client.post("/api/feedback", json=NOTE).json()["data"]["id"]
+    has_read, go_on, write = Event(), Event(), FeedbackService._write
+
+    def slowly(self, row):
+        has_read.set()
+        assert go_on.wait(10)
+        write(self, row)
+
+    monkeypatch.setattr(FeedbackService, "_write", slowly)
+    with ThreadPoolExecutor(2) as pool:
+        answered = pool.submit(FeedbackService(runtime).answer, note, state="planned", text="下周")
+        assert has_read.wait(10)
+        taken_back = pool.submit(client.delete, f"/api/feedback/{note}")
+        with pytest.raises(TimeoutError):
+            taken_back.result(0.5)  # it waits until the answer is written
+        go_on.set()
+        assert answered.result(10)["state"] == "planned"
+        assert (taken_back.result(10).status_code, taken_back.result().json()["detail"]) == (409, "这条反馈已经有人处理，不能收回")
+    assert [(row["id"], row["answer"]) for row in client.get("/api/feedback").json()["data"]] == [(note, "下周")]  # the lock is no note
+
+
+@pytest.mark.parametrize("content", [b"{", b"\xff", b"[]", b"3", b'{"text": "x"}', b'{"state": "mine"}'])
+def test_a_file_that_holds_no_note_is_named_so_and_not_taken_back(client, runtime, content):
+    path = runtime / "ui_feedback" / "20261225T010203-abcdef.json"
+    path.parent.mkdir()
+    path.write_bytes(content)
+    assert [(row["id"], row["text"], row["state"]) for row in client.get("/api/feedback").json()["data"]] == [(path.stem, None, "open")]
+    assert client.post("/api/feedback", json=NOTE).status_code == 201  # the count of open notes goes on
+    for language, words in {"zh": "这条反馈的文件读不出来，不能收回", "en": "The file of this comment cannot be read, so it cannot be taken back"}.items():
+        refused = client.delete(f"/api/feedback/{path.stem}", headers={"Accept-Language": language})
+        assert (refused.status_code, refused.json()["detail"]) == (409, words)
+    assert path.read_bytes() == content
+    with pytest.raises(ValueError, match="no note"):
+        FeedbackService(runtime).answer(path.stem, state="done", text="")
 
 
 def test_a_damaged_note_stays_visible_and_an_id_cannot_leave_the_folder(runtime):

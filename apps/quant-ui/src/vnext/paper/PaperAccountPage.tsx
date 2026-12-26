@@ -42,7 +42,7 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
             <div><dt>{t("结果")}</dt><dd>{check ? <>{check.approved ? t("通过") : t("未通过")}<small>{beijingTime(check.decided_at)}</small></> : <Unmeasured label={t("没有运行过")} reason={risk.reasons.lastPortfolioCheck} />}</dd></div>
             {check?.failed_checks.length ? <div><dt>{t("未过项")}</dt><dd>{check.failed_checks.map(checkName).join(t("、"))}</dd></div> : null}
             {risk.industryLimit?.asOf ? <div><dt>{t("行业归属")}</dt><dd>{t("申万一级行业")}<small>{t("变更记录截至 {0}", risk.industryLimit.asOf)}</small></dd></div> : null}
-            <div><dt>{t("估值行情")}</dt><dd>{t("{0} 只股票有价格", risk.valuationMarks.count)}</dd></div>
+            <div><dt>{t("估值行情")}</dt><dd>{account.holdings.length ? t("{0} 只股票有价格", risk.valuationMarks.count) : t("没有持仓，不需要估值价格")}</dd></div>
           </dl>
         </div>
       </section>
@@ -74,7 +74,9 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const tracked = useMarketDay().data?.data?.tracked;
   const { riskState: risk, progress } = account;
   const blockers = accountBlockers(account);
-  const possible = progress.nextSession ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。", progress.nextSession) : null;
+  const { nextSession, resultOn } = progress;
+  const possible = !nextSession ? null : resultOn ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。结果在 {1} 中午前后（北京时间）能看到。", nextSession, resultOn)
+    : t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。", nextSession);
   return (
     <>
       {blockers.length ? (

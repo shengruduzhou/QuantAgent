@@ -52,7 +52,7 @@ function Entry({ label, hint, wrong, value, whole, input, onType, onDone }: {
 }
 
 /** What became of a press of a button. The latest one takes the focus. */
-export function Notice({ tone, latest, children }: { tone: "success" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
+export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
   return <p ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</p>;
 }
 
@@ -65,12 +65,13 @@ const missesLimit = ({ estimate, limitPrice, side }: PaperPreview): boolean =>
   Boolean(limitPrice && estimate && (side === "BUY" ? estimate.price > limitPrice : estimate.price < limitPrice));
 
 /** What the order would cost at the last close. The price of its own session is not known to anyone yet. */
-function Estimate({ preview: { last, estimate, session, sendable, quantity, side, held, sellable } }: { preview: PaperPreview }): JSX.Element {
+function Estimate({ preview: { last, newer, estimate, session, sendable, quantity, side, held, sellable } }: { preview: PaperPreview }): JSX.Element {
   return (
     <dl className="atlas-facts paper-estimate">
       {sendable ? <Fact label={t("委托日期")}>{session}<small>{t("当天北京时间 14:57（日本时间 15:57）之前可以撤回")}</small></Fact> : null}
       {side === "SELL" ? <Fact label={t("现在持有")}>{t("{0} 股", formatNumber(held, 0))}<small>{t("其中可卖 {0} 股", formatNumber(sellable, 0))}</small></Fact> : null}
-      {last ? <Fact label={t("最近收盘价")}>{t("{0} 元", formatNumber(last.close))}<small>{last.date}</small></Fact> : null}
+      {last ? <Fact label={t("最近的收盘价（日行情）")}>{t("{0} 元", formatNumber(last.close))}<small>{t("{0}，估计和检查都按它", last.date)}</small></Fact> : null}
+      {newer ? <Fact label={t("最新价（收盘快照）")}>{t("{0} 元", formatNumber(newer.close))}<small>{t("{0}，还不能用来计价，只供参考", newer.date)}</small></Fact> : null}
       {estimate ? <>
         <Fact label={t("估计成交价")}>{t("{0} 元", formatNumber(estimate.price, 3))}<small>{t("已含滑点，整笔合计 {0} 元，不再另扣", formatNumber(estimate.costs.slippage))}</small></Fact>
         <Fact label={t("估计成交金额")}>{t("{0} 元", formatNumber(estimate.notional))}{estimate.quantity < quantity ? <small>{t("按最近一天的成交量，只能成交 {0} 股", formatNumber(estimate.quantity, 0))}</small> : null}</Fact>
@@ -176,7 +177,13 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
           const row = rowOf(sent);
           const latest = id === send.variables?.order.key ? result : undefined;
           if (row && row.state !== "waiting") return null;
-          if (row || !failed) return <Notice key={id} tone="success" latest={latest}>{t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}</Notice>;
+          if (row || !failed) {
+            const against = row?.expected?.map(({ text }) => text).join(t("；"));
+            return (
+              <Notice key={id} tone={against ? "warning" : "success"} latest={latest}>
+                {t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}{against ? gap + t("按最近的收盘价会被拒绝：{0}。", against) : null}
+              </Notice>);
+          }
           return (
             <Notice key={id} tone="danger" latest={latest}>
               {unknown(sent) ? t("没有收到服务的回答，不知道收到了这笔委托没有：{0}，委托日期 {1}。再提交这一笔也不会重复下单。", words, tradeDate)

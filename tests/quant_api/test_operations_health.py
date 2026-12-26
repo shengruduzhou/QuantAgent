@@ -219,7 +219,7 @@ def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service:
                  _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)", since="2026-12-18", days=9))
     pipeline = service.view(NOW)["pipeline"]
     assert (pipeline["status"], pipeline["reason"]) == ("failed", "运行跑完了，但 1 项检查失败：行情完整性")
-    assert pipeline["todo"].startswith("每日流水线不用你马上处理") and "由你" in pipeline["todo"]
+    assert pipeline["todo"].startswith("不用动手修") and "由你决定" in pipeline["todo"]  # not "nothing to do", and then a question
     (finding,) = pipeline["healthcheck"]["findings"]
     assert finding["details"][0]["text"] == "5 只股票共有 240 个无法解释的缺失交易日"
     assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day
@@ -292,6 +292,8 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("EVIDENCE_STALE delistings as of 2026-12-01", "退市登记只更新到 2026-12-01"),
     ("EVIDENCE_READ_FAILED halts SZSE 2026-04: ConnectionError: SZSE page 1: HTTPConnectionPool(host='x')",
      "深市停复牌登记 2026-04 读取失败（ConnectionError）"),
+    ("EVIDENCE_READ_FAILED halts SZSE 2026-07: TimeoutError: the read operation timed out", "深市停复牌登记 2026-07 那一段读取超时"),
+    ("EVIDENCE_READ_FAILED halts SSE 2026-07: ConnectTimeout: SSE page 1", "沪市停复牌登记 2026-07 那一段读取超时"),
     ("EVIDENCE_READ_FAILED halts SSE refused: the read lacks 3 known halts: 600000.SH@2026-06-01",
      "沪市停复牌登记的新结果少了 3 条已知停牌，没有采用"),
     ("PANEL_FRESHNESS_UNKNOWN FileNotFoundError: x", "这项检查没有做成（FileNotFoundError）"),
@@ -596,6 +598,15 @@ def test_a_refresh_counts_only_when_every_stock_was_asked(service: OperationsHea
     assert row["detail"].endswith("最近一次抓取没有完成，现在用的是备用来源")
 
 
+def test_only_what_a_person_can_do_by_hand_comes_with_a_command_that_runs_as_it_is(service: OperationsHealthService) -> None:
+    """A tester pasted "scripts/…py" from a page into a shell: not found."""
+    commands = {row["id"]: row["command"] for row in service.view(NOW)["datasets"]}
+    assert [name for name, command in commands.items() if command] == ["eod_snapshot"]
+    folder, program = commands["eod_snapshot"].split(" && ")
+    assert folder == f"cd {service.settings.project_root}" and program.endswith("scripts/u0_eod_snapshot.py capture --allow-network")
+    assert (Path(__file__).parents[2] / "scripts/u0_eod_snapshot.py").is_file()
+
+
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
     broken = service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet"
     broken.write_text("{}", encoding="utf-8")
@@ -653,5 +664,5 @@ def test_every_clock_time_names_its_zone(service: OperationsHealthService) -> No
 
 def test_each_dataset_names_a_script_that_exists(service) -> None:
     for item in service.view(NOW)["datasets"]:
-        named = re.findall(r"scripts/\w+\.(?:py|sh)", item["updatedBy"])
+        named = re.findall(r"scripts/\w+\.(?:py|sh)", f"{item['updatedBy']} {item['command']}")
         assert named and all((ROOT / name).is_file() for name in named), item

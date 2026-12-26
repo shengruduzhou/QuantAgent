@@ -79,6 +79,8 @@ export interface DatasetHealth {
   cadence: "daily" | "reference" | "snapshot";
   /** Which script refreshes it, and when. */
   updatedBy: string;
+  /** What a person has to run, ready to paste; null when there is nothing to do by hand. */
+  command: string | null;
   coveredThrough: string | null;
   sessionsBehind: number | null;
   sourcePath: string | null;

@@ -243,11 +243,12 @@ def test_a_discovery_on_other_data_is_withdrawn_and_an_unfinished_one_is_absent(
 # --------------------------------------------------------------------------- #
 
 
-def test_only_a_measured_factor_can_be_approved(quant_ui_settings, certified_panel) -> None:
-    _evaluate(quant_ui_settings, [_row("alpha001", 0.02), _row("alpha096", "")])
+def test_only_a_factor_with_a_valid_reading_can_be_approved(quant_ui_settings, certified_panel) -> None:
+    """alpha005 has a reading, made with an average price that was not adjusted; alpha096 has none."""
+    _evaluate(quant_ui_settings, [_row("alpha001", 0.02), _row("alpha005", 0.03), _row("alpha096", "")])
     app = create_app(quant_ui_settings)
-    codes = {name: request(app, "POST", f"/api/factors/{name}/reviews", json={"action": "approve", "note": "看过衰减"}).status_code for name in ("alpha001", "alpha096")}
-    assert codes == {"alpha001": 200, "alpha096": 422}
+    codes = {name: request(app, "POST", f"/api/factors/{name}/reviews", json={"action": "approve", "note": "看过衰减"}).status_code for name in ("alpha001", "alpha005", "alpha096")}
+    assert codes == {"alpha001": 200, "alpha005": 422, "alpha096": 422}
 
 
 def test_a_review_is_appended_and_changes_nothing_else(quant_ui_settings) -> None:
@@ -261,6 +262,6 @@ def test_a_review_is_appended_and_changes_nothing_else(quant_ui_settings) -> Non
     assert set(notes) == {"先看拥挤度", "暂时不用"}
     assert _overview(quant_ui_settings) == before
     unmeasured = request(app, "POST", "/api/factors/alpha102/reviews", json={"action": "approve", "note": "看起来不错"})
-    assert unmeasured.status_code == 422 and "没有读数" in unmeasured.json()["detail"]
+    assert unmeasured.status_code == 422 and "没有可以引用的读数" in unmeasured.json()["detail"]
     assert request(app, "GET", "/api/factors/nope/reviews").status_code == 404
     assert request(app, "POST", "/api/factors/nope/reviews", json={"action": "reject", "note": "abc"}).status_code == 404

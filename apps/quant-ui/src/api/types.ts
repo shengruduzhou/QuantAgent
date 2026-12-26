@@ -416,6 +416,26 @@ export interface Preregistration {
   sourcePath: string;
 }
 
+/** A judged book beside the big indexes and with its market risk sold in index futures. A description: it decides nothing. */
+export interface AgainstIndexes {
+  /** Cash kept for the margin of the futures, as a share of the stocks. */
+  reserve: number;
+  beside: Array<{
+    code: string;
+    annualReturn: number;
+    maxDrawdown: number;
+    /** Percentage points per year over the index, with the 95% interval. */
+    excess: { point: number; low: number; high: number };
+    /** Largest fall of the book's value relative to the index: a positive magnitude. */
+    behind: number;
+    beta: number;
+  }>;
+  /** Not hedged, but with as much cash as a hedged account keeps. */
+  sameCash: { annualReturn: number; maxDrawdown: number };
+  /** `discount` and `fees` in percentage points of the whole account per year; below zero is a cost. */
+  hedged: Array<{ id: string; annualReturn: number; maxDrawdown: number; beta: number; discount: number; fees: number }>;
+}
+
 export interface BacktestSummary extends StandingFields {
   id: string;
   name: string;
@@ -458,6 +478,8 @@ export interface BacktestSummary extends StandingFields {
   quarantineOverlap: string[];
   /** The pre-registered experiment that judged this run, when there is one. */
   preregistration: Preregistration | null;
+  /** Null where nobody promised the comparison, and for the control. */
+  againstIndexes: AgainstIndexes | null;
 }
 
 export interface EquityPoint {

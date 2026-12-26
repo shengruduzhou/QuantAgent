@@ -27,7 +27,7 @@ from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, read_published
+from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 #: The opening call auction: from here on, the prices of a session begin to be known.
@@ -84,6 +84,10 @@ class PaperMarket:
         if at == len(sessions):
             raise CalendarUnreadable("交易日历里没有下一个交易日")
         return sessions[at]
+
+    def session_after(self, day: str) -> str | None:
+        """The session after a day, on which its prices come in; None where the calendar does not say."""
+        return next((each.isoformat() for each in read_sessions(self.root)[0] if each.isoformat() > day), None)
 
     def closing_auction_begun(self, session: str) -> bool:
         return self.now() >= datetime.combine(date.fromisoformat(session), CLOSING_AUCTION, BEIJING)
@@ -306,8 +310,7 @@ class PaperMarket:
 
     def evidence(self, sessions: list[str]) -> tuple[str | None, str | None]:
         """The last session with a closing snapshot, and the first that still can and has to get one: it is taken on its day."""
-        folders = sorted((path.name for path in (self.root / SNAPSHOTS).glob("*-*-*")), reverse=True)
-        last = next((day for day in folders if self._captured(day) is not None), None)
+        last = next((day for day in published_days(self.root) if self._captured(day) is not None), None)
         today = self.now().date().isoformat()
         return last, next((day for day in sessions if day >= today and day > (last or "")), None)
 

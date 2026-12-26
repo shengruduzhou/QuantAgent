@@ -1,7 +1,7 @@
 import { ChatText } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { apiPost } from "../../api/client";
+import { apiDelete, apiPost } from "../../api/client";
 import { useApi } from "../../hooks/useApi";
 import { language, t } from "../../i18n";
 import { beijingTime } from "../../utils/format";
@@ -32,6 +32,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
     mutationFn: () => apiPost<FeedbackNote>("/feedback", { page, kind, text: text.trim(), language, width: window.innerWidth }),
     onSuccess: () => { setText(""); void client.invalidateQueries({ queryKey: ["feedback"] }); },
   });
+  const withdraw = useMutation({ mutationFn: (id: string) => apiDelete(`/feedback/${id}`), onSettled: () => void client.invalidateQueries({ queryKey: ["feedback"] }) });
   useEffect(() => {
     if (!open) return undefined;
     field.current?.focus();
@@ -55,6 +56,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             {send.error ? <p role="alert">{send.error.message}</p> : null}
             {send.isSuccess && !text ? <p role="status">{t("已保存。处理后在下面答复。")}</p> : null}
           </form>
+          {withdraw.error ? <p role="alert">{t("没有收回：{0}。", withdraw.error.message)}</p> : null}
           {notes.data?.data?.length ? (
             <ul aria-label={t("以前的反馈")}>
               {notes.data.data.slice(0, 8).map((note) => (
@@ -62,6 +64,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
                   <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{["", note.page && t("写在“{0}”", moduleForVNextPath(note.page).label), beijingTime(note.createdAt)].filter((part) => part !== null).join(" · ")}</small>
                   <p>{note.text ?? t("这条反馈读不出来。")}</p>
                   {note.answer ? <p><strong>{t("答复")}</strong> {note.answer}</p> : null}
+                  {note.state === "open" && note.text ? <button type="button" className="atlas-action" aria-label={t("收回：{0}", note.text)} disabled={withdraw.isPending} onClick={() => withdraw.mutate(note.id)}>{t("收回")}</button> : null}
                 </li>
               ))}
             </ul>

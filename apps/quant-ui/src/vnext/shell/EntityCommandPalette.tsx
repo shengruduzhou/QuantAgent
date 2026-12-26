@@ -59,8 +59,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   const groups = useMemo(() => {
     const needle = deferredQuery.toLowerCase();
     const stockPath = directStockPath(deferredQuery);
+    const named = remote.data?.data.groups.flatMap(({ items }) => items).find(({ path }) => path === stockPath);
     const found: Array<{ label: string; items: CommandResult[] }> = [
-      { label: t("打开个股"), items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: t("个股图表"), path: stockPath }] : [] },
+      { label: t("打开个股"), items: stockPath ? [{ id: "stock-direct", label: named?.label ?? stockPath.split("=")[1], detail: named?.detail ?? t("个股图表"), path: stockPath }] : [] },
       {
         label: t("页面"),
         items: vnextModules

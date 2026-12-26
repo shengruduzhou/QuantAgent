@@ -157,6 +157,8 @@ export interface PaperCostRates { slippage: number; commission: number; leastCom
 export interface PaperProgress {
   /** The session an order entered now is for. */
   nextSession: string | null;
+  /** The session after it: around its noon the prices come in and the order is worked off. Null where the calendar does not say. */
+  resultOn: string | null;
   calendarError: string | null;
   panelSession: string | null;
   closedSession: string | null;
@@ -197,7 +199,10 @@ export interface PaperPreview {
   sendable: boolean;
   /** What would refuse the order at that price. */
   refusals: PaperReason[];
+  /** The daily prices, by which everything here is estimated and checked. */
   last: { close: number; date: string } | null;
+  /** The closing snapshot of a later day, which the stock's page leads with; shown and not used. */
+  newer: { close: number; date: string } | null;
   /** Per share, for an ex-date on that session; the estimate does not count it. */
   announced: { cash: number; newShares: number } | null;
   /** ``others`` waiting orders would fill up to that session as well; the cash after all of them. */
@@ -226,6 +231,8 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
+  /** The session around whose noon a waiting order is worked off; null where the calendar does not say. */
+  resultOn: string | null;
   /** What would refuse a waiting order at the last close, without the other waiting ones; null while nobody can tell. */
   expected: PaperReason[] | null;
   fill: PaperEconomics | null;

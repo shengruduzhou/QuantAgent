@@ -91,7 +91,7 @@ export function GlobalCommandBar({
           <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={onOpenTasks}>
             {tx("{0} {1} 个任务运行中", <HardDrives size={14} />, activeJobs)}</button>
         ) : null}
-        <LiveChip account={paperAccount} state={paperAccountState} />
+        <LiveChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/governance")} />
         <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
         <Feedback page={activeTab.path} />
         <LanguageSwitcher />
@@ -131,14 +131,14 @@ function ConnectionChip({ apiState, realtime }: { apiState: "loading" | "ready" 
  * string literal, "KILL LOCKED", painted green whatever the venue said — so a
  * tripped (or never-attached) kill switch read exactly like a healthy one.
  */
-function LiveChip({ account, state }: { account?: PaperAccount; state: "loading" | "ready" | "error" }): JSX.Element {
+function LiveChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {
   const live = account?.mode?.live_trading_available;
   if (state !== "ready" || live === undefined) {
     return <span className="vnext-status-chip state-warning vnext-safety-chip" title={t("读不到交易策略，实盘状态未知")}>{tx("{0} 实盘状态未知", state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />)}</span>;
   }
   return live
     ? <span className="vnext-status-chip state-error vnext-safety-chip">{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
-    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={t("实盘交易：按规定禁用")}><LockKey size={14} /> {t("实盘已禁用")}</span>;
+    : <button type="button" className="vnext-status-chip vnext-status-button state-ready vnext-safety-chip" onClick={onOpen} title={t("这个版本没有实盘功能。点开看实盘之前还缺什么")}><LockKey size={14} /> {t("实盘已禁用")}</button>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {

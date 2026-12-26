@@ -100,6 +100,8 @@ NO_GUARD_NEEDED = {
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
     "scripts/stage10_paper_trade.py": "live paper monitoring, no fit",
     "scripts/stage10_verify_orders.py": "live paper monitoring, no fit",
+    "scripts/u0_index_futures.py": "tables of published prices, in which IC is a futures contract; chooses nothing",
+    "scripts/u0_extend_panel.py": "writes bars and execution states after the certified end; found by the name of its module, computes no return",
 }
 
 
@@ -152,6 +154,11 @@ def test_every_file_that_fits_or_scores_is_guarded_or_has_a_reason():
     assert not missing, f"{sorted(missing)} must call one of {sorted(EXCLUSIONS)}, or need a reason in this file"
     stale = set(NO_GUARD_NEEDED) - unguarded
     assert not stale, f"no longer needed here: {sorted(stale)}"
+
+
+def test_the_forward_panel_is_exempt_for_the_name_of_its_module_only():
+    text = (ROOT / "scripts/u0_extend_panel.py").read_text(encoding="utf-8")
+    assert not _FITS.search(text) and {m.group(0).lower() for m in _READS_RETURNS.finditer(text)} == {"forward_exec"}
 
 
 @pytest.mark.parametrize("name", [n for n, reason in NO_GUARD_NEEDED.items() if reason is HARD_CAP])

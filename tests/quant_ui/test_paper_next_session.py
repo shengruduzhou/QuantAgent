@@ -88,8 +88,9 @@ class World:
     def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0) -> None:
         folder = self.root / SNAPSHOTS / day
         folder.mkdir(parents=True)
-        pd.DataFrame({"symbol": list(previous), "close": close}).to_parquet(folder / "daily_bars.parquet")
-        pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())}).to_parquet(folder / "security_evidence.parquet")
+        known = pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())})
+        known.assign(open=close, high=close, low=close, close=close, volume=1e6, amount=1e8).to_parquet(folder / "daily_bars.parquet")
+        known.assign(limit_up=close * 2, limit_down=1.0, risk_warning=False, security_name="甲").to_parquet(folder / "security_evidence.parquet")
         files = {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in folder.glob("*.parquet")}
         (folder / "manifest.json").write_text(json.dumps({"files": files}))
 
@@ -1171,6 +1172,32 @@ def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world)
     assert {key: seen["estimate"][key] for key in ("price", "notional", "cash")} == pytest.approx({key: done["fill"][key] for key in ("price", "notional", "cash")})
     assert seen["estimate"]["costs"] == pytest.approx(done["fill"]["costs"])
     assert client.get("/api/paper/account").json()["data"]["cash"] == pytest.approx(seen["estimate"]["cashAfter"])
+
+
+def test_the_estimate_names_a_newer_price_and_does_not_use_it(client, world):
+    """The stock's page led with 1,531.49 of Friday's snapshot, the preview with 1,526.75 of Thursday's daily prices, both as the last close."""
+    world.clock = f"{MON} 20:00"
+    ask = lambda: client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000}).json()["data"]
+    before = ask()
+    assert (before["session"], before["last"], before["newer"]) == (TUE, {"close": 10.0, "date": FRI}, None)
+    world.snapshot(MON, {A: 10.0}, close=10.4)
+    seen = ask()
+    assert seen["newer"] == {"close": 10.4, "date": MON}
+    assert {key: value for key, value in seen.items() if key != "newer"} == {key: value for key, value in before.items() if key != "newer"}
+    world.day(MON, {A: 10.4})  # noon of the next working day: the daily prices have it as well
+    assert (ask()["last"], ask()["newer"]) == ({"close": 10.4, "date": MON}, None)
+
+
+def test_the_day_of_the_result_is_the_session_after_the_order_or_unknown(world, service):
+    service.submit(order("k"))
+    assert (service.account()["progress"]["nextSession"], service.account()["progress"]["resultOn"]) == (MON, TUE)
+    assert (last(service)["session"], last(service)["resultOn"]) == (MON, TUE)
+    days = pd.bdate_range("2026-12-21", MON)
+    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(world.pit / "trading_calendar.parquet")  # ends with the session of the order
+    assert (service.account()["progress"]["nextSession"], service.account()["progress"]["resultOn"], last(service)["resultOn"]) == (MON, None, None)
+    world.day(MON, {A: 10.0})
+    service.advance()
+    assert (last(service)["state"], last(service)["resultOn"]) == ("filled", None)  # nothing left to wait for
 
 
 @pytest.mark.parametrize("inside", [True, False])

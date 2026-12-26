@@ -137,7 +137,10 @@ def market_day(request: Request) -> dict:
 @router.get("/market/stocks/{symbol}/local")
 def local_stock(request: Request, symbol: str) -> dict:
     """One stock's stored daily prices: what a chart can show without a data key."""
-    return response(services(request).market_day.stock(symbol.strip().upper()))
+    market, symbol = services(request).market_day, symbol.strip().upper()
+    stock = market.stock(symbol)
+    nowhere = None if stock else market.not_found(symbol)
+    return response(stock, issues=[{"code": "unknown_symbol", "message": nowhere, "recoverable": True}] if nowhere else None)
 
 
 @router.get("/market/industries/{name}")
@@ -156,6 +159,17 @@ def add_feedback(request: Request, body: FeedbackNote) -> dict:
         return response(services(request).feedback.add(**body.model_dump()))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.delete("/feedback/{note_id}")
+def withdraw_feedback(request: Request, note_id: str) -> dict:
+    try:
+        services(request).feedback.withdraw(note_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条反馈，可能已经收回")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return response({"id": note_id})
 
 
 @router.get("/system/resources")
@@ -235,14 +249,15 @@ def runtime_index(
 ) -> dict:
     """Files the runtime index knows, with how many of each kind match."""
     indexer = services(request).indexer
-    matching = indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after)
+    matching, indexed_at, outdated = indexer.read(
+        lambda: indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after))
     items = [item for item in matching if not kind or item["kind"] == kind]
     return response(
         {
             **page_slice(items, page, page_size),
             "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
-            "indexedAt": indexer.indexed_at,
-            "refreshing": indexer.refreshing,
+            "indexedAt": indexed_at,
+            "refreshing": outdated,
         },
         status="ready" if items else "empty",
     )
@@ -288,8 +303,8 @@ def runtime_cleanup_execute(request: Request, body: CleanupRequest) -> dict:
 
 @router.get("/backtests")
 def list_backtests(request: Request) -> dict:
-    items = services(request).backtests.list()
-    return response(items, status="ready" if items else "empty")
+    items, _, outdated = services(request).indexer.read(services(request).backtests.list)
+    return response(items, status="ready" if items else "empty", provenance={"refreshing": outdated})
 
 
 @router.get("/backtests/{backtest_id}/equity")
@@ -888,9 +903,12 @@ def preview_paper_order(
     request: Request, symbol: str = Query(min_length=1, max_length=32), side: Literal["BUY", "SELL"] = "BUY",
     quantity: int = Query(gt=0, le=100_000_000), limit_price: float | None = Query(None, gt=0, allow_inf_nan=False, alias="limitPrice"),
 ) -> dict:
-    """What an order would cost at the last close, and for which session it would be. Writes nothing."""
+    """What an order would cost at the last close, and for which session it would be. Writes nothing.
+    ``newer`` is the price the stock's page leads with when it is of a later day than that close; nothing here is judged by it."""
     try:
-        return response(services(request).paper_orders.preview(symbol, side, quantity, limit_price))
+        preview = services(request).paper_orders.preview(symbol, side, quantity, limit_price)
+        last = preview["last"]
+        return response({**preview, "newer": last and services(request).market_day.later_close(symbol, last["date"])})
     except WriterLockUnavailable as exc:
         raise HTTPException(409, str(exc))
     except SubmissionRejected as exc:

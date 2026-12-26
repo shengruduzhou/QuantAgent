@@ -1,6 +1,7 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
+import { useRegister } from "../../api/register";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
@@ -11,6 +12,7 @@ import { StateIcon } from "../operations/StateIcon";
 import { evidenceDue, evidenceLine } from "../paper/accountState";
 import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
+import { answerBy } from "./OwnerPanels";
 
 /** "Since when, how many trading days": the sentence nobody could read before. */
 function sinceLine({ since, sessions }: { since: string; sessions: number | null }): string {
@@ -51,6 +53,20 @@ function HeldStocks(): JSX.Element | null {
   return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to="/paper">{t("看要运行的命令")}</Link></p> : null;
 }
 
+/** What only the reader can do while something is wrong: how many answers are missing, and the first day one is needed by. */
+function OwnersPart({ show }: { show: (panel: string) => void }): JSX.Element | null {
+  const open = useRegister().data?.data.decisions?.open;
+  if (!open?.length) return null;
+  const first = open[0].neededBy; // the first of the list is the first one due
+  return (
+    <p>
+      {!first ? t("等你决定的有 {0} 件。", open.length) : answerBy(first).tone === "danger" ? t("等你决定的有 {0} 件，最早一件的期限 {1} 已经过了。", open.length, first)
+        : t("等你决定的有 {0} 件，最早一件最迟 {1} 答复。", open.length, first)}{gap}
+      <Link className="ops-link" to="/#decisions" onClick={() => show("decisions")}>{t("看要决定什么")}</Link>
+    </p>
+  );
+}
+
 function Finding({ finding }: { finding: HealthFinding }): JSX.Element {
   const tone = finding.state === "failed" ? "danger" : "warning";
   return (
@@ -62,7 +78,8 @@ function Finding({ finding }: { finding: HealthFinding }): JSX.Element {
   );
 }
 
-export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): JSX.Element {
+/** `show` brings back a panel the reader has hidden. */
+export function PipelineHealthPanel({ view, show }: { view: OperationsHealthView; show: (panel: string) => void }): JSX.Element {
   const { label, tone } = PIPELINE[view.status];
   const pipeline = view.health?.pipeline;
   const { cause = null, healthcheck: check, latestRun } = pipeline ?? {};
@@ -88,7 +105,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
+      {pipeline ? <div className="ops-todo"><HeldStocks /><Todo text={pipeline.todo} />{pipeline.status === "healthy" ? null : <OwnersPart show={show} />}<p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
 
       {latestRun ? (
         <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>
@@ -128,7 +145,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
                   : <p>{t("没有发现运行之外的问题。")}</p>}
               {check.status === "unknown" ? null : (
                 <>
-                  {check.statedAbove.length ? <p>{t("{0} 项没有通过，说的是运行本身，见上面各阶段：{1}。", check.statedAbove.length, check.statedAbove.join(t("、")))}</p> : null}
+                  {check.statedAbove.length ? <p>{t("另有 {0} 项没通过：“{1}”。原因见上方流水线。", check.statedAbove.length, check.statedAbove.join(t("、")))}</p> : null}
                   {check.runAgainSince.length ? <p>{t("{0} 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：{1}。", check.runAgainSince.length, check.runAgainSince.join(t("、")))}</p> : null}
                   {check.passed.length ? <p>{t("{0} 项通过：{1}。", check.passed.length, check.passed.join(t("、")))}</p> : null}
                 </>

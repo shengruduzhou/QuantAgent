@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import sys
 
 import pandas as pd
@@ -172,9 +173,27 @@ def test_a_pass_needs_the_checksum_of_its_verdict_and_a_comparison_needs_a_verdi
     assert {(row["standing"], row["isReference"], row["preregistration"]) for row in page(home).values()} == {("unverified", False, None)}
 
 
+def market(home: Path, days: pd.DatetimeIndex) -> Path:
+    """Index levels and futures of these days as scripts/u0_index_futures.py leaves them; CSI 1000 futures exist since 2022."""
+    folder = home / "data/u0/index_futures/v1"
+    folder.mkdir(parents=True)
+    level = [100.0, 110.0, 132.0][:len(days)]
+    indexes = pd.concat([pd.DataFrame({"trade_date": days, "index_code": code, "close": level, "total_return_close": [price * 1.01 ** at for at, price in enumerate(level)]})
+                         for code in publish.BESIDE])
+    futures = pd.concat([pd.DataFrame({"trade_date": days[since:], "contract": f"{product}2512", "product": product, "close": level[since:], "open_interest": 9.0, "multiplier": 200, "sessions_left": 70})
+                         for product, since in (("IC", 0), ("IM", 1))])
+    for name, rows, since in (("indexes", indexes, dict.fromkeys(publish.BESIDE, 2019)), ("futures", futures, {"IC": 2019, "IM": 2022})):
+        rows.to_parquet(folder / f"{name}.parquet", index=False)
+        gates = {series: {str(year): {"verdict": "PASS"} for year in range(first, 2026)} for series, first in since.items()}
+        (folder / f"{name}.manifest.json").write_text(json.dumps({"content_hashes": {"x": hash_file(folder / f"{name}.parquet")}, "extra": {"gates": gates}}))
+    return folder
+
+
 def searched(home: Path, outcome: str, low: float = 1.0, high: float = 9.0, gap: float = 6.5, met: bool = False, estimate: float = 5.0) -> dict:
     """The factor study as its runner leaves it: two of the sixteen books, the lists beside the attempts, the evaluator's record one level down."""
-    old, _ = sealed(home, pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"]))
+    sessions = pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"])
+    market(home, sessions)
+    old, _ = sealed(home, sessions)
     folder = home / "archives/alpha/sealed/attempt1"
     folder.parent.mkdir(parents=True)
     old.rename(folder)
@@ -319,3 +338,116 @@ def test_only_a_failure_stands_without_the_checksum_of_its_verdict(home: Path) -
     assert '"verdict": "FAIL"' in text
     (folder / "verdict.json").write_text(text.replace('"verdict": "FAIL"', '"verdict": "EFFECTIVE"'), encoding="utf-8")
     assert page(home)["main_0_8"]["standing"] == "withdrawn"
+
+
+def test_the_factor_study_is_described_beside_three_indexes_and_with_its_market_risk_sold(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    folder = home / "research/ALPHA_C33"
+    said = json.loads((folder / "against_indexes.json").read_text(encoding="utf-8"))
+    assert "against_indexes.json" in json.loads((folder / "manifest.json").read_text())["content_hashes"] and said["decides"] == "nothing"
+    main = said["books"]["main_0_8"]
+    assert set(said["books"]) == {"main_0_8", "everyone_0_8"} and list(main["beside"]) == publish.BESIDE and list(main["hedged"]) == list(publish.HEDGES)
+    index, days = main["beside"]["000300"], pd.to_datetime(["2019-01-03", "2025-08-28"])
+    # The levels grow from 100 to 132 and the dividends add a hundredth twice; both are bought at the first close.
+    assert index["yearly_growth_pct"]["benchmark"] == pytest.approx((1.32 * 1.01 ** 2) ** (365.25 / ((days[1] - days[0]).days + 1)) * 100 - 100)
+    assert main["hedged"]["IC"]["points_a_year"]["index"] < 0 and said["tables"]["futures"] == hash_file(home / "data/u0/index_futures/v1/futures.parquet")
+    rows = page(home)
+    shown, parts = rows["main_0_8"]["againstIndexes"], main["hedged"]["IM_then"]["points_a_year"]
+    assert rows["everyone_0_8"]["againstIndexes"] is None and [row["code"] for row in shown["beside"]] == publish.BESIDE and shown["reserve"] == 0.25
+    assert shown["beside"][0]["excess"] == {"point": index["excess_a_year_pp"]["estimate"], "low": index["excess_a_year_pp"]["low"], "high": index["excess_a_year_pp"]["high"]}
+    assert shown["beside"][0]["annualReturn"] == pytest.approx(index["yearly_growth_pct"]["benchmark"] / 100) and shown["beside"][0]["behind"] >= 0
+    assert shown["sameCash"] == {"annualReturn": main["same_cash"]["yearly_growth_pct"] / 100, "maxDrawdown": main["same_cash"]["largest_fall_pct"] / 100}
+    assert (shown["hedged"][1]["id"], shown["hedged"][1]["discount"], shown["hedged"][1]["fees"]) == ("IM_then", parts["discount"], parts["fees"] + parts["stock_trades"])
+
+
+def test_a_description_that_was_changed_afterwards_withdraws_the_run(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    path = home / "research/ALPHA_C33/against_indexes.json"
+    said = json.loads(path.read_text(encoding="utf-8"))
+    said["books"]["main_0_8"]["beside"]["000300"]["excess_a_year_pp"]["estimate"] = 99.0          # whole, and still not what was written
+    path.write_text(json.dumps(said), encoding="utf-8")
+    changed = page(home)["main_0_8"]
+    assert (changed["standing"], changed["validationStatus"], changed["againstIndexes"]) == ("withdrawn", "invalid", None)
+
+
+def test_a_description_is_shown_only_with_its_checksum_whatever_the_verdict(home: Path) -> None:
+    searched(home, "CLOSED (this configuration)", -2.0, 2.0, 0.5)
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
+    publish.main(["ALPHA_C33"])
+    assert page(home)["main_0_8"]["againstIndexes"]["beside"]
+    shutil.rmtree(home / "cache")                                                   # the index of the first look
+    (home / "research/ALPHA_C33/manifest.json").unlink()
+    row = page(home)["main_0_8"]
+    assert (row["standing"], row["againstIndexes"]) == ("failed", None)
+
+
+def test_a_description_that_was_added_later_is_not_shown(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    path = home / "research/ALPHA_C33/manifest.json"
+    listed = json.loads(path.read_text(encoding="utf-8"))
+    listed["output_paths"].remove("against_indexes.json"), listed["content_hashes"].pop("against_indexes.json")
+    path.write_text(json.dumps(listed), encoding="utf-8")
+    row = page(home)["main_0_8"]
+    assert (row["standing"], row["againstIndexes"]) == ("effective", None)
+
+
+def test_half_a_run_left_by_a_killed_program_is_not_listed(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    (home / "research/ALPHA_C33").rename(home / "research/.new_ALPHA_C33")
+    assert not page(home)
+
+
+def no_table(folder: Path) -> None:
+    (folder / "futures.parquet").unlink()
+
+
+def other_table(folder: Path) -> None:
+    pd.read_parquet(folder / "indexes.parquet").assign(close=1.0).to_parquet(folder / "indexes.parquet")
+
+
+def gate_failed(folder: Path) -> None:
+    path = folder / "indexes.manifest.json"
+    path.write_text(path.read_text().replace('"2021": {"verdict": "PASS"}', '"2021": {"verdict": "FAIL"}', 1))
+
+
+def price_not_there(folder: Path) -> None:
+    rows = pd.read_parquet(folder / "futures.parquet")
+    rows.assign(close=rows["close"].where(rows["trade_date"] != "2022-01-04")).to_parquet(folder / "futures.parquet", index=False)
+    path = folder / "futures.manifest.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "content_hashes": {"x": hash_file(folder / "futures.parquet")}}))
+
+
+def year_not_there(folder: Path) -> None:
+    path = folder / "futures.manifest.json"
+    path.write_text(path.read_text().replace('"2020": {"verdict": "PASS"}, ', "", 1))
+
+
+@pytest.mark.parametrize("change, why", [(no_table, "futures.parquet is missing"), (other_table, "is not the table its manifest describes"),
+                                         (gate_failed, "the gates of indexes did not pass for 000300 2021"), (year_not_there, "the gates of futures did not pass for IC 2020"),
+                                         (price_not_there, "no comparison with the indexes: no price of IC2512 on 2022-01-04")])
+def test_the_description_uses_only_tables_whose_gates_passed(home: Path, capsys, change, why: str) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    change(home / "data/u0/index_futures/v1")
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C33"])
+    assert stopped.value.code == 3 and why in capsys.readouterr().err
+    assert page(home) == {} and not list((home / "research").glob("*"))                  # and no half of it that the page would list
+
+
+def test_a_run_that_breaks_off_while_it_is_written_leaves_nothing(home: Path, monkeypatch) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    monkeypatch.setattr(publish.shutil, "copyfile", lambda *paths: (_ for _ in ()).throw(OSError("no space left")))
+    with pytest.raises(OSError, match="no space left"):
+        publish.main(["ALPHA_C33"])
+    assert not list((home / "research").glob("*"))

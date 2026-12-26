@@ -9,7 +9,7 @@ export function backtest(id: string, overrides: Partial<BacktestSummary> = {}): 
     totalCost: 1_000, totalCostBasis: "all_fills_explicit_fees_plus_impact_plus_slippage", slippageCost: 400,
     benchmark: { mode: "universe_equal_weight", source: "baseline_protocol", annualizedReturn: 0.12, caveat: null },
     path: `runtime/reports/${id}`, trustClass: "research_only", trustNote: null, validationStatus: "verified", manifestPath: null,
-    capabilities: { equity: true, trades: true }, timingSemantics: "delay1", timingCanonical: true, quarantineOverlap: [], preregistration: null,
+    capabilities: { equity: true, trades: true }, timingSemantics: "delay1", timingCanonical: true, quarantineOverlap: [], preregistration: null, againstIndexes: null,
     ...overrides,
   };
 }

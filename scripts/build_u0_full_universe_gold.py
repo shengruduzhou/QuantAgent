@@ -459,6 +459,7 @@ class Inputs:
     start: str
     end: str
     adjustment: str = contracts.ADJUST_HFQ
+    limits_inside_band: tuple[str, ...] = ()        # boards; r33 rounded Beijing's limits like the others
     notes: dict = field(default_factory=dict)
 
 
@@ -565,7 +566,8 @@ def masked_block(bars: pd.DataFrame, inputs: Inputs) -> pd.DataFrame:
         adjusted, master=inputs.master, suspension=inputs.suspension, st=inputs.st,
         st_available=inputs.st_complete, seasoning_days=IPO_SEASONING_TRADING_DAYS,
         delisting_periods=panel_states.announced(inputs.delisting_periods),
-        limit_exceptions=inputs.limit_exceptions, unknown_reference=inputs.unknown_reference)
+        limit_exceptions=inputs.limit_exceptions, unknown_reference=inputs.unknown_reference,
+        limits_inside_band=inputs.limits_inside_band)
 
 
 EXECUTION_INPUT_COLUMNS = [
@@ -629,25 +631,31 @@ def _add_counts(total: dict, more: dict) -> dict:
     return out
 
 
-def _write_execution_panel(traded: pd.DataFrame, inputs: Inputs, target: Path, hashes: dict) -> None:
-    """Raw execution panel next to the dataset (masks shared with the dataset)."""
-    print("      building the certified raw execution panel ...", flush=True)
+def execution_frame(traded: pd.DataFrame, inputs: Inputs, *, source_boundaries: pd.DataFrame | None = None
+                    ) -> tuple[pd.DataFrame, dict]:
+    """The verified execution panel of masked rows, and its statistics; the forward panel is made here too."""
     traded = traded.rename(columns={f"raw_{c}": c for c in gold_bridge.PRICE_COLUMNS})
-    traded["available_at"] = pd.to_datetime(traded["trade_date"]) + pd.Timedelta(hours=15)
-    master = inputs.master
-    execution, execution_stats = execution_panel.build_execution_panel(
+    execution, stats = execution_panel.build_execution_panel(
         traded,
         session_gaps=inputs.session_gaps,
         factors=inputs.factors,
         corporate_actions=inputs.corporate_actions,
         st=inputs.st, st_coverage=inputs.st_complete,
         start=inputs.start or None, end=inputs.end or None, copy=False,
-        delisting_dates=(master.dropna(subset=["delisting_date"])
+        delisting_dates=(inputs.master.dropna(subset=["delisting_date"])
                          .drop_duplicates("symbol").set_index("symbol")["delisting_date"]),
         delisting_periods=panel_states.announced(inputs.delisting_periods),
     )
+    execution_panel.verify_execution_panel(execution, source_boundaries=source_boundaries)
+    return execution, stats
+
+
+def _write_execution_panel(traded: pd.DataFrame, inputs: Inputs, target: Path, hashes: dict) -> None:
+    """Raw execution panel next to the dataset (masks shared with the dataset)."""
+    print("      building the certified raw execution panel ...", flush=True)
+    traded["available_at"] = pd.to_datetime(traded["trade_date"]) + pd.Timedelta(hours=15)
+    execution, execution_stats = execution_frame(traded, inputs)
     del traded
-    execution_panel.verify_execution_panel(execution)
     execution.to_parquet(target / "execution_panel.parquet", index=False)
     execution_hash = _frame_hash(execution)
     (target / "execution_panel_manifest.json").write_text(json.dumps({

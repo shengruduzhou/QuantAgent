@@ -18,6 +18,8 @@ from quantagent.backtest.quarantine import load_windows
 from services.quant_api.adapters.utils import minus, read_json
 
 WITHDRAWN = "withdrawn"
+#: Beside a verdict: the judged book against the big indexes and with its market risk sold.
+DESCRIPTION = "against_indexes.json"
 FAILED = "failed"
 PASSED = "passed"
 #: An advantage above zero, but not every condition for the next stage: neither a pass nor a failure.
@@ -190,6 +192,30 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "path": path,
         }
     return None
+
+
+def described_beside_indexes(folder: Path, book: str) -> dict[str, Any] | None:
+    """What a judged run's folder says of one of its books beside the big indexes and with its market risk sold in index futures: a
+    description that decides nothing (scripts/publish_registered_run.py writes it). Growth, falls and shares as fractions, the rest in points a year."""
+    said = read_json(folder / DESCRIPTION, None) or {}
+    if not (found := (said.get("books") or {}).get(book)):
+        return None
+    try:
+        return {
+            "reserve": said["rules"]["reserve"],
+            "beside": [{
+                "code": code, "annualReturn": row["yearly_growth_pct"]["benchmark"] / 100, "maxDrawdown": row["largest_fall_pct"]["benchmark"] / 100,
+                "excess": {name: row["excess_a_year_pp"][key] for name, key in (("point", "estimate"), ("low", "low"), ("high", "high"))},
+                "behind": row["largest_fall_of_the_excess_pct"] / 100, "beta": row["beta"],
+            } for code, row in found["beside"].items()],
+            "sameCash": {"annualReturn": found["same_cash"]["yearly_growth_pct"] / 100, "maxDrawdown": found["same_cash"]["largest_fall_pct"] / 100},
+            "hedged": [{
+                "id": name, "annualReturn": row["yearly_growth_pct"] / 100, "maxDrawdown": row["largest_fall_pct"] / 100, "beta": row["beta_left"],
+                "discount": row["points_a_year"]["discount"], "fees": row["points_a_year"]["fees"] + row["points_a_year"]["stock_trades"],
+            } for name, row in found["hedged"].items()],
+        }
+    except (KeyError, TypeError):
+        return None
 
 
 def _excess(item: dict[str, Any] | None) -> dict[str, float] | None:

@@ -1,6 +1,7 @@
 """configs/register.json: what waits for the owner and what research has registered."""
 from __future__ import annotations
 
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -31,29 +32,54 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     for draft in drafts:  # a file that is registered cannot stay among the questions in preparation
         assert re.search(r"^状态：\*\*草案，未登记", (ROOT / draft).read_text(encoding="utf-8"), re.MULTILINE), draft
     for row in real["questions"]:
-        assert set(row) - {"excess", "comparison", "source"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert set(row) - {"excess", "comparison", "source", "expected", "limits"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
         assert ("comparison" in row) == ("excess" in row), row["id"]  # an excess says what it was measured against
+        if "expected" in row:  # a verdict that is there is no longer expected
+            assert date.fromisoformat(row["expected"]) and row["status"] in {"registered", "running", "effective"}, row["id"]
+        assert row.get("limits") != [] and not any(limit.endswith("。") for limit in row.get("limits", [])), row["id"]  # the first one also ends a sentence of the start page
         if "excess" in row:  # the chart shows the numbers that the sentence states
             low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
             said = row["result"].replace("−", "-")
             assert low < point < high and all(f"{number:.2f}" in said for number in (low, point, high)), row["id"]
 
 
-def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None:
+def test_open_decisions_come_by_deadline_then_by_age_and_answers_newest_first(real) -> None:
     waiting, answered = real["decisions"]["open"], real["decisions"]["answered"]
-    assert [row["asked"] for row in waiting] == sorted(row["asked"] for row in waiting)
+    urgent, others = ([row for row in waiting if ("neededBy" in row) == due] for due in (True, False))
+    assert waiting == [*sorted(urgent, key=lambda row: row["neededBy"]), *others] and all(row["neededBy"] >= row["asked"] for row in urgent)
+    assert [row["asked"] for row in others] == sorted(row["asked"] for row in others)
     assert [row["answered"] for row in answered] == sorted((row["answered"] for row in answered), reverse=True)
     for row in (*waiting, *answered):
-        assert set(row) - {"files"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
+        assert set(row) - {"files", "neededBy", "choices", "silence"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
         assert bool(row["answered"]) == bool(row["answer"]) and (ROOT / row["source"]).is_file(), row["id"]
         assert row["answered"] is None or row["asked"] <= row["answered"], row["id"]
         # A question about files names them, and its source names the same ones.
         assert all(Path(file).stem.removeprefix("training_dataset_alpha181") in (ROOT / row["source"]).read_text(encoding="utf-8") for file in row.get("files", [])), row["id"]
+    for row in waiting:  # the page says what each answer does, and what happens without one
+        assert len(row["choices"]) >= 2 and row["silence"] and len({choice["answer"] for choice in row["choices"]}) == len(row["choices"]), row["id"]
+        assert all(set(choice) - {"advised"} == {"answer", "effect"} and choice["effect"] for choice in row["choices"]), row["id"]
+        assert [choice["answer"] for choice in row["choices"] if choice.get("advised")] == [row["choices"][0]["answer"]], row["id"]
     ids = [row["id"] for row in (*waiting, *answered)]
     assert len(ids) == len(set(ids))
+
+
+def test_an_answer_names_what_it_costs(real) -> None:
+    """The first wordings said "it takes until 2028", "the list makes itself" and "the data are complete from then on"."""
+    waiting = {row["id"]: row for row in real["decisions"]["open"]}  # an answered question needs none of this
+    effects = {(row["id"], choice["answer"]): choice["effect"] for row in waiting.values() for choice in row["choices"]}
+    if sealed := effects.get(("blind-test-opening", "先不揭盲")):
+        chances = re.search(r"到第二次约为 (.+?)，", (ROOT / "docs/ROADMAP.md").read_text(encoding="utf-8"))[1].split(" / ")
+        assert len(chances) == 3 and all(text in sealed for text in (*chances, "草案", "扣除成本后", "每日流程和这些模型都不能改"))
+    if scheduled := effects.get(("evening-capture-schedule", "同意")):
+        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-01-04", "Claude"))
+    if corrected := effects.get(("second-source-repair", "同意")):
+        assert "完整性检查" in corrected and "揭盲还缺分红数据和评估程序" in corrected and "255 根日线没有这样的对照" in corrected
+        # The health check on the same page counts 240 holes and one stock that stopped; the two add up to what the question says.
+        total, *parts = map(int, re.findall(r"(\d+) 根", waiting["second-source-repair"]["why"]))
+        assert total == sum(parts) == 255 and len(parts) == 2
 
 
 def test_the_goal_and_what_is_not_registered_yet_are_written_down(real) -> None:

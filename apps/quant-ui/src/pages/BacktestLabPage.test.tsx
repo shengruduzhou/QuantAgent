@@ -87,6 +87,32 @@ test("an advantage without every condition is neither a pass nor a failure", asy
   expect(within(within(verdict).getByRole("list", { name: "预先登记的标准" })).getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual(["没达到年化收益至少高 10 个百分点高 6.50 个百分点", "达到区间下限高于 0"]);
 });
 
+test("the judged book stands beside the indexes and with its market risk sold, as a description", async () => {
+  const beside = [["000300", 0.031, 8.4, 1.1, 15.9], ["000905", 0.052, 6.1, -0.4, 12.2], ["000852", 0.047, 6.6, 0.3, 12.7]] as const;
+  open([control, { ...strategy, againstIndexes: {
+    reserve: 0.25,
+    beside: beside.map(([code, annualReturn, point, low, high]) => ({ code, annualReturn, maxDrawdown: 0.41, excess: { point, low, high }, behind: 0.123, beta: 0.9 })),
+    sameCash: { annualReturn: 0.121, maxDrawdown: 0.165 },
+    hedged: [{ id: "IC", annualReturn: 0.042, maxDrawdown: 0.091, beta: 0.03, discount: -5.41, fees: -0.17 }, { id: "IM_then", annualReturn: 0.031, maxDrawdown: 0.104, beta: 0.05, discount: -6.45, fees: -0.2 }],
+  } }]);
+  const region = await screen.findByRole("region", { name: "与指数相比" });
+  expect(region).toHaveTextContent("只作描述，不参与裁决");
+  const rows = within(within(region).getByRole("table", { name: "与指数相比" })).getAllByRole("row").map(({ textContent }) => textContent);
+  expect(rows[2]).toBe("中证 5005.20%+6.1095% 区间 −0.40 到 +12.20−41.00%−12.30%0.90");
+  // First the book itself, then with as much cash as the hedged account keeps: only against that row can the hedge be judged.
+  const ways = within(within(region).getByRole("table", { name: "对冲市场风险之后" })).getAllByRole("row").map(({ textContent }) => textContent);
+  expect(ways.slice(1)).toEqual(["不对冲16.80%−20.00%0.90——", "不对冲，同样留现金12.10%−16.50%0.72——", "一直卖出中证 500 期货4.20%−9.10%0.03−5.41−0.17", "2022 年 7 月起卖出中证 1000 期货，之前卖出中证 500 期货3.10%−10.40%0.05−6.45−0.20"]);
+  expect(region).toHaveTextContent("另留相当于股票市值 25% 的现金作保证金，不计利息，所以只有 80% 是股票");
+});
+
+test("a run without such a comparison has no empty table, and a withdrawn one shows none", async () => {
+  open([control, strategy, { ...strategy, id: "gone", standing: "withdrawn", againstIndexes: { reserve: 0.25, beside: [], sameCash: { annualReturn: 0, maxDrawdown: 0 }, hedged: [] } }], "?run=gone");
+  await list();
+  expect(screen.queryByRole("region", { name: "与指数相比" })).toBeNull();
+  fireEvent.click(within(await list()).getAllByRole("button", { name: QUESTION })[0]!);
+  expect(screen.queryByRole("region", { name: "与指数相比" })).toBeNull();
+});
+
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
   open([old, strategy]);
   await list();

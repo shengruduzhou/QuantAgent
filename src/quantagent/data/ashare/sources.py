@@ -408,18 +408,22 @@ class SinaSource:
         text = outcome.text or ""
         brace = text.find("{")
         if brace < 0:
-            return _empty(self.name, outcome, cols, RETRY_EMPTY, "no factor object in response")
+            return _empty(self.name, outcome, cols, RETRY_TRANSIENT, "no factor object in response")
         try:
             payload, _ = json.JSONDecoder().raw_decode(text[brace:])
         except json.JSONDecodeError as exc:
             return _empty(self.name, outcome, cols, RETRY_PERMANENT, f"json: {exc}")
-        records = payload.get("data") or []
+        if not isinstance(payload.get("data"), list):   # some other object: it says nothing about the factors
+            return _empty(self.name, outcome, cols, RETRY_TRANSIENT, "no factor list in response")
+        records = payload["data"]
         rows = [{
             "symbol": ident.symbol,
             "effective_date": pd.Timestamp(r["d"]),
             "hfq_factor": float(r["f"]),
             "adjustment_method": contracts.ADJUST_HFQ,
         } for r in records if r.get("d") and _is_number(r.get("f"))]
+        if not rows and records:
+            return _empty(self.name, outcome, cols, RETRY_PERMANENT, "factor rows without a day or a number")
         if not rows:
             return _empty(self.name, outcome, cols, RETRY_EMPTY, "empty factor series")
         frame = pd.DataFrame(rows).sort_values("effective_date")
