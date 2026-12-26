@@ -38,6 +38,14 @@ def reader(monkeypatch):
                         lambda content: (9, [(2, 1, content.decode(), "layout")] if b"words" in content else []))
 
 
+def _stored(tmp_path) -> dict:
+    db = holder_pages.open_store(tmp_path / "pages.sqlite")
+    ids = [r[0] for r in db.execute("SELECT announcement_id FROM documents")]
+    found = {aid: pages for aid in ids if (pages := holder_pages.stored_pages(db, aid))}
+    db.close()
+    return found
+
+
 def _statuses(tmp_path) -> dict:
     db = holder_pages.open_store(tmp_path / "pages.sqlite")
     found = dict(db.execute("SELECT announcement_id, status FROM documents"))
@@ -59,7 +67,7 @@ def test_another_file_is_named_and_not_read(tmp_path, reader):
     jobs = [("a", "ua", _sha(b"words a")), ("b", "ub", _sha(b"first file")), ("c", "uc", _sha(b"none"))]
     counts = _run(tmp_path, jobs, {"ua": b"words a", "ub": b"%PDF words, changed", "uc": b"none"})
     assert (counts["stored"], counts["other_document"], counts["words_not_found"]) == (1, 1, 1)
-    assert holder_pages.stored_pages(tmp_path / "pages.sqlite") == {"a": [("words a", "layout")]}
+    assert _stored(tmp_path) == {"a": [("words a", "layout")]}
     # nothing settled is asked for again
     assert _run(tmp_path, jobs, {})["asked"] == 0
 
@@ -69,7 +77,7 @@ def test_five_failures_in_a_row_or_a_refusal_end_the_run(tmp_path, reader):
     answers = {"ok": b"words", **{str(i): OSError("reset") for i in range(9)}}
     with pytest.raises(HostRefused, match="5 failures in a row"):
         _run(tmp_path, jobs, answers)
-    assert holder_pages.stored_pages(tmp_path / "pages.sqlite") == {"ok": [("words", "layout")]}
+    assert _stored(tmp_path) == {"ok": [("words", "layout")]}
     with pytest.raises(HostRefused, match="HTTP 429"):
         _run(tmp_path, [("z", "z", "x")], {"z": HostRefused("HTTP 429")})
 

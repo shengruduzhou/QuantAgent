@@ -399,3 +399,37 @@ def test_opening_a_missing_store_creates_nothing(tmp_path):
     with pytest.raises(SystemExit, match="does not exist"):
         build.read_only(tmp_path / "filings.sqlite")
     assert not list(tmp_path.iterdir())
+
+
+def test_the_holders_commands_need_a_tag(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["u0_fundamentals_build.py", "holders"])
+    with pytest.raises(SystemExit):
+        build.main()
+    assert "holders needs --tag" in capsys.readouterr().err
+
+
+def test_nothing_of_the_table_the_comparison_or_the_sheet_is_overwritten(root, monkeypatch):
+    build.cmd_holders(_args(root))
+    out = root / "holders_v1"
+    assert not (root / "holders_v1.partial").exists()
+    manifest = json.loads((out / "holders.manifest.json").read_text())
+    assert manifest["output_paths"] == [str(out / "holders.parquet")]
+    assert list(manifest["content_hashes"]) == [str(out / "holders.parquet")]
+    build.cmd_holders_sheet(_args(root))
+    for again in (build.cmd_holders, build.cmd_holders_sheet):
+        with pytest.raises(SystemExit, match="refusing to write into"):
+            again(_args(root))
+    (out / "second_source.json").write_text("kept")
+    monkeypatch.setattr(build, "fetch_holder_counts", lambda *a: pytest.fail("a request"))
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        build.cmd_holders_second_source(_args(root, allow_network=True))
+    assert (out / "second_source.json").read_text() == "kept"
+
+
+def test_a_crashed_build_leaves_no_folder_that_looks_finished(root, monkeypatch):
+    monkeypatch.setattr(build, "record_gates", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        build.cmd_holders(_args(root))
+    assert not (root / "holders_v1").exists()
+    with pytest.raises(SystemExit, match="partial"):
+        build.cmd_holders(_args(root))

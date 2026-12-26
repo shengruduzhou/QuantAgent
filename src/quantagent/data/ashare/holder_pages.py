@@ -207,13 +207,15 @@ def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, downloa
     return counts
 
 
-def stored_pages(path: str | Path) -> dict[str, list[tuple[str, str]]]:
-    """announcement_id -> [(text, layout text)] in page order, for the documents that were stored."""
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    found: dict[str, list[tuple[str, str]]] = {}
-    for aid, text_z, layout_z in db.execute(
-            "SELECT p.announcement_id, p.text_z, p.layout_z FROM pages p JOIN documents d USING (announcement_id) "
-            "WHERE d.status = 'stored' ORDER BY p.announcement_id, p.page"):
-        found.setdefault(aid, []).append((zlib.decompress(text_z).decode(), zlib.decompress(layout_z).decode()))
-    db.close()
-    return found
+def stored_pages(db: sqlite3.Connection, announcement_id: str, sha256: str | None = None
+                 ) -> list[tuple[str, str]] | None:
+    """[(text, layout text)] in page order of one fetched document.
+
+    None when it was not fetched and read or, with ``sha256``, is not that file.
+    """
+    found = db.execute("SELECT sha256 FROM documents WHERE announcement_id = ? AND status IN "
+                       "('stored', 'words_not_found')", (announcement_id,)).fetchone()
+    if not found or (sha256 and found[0] != sha256):
+        return None
+    return [(zlib.decompress(text_z).decode(), zlib.decompress(layout_z).decode()) for text_z, layout_z in db.execute(
+        "SELECT text_z, layout_z FROM pages WHERE announcement_id = ? ORDER BY page", (announcement_id,))]

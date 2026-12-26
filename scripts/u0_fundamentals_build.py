@@ -18,7 +18,7 @@
   holders          the number of shareholders in every first report, with its gates, to <root>/holders_<tag>/
   holders-second-source
                    that table against Eastmoney's holder counts (downloads them with --allow-network)
-  holders-sheet    400 excerpts for two readers who do not see the program's answers, and its answers elsewhere
+  holders-sheet    240 excerpts for two readers who do not see the program's answers, and its answers elsewhere
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
@@ -1159,11 +1159,7 @@ def _holders_job(item: tuple) -> list[dict]:
     for aid, sha, when, pages, text_z in stored:
         period, listed = wanted[aid]
         text = zlib.decompress(text_z).decode("utf-8", "replace") if text_z else ""
-        fetched = None
-        if again and (found := again.execute("SELECT status FROM documents WHERE announcement_id = ? AND sha256 = ?",
-                                             (aid, sha)).fetchone()) and found[0] in ("stored", "words_not_found"):
-            fetched = [(zlib.decompress(t).decode(), zlib.decompress(y).decode()) for t, y in again.execute(
-                "SELECT text_z, layout_z FROM pages WHERE announcement_id = ? ORDER BY page", (aid,))]
+        fetched = holder_pages.stored_pages(again, aid, sha) if again else None
         # pages = 0 is an HTML document, which is stored whole
         cut = bool(pages) and text.count("\f") + 1 < pages
         reading, source = _read_report(text, cut, fetched, period, holder_counts.PLAUSIBLE[0])
@@ -1396,24 +1392,37 @@ def record_gates(manifest: Path, gates: dict) -> None:
     manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def unfinished_folder(out: Path, hint: str) -> Path:
+    """Where ``out`` is written before it takes its name; neither may exist already."""
+    unfinished = out.with_name(f"{out.name}.partial")
+    for path in (out, unfinished):
+        if path.exists():
+            raise SystemExit(f"refusing to write into {path}; {hint}")
+    return unfinished
+
+
 def cmd_holders(args) -> int:
     """``<root>/holders_<tag>/holders.parquet``: reads only the stored texts and the two report tables."""
     out, code = args.root / f"holders_{args.tag}", code_state()
-    if out.exists():
-        raise SystemExit(f"refusing to write into {out}; use a new --tag")
+    partial_folder = unfinished_folder(out, "use a new --tag")
     table, first = holder_table(args)
     gates = holder_gates(table, first, load_master())
     inputs = holder_inputs(args)
     pages_store = args.root / "_raw" / HOLDERS_PAGES
-    save(table, out / "holders.parquet", vendor="cninfo",
+    save(table, partial_folder / "holders.parquet", vendor="cninfo",
          pit_violations=int((table["available_at"] <= table["ann_date"]).sum()),
          raw=(*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
               *([pages_store] if pages_store.exists() else [])),
          extra={**code, "built_by": BUILDER, "inputs": inputs, "quality": table["quality"].value_counts().to_dict(),
                 "reader_sha256": hash_file(Path(holder_counts.__file__))})
-    record_gates(out / "holders.manifest.json", gates)
-    (out / "checks.json").write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "gates": gates},
-                                                ensure_ascii=False, indent=1), encoding="utf-8")
+    manifest = partial_folder / "holders.manifest.json"
+    record_gates(manifest, gates)
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(str(partial_folder), str(out)), encoding="utf-8")
+    (partial_folder / "checks.json").write_text(json.dumps(
+        {"table_sha256": hash_file(partial_folder / "holders.parquet"), "gates": gates}, ensure_ascii=False, indent=1),
+        encoding="utf-8")
+    partial_folder.rename(out)
+    print(f"wrote {out}")
     for name, gate in gates.items():
         print(name, json.dumps({k: v for k, v in gate.items() if k not in ("by_cell", "rows")}, ensure_ascii=False))
     return 4 if any(gate.get("status") == "FAIL" for gate in gates.values()) else 0
@@ -1510,14 +1519,17 @@ def cmd_holders_second_source(args) -> int:
     master = load_master()
     vendor, seen = holder_vendor(raw, ends, master)
     found, differ = compare_holders(table, vendor, set(master.loc[master["delisting_date"].notna(), "symbol"]))
-    differ.to_csv(differences, index=False, encoding="utf-8-sig")
     outliers = out / "misprints_known_only_afterwards.csv"
-    one_report_outliers(table, vendor).to_csv(outliers, index=False, encoding="utf-8-sig")
-    result.write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "vendor": seen, **found,
+    for path, frame in ((differences, differ), (outliers, one_report_outliers(table, vendor))):
+        frame.to_csv(path.with_name(f".{path.name}.unfinished"), index=False, encoding="utf-8-sig")
+        os.replace(path.with_name(f".{path.name}.unfinished"), path)
+    unfinished = result.with_name(f".{result.name}.unfinished")
+    unfinished.write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "vendor": seen, **found,
                                   "differences_sha256": hash_file(differences),
                                   "misprints_known_only_afterwards_sha256": hash_file(outliers)},
                                  ensure_ascii=False, indent=1),
                       encoding="utf-8")
+    os.replace(unfinished, result)
     gate = found["G3_equal_to_the_second_source"]
     print(json.dumps({**{k: v for k, v in gate.items() if k != "by_cell"},
                       **{k: v for k, v in found.items() if k != "G3_equal_to_the_second_source"}}, ensure_ascii=False))
@@ -1602,9 +1614,8 @@ def holder_read_texts(root: Path, rows: pd.DataFrame) -> dict[str, str]:
     for aid, source in zip(rows["announcement_id"], rows["read_from"]):
         if source != "stored":
             db = sqlite3.connect(read_only(again), uri=True)
-            column = "layout_z" if source == "fetched_layout" else "text_z"
-            texts[aid] = "\n\f".join(zlib.decompress(b).decode() for b, in db.execute(
-                f"SELECT {column} FROM pages WHERE announcement_id = ? ORDER BY page", (aid,)))
+            pages = holder_pages.stored_pages(db, aid)
+            texts[aid] = "\n\f".join(layout if source == "fetched_layout" else text for text, layout in pages)
             db.close()
     for store in text_stores(root):
         db = sqlite3.connect(read_only(store), uri=True)
@@ -1666,9 +1677,7 @@ def _fetch_holder_pages(args) -> None:
 def cmd_holders_sheet(args) -> None:
     """``<root>/holders_<tag>_for_readers/sheet_<n>.csv`` for blind readers; the program's answers go elsewhere."""
     folder, key = args.root / f"holders_{args.tag}_for_readers", args.root / f"holders_{args.tag}_reader_key"
-    for path in (folder, key):
-        if path.exists():
-            raise SystemExit(f"refusing to write into {path}")
+    partial_folder, partial_key = (unfinished_folder(path, "move it aside") for path in (folder, key))
     table = pd.read_parquet(args.root / f"holders_{args.tag}" / "holders.parquet")
     sample = holder_sample(table)
     texts = holder_read_texts(args.root, sample)
@@ -1680,22 +1689,24 @@ def cmd_holders_sheet(args) -> None:
                           "which_later_date": "", "note": ""})
     printed = [any(f in re.sub(r"\s+", "", e) for f in (f"{h:,}", str(h))) or q == "read_sum"
                for e, h, q in zip(sheet["excerpt"], sample["holders"], sample["quality"])]
-    folder.mkdir(parents=True)
-    key.mkdir(parents=True)
+    partial_folder.mkdir(parents=True)
+    partial_key.mkdir(parents=True)
     files = {}
     for n, start in enumerate(range(0, len(sheet), HOLDERS_PER_FILE), 1):
-        path = folder / f"sheet_{n}.csv"
+        path = partial_folder / f"sheet_{n}.csv"
         sheet.iloc[start:start + HOLDERS_PER_FILE].to_csv(path, index=False, encoding="utf-8-sig")
         files[path.name] = hash_file(path)
-    (folder / "README.txt").write_text(HOLDER_INSTRUCTIONS, encoding="utf-8")
+    (partial_folder / "README.txt").write_text(HOLDER_INSTRUCTIONS, encoding="utf-8")
     sample.drop(columns="other_values").assign(
         other_values=sample["other_values"].map(lambda v: " ".join(str(int(x)) for x in v)),
-        number_is_in_the_excerpt=printed).to_csv(key / "key.csv", index=False, encoding="utf-8-sig")
+        number_is_in_the_excerpt=printed).to_csv(partial_key / "key.csv", index=False, encoding="utf-8-sig")
     facts = {"seed": HOLDERS_SEED, "rows": len(sample), "draw": sample["draw"].value_counts().to_dict(),
              "rows_whose_excerpt_lacks_the_number": int(len(printed) - sum(printed)), "sheet_sha256": files,
-             "key_sha256": hash_file(key / "key.csv"),
+             "key_sha256": hash_file(partial_key / "key.csv"),
              "table_sha256": hash_file(args.root / f"holders_{args.tag}" / "holders.parquet")}
-    (key / "key.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+    (partial_key / "key.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+    partial_key.rename(key)
+    partial_folder.rename(folder)                   # the readers' folder appears last, and complete
     print(json.dumps({"folder": str(folder), **facts}, ensure_ascii=False))
 
 
@@ -1735,7 +1746,7 @@ def main() -> int:
     parser.add_argument("--needed-until", default="2025-06-30",
                         help="fetch-filings, build: last SH/SZ report period the registered test needs")
     parser.add_argument("--allow-partial", action="store_true", help="build, notice-values: rehearse on what is stored; no other command heeds it")
-    parser.add_argument("--tag", default="v1")
+    parser.add_argument("--tag", help="names the output; the holders commands require it (default elsewhere: v1)")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
     parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
@@ -1746,6 +1757,10 @@ def main() -> int:
     parser.add_argument("--answers", type=Path, nargs="*", help="daily-read: the filled sheet of each reader")
     parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")
     args = parser.parse_args()
+    if args.tag is None:
+        if args.command.startswith("holders"):
+            parser.error(f"{args.command} needs --tag")
+        args.tag = "v1"
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     return COMMANDS[args.command](args) or 0
 
