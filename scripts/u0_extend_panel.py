@@ -697,7 +697,11 @@ def execution_sources(bars: Path) -> dict[str, Path]:
             raise SystemExit(f"no {U0 / pattern}")
         return found[-1]
 
-    factors = last("pit_????-??-??/adjust_factors.parquet")
+    factors = last("pit_????-??-??*/adjust_factors.parquet")            # a letter after the day: a later one of that day
+    for name in ("adjust_factors", "corporate_actions"):
+        manifest = factors.with_name(f"{name}_manifest.json")
+        if not manifest.exists() or json.loads(manifest.read_text())["failed"]:
+            raise SystemExit(f"{manifest} does not say that every page was read; finish `u0_pit_intervals.py factors|dividends` there")
     certified = ("security_master", "st_evidence_sse", "measured_turnover", "factor_errata", "delisting_notices")
     halts = [U0 / folder / "suspension_intervals.parquet" for folder in HALT_SOURCES]
     return {

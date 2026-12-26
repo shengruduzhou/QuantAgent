@@ -278,9 +278,10 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
   每次写入新文件夹 `execution_v<n>/`，从不覆盖；所用输入的 sha256 在 `execution_panel_manifest.json`，生成期间输入有变动则拒绝写出。
   退出码 4 = `INCOMPLETE`：看 manifest 的 `missing` 与 `published_differences`，缺什么补什么后再运行，得到下一版。
   `--through <日>` 或 `--start <日>` 只供核对，必须同时用 `--out` 写到别处。
-  因子命令的股票范围取自 2026-07 的证券主表，其后上市的股票没有复权页面，补上之前面板不允许买入它们。
+  两次之间上市的股票没有复权页面，面板不允许买入它们。只补缺页、不重取全市场：`$PY scripts/u0_pit_intervals.py factors --allow-network --continues <最新的 pit_<日期>> --out-dir runtime/data/u0/pit_<日期>b`，
+  `dividends` 同样（约 2 分钟）；沿用的页面保留各自的读取时间。`failed` 不为 0 就原样再运行，只重问失败的页面；不为 0 的文件夹面板拒绝使用。
 - 再续时重取全市场，写入新的文件夹：`$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样；
-  中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。
+  中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。股票范围 = 证券主表 + 最新的 TickFlow 名单中其后上市的 A 股。
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。

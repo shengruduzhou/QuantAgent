@@ -909,6 +909,8 @@ def evidence(lake, monkeypatch):
                             "stock_dividend_ratio": [0.0], "rights_ratio": [0.0]})
     actions.iloc[:0].to_parquet(u0 / "pit/corporate_actions.parquet")
     actions.to_parquet(u0 / "pit_2026-08-30/corporate_actions.parquet")
+    for name in ("adjust_factors", "corporate_actions"):
+        (u0 / f"pit_2026-08-30/{name}_manifest.json").write_text('{"failed": 0}')
     shanghai = u0 / "second_source/st35/st_evidence_sse.parquet"
     pd.DataFrame([_st("688244.SH", "2016-01-04", "2026-07-26")]).to_parquet(shanghai)
     shanghai.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(
