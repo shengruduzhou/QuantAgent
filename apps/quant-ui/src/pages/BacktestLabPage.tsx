@@ -74,8 +74,10 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
       <div>
         <strong className="verdict-word" data-tone={tone}>{label}</strong>
         <h2>{titleOf(run)}</h2>
-        {excess ? <p>{t("比等权对照每年 {0} 个百分点，95% 区间 {1} 到 {2}。", signed(excess.point), signed(excess.low), signed(excess.high))}</p> : null}
-        <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : t("{0}。", run.standingReasons.join(t("；")))}</p>
+        {run.conclusion ? <p>{run.conclusion}</p> : <>
+          {excess ? <p>{t("比等权对照每年 {0} 个百分点，95% 区间 {1} 到 {2}。", signed(excess.point), signed(excess.low), signed(excess.high))}</p> : null}
+          <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : t("{0}。", run.standingReasons.join(t("；")))}</p>
+        </>}
       </div>
       {excess ? <GoalInterval excess={excess} goal={goal} /> : null}
       {criteria.length ? (

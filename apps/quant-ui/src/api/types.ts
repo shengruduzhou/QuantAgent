@@ -418,6 +418,8 @@ export interface BacktestSummary extends StandingFields {
   name: string;
   /** The registered question it answers; null for a run nobody registered, and for a control. */
   title: string | null;
+  /** What came out, with its limits, in the words of the register; null where title is. */
+  conclusion: string | null;
   startDate: string | null;
   endDate: string | null;
   namesHeld: number | null;

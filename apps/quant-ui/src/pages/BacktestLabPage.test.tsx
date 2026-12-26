@@ -66,6 +66,15 @@ test("opens on a usable strategy: not a withdrawn run, not the equal-weight cont
   expect(within(table).getByText("cycle32_e1/run1/strategy").tagName).toBe("CODE"); // the code comes second
 });
 
+test("the verdict is told in the words of the register, which carry its limits", async () => {
+  const limits = "通过，但有限制。每年多 4.52 个百分点，95% 区间 1.73 到 7.31。只做纸面跟踪。";
+  open([backtest("fund", { ...strategy, id: "fund", standing: "passed", standingReasons: ["达到预先登记的标准"], conclusion: limits, preregistration: { ...strategy.preregistration!, inconclusive: false, excess: { point: 4.52, low: 1.73, high: 7.31 } } })]);
+  await list();
+  const verdict = screen.getByRole("region", { name: "结论" });
+  expect(verdict).toHaveTextContent(limits);
+  expect(verdict).not.toHaveTextContent("达到预先登记的标准。"); // said once, with its limits
+});
+
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
   open([old, strategy]);
   await list();

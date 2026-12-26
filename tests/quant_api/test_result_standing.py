@@ -111,13 +111,13 @@ def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(setting
         (directory.parent / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL"}))
     register = settings.project_root / REGISTER
     register.parent.mkdir(parents=True, exist_ok=True)
-    register.write_text(json.dumps({"questions": [{"id": "E1", "question": "能不能跑赢等权组合？"}]}), encoding="utf-8")
+    register.write_text(json.dumps({"questions": [{"id": "E1", "question": "能不能跑赢等权组合？", "result": "无法判定。"}]}), encoding="utf-8")
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
     assert list(rows) == ["strategy_run", "control"]
     assert {name: row["isReference"] for name, row in rows.items()} == {"strategy_run": False, "control": True}
     # "unverified" said that a verdict on the comparison book was still open.
     assert {name: row["standing"] for name, row in rows.items()} == {"strategy_run": "failed", "control": "control"}
-    assert {name: row["title"] for name, row in rows.items()} == {"strategy_run": "能不能跑赢等权组合？", "control": None}
+    assert {name: (row["title"], row["conclusion"]) for name, row in rows.items()} == {"strategy_run": ("能不能跑赢等权组合？", "无法判定。"), "control": (None, None)}
     # The comparison book's own "top_k" counts every stock it ever held.
     assert [(row["namesHeld"], row["namesPerSignal"]) for row in rows.values()] == [(50, None), (None, {"fewest": 2, "most": 5, "average": 4})]
 

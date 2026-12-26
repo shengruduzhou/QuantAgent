@@ -132,10 +132,10 @@ def standing(
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
 
 
-def registered_question(project_root: Path, experiment: str) -> str | None:
-    """What an experiment asked, in the plain words of the register."""
+def registered(project_root: Path, experiment: str) -> dict[str, Any]:
+    """What an experiment asked and what came out, with its limits, in the plain words of the register; {} when it is not there."""
     questions = (read_json(project_root / REGISTER, None) or {}).get("questions") or []
-    return next((row["question"] for row in questions if row["id"] == experiment), None)
+    return next((row for row in questions if row["id"] == experiment), {})
 
 
 def preregistered_verdict(directory: Path) -> dict[str, Any] | None:

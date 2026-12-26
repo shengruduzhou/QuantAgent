@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 
 from services.quant_api.adapters.securities import SecurityDirectory
-from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered_question, standing
+from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     page_slice,
@@ -200,6 +200,7 @@ class BacktestAdapter:
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
         caveats = _evaluation_caveats(metrics, start, end)
+        asked = {} if verdict is None else registered(self.settings.project_root, verdict["experiment"])
         return {
             "id": backtest_id,
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
@@ -220,7 +221,8 @@ class BacktestAdapter:
             "fillCount": _first(metrics, "n_fills"),
             **_cost_and_benchmark(metrics, has_benchmark_nav=_has_benchmark_nav(directory)),
             "path": relative,
-            "title": None if verdict is None else registered_question(self.settings.project_root, verdict["experiment"]),
+            "title": asked.get("question"),
+            "conclusion": asked.get("result"),
             "trustClass": trust_class,
             "trustNote": _st_gap(end, _float(evaluated.get("st_unknown_buy_value_share"))) if trust_class == ST_INCOMPLETE else None,
             "validationStatus": artifact.get("validationStatus", "unverified"),

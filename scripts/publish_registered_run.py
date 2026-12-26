@@ -18,7 +18,7 @@ import sys
 
 import pandas as pd
 
-from quantagent.data.manifest import hash_file
+from quantagent.data.manifest import DataManifest, hash_file, utc_now_iso
 from quantagent.research.trial_ledger import TrialLedger
 
 VARIANT = "C_flags_eligible_delay1"
@@ -76,6 +76,12 @@ def book(sealed: Path, new: Path, names: Path, trust: str) -> None:
         "benchmark_annualized_return": record["bench_ann"], "total_cost_cny": kept["total_cost_cny"], "slippage_cost_cny": kept["slippage_cost_cny"],
         "execution_timing_semantics": record["execution_timing_semantics"], "trust_class": trust})
     write(new / "backtest/run_config.json", {"initial_cash": record["initial_cash"]})
+    # The page checks both files against this whenever it reads them.
+    files = ("metrics.json", "nav.csv")
+    DataManifest(dataset_name=f"judged run {new.parent.name.removeprefix('.new_')}/{new.name}", vendor="scripts/publish_registered_run.py",
+                 fetch_time=utc_now_iso(), start_date=record["start"], end_date=record["end"], row_count=len(nav), output_paths=files,
+                 raw_paths=(str(sealed / "result.json"), str(sealed / "nav.parquet")), quality_status="ok",
+                 content_hashes={name: hash_file(new / "backtest" / name) for name in files}).write(new / "backtest/manifest.json")
 
 
 def write(path: Path, content: dict) -> None:

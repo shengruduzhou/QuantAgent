@@ -71,7 +71,7 @@ def test_the_page_shows_the_judged_strategy_beside_its_own_comparison(home: Path
     assert (strategy["standing"], strategy["isReference"], control["standing"], control["isReference"]) == ("passed", False, "control", True)
     assert (strategy["annualReturn"], control["annualReturn"], strategy["initialCash"], strategy["benchmark"]["annualizedReturn"]) == (0.0891, 0.0409, 2e8, 0.0974)
     assert strategy["namesPerSignal"] == {"fewest": 1, "most": 2, "average": 2} and strategy["namesHeld"] is None
-    assert strategy["trustClass"] == "research_certified_panel_st_incomplete"
+    assert (strategy["trustClass"], strategy["validationStatus"]) == ("research_certified_panel_st_incomplete", "verified")
     said = strategy["preregistration"]
     assert said["excess"] == {"point": 4.5203, "low": 1.7258, "high": 7.3053} and not said["inconclusive"] and "control" not in said
     assert [(item["passed"], item["measured"]) for item in said["criteria"]] == [(True, "区间下限 2.21"), (True, "区间上限 6.85"), (False, "DSR 0.73（同类试验），0.54（全部试验）")]
