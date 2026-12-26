@@ -6,7 +6,7 @@ random generator; no price after a signal day has a part in either.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from itertools import product
 
@@ -34,14 +34,23 @@ NOISE, AGAIN = tuple(range(1018, 1038)), tuple(range(1038, 1058))
 MOST_T, LEAST_T = 2.5, 3.0
 LAGS = max(model.HORIZONS) // EVERY              # 12 signals cover 60 sessions
 BLEND = "blend"
+ITEMS = (*model.LEARNERS, BLEND)
+MOST_HOURS = 24                                  # on the card
 
 
-class WithoutLabels(model.Plain):
-    """The store of the study for this file: it gives no label, no exit, and nothing from after 2018."""
+class Unlabelled(model.Plain):
+    """The features of the study: it gives no label and no exit."""
 
     def __getitem__(self, name: str) -> np.ndarray:
         if name.startswith(("y", "exit")):
             raise PermissionError(f"{name}: no label is read before the registration")
+        return super().__getitem__(name)
+
+
+class WithoutLabels(Unlabelled):
+    """And nothing from after 2018: what the calibration is given."""
+
+    def __getitem__(self, name: str) -> np.ndarray:
         return super().__getitem__(name)[:, :self.sessions.searchsorted(pd.Timestamp(LAST), side="right")]
 
 
@@ -108,7 +117,7 @@ def signal_of_bars(w: World) -> torch.Tensor:
     return sum(_even(v, w.universe) for v in parts)
 
 
-def noise(w: World, seed: int) -> list[torch.Tensor]:
+def noise(w: World, seed: int | Sequence[int]) -> list[torch.Tensor]:
     """For each horizon the sum of the daily shocks between buying and selling, so that labels of neighbouring signals share what they overlap."""
     first, longest = int(w.days[0]), max(model.HORIZONS)
     shocks = np.random.default_rng(seed).normal(size=(len(w.universe), int(w.days[-1]) - first + longest + 2))
@@ -128,8 +137,11 @@ def daily(score: torch.Tensor, target: torch.Tensor, there: torch.Tensor) -> pd.
 
 
 def planted(w: World, known: torch.Tensor, level: float, seed: int = SEED) -> tuple[torch.Tensor, float]:
-    """The target in which ``known`` has the mean daily rank correlation ``level``, and what it came to: the share of the signal is found by halving."""
-    known, noises, low, high = _even(known, w.universe), noise(w, seed), 0.0, 1.0
+    """The target in which ``known`` has the mean daily rank correlation ``level`` over all signals, and what it came to: the share of the signal is found by halving.
+
+    It is measured against the finished target of three horizons. Each level has a noise of its own, the streams [37, 3] and [37, 6].
+    """
+    known, noises, low, high = _even(known, w.universe), noise(w, [seed, round(level * 100)]), 0.0, 1.0
 
     def made(share: float) -> tuple[torch.Tensor, float]:
         target = model.rank_target([share * known + (1 - share ** 2) ** 0.5 * n for n in noises], w.universe)
@@ -185,7 +197,7 @@ def choose(results: Sequence[Mapping]) -> dict:
 
     ``results``: ``settings`` and ``correlations``, one for each of ``LEVELS``. Every setting of the grid must be there once.
     """
-    given = [nets.Settings(**{**r["settings"], "hidden": tuple(r["settings"]["hidden"])}) for r in results]
+    given = [settings_of(r["settings"]) for r in results]
     if len(given) != len(GRID) or set(given) != set(GRID) or any(len(r["correlations"]) != len(LEVELS) or not np.isfinite(r["correlations"]).all() for r in results):
         raise ValueError("the grid is not complete")
     mean = {s: float(np.mean(r["correlations"])) for s, r in zip(given, results)}
@@ -194,24 +206,28 @@ def choose(results: Sequence[Mapping]) -> dict:
 
 
 def one_setting(w: World, targets: Sequence[torch.Tensor], settings: nets.Settings, blocks: Sequence[int]) -> dict:
-    correlations, seconds, epochs = [], [], []
+    correlations, seconds, epochs, rows = [], [], [], 0
     for target in targets:
         trial = Trial(w, target)
+        rows = len(trial.rows(blocks).stock)
         raw, story = trial.small(settings, blocks)
         correlations.append(float(trial.correlations(raw).mean()))
         seconds.append(max(s["seconds"] for s in story))
         epochs.append([s["epochs"] for s in story])
-    return {"settings": asdict(settings), "correlations": correlations, "seconds": seconds, "epochs": epochs}
+    return {"settings": asdict(settings), "correlations": correlations, "seconds": seconds, "epochs": epochs, "rows": rows}
 
 
 # -- control 2 ----------------------------------------------------------------------------------------------------
 
-def noise_run(w: World, seed: int, settings: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], gru: nets.GruSettings = nets.GruSettings()) -> dict[str, float]:
-    """Every learner and their mean on labels that hold nothing: the mean daily rank correlation of the scored year."""
+def noise_run(w: World, seed: int, settings: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], gru: nets.GruSettings = nets.GruSettings(),
+              only: Sequence[str] = ITEMS) -> dict[str, float]:
+    """Every learner and their mean on labels that hold nothing: the mean daily rank correlation of the scored year. The second time ``only`` the items that were over 2.5."""
     trial = Trial(w, model.rank_target(noise(w, seed), w.universe))
-    raw = {model.RIDGE: trial.ridge(), model.TREES: trial.trees(), model.SMALL: trial.small(settings, small_blocks)[0], model.GRU: trial.gru(gru_blocks, gru)[0]}
-    raw[BLEND] = model.mean_rank(raw, w.universe[:, trial.scored])[1]
-    return {name: float(trial.correlations(x).mean()) for name, x in raw.items()}
+    make = {model.RIDGE: trial.ridge, model.TREES: trial.trees, model.SMALL: lambda: trial.small(settings, small_blocks)[0], model.GRU: lambda: trial.gru(gru_blocks, gru)[0]}
+    raw = {name: one() for name, one in make.items() if name in only or BLEND in only}
+    if BLEND in only:
+        raw[BLEND] = model.mean_rank(raw, w.universe[:, trial.scored])[1]
+    return {name: float(trial.correlations(x).mean()) for name, x in raw.items() if name in only}
 
 
 def t_of_runs(values: Sequence[float]) -> float:
@@ -224,7 +240,7 @@ def judge_noise(first: Mapping[int, Mapping[str, float]], again: Mapping[int, Ma
     if set(first) != set(NOISE):
         raise ValueError("not the twenty seeds of the design")
     items: dict[str, dict] = {}
-    for item in (*model.LEARNERS, BLEND):
+    for item in ITEMS:
         t = t_of_runs([first[seed][item] for seed in NOISE])
         said = items[item] = {"t": t, "holds": bool(abs(t) <= MOST_T)}
         if not said["holds"]:
@@ -236,15 +252,23 @@ def judge_noise(first: Mapping[int, Mapping[str, float]], again: Mapping[int, Ma
     return {"items": items, "holds": False if False in every else None if None in every else True}
 
 
+def _found(daily_: pd.Series) -> dict[str, float]:
+    return {"mean": float(daily_.mean()), "t": newey_west_t_stat(daily_, max_lag=LAGS)}
+
+
 def planted_run(w: World, settings: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], gru: nets.GruSettings = nets.GruSettings()) -> dict:
-    """The strong signal must be found by each learner; the GRU has its own label, so there is no mean of the four here."""
+    """The strong signal must be found by each learner; the GRU has its own label, so there is no mean of the four here.
+
+    0.06 is what a perfect learner reaches, and a line can find five of the nine parts, about 0.045 at most. A correct program can miss t = 3 by bad luck, so the t of the signal itself stands beside.
+    """
     level, out = max(LEVELS), {}
-    of_features, of_bars = (Trial(w, planted(w, known, level)[0]) for known in (signal(w), signal_of_bars(w)))
+    own = {"of the features": signal(w), "of the bars": signal_of_bars(w)}
+    of_features, of_bars = (Trial(w, planted(w, known, level)[0]) for known in own.values())
     for name, trial, raw in ((model.RIDGE, of_features, of_features.ridge()), (model.TREES, of_features, of_features.trees()), (model.SMALL, of_features, of_features.small(settings, small_blocks)[0]),
                              (model.GRU, of_bars, of_bars.gru(gru_blocks, gru)[0])):
-        found = trial.correlations(raw)
-        out[name] = {"mean": float(found.mean()), "t": newey_west_t_stat(found, max_lag=LAGS)}
-    return {"items": out, "holds": all(said["t"] >= LEAST_T for said in out.values())}
+        out[name] = _found(trial.correlations(raw))
+    itself = {name: _found(trial.correlations(known[:, trial.scored])) for (name, known), trial in zip(own.items(), (of_features, of_bars))}
+    return {"items": out, "the signal itself": itself, "holds": all(said["t"] >= LEAST_T for said in out.values())}
 
 
 # -- how long a study takes ------------------------------------------------------------------------------------------
@@ -265,5 +289,74 @@ def hours(small: Mapping[str, float], gru: Mapping[str, float], rows: Mapping[in
     return {**out, "together": sum(out.values())}
 
 
-__all__ = ["AGAIN", "BLEND", "GRID", "LEVELS", "NOISE", "SEED", "Trial", "WithoutLabels", "World", "choose", "daily", "drawn", "hours", "judge_noise", "noise", "noise_run", "one_setting",
-           "planted", "planted_run", "rows_of_study", "signal", "signal_of_bars", "t_of_runs", "world"]
+# -- the whole -------------------------------------------------------------------------------------------------------
+
+def blocks(cost: Mapping[str, float]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The members of both nets: over 24 hours both have half as many, in every model."""
+    both = nets.SMALL_BLOCKS, nets.GRU_BLOCKS
+    return tuple(nets.HALVED[one] for one in both) if cost["together"] > MOST_HOURS else both
+
+
+def items_of(names: Sequence[str], groups: Sequence[str]) -> list[str]:
+    """The real items among the columns of the inputs. Flags follow from what is missing in these."""
+    return [name for name, group in zip(names, groups) if group not in (FLAGS, OWN)]
+
+
+def calibrate(w: World, rows: Mapping[int, int], saved: Callable[[str, Callable[[], dict]], dict], gru: nets.GruSettings = nets.GruSettings()) -> dict:
+    """Section 9 from the grid to control 2. ``saved(name, make)`` gives what ``make`` returns, or what it returned before; ``rows``: of ``rows_of_study``."""
+    targets = [planted(w, signal(w), level) for level in LEVELS]
+    grid = [saved(f"grid_{n}", lambda s=s: one_setting(w, [target for target, _ in targets], s, nets.SMALL_BLOCKS)) for n, s in enumerate(GRID)]
+    settings = settings_of(choose(grid))
+    own = next(one for one in grid if settings_of(one["settings"]) == settings)
+
+    def timed() -> dict:
+        trial = Trial(w, planted(w, signal_of_bars(w), max(LEVELS))[0])
+        return {"seconds": sum(s["seconds"] for s in trial.gru(nets.GRU_BLOCKS, gru)[1]), "rows": len(trial.rows(nets.GRU_BLOCKS).stock)}
+
+    time_of_gru = saved("time_of_gru", timed)
+    small_blocks, gru_blocks = blocks(hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, time_of_gru, rows))
+    first = {seed: saved(f"noise_{seed}", lambda seed=seed: noise_run(w, seed, settings, small_blocks, gru_blocks, gru)) for seed in NOISE}
+    again: dict[int, dict] = {}
+    if over := [item for item, one in judge_noise(first, again)["items"].items() if one["holds"] is None]:
+        again = {seed: saved(f"noise_{seed}", lambda seed=seed: noise_run(w, seed, settings, small_blocks, gru_blocks, gru, over)) for seed in AGAIN}
+    found = saved("planted", lambda: planted_run(w, settings, small_blocks, gru_blocks, gru))
+    return {"items": items_of(w.names, w.groups), "drawn": [w.names[n] for n in drawn(w.names, w.groups)], "strength": [came for _, came in targets], "grid": grid, "time of the GRU": time_of_gru,
+            "rows of the study": {str(year): n for year, n in rows.items()}, "noise": {str(seed): one for seed, one in {**first, **again}.items()}, "planted": found}
+
+
+def settings_of(given: Mapping) -> nets.Settings:
+    return nets.Settings(**{**given, "hidden": tuple(given["hidden"])})
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """What the study takes from a calibration. Nothing in it is copied by hand: ``read`` applies the rules of section 9 to the results once more."""
+    small: nets.Settings
+    small_blocks: tuple[int, ...]
+    gru_blocks: tuple[int, ...]
+    cost: Mapping[str, float]
+    noise: Mapping
+    problems: tuple[str, ...]
+
+
+def read(said: Mapping, items: Sequence[str]) -> Chosen:
+    """``items``: the real items of the study. One that only left the round since then changes nothing; a new one needs a new calibration."""
+    small = settings_of(choose(said["grid"]))
+    own = next(one for one in said["grid"] if settings_of(one["settings"]) == small)
+    cost = hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, said["time of the GRU"], {int(year): n for year, n in said["rows of the study"].items()})
+    runs = {int(seed): one for seed, one in said["noise"].items()}
+    noise_ = judge_noise({seed: runs[seed] for seed in NOISE if seed in runs}, {seed: runs[seed] for seed in AGAIN if seed in runs})
+    halved, problems = blocks(cost), []
+    if new := sorted(set(items) - set(said["items"])):
+        problems.append(f"the calibration did not know these items: {new}")
+    if noise_["holds"] is not True:
+        problems.append(f"control 2: a learner finds something in pure noise: {[item for item, one in noise_['items'].items() if one['holds'] is not True]}")
+    if weak := [name for name in model.LEARNERS if not said["planted"]["items"][name]["t"] >= LEAST_T]:
+        problems.append(f"control 2: the planted signal is not found by {weak}")
+    if cost["together"] / (2 if halved[0] != nets.SMALL_BLOCKS else 1) > MOST_HOURS:
+        problems.append("with half the members the study still takes more than 24 hours on the card")
+    return Chosen(small, *halved, cost, noise_, tuple(problems))
+
+
+__all__ = ["AGAIN", "BLEND", "Chosen", "GRID", "ITEMS", "LEVELS", "NOISE", "SEED", "Trial", "Unlabelled", "WithoutLabels", "World", "blocks", "calibrate", "choose", "daily", "drawn", "hours", "items_of", "judge_noise", "noise", "noise_run", "one_setting",
+           "planted", "planted_run", "read", "rows_of_study", "settings_of", "signal", "signal_of_bars", "t_of_runs", "world"]

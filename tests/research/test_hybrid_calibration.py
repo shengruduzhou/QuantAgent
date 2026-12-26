@@ -1,6 +1,7 @@
 """The made-up labels of the hybrid model: no real label can be read, the signal and the noise are what the design says, and the rules that choose and judge."""
 from __future__ import annotations
 
+import json
 from itertools import product
 
 import numpy as np
@@ -105,6 +106,14 @@ def test_the_signal_is_as_strong_as_the_design_says(made, level):
     assert (target.isfinite() == w.universe).all()
 
 
+def test_each_level_has_its_own_noise(made, monkeypatch):
+    streams, make = [], trial.noise
+    monkeypatch.setattr(trial, "noise", lambda w, seed: streams.append(seed) or make(w, seed))
+    for level in trial.LEVELS:
+        trial.planted(made[2], trial.signal(made[2]), level)
+    assert streams == [[37, 3], [37, 6]] and not torch.equal(make(made[2], [37, 3])[0], make(made[2], [37, 6])[0])
+
+
 def test_two_years_are_fitted_and_the_third_is_scored(made):
     store, _, w, _ = made
     got = trial.Trial(w, trial.planted(w, trial.signal(w), 0.06)[0])
@@ -135,6 +144,23 @@ def test_each_learner_must_find_the_planted_signal(made, monkeypatch):
     assert found["holds"] == all(v["t"] >= 3 for v in found["items"].values())
     monkeypatch.setattr(trial.Trial, "trees", lambda self: torch.randn(self.whole[0, :, self.scored].shape, generator=torch.Generator().manual_seed(1)))
     assert trial.planted_run(w, SMALL, (1, 10), (2,), TINY)["holds"] is False
+
+
+def test_a_setting_is_judged_on_each_level_by_its_own_labels(made):
+    w = made[2]
+    targets = [trial.planted(w, trial.signal(w), level)[0] for level in (0.1, 0.6)]
+    got = trial.one_setting(w, targets, SMALL, (1, 10))
+    each = [trial.Trial(w, target) for target in targets]
+    assert got["correlations"] == [float(one.correlations(one.small(SMALL, (1, 10))[0]).mean()) for one in each] and got["correlations"][1] > got["correlations"][0] + 0.05
+    assert got["rows"] == len(each[0].rows((1, 10)).stock) == int(w.universe[:, :each[0].fitted].sum()) and len(got["seconds"]) == 2
+
+
+def test_the_t_of_the_planted_signal_covers_60_sessions(made, monkeypatch):
+    seen, w = [], made[2]
+    monkeypatch.setattr(trial, "newey_west_t_stat", lambda daily, max_lag: seen.append((len(daily), max_lag)) or 3.0)
+    got = trial.planted_run(w, SMALL, (1,), (2,), TINY)
+    assert got["holds"] is True and seen == [(len(w.days) - w.scored, 12)] * 6                       # four learners and the signals themselves
+    assert all(0.02 < one["mean"] < 0.1 for one in got["the signal itself"].values())
 
 
 # -- the rule that chooses ------------------------------------------------------------------------------------
@@ -191,3 +217,64 @@ def test_the_time_of_a_study_follows_its_rows(made):
     assert list(rows) == sorted(rows) and rows[2019] < rows[2025]
     got = trial.hours({"seconds": 36, "rows": 100}, {"seconds": 360, "rows": 100}, {2019: 100, 2020: 300})
     assert np.isclose(got["small nets"], 0.36 * (5 * 400 + 100) / 3600) and np.isclose(got["GRU"], 3.6 * 500 / 3600) and np.isclose(got["together"], got["small nets"] + got["GRU"])
+
+
+# -- the whole ----------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def whole(made):
+    """The real order of the work with nets that are cheap enough: two settings, and the 20 runs of noise are numbers."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(trial, "GRID", tuple(nets.Settings(0.01, l1, 512, 2, 3, (6, 4)) for l1 in (0.0, 1e-4)))
+        patch.setattr(nets, "GRU_BLOCKS", (2,))
+        patch.setitem(nets.HALVED, (2,), (2,))
+        asked, kept, w = [], {}, made[2]
+        patch.setattr(trial, "noise_run", lambda w, seed, settings, small, gru, how, only=trial.ITEMS: asked.append((seed, settings, small, tuple(only)))
+                      or {item: ((-1.0) ** seed + (3 if item == "gru" and seed < 1038 else 0)) * 1e-3 for item in only})
+
+        def saved(name, make):
+            if name not in kept:
+                kept[name] = make()
+            return kept[name]
+
+        def again():
+            return json.loads(json.dumps(trial.calibrate(w, {2019: 1000, 2020: 2000}, saved, TINY)))
+
+        said, items = again(), trial.items_of(w.names, w.groups)
+        yield said, asked, kept, again, items, lambda **more: trial.read({**said, "planted": {"items": dict.fromkeys(model.LEARNERS, {"t": 3.0})}, **more}, items)
+
+
+def test_the_work_is_done_once_and_only_the_doubtful_item_a_second_time(whole):
+    said, asked, kept, again, items, _ = whole
+    n = len(asked)
+    assert [a[0] for a in asked] == list(range(1018, 1058)) and {a[3] for a in asked[:20]} == {trial.ITEMS} and {a[3] for a in asked[20:]} == {("gru",)}
+    assert set(kept) == {"grid_0", "grid_1", "time_of_gru", "planted", *(f"noise_{s}" for s in range(1018, 1058))}
+    assert again() == said and len(asked) == n
+    assert len(said["drawn"]) == 10 and set(said["drawn"]) - {f"library {n}" for n in range(world.FACTORS)} <= set(items)
+    assert abs(said["strength"][0] - 0.03) < 2e-4 and abs(said["strength"][1] - 0.06) < 2e-4
+
+
+def test_the_study_applies_the_rules_to_the_results_itself(whole):
+    said, asked, _, _, items, read = whole
+    got = read()
+    assert got.problems == () and got.small == trial.settings_of(trial.choose(said["grid"])) == asked[0][1] and got.small_blocks == nets.SMALL_BLOCKS and got.noise["holds"] is True
+    slow = read(**{"time of the GRU": {"seconds": 40 * 3600, "rows": 4000}})
+    assert slow.small_blocks == (1, 3, 5, 7, 9) and slow.problems == ()                              # 40 hours: half as many members
+    assert "still takes more than 24" in read(**{"time of the GRU": {"seconds": 80 * 3600, "rows": 4000}}).problems[0]
+    for t in (2.99, float("nan")):
+        assert "not found by ['trees']" in read(planted={"items": {name: {"t": t if name == "trees" else 9} for name in model.LEARNERS}}).problems[0]
+    with pytest.raises(KeyError):
+        read(planted={"items": {"ridge": {"t": 9}}})                                                 # the others were not asked
+    noisy = {seed: {**one, "ridge": 5e-3 + 1e-4 * int(seed) % 2} for seed, one in said["noise"].items()}
+    assert "pure noise: ['ridge']" in read(noise=noisy).problems[0]
+    with pytest.raises(KeyError):
+        read(noise={seed: noisy[seed] if int(seed) < 1038 else one for seed, one in said["noise"].items()})          # over 2.5, and the second twenty runs did not ask for it
+    with pytest.raises(ValueError, match="twenty seeds"):
+        read(noise=dict(list(noisy.items())[1:]))
+    told = {**said, "planted": {"items": dict.fromkeys(model.LEARNERS, {"t": 3.0})}}
+    assert trial.read(told, items[1:]).problems == () and "did not know these items: ['new']" in trial.read(told, [*items, "new"]).problems[0]
+
+
+def test_noise_can_be_asked_of_one_item_alone(made):
+    w = made[2]
+    assert trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY, ("ridge",)) == {"ridge": trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY)["ridge"]}
