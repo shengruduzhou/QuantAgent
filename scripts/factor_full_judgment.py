@@ -5,8 +5,7 @@ Covers, in one table with one protocol:
   * the 156 alpha181 columns materialised in the training dataset
     (alpha001-101 = WorldQuant Alpha101 approximations,
      alpha102-181 = CICC-inspired A-share price/volume templates),
-  * the 25 alphas missing from the dataset (recomputed from the panel to
-    document whether they are recoverable or degenerate),
+  * the alphas missing from the dataset (listed as not computable, see ``NOT_RECOMPUTED``),
   * GP/LLM discovered formulas (accepted_definitions.json),
   * any other numeric factor column present in the dataset.
 
@@ -52,6 +51,8 @@ PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
 HORIZONS = (5, 20, 60)
 YEARS = (2022, 2023, 2024, 2025, 2026)
 GATE_YEARS = (2022, 2023, 2024, 2025)
+NOT_RECOMPUTED = ("not recomputed: the prices of the v7 panel are adjusted, its volume and amount are not, and it does not say so, "
+                  "so no factor library would refuse it")
 
 
 def set_gate_years(years: tuple[int, ...], gate_years: tuple[int, ...]) -> None:
@@ -203,7 +204,7 @@ def main() -> int:
     ap.add_argument("--definitions", nargs="*", default=[],
                     help="GP/LLM definition JSONs to include; each needs the record of the windows its search left out")
     ap.add_argument("--missing-symbols-sample", type=int, default=1200,
-                    help="symbol sample for recomputing dataset-missing alphas (0 skips)")
+                    help="symbol sample of the panel for the discovered formulas (0 skips them and the list of missing alphas)")
     ap.add_argument("--batch", type=int, default=60, help="factor columns loaded per batch")
     args = ap.parse_args()
 
@@ -284,7 +285,7 @@ def main() -> int:
     from quantagent.factors.factor_synthesis import load_definitions
 
     if args.missing_symbols_sample:
-        print("preparing panel sample for missing alphas + discovered formulas ...")
+        print("preparing panel sample for discovered formulas ...")
         panel = pd.read_parquet(PANEL, columns=["symbol", "trade_date", "open", "high", "low",
                                                 "close", "volume", "amount"])
         panel["trade_date"] = pd.to_datetime(panel["trade_date"])
@@ -310,27 +311,12 @@ def main() -> int:
             rows.append(row)
             print(f"[+] {name:34} {row.get('verdict','?'):18} best={row.get('best_horizon','-')}")
 
-        # missing alphas
         present = {c for c in factor_cols if c.startswith("alpha")}
         missing = [f"alpha{i:03d}" for i in range(1, 182) if f"alpha{i:03d}" not in present]
         if missing:
-            try:
-                from quantagent.factors.alpha181 import compute_alpha181
-                wide = compute_alpha181(panel, names=missing, wide=True)
-                wide["trade_date"] = pd.to_datetime(wide["trade_date"])
-                for name in missing:
-                    if name in wide.columns:
-                        _judge_panel_values(name, "alpha181_missing_from_dataset", "recomputed",
-                                            wide[["symbol", "trade_date", name]])
-                    else:
-                        rows.append({"factor": name, "family": "alpha181_missing_from_dataset",
-                                     "source": "recomputed", "verdict": "not_computable"})
-            except Exception as exc:  # noqa: BLE001
-                print(f"missing-alpha recompute failed: {exc}")
-                for name in missing:
-                    rows.append({"factor": name, "family": "alpha181_missing_from_dataset",
-                                 "source": "recompute_failed", "verdict": "not_computable",
-                                 "error": str(exc)[:120]})
+            print(f"{len(missing)} missing alphas {NOT_RECOMPUTED}")
+            rows.extend({"factor": name, "family": "alpha181_missing_from_dataset", "source": "not_recomputed",
+                         "verdict": "not_computable", "error": NOT_RECOMPUTED} for name in missing)
 
         for def_path in args.definitions:
             if not Path(def_path).exists():

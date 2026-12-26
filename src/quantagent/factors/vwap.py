@@ -47,7 +47,7 @@ def on_one_scale(data: pd.DataFrame, *, close_if_no_trade: bool = False) -> pd.D
     volume jumps at every share ex-date (ENG_PANEL33; the factor files of
     ``gold/full_universe`` have both faults). So a frame that says its prices are adjusted
     and lacks one of the two columns is refused. A missing turnover leaves ``vwap`` missing.
-    ``close_if_no_trade`` gives a day without volume the close as its average price.
+    ``close_if_no_trade`` gives a day with a volume of zero the close as its average price; a missing volume does not.
     """
     missing = [c for c in (ADJUSTED_VWAP, ADJUSTED_VOLUME) if c not in data.columns]
     if missing and _prices_are_adjusted(data):
@@ -60,5 +60,5 @@ def on_one_scale(data: pd.DataFrame, *, close_if_no_trade: bool = False) -> pd.D
     if ADJUSTED_VOLUME in data.columns:
         data["volume"] = pd.to_numeric(data[ADJUSTED_VOLUME], errors="coerce")
     if close_if_no_trade:
-        data["vwap"] = data["vwap"].mask(pd.to_numeric(data["volume"], errors="coerce").fillna(0.0) <= 0.0, data["close"])
+        data["vwap"] = data["vwap"].mask(pd.to_numeric(data["volume"], errors="coerce").eq(0.0), data["close"])
     return data

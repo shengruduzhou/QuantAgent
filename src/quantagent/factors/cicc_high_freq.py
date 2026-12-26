@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.factors.registry import FactorMeta, default_registry
-from quantagent.factors.vwap import on_one_scale
+from quantagent.factors.vwap import _prices_are_adjusted, on_one_scale
 
 DAILY_SCHEMA = ("trade_date", "symbol", "open", "high", "low", "close", "volume", "amount")
 INTRADAY_SCHEMA = ("trade_date", "datetime", "symbol", "open", "high", "low", "close", "volume", "amount")
@@ -147,11 +147,14 @@ def _compute_intraday(data: pd.DataFrame, window: int) -> pd.DataFrame:
 
 
 def _daily_from_intraday(data: pd.DataFrame) -> pd.DataFrame:
+    # The days are added up from the traded volume and amount, so the bars themselves must not be of adjusted prices.
+    # A method or factor that only some bars carry says nothing about the others.
+    says = [c for c in ("adjustment_method", "adjust_factor", "hfq_factor") if c in data.columns]
+    if _prices_are_adjusted(data) or any(0 < data[c].count() < len(data) for c in says):
+        raise ValueError("minute bars of adjusted prices (or with their adjustment named on some bars only) are not supported: "
+                         "the days' volume and average price would be on the traded scale. Give bars of unadjusted prices")
     grouped = data.sort_values(["symbol", "trade_date", "datetime"]).groupby(["trade_date", "symbol"], sort=False)
-    # What the bars say about their adjustment stays with the days, so that adjusted bars are refused, not read on the traded scale.
-    says = {c: (c, "first") for c in ("adjustment_method", "adjust_factor", "hfq_factor") if c in data.columns}
     return grouped.agg(
-        **says,
         open=("open", "first"),
         high=("high", "max"),
         low=("low", "min"),

@@ -133,8 +133,10 @@ def _factor_values(data: pd.DataFrame) -> dict[str, pd.Series]:
 
     for window in (5, 10, 20, 60):
         values[f"cicc_vol_return_std_{window}d"] = _rolling(data, ret, window, "std")
-    values["cicc_vol_upside_std_20d"] = _rolling(data, ret.where(ret > 0.0), 20, "std")
-    values["cicc_vol_downside_std_20d"] = _rolling(data, ret.where(ret < 0.0), 20, "std")
+    mean_20d = _rolling(data, ret, 20, "mean")  # of the 20 returns ending on the day itself; there only if all are known
+    # At least five up (down) days, a number fixed before anybody read these two factors.
+    values["cicc_vol_upside_std_20d"] = _rolling(data, ret.where(ret > 0.0), 20, "std", at_least=5).where(mean_20d.notna())
+    values["cicc_vol_downside_std_20d"] = _rolling(data, ret.where(ret < 0.0), 20, "std", at_least=5).where(mean_20d.notna())
     values["cicc_vol_range_mean_20d"] = _rolling(data, range_pct, 20, "mean")
     values["cicc_vol_range_std_20d"] = _rolling(data, range_pct, 20, "std")
     values["cicc_vol_intraday_std_20d"] = _rolling(data, data["intraday_return"], 20, "std")
@@ -190,7 +192,6 @@ def _factor_values(data: pd.DataFrame) -> dict[str, pd.Series]:
     values["cicc_trade_clv_20d"] = _rolling(data, clv, 20, "mean")
     values["cicc_trade_open_gap_amount_20d"] = _rolling(data, (data["open"] / data["prev_close"].replace(0.0, np.nan) - 1.0) * amount, 20, "sum") / _rolling(data, amount, 20, "sum").replace(0.0, np.nan)
     values["cicc_trade_close_strength_20d"] = _rolling(data, (close / vwap.replace(0.0, np.nan) - 1.0) * amount, 20, "sum") / _rolling(data, amount, 20, "sum").replace(0.0, np.nan)
-    mean_20d = _rolling(data, ret, 20, "mean")  # of the 20 returns ending on the day itself
     values["cicc_trade_high_return_volume_20d"] = _volume_share(data, volume, ret > mean_20d, mean_20d.notna(), 20)
     values["cicc_trade_low_return_volume_20d"] = _volume_share(data, volume, ret < mean_20d, mean_20d.notna(), 20)
     values["cicc_trade_amount_momentum_20d"] = _rolling(data, amount, 5, "mean") / _rolling(data, amount, 20, "mean").replace(0.0, np.nan) - 1.0
@@ -211,9 +212,9 @@ def _delay(data: pd.DataFrame, series: pd.Series, periods: int) -> pd.Series:
     return tmp.groupby(data["symbol"], sort=False).shift(periods)
 
 
-def _rolling(data: pd.DataFrame, series: pd.Series, window: int, op: str) -> pd.Series:
+def _rolling(data: pd.DataFrame, series: pd.Series, window: int, op: str, at_least: int | None = None) -> pd.Series:
     tmp = pd.Series(series.to_numpy(dtype=float), index=data.index)
-    grouped = tmp.groupby(data["symbol"], sort=False).rolling(window, min_periods=window)
+    grouped = tmp.groupby(data["symbol"], sort=False).rolling(window, min_periods=at_least or window)
     if op == "mean":
         out = grouped.mean()
     elif op == "std":
