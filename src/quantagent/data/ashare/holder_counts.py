@@ -3,8 +3,10 @@
 A report states the number of holders of record at its period end; an annual report
 (and some others) also states it at a later date shortly before publication. Both are
 read from the extracted text of the document, nothing else. A number is taken only
-when it stands directly behind the words that name it and its digits are delimited;
-every other case stays empty with a reason (``QUALITY``). Nothing is repaired.
+when it stands directly behind the words that name it and its digits are delimited,
+or in one of two fixed tables of the exchanges whose labels wrap around their values
+(``split_label``); every other case stays empty with a reason (``QUALITY``). Nothing is
+repaired.
 """
 from __future__ import annotations
 
@@ -28,14 +30,15 @@ QUALITY = (
     "no_text",           # the document gave no text
     "pages_not_stored",  # the words are not in the stored pages and the document has more (set by the builder)
     "other_company",     # the document is another company's report (set by the builder)
+    "before_listing",    # the period ended before the company was listed (set by the builder)
 )
 LATER_KINDS = ("month_end_before_publication", "fifth_session_before_publication", "stated_date",
                "other_before_publication")
 PLAUSIBLE = (1_000, 3_000_000)
 
 #: the last two forms are sentences: "公司共有普通股股东23,456户"
-WORDS = re.compile(r"股东(?:总(?:人|户)?数(?:量)?|人数|户数)|共有(?:登记)?(?:普通股)?股东(?=\d[\d,]*(?:户|名))"
-                    r"|股东(?:总)?共有(?=\d[\d,]*(?:户|名))")
+WORDS = re.compile(r"股东(?:总(?:人|户)?数(?:量)?|人数|户数)|共有(?:登记)?(?:普通股)?股东(?=\d[\d,]*(?:户|名|家))"
+                   r"|股东(?:总)?共有(?=\d[\d,]*(?:户|名|家))")
 _SPACE = re.compile(r"\S+")
 #: what may stand between the words and the number: a unit in brackets, a footnote mark, "为", a colon
 _BETWEEN = re.compile(r"(?:\((?!其中|A股|H股|B股)[^()]{0,20}\)|合并(?:融资融券)?信用账户|【注?\d?】|注\d?(?=\()|˄户˅|总户数|总人数|总数|[()]|约为|大约|共计|总计|合计|共有"
@@ -62,8 +65,8 @@ _OTHER_BASIS = re.compile(r"信用账户|融资融券|分拆|未合并|穿透")
 _CLASS = re.compile(r"(?<![A-Za-z])([ABH])股|(内资股|境内上市外资股|境外上市外资股)")
 _ITEM = re.compile(
     r"[,、;/和及\s]*(?:其中:?)?[,:]?(?P<class>A股|H股|B股|内资股|境内上市外资股|境外上市外资股)(?:普通股|流通股)?(?:的)?"
-    r"(?:记名|登记|登记在册)?(?:股东|持有人)?(?:总?[户人]?数)?(?:\([^()]{0,16}\))?(?:为|有|:)*(?P<n>\d{1,3}(?:,\d{3})+|\d+)(?:户|名|人|位)?")
-_TOTAL = re.compile(r"[,、;)]*(?:合计|总计|共计|总数|总户数|共)(?:为|有|:)*(?P<n>\d{1,3}(?:,\d{3})+|\d+)(?=户|名|人)")
+    r"(?:记名|登记|登记在册)?(?:股东|持有人)?(?:总?[户人]?数)?(?:\([^()]{0,16}\))?(?:为|有|:)*(?P<n>\d{1,3}(?:,\d{3})+|\d+)(?:户|名|人|位|家)?")
+_TOTAL = re.compile(r"[,、;)]*(?:合计|总计|共计|总数|总户数|共)(?:为|有|:)*(?P<n>\d{1,3}(?:,\d{3})+|\d+)(?=户|名|人|家)")
 _GROUPED = re.compile(r"\d{1,3}(?:\s*,\s*\d(?:\s*\d){2})+")
 _PLAIN = re.compile(r"\d+")
 #: what stands beside a number on the same row: a further grouped number, a count below a thousand, or a dash
@@ -72,6 +75,32 @@ _BESIDE = re.compile(r"[^\S\f]*(?:户|人|名)?[^\S\f]+(\d{1,3}(?:,\d{3})+|\d{1,
 _CLASS_COLUMNS = re.compile(r"A股(?:股东)?[HB]股(?:股东)?")
 #: a footnote mark between the words and a grouped number: "注1 630,879"
 _FOOTNOTE = re.compile(r"\(?(?<![备附])注\s?\d\)?(?=\s+\d{1,3},\d{3})")
+
+
+_NUM = r"\d{1,3}(?:,\d{3})+|\d+"
+#: a preferred share's code in a table headed "股东人数": "360003浦发优1"
+_SHARE_CODE = re.compile(r"(?:360|140)\d{3}(?=[\u4e00-\u9fff]{0,4}优)")
+#: the annual-report summary table, four labelled columns whose labels wrap around the values: flat, the first
+#: part of each label, the values, then the rest of the labels. ``(其中A`` is an annotation left open
+_NOTE = r"(?:户|名)?(?:\([^()\d]{0,12})?"
+_FOUR = re.compile(rf"(?:报告期末?|期末普通股)[^\d。]{{0,16}}?(?P<n>{_NUM}){_NOTE}(?:本?年度|年)报[^\d。]{{0,24}}?"
+                   rf"(?P<m>{_NUM}){_NOTE}(?:报告期末?|持有特别)[^\d。]{{0,16}}?(?:{_NUM}|-|—|无|不适用|/)(?:本?年度|年)报")
+#: the same in a quarterly report: period end and restored preferred shares
+_TWO = re.compile(rf"报告期末普通[^\d。]{{0,12}}?(?P<n>{_NUM}){_NOTE}报告期末表决权")
+#: where the sentence about a number ends, and what it says of the A shares within it
+_A_CUT = re.compile(r"。(?!其中)|披露|公告|月末|月底|前10名|前十名|优先股|交易日|年报")
+_A_BEFORE = re.compile(rf"(?<![\d,])(?P<n>{_NUM})(?:户|名|家)?(?:为)?A股(?:普通股)?(?:股东|持有人)")
+_A_AFTER = re.compile(r"(?<![A-Za-z])(?:A股|内资股)(?:普通股)?"
+                      r"(?P<who>(?:记名|登记(?:在册)?)?(?:股东|持有人)?(?:总?[户人]?(?:总?数)?)?(?:\([^()]{0,16}\))?)"
+                      rf"(?:为|有|:)*(?P<n>{_NUM})(?P<unit>户|名|家|人)?")
+_OTHER_CLASS = re.compile(r"[HB]股|外资股")
+#: a count of one share class anywhere in the report, the class before or behind it; never an amount of shares
+_CLASS_NAMES = r"A股|H股|B股|内资股|境内上市外资股|境外上市外资股"
+_CLASS_COUNTS = (
+    re.compile(rf"(?<![A-Za-z])(?P<c>{_CLASS_NAMES})(?:普通股)?(?:记名|登记(?:在册)?)?(?:股东|持有人)?(?:总?[户人]?(?:总?数)?量?)?"
+               rf"(?:\([^()]{{0,16}}\))?(?:为|有|:)*(?P<n>{_NUM})(?![\d,]*股|[\d.,]*%|年|月)"),
+    re.compile(rf"(?<![\d,.])(?P<n>{_NUM})(?:户|名|家)?(?:为)?(?P<c>{_CLASS_NAMES})(?:普通股)?(?:股东|持有人)"),
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +112,8 @@ class HolderReading:
     label: str | None = None                # the words in front of the number that was taken
     snippet: str | None = None
     quality: str = "no_words"
+    holders_a: int | None = None            # holders of A shares, where the report prints them by class
+    split_label: bool = False               # taken from a table whose labels wrap around its values
 
 
 @dataclass(frozen=True)
@@ -97,6 +128,7 @@ class Mention:
     snippet: str
     place: int
     summed: bool = False
+    a: int | None = None        # the number printed for A shares beside or inside this one
 
 
 class _Text:
@@ -142,7 +174,7 @@ def read_number(text: str) -> tuple[int | None, str | None, int]:
         return (value, None, used + decimals.end()) if decimals[1] == "00" else (None, "uncertain_digits", used)
     if grouped:
         return value, None, used
-    if not rest or tight[:1] in ("户", "人", "名", "位") or rest[0] in "。;,、()[]:/|":
+    if not rest or tight[:1] in ("户", "人", "名", "位", "家") or rest[0] in "。;,、()[]:/|":
         if rest[:1] == "," and rest[1:2].isdigit():
             return None, "uncertain_digits", used
         return value, None, used
@@ -234,6 +266,56 @@ _REPRINT = re.compile(r"(?:年度|季度)报告[^。]{0,120}?(?:更正|修订)(?
 _REPRINTED = 400
 
 
+def _a_behind(flat: str, at: int) -> int | None:
+    """The number of A-share holders stated just behind the number that starts at ``at``."""
+    number = re.compile(_NUM).match(flat, at)
+    if not number:
+        return None
+    tail = flat[number.end():number.end() + 140]
+    tail = tail[:cut.start()] if (cut := _A_CUT.search(tail)) else tail
+    if (found := _A_BEFORE.search(tail)) and found.start() <= 40:
+        return int(found["n"].replace(",", ""))
+    for found in _A_AFTER.finditer(tail):
+        if found.start() <= 40 and (found["who"] or found["unit"]):
+            return int(found["n"].replace(",", ""))
+    return None
+
+
+def _a_by_sum(flat: str, holders: int, lowest: int) -> int | None:
+    """An A-share count of the report that, with a printed H- or B-share count, makes exactly ``holders``."""
+    if not _OTHER_CLASS.search(flat):
+        return None                             # most companies have A shares only: nothing to add up
+    a_counts, others = set(), set()
+    for pattern in _CLASS_COUNTS:
+        for found in pattern.finditer(flat):
+            (a_counts if found["c"] in ("A股", "内资股") else others).add(int(found["n"].replace(",", "")))
+    fitting = {a for a in a_counts if a >= lowest and holders - a in others}
+    return fitting.pop() if len(fitting) == 1 else None
+
+
+def split_mentions(text: str) -> list[Mention]:
+    """Numbers in the two tables whose labels wrap around their values."""
+    doc, found = _Text(text), []
+    for pattern in (_FOUR, _TWO):
+        for match in pattern.finditer(doc.flat):
+            window = doc.flat[match.start():match.end() + 200]
+            later = "fifth_session_before_publication" if re.search(r"第[五5]个?交易日", window) else \
+                "month_end_before_publication" if re.search(r"月末|月底", window) else "other_before_publication"
+            start = doc.full_index(match.start())
+            snippet = " ".join(doc.full[start:doc.full_index(match.end() - 1) + 1].split())[:120]
+            for group, when in (("n", "end"), ("m", later)):
+                if group not in match.groupdict():
+                    continue
+                position = doc.full_index(match.start(group))
+                value, _, _ = read_number(doc.full[position:position + 60])
+                if value == int(match[group].replace(",", "")):
+                    found.append(Mention(when, value, None, None, 2, doc.flat[match.start():match.start("n")][-60:],
+                                         snippet, start))
+        if found:
+            break
+    return found
+
+
 def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
     """(every number behind the words that belongs to the period end or to a later date, words found at all)."""
     doc = _Text(text)
@@ -250,6 +332,8 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
         classes = _classes(doc, at)
         head = flat[start:word.start()]
         number_here = at < len(flat) and flat[at].isdigit()
+        if number_here and _SHARE_CODE.match(flat, at):
+            continue
         if not number_here and not classes:
             # a label without a value: a heading, or the first column of a table that prints the values later
             if (kind := _when(label, period)) and not re.match(r"和|及|、|,", flat[at:at + 1]):
@@ -269,9 +353,11 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
         share_class = None
         if len(class_named) == 1:
             share_class = class_named[0][0] or {"内资股": "A", "境内上市外资股": "B"}.get(class_named[0][1], "H")
+        if not class_named and word.group().startswith("股东") and head[-1:] in ("A", "B", "H"):
+            share_class = head[-1]                  # "H股东户数": the class without its "股"
         rank = -1 if other_basis else 2 if _PERIOD_END.search(head) else 1 if "普通股" in head or _DATE.search(head) else 0
         where = doc.full_index(start)
-        value = reason = None
+        value = reason = a_shares = None
         summed = False
         if number_here:
             position = doc.full_index(at)
@@ -286,14 +372,18 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
                 beside and _CLASS_COLUMNS.search(flat[max(0, start - 120):word.start()]))
             if header:
                 share_class = None
+                a_shares = value
                 if beside and beside[1] != "-":
                     value, summed, stop = value + int(beside[1].replace(",", "")), True, beside.end()
                 elif value is not None:
                     share_class = "A"
             elif beside and "," in beside[1] and int(beside[1].replace(",", "")) <= PLAUSIBLE[1]:
                 value, reason = None, "several_columns"
+            if not header and value is not None:
+                a_shares = value if share_class == "A" else None if share_class else _a_behind(flat, at)
         else:
             parts, total, end = classes
+            a_shares = parts.get("A")
             stop = doc.full_index(end - 1) + 1
             if "\f" in doc.full[doc.full_index(word.end() - 1):stop]:
                 continue
@@ -306,7 +396,7 @@ def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
         if columnwise:
             value, reason = None, "no_number"
         snippet = " ".join(doc.full[where:stop + 20].split())[:120]
-        found.append(Mention(when, value, reason, share_class, rank, label[-60:], snippet, where, summed))
+        found.append(Mention(when, value, reason, share_class, rank, label[-60:], snippet, where, summed, a_shares))
     return found, words
 
 
@@ -326,14 +416,14 @@ def _combine_classes(group: list[Mention]) -> list[Mention]:
     firsts = sorted((ms[0] for ms in by_class.values()), key=lambda m: m.place)
     return [Mention(firsts[0].when, sum(m.value for m in firsts), None, None, max(m.rank for m in firsts),
                     "+".join(m.label for m in firsts)[:80], " | ".join(m.snippet for m in firsts)[:160],
-                    firsts[0].place, True)]
+                    firsts[0].place, True, next((m.value for m in firsts if m.share_class == "A"), None))]
 
 
-def _plausible(value: int | None) -> bool:
-    return value is not None and PLAUSIBLE[0] <= value <= PLAUSIBLE[1]
+def _plausible(value: int | None, lowest: int = PLAUSIBLE[0]) -> bool:
+    return value is not None and lowest <= value <= PLAUSIBLE[1]
 
 
-def _choose(found: list[Mention], has_other_class: bool) -> tuple[Mention | None, tuple[int, ...], str]:
+def _choose(found: list[Mention], has_other_class: bool, lowest: int = PLAUSIBLE[0]) -> tuple[Mention | None, tuple[int, ...], str]:
     """(the mention that is taken, further values, quality) among the mentions of one date.
 
     The clearest labels come first ("报告期末...", then "普通股股东..." or a date, then the bare words).
@@ -345,13 +435,13 @@ def _choose(found: list[Mention], has_other_class: bool) -> tuple[Mention | None
     if not group:
         only = [m for m in found if m.share_class]
         classes = {m.share_class for m in only}
-        if len(classes) == 1 and len({m.value for m in only}) == 1 and _plausible(only[0].value):
+        if len(classes) == 1 and len({m.value for m in only}) == 1 and _plausible(only[0].value, lowest):
             # "A股股东总数" alone is the total of a company that has no other class
             if classes == {"A"} and not has_other_class:
                 return only[0], (), "read"
             return None, (), "one_class_only"
         return None, (), "one_class_only" if classes else "no_number"
-    good = [m for m in group if _plausible(m.value)]
+    good = [m for m in group if _plausible(m.value, lowest)]
     if not good:
         if any(m.value is not None for m in group):
             return None, (), "implausible"
@@ -376,25 +466,56 @@ def _choose(found: list[Mention], has_other_class: bool) -> tuple[Mention | None
     return taken, tuple(v for v in values if v != taken.value), "read_sum" if taken.summed else "read"
 
 
-def read_holders(text: str | None, period: date) -> HolderReading:
-    """What the text of a report of ``period`` states about the number of its shareholders."""
+def _a_of(found: list[Mention], holders: int | None, lowest: int) -> int | None:
+    """The A-share count that goes with ``holders``: printed with that number, or labelled as A shares."""
+    if holders is None:
+        return None
+    mine = [m for m in found if m.a is not None and lowest <= m.a <= holders
+            and (m.value == holders or m.share_class == "A")]
+    mine = [m for m in mine if m.rank >= 0] or mine
+    if not mine:
+        return None
+    counts: dict[int, tuple[int, int]] = {}
+    for m in mine:
+        times, rank = counts.get(m.a, (0, m.rank))
+        counts[m.a] = (times + 1, max(rank, m.rank))
+    return max(counts, key=counts.get)
+
+
+def read_holders(text: str | None, period: date, lowest: int = PLAUSIBLE[0],
+                 context: str | None = None) -> HolderReading:
+    """What the text of a report of ``period`` states about the number of its shareholders.
+
+    ``lowest`` is the smallest number taken as a count (an unlisted company may have a handful
+    of holders). ``context`` is where to look for a second share class when ``text`` is only
+    some pages of the report.
+    """
     if not text or not text.strip():
         return HolderReading(quality="no_text")
     found, words = mentions(text, period)
-    if not words:
-        return HolderReading(quality="no_words")
-    has_other_class = bool(re.search(r"H股股东|B股股东|[HB]股代码|股票代码[^\n]{0,20}[HB]股|A\s*股\s+[HB]\s*股", text))
-    taken, others, quality = _choose([m for m in found if m.when == "end"], has_other_class)
-    later_found = [m for m in found if m.when != "end"]
-    later, _, _ = _choose(later_found, has_other_class)
+    has_other_class = bool(re.search(r"H股股东|B股股东|[HB]股代码|股票代码[^\n]{0,20}[HB]股|A\s*股\s+[HB]\s*股",
+                                     f"{text}\n{context or ''}"))
+    at_end = [m for m in found if m.when == "end"]
+    taken, others, quality = _choose(at_end, has_other_class, lowest) if words else (None, (), "no_words")
+    later, _, _ = _choose([m for m in found if m.when != "end"], has_other_class, lowest)
+    split = False
+    if taken is None and quality in ("no_number", "no_words"):
+        table = split_mentions(text)
+        in_table, table_others, table_quality = _choose([m for m in table if m.when == "end"], has_other_class, lowest)
+        if in_table:
+            taken, others, quality, split, at_end = in_table, table_others, table_quality, True, table
+            later = later or _choose([m for m in table if m.when != "end"], has_other_class, lowest)[0]
+    holders = taken.value if taken else None
     return HolderReading(
-        holders=taken.value if taken else None,
+        holders=holders,
         holders_later=later.value if later else None,
         later_date_kind=later.when if later else None,
         other_values=others,
         label=taken.label if taken else None,
-        snippet=taken.snippet if taken else next((m.snippet for m in found if m.when == "end"), None),
-        quality=quality)
+        snippet=taken.snippet if taken else next((m.snippet for m in at_end), None),
+        quality=quality,
+        holders_a=(holders and _a_by_sum(_Text(text).flat, holders, lowest)) or _a_of(at_end, holders, lowest),
+        split_label=split)
 
 
-__all__ = ["LATER_KINDS", "PLAUSIBLE", "QUALITY", "HolderReading", "Mention", "mentions", "read_holders", "read_number"]
+__all__ = ["LATER_KINDS", "PLAUSIBLE", "QUALITY", "HolderReading", "Mention", "mentions", "read_holders", "read_number", "split_mentions"]

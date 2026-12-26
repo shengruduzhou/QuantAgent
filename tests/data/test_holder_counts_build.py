@@ -1,4 +1,4 @@
-"""The holder-count commands of the fundamentals builder, on a root of four invented documents."""
+"""The holder-count commands of the fundamentals builder, on a root of a few invented documents."""
 from __future__ import annotations
 
 import gzip
@@ -10,15 +10,17 @@ import pandas as pd
 import pytest
 
 import scripts.u0_fundamentals_build as build
-from quantagent.data.ashare import filing_store
+from quantagent.data.ashare import filing_store, holder_pages
 
-ROW = "报告期末普通股股东总数 {} 报告期末表决权恢复的优先股股东总数 0 \n"
+ROW = "公司代码:600001 报告期末普通股股东总数 {} 报告期末表决权恢复的优先股股东总数 0 \n"
 #: announcement -> (symbol, period, type, text, pages of the document)
 DOCUMENTS = {
     "a1": ("600001.SH", "2014-03-31", "q1", ROW.format("3,000"), 0),
     "a2": ("600001.SH", "2014-06-30", "semiannual", ROW.format("30,000"), 0),
     "a3": ("600001.SH", "2014-09-30", "q3", "重要提示", 30),
     "b1": ("000002.SZ", "2014-03-31", "q1", "股东总数 A 股：29719 户，H 股：292 户", 0),
+    # listed in 2015: a handful of holders at this period end, many at the later date
+    "c1": ("600002.SH", "2013-12-31", "annual", ROW.format("37") + "年度报告披露日前一个月末普通股股东总数 5,000 ", 0),
 }
 
 
@@ -27,10 +29,12 @@ def root(tmp_path, monkeypatch):
     out = tmp_path / "fundamentals"
     monkeypatch.setattr(build, "DATA", tmp_path)
     monkeypatch.setattr(build, "code_state", lambda: {"commit": "test"})
-    pd.DataFrame({"symbol": ["600001.SH", "000002.SZ"], "code": ["600001", "000002"], "board": ["main", "main"],
-                  "listing_date": pd.to_datetime(["2000-01-01"] * 2),
-                  "delisting_date": pd.to_datetime([None, "2020-01-01"])}).to_parquet(tmp_path / "security_master.parquet")
-    for folder, store, names in zip(("v0", build.ADDENDUM), build.text_stores(out), (["a1", "a2", "a3"], ["b1"])):
+    pd.DataFrame({"symbol": ["600001.SH", "000002.SZ", "600002.SH"], "code": ["600001", "000002", "600002"],
+                  "board": ["main"] * 3,
+                  "listing_date": pd.to_datetime(["2000-01-01", "2000-01-01", "2015-01-01"]),
+                  "delisting_date": pd.to_datetime([None, "2020-01-01", None])}
+                 ).to_parquet(tmp_path / "security_master.parquet")
+    for folder, store, names in zip(("v0", build.ADDENDUM), build.text_stores(out), (["a1", "a2", "a3", "c1"], ["b1"])):
         db = filing_store.open_store(store)
         rows = []
         for aid in names:
@@ -52,19 +56,62 @@ def _args(root, **changes) -> Namespace:
     return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 2, "allow_network": False, **changes})
 
 
+def _pages(root, aid: str, text: str, layout: str, sha: str | None = None):
+    db = holder_pages.open_store(root / "_raw" / build.HOLDERS_PAGES)
+    sha = sha or f"sha-{aid}"
+    db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (aid, "u", sha, sha, 1, 30, 1, "stored", None, "0", "2026-12-26"))
+    db.execute("INSERT INTO pages VALUES (?,?,?,?,?,?,?)",
+               (aid, sha, 21, 1, zlib.compress(text.encode()), zlib.compress(layout.encode()), "2026-12-26"))
+    db.commit()
+    db.close()
+
+
+def _table(root) -> pd.DataFrame:
+    return pd.read_parquet(root / "holders_v1" / "holders.parquet").set_index("announcement_id")
+
+
 def test_one_row_per_first_report_and_nothing_is_overwritten(root):
     build.cmd_holders(_args(root))
-    table = pd.read_parquet(root / "holders_v1" / "holders.parquet").set_index("announcement_id")
+    table = _table(root)
     assert table["holders"].dropna().to_dict() == {"a1": 3000, "a2": 30000, "b1": 30011}
-    assert table["quality"].to_dict() == {"a1": "read", "a2": "read", "a3": "pages_not_stored", "b1": "read_sum"}
-    assert table["quality_status"].to_dict() == {"a1": "OK", "a2": "OK", "a3": "NO_VALUE", "b1": "OK"}
+    assert table["quality"].to_dict() == {"a1": "read", "a2": "read", "a3": "pages_not_stored", "b1": "read_sum",
+                                          "c1": "before_listing"}
+    assert table["holders_a"].dropna().to_dict() == {"b1": 29719}
     gates = json.loads((root / "holders_v1" / "checks.json").read_text())["gates"]
     assert gates["G1_every_first_report_has_a_row"]["status"] == "PASS"
-    assert gates["G2_read_share_by_year_and_type"]["failed_cells"] == {"2014 q1": 0.5, "2014 q3": 0.0}
+    listed = gates["G2_number_among_listed_companies_by_year_and_type"]
+    assert (listed["rows_listed"], listed["rows_not_listed"]) == (4, 1)
+    assert listed["failed_cells"] == {"2014 q3": 0.0}
     assert gates["G3_equal_to_the_second_source"]["status"] == "NOT_RUN"
+    assert gates["G5_blind_reading"]["status"] == "NOT_RUN"
     assert [(r["announcement_id"], r["ratio"]) for r in gates["G4_jumps_against_the_previous_report"]["rows"]] == [("a2", 10.0)]
     with pytest.raises(SystemExit, match="refusing"):
         build.cmd_holders(_args(root))
+
+
+def test_a_period_before_the_listing_keeps_its_number_apart(root):
+    build.cmd_holders(_args(root))
+    row = _table(root).loc["c1"]
+    assert pd.isna(row["holders"]) and row["holders_before_listing"] == 37 and row["holders_later"] == 5000
+    assert row["quality_status"] == "NO_VALUE"
+
+
+@pytest.mark.parametrize("text, layout, source", [
+    (ROW.format("4,000"), "", "fetched"),
+    ("股东总数", ROW.format("4,000"), "fetched_layout"),
+])
+def test_a_report_read_again_from_its_fetched_pages(root, text, layout, source):
+    _pages(root, "a3", text, layout)
+    build.cmd_holders(_args(root))
+    row = _table(root).loc["a3"]
+    assert (row["holders"], row["quality"], row["read_from"]) == (4000, "read", source)
+
+
+def test_pages_of_another_file_are_not_read(root):
+    _pages(root, "a3", ROW.format("4,000"), "", sha="another")
+    build.cmd_holders(_args(root))
+    assert _table(root).loc["a3", "quality"] == "pages_not_stored"
 
 
 def test_a_stored_document_that_is_not_the_reported_one_stops_the_build(root):
@@ -75,14 +122,15 @@ def test_a_stored_document_that_is_not_the_reported_one_stops_the_build(root):
     assert not (root / "holders_v1").exists()
 
 
-def test_second_source_is_compared_and_never_asked_without_the_flag(root, monkeypatch):
+def test_second_source_is_compared_like_with_like_and_never_asked_without_the_flag(root, monkeypatch):
     build.cmd_holders(_args(root))
     with pytest.raises(SystemExit, match="--allow-network"):
         build.cmd_holders_second_source(_args(root))
     monkeypatch.setattr(build, "fetch_rows", lambda *a, **k: pytest.fail("a request without the flag"))
     raw = root / "_raw" / build.HOLDERS_RAW
     raw.mkdir(parents=True)
-    served = {"2014-03-31": [("600001", 3000)], "2014-06-30": [("600001", 31000)], "2014-09-30": [("600001", 25000)]}
+    served = {"2013-12-31": [], "2014-03-31": [("600001", 3000), ("000002", 29719)],
+              "2014-06-30": [("600001", 31000)], "2014-09-30": [("600001", 25000)]}
     for end, rows in served.items():
         body = {"rows": [{"SECURITY_CODE": c, "END_DATE": f"{end} 00:00:00", "HOLDER_NUM": n, "HOLD_NOTICE_DATE": end}
                          for c, n in rows]}
@@ -90,20 +138,31 @@ def test_second_source_is_compared_and_never_asked_without_the_flag(root, monkey
     build.cmd_holders_second_source(_args(root))
     found = json.loads((root / "holders_v1" / "second_source.json").read_text())
     gate = found["G3_equal_to_the_second_source"]
-    assert (gate["compared"], gate["equal"], gate["status"]) == (2, 1, "FAIL")
+    # the A-share count of 000002 counts as equal
+    assert (gate["compared"], gate["equal"], gate["equal_to_the_a_share_number_only"], gate["status"]) == (3, 2, 1, "FAIL")
+    assert gate["failed_cells"] == {"2014 semiannual": 0.0}
     assert gate["differences_by_kind"] == {"within_5_percent": 1}
-    assert found["companies_the_vendor_lacks"]["delisted"]["without_any_vendor_row"] == 1
     assert found["vendor_values_where_ours_is_empty"] == 1
     # the table takes nothing from the vendor
-    assert pd.read_parquet(root / "holders_v1" / "holders.parquet")["holders"].sum() == 63011
+    assert _table(root)["holders"].sum() == 63011
 
 
-def test_the_readers_sheet_holds_no_answer(root):
+def test_the_readers_sheet_holds_no_answer_and_no_stock_code(root):
     build.cmd_holders(_args(root))
     build.cmd_holders_sheet(_args(root))
-    sheet = pd.read_csv(root / "holders_v1_for_readers" / "sheet.csv", dtype=str, encoding="utf-8-sig")
-    assert len(sheet) == 4 and sheet["holders_at_period_end"].isna().all()
+    folder = root / "holders_v1_for_readers"
+    assert sorted(p.name for p in folder.iterdir()) == ["README.txt", "sheet_1.csv"]
+    sheet = pd.read_csv(folder / "sheet_1.csv", dtype=str, encoding="utf-8-sig")
+    assert len(sheet) == 3 and sheet["holders_at_period_end"].isna().all()   # only rows with a number are drawn
+    assert not sheet["excerpt"].str.contains("600001").any() and sheet["excerpt"].str.contains("XXXXXX").any()
     assert list(sheet.columns) == ["row_id", "report_type", "report_period", "excerpt", "holders_at_period_end",
-                                   "holders_at_a_later_date", "which_later_date", "note"]
+                                   "of_which_a_shares", "holders_at_a_later_date", "which_later_date", "note"]
     key = pd.read_csv(root / "holders_v1_reader_key" / "key.csv", dtype=str, encoding="utf-8-sig")
     assert set(key["row_id"]) == set(sheet["row_id"]) and "30011" in set(key["holders"])
+
+
+def test_an_excerpt_is_short_and_shows_the_table_of_the_period_end_first():
+    filler = "股东大会审议通过了利润分配方案。" * 100
+    text = "股东数量说明。" + filler + "二、报告期末股东总数 单位:股 " + "x" * 30 + " 12,345 " + filler
+    excerpt = build.holder_excerpt(text, "600001")
+    assert len(excerpt) <= build.HOLDER_EXCERPT + 20 and "12,345" in excerpt

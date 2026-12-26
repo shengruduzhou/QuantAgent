@@ -151,7 +151,7 @@ def test_every_empty_reason_of_the_closed_list_is_covered():
     examples = {"no_words": "x", "no_text": "", "no_number": "股东总数及前十名", "uncertain_digits": "股东总数 12.5万户",
                 "several_columns": "股东总数 138,994 219,570 前 10 名", "implausible": "股东总数 6 户",
                 "conflict": "报告期末股东总数 2,000 户。报告期末股东总数 3,000 户。", "one_class_only": "A股股东总数 5,000 户。H股股东另计。"}
-    assert set(examples) | {"read", "read_sum", "other_company", "pages_not_stored"} == set(QUALITY)
+    assert set(examples) | {"read", "read_sum", "other_company", "pages_not_stored", "before_listing"} == set(QUALITY)
     for quality, text in examples.items():
         assert read(text).quality == quality, quality
 
@@ -164,3 +164,82 @@ def test_a_reprinted_correction_of_an_earlier_report_is_not_this_periods_number(
             "年度报告披露日前上一月末的普通股股东总数(户) A股股东192,302户,H股股东1,131户 \n")
     got = read_holders(text, date(2017, 3, 31))
     assert (got.holders, got.holders_later, got.quality) == (193026, None, "read")
+
+
+FOUR = ("单位:股 \n报告期末普\n通股股东总 13,032 年度报告披露日前一个月末 36,182 报告期末表决权恢复的优先 0 年度报告披露日前一个月末表决 0 \n"
+        "数 普通股股东总数 股股东总数 权恢复的优先股股东总数 \n前 10 名股东持股情况 \n")
+
+
+def test_the_four_column_table_of_a_summary_is_read_across_its_wrapped_labels():
+    got = read_holders(FOUR, date(2020, 12, 31))
+    assert (got.holders, got.holders_later, got.later_date_kind, got.quality, got.split_label) == \
+        (13032, 36182, "month_end_before_publication", "read", True)
+    # an annotation left open behind a value
+    got = read_holders("报告期末\n普通股股 302,727(其中A 年度报告披露日前 295,083(其中A 报告期末表决权恢 0 年度报告披露日前一个月末 0 \n", date(2022, 12, 31))
+    assert (got.holders, got.holders_later, got.split_label) == (302727, 295083, True)
+
+
+def test_the_two_column_table_of_a_quarterly_report_is_read_across_its_wrapped_label():
+    got = read_holders("单位:股 \n报告期末普通股股\n东总 7,277 报告期末表决权恢复的优\n数先股股东总数(如有) \n", date(2025, 9, 30))
+    assert (got.holders, got.holders_later, got.quality, got.split_label) == (7277, None, "read", True)
+
+
+def test_a_number_with_no_label_in_front_of_it_stays_empty():
+    text = "1、报告期末普通股股东总数及前十名普通股股东持股情况表 \n单位:股 \n47,687 前10名股东持股情况 \n"
+    assert read_holders(text, date(2014, 9, 30)).holders is None
+
+
+@pytest.mark.parametrize("text, total, a", [
+    ("报告期末普通股股东总数 118,196 户,其中 A 股股东 117,043 户,H 股股东 1,153 户。", 118196, 117043),
+    ("普通股股东总数256,466 名(其中包括253,816 名A 股股东及2,650 名H 股股东)", 256466, 253816),
+    ("截至报告期末普通股股东总数(户) 63,392 \n其中:A 股股东户数 63,266 \n", 63392, 63266),
+    ("截至2017年3月31日,公司股东总数为193,026户,其中,A 股股东191,904户,H股股东 1,122户。", 193026, 191904),
+    ("股东总数 A 股:135,190 户H 股:4,500 户 ", 139690, 135190),
+    ("A 股 H 股 \n报告期末股东总数 261,923 1,017 \n", 262940, 261923),
+    ("报告期末股东总数(户) 53,034(其中:B 股 23,978) ", 53034, None),
+    ("报告期末普通股股东总数 14,542 报告期末表决权恢复的优先股股东总数 0 ", 14542, None),
+])
+def test_holders_of_a_shares_are_kept_where_the_report_prints_them(text, total, a):
+    got = read_holders(text, date(2016, 12, 31) if "A 股 H 股" in text else date(2017, 3, 31))
+    assert (got.holders, got.holders_a) == (total, a)
+
+
+def test_the_a_share_count_never_comes_from_a_number_it_does_not_belong_to():
+    """601077 prints 226,913 in its table and 266,913 = A + H in a sentence: the table stays."""
+    text = ("截至 2021 年 6 月末,本行股东总数为 266,913 户。其中 A 股股东 265,687 户,H 股股东 1,226 户。\n"
+            "单位: 股 截止报告期末股东总数(户) 226,913 ")
+    got = read_holders(text, date(2021, 6, 30))
+    assert (got.holders, got.other_values, got.holders_a) == (226913, (266913,), None)
+
+
+def test_a_preferred_share_code_is_no_second_value():
+    text = "报告期末股东总数(户) 184,005 \n优先股代码 优先股简称 股东人数 \n360003 浦发优1 2014-11-28 10 \n"
+    got = read_holders(text, date(2016, 3, 31))
+    assert (got.holders, got.other_values) == (184005, ())
+
+
+def test_holders_of_h_shares_written_without_the_second_character_are_not_a_total():
+    got = read_holders("报告期末股东总数 513,174 \n其中 H 股东户数为 2,060 户。", date(2025, 6, 30))
+    assert (got.holders, got.other_values) == (513174, ())
+
+
+def test_a_holder_of_record_counted_in_homes():
+    got = read_holders("截至报告期末,本公司共有股东84,390家,其中A股股东84,103家,H股股东287家。", date(2023, 6, 30))
+    assert (got.holders, got.holders_a) == (84390, 84103)
+
+
+def test_an_unlisted_company_may_have_a_handful_of_holders():
+    text = "截止报告期末普通股股东总数(户) 37 "
+    assert read_holders(text, date(2016, 12, 31)).quality == "implausible"
+    assert read_holders(text, date(2016, 12, 31), lowest=2).holders == 37
+
+
+@pytest.mark.parametrize("text, total, a", [
+    ("报告期末股东总数(2023年12月31日) 85,775 (A股85,492;H股283) ", 85775, 85492),
+    ("报告期末普通股股东总数为579,040户,无表决权恢复的优先股股东。其中H股股东123,028户,A股股东456,012户。", 579040, 456012),
+    ("报告期末普通股股东总数 177,197 注:股东总数包括A股普通股股东和H股登记股东。报告期末A股普通股股东176,605户、H股登记股东592户。", 177197, 176605),
+    ("报告期末普通股股东总数 177,197 本行持有A股14,430,000股,H股1,000股。", 177197, None),
+])
+def test_an_a_share_count_is_taken_when_it_and_the_other_class_make_the_total(text, total, a):
+    got = read_holders(text, date(2023, 12, 31))
+    assert (got.holders, got.holders_a) == (total, a)
