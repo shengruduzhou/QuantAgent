@@ -219,7 +219,7 @@ def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service:
                  _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)", since="2026-12-18", days=9))
     pipeline = service.view(NOW)["pipeline"]
     assert (pipeline["status"], pipeline["reason"]) == ("failed", "运行跑完了，但 1 项检查失败：行情完整性")
-    assert pipeline["todo"].startswith("你不用做什么")
+    assert pipeline["todo"].startswith("你不用马上做什么") and "由你" in pipeline["todo"]
     (finding,) = pipeline["healthcheck"]["findings"]
     assert finding["details"][0]["text"] == "5 只股票共有 240 个无法解释的缺失交易日"
     assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day

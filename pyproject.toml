@@ -101,9 +101,13 @@ test = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "httpx>=0.27",
+  # The readers of company filings (.pdf) and of the published .xls tables.
+  "pypdf>=5,<7",
+  "xlrd>=2.0,<3",
 ]
 all = [
   "akshare==1.18.84",
+  "pypdf>=5,<7",
   "xlrd>=2.0,<3",
   "tushare",
   "baostock>=0.9.3",
