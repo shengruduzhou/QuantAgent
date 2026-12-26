@@ -271,7 +271,8 @@ def priced(work: Path, folder: Path, lists: dict[pd.Timestamp, dict], calendar: 
     problems, touched, symbols = [], [], pd.Index(sorted(rows["symbol"].unique()))
     for w in book.BOOKS:
         trades, actions = books[w]["trades"], books[w]["actions"]
-        problems += [f"{w}: {x}" for x in value.wrong_write_offs(actions[actions["trade_date"] <= last] if len(actions) else actions, outcomes)]
+        books[w]["actions"] = actions = actions[actions["trade_date"] <= last] if len(actions) else actions
+        problems += [f"{w}: {x}" for x in value.wrong_write_offs(actions, outcomes)]
         after = shares_after(trades, actions, span, symbols) > 0
         before = np.vstack([np.zeros((1, len(symbols)), bool), after[:-1]])
         t, j = np.nonzero(after | before)
