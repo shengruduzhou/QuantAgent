@@ -182,7 +182,7 @@ class MarketDayService:
     def not_found(self, symbol: str) -> str | None:
         """Where a code was looked for in vain; None when the security list or the newest closing snapshot has it, or without a list."""
         listed, newest = self.securities.listings(), self._newest()
-        if not listed or symbol in listed or (newest and symbol in newest.codes):
+        if not self.securities.complete() or symbol in listed or (newest and symbol in newest.codes):
             return None
         return (f"证券主表和 {newest.figures['date']} 的收盘快照里都没有 {symbol}。请核对代码，或者用名称查找。" if newest and newest.snapshot
                 else f"证券主表里没有 {symbol}。请核对代码，或者用名称查找。")

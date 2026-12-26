@@ -53,6 +53,7 @@ class SecurityDirectory:
         self._version: tuple[Any, ...] | None = None
         self._days: list[str] = []
         self._rows: dict[str, dict[str, Any]] = {}
+        self._mastered = False
 
     def _securities(self) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -67,6 +68,7 @@ class SecurityDirectory:
     def _read(self) -> dict[str, dict[str, Any]]:
         columns = ["symbol", "name", "status", "board", "listing_date", "delisting_date"]
         rows = {str(row["symbol"]): {**row, "name": tidy(row.get("name")), "former": None} for row in read_parquet_rows(self._path, columns=columns)}
+        self._mastered = bool(rows)
         named: set[str] = set()
         marked: dict[str, str] = {}
         for day in self._days:
@@ -95,9 +97,12 @@ class SecurityDirectory:
                 return
             rows[symbol] = {"symbol": symbol, "name": name, "former": None, "status": "listed", "board": board, "listing_date": None, "delisting_date": None}
         else:
-            # A name of one day ("XD白云机", "N长鹰") or a shortened one ("华润新能") is no earlier name.
-            old = row["name"] or ""
-            row["name"], row["former"] = name, None if _MARK.match(old) or _letters(name).startswith(_letters(old)) else old
+            # A name of one day ("XD白云机", "N长鹰") is no earlier name.
+            row["name"], row["former"] = name, None if _MARK.match(row["name"] or "") else row["name"]
+
+    def complete(self) -> bool:
+        """Whether the security master was read. Without it, a code that is missing here may still exist."""
+        return bool(self._securities()) and self._mastered
 
     def name(self, symbol: str) -> str | None:
         return (self._securities().get(symbol) or {}).get("name")

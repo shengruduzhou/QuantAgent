@@ -104,10 +104,14 @@ def test_names_and_new_stocks_come_from_the_closing_snapshots(quant_ui_settings)
     found = lambda needle: [(row["symbol"], row["status"], row["former"]) for row in directory.search(needle, 5)]  # noqa: E731
     assert found("平安") == [("000001.SZ", "listed", None)] and found("平安银行") == [("000001.SZ", "listed", "平安银行")]
     assert found("金田a") == [("000003.SZ", "delisted", None)] and found("半导体-u") == [("301660.SZ", "listed", None)]
-    # the shortened name of an ex-date or of the first day is no earlier name
-    master = pd.read_parquet(runtime / "data/u0/security_master.parquet").assign(name=["XD平安控", "PT金田Ａ", "N贵州"])
-    master.to_parquet(runtime / "data/u0/security_master.parquet")
-    assert found("XD") == [("920002.BJ", "listed", None)] and found("N贵州") == [] and found("平安控股") == [("000001.SZ", "listed", None)] and directory.name("600519.SH") == "贵州茅台"
+    assert found("SZ") == [("000001.SZ", "listed", None), ("301660.SZ", "listed", None), ("000003.SZ", "delisted", None)]
+    # the name of an ex-date or of the first day is no earlier name
+    path = runtime / "data/u0/security_master.parquet"
+    pd.read_parquet(path).assign(name=["XD平安控", "PT金田Ａ", "N贵州"]).to_parquet(path)
+    assert found("XD") == [("920002.BJ", "listed", None)] and found("N贵州") == [] and found("平安控") == [("000001.SZ", "listed", None)]
+    # the list itself was made again
+    pd.read_parquet(path).assign(name=["平安银行", "PT金田Ａ", "茅台酒"]).to_parquet(path)
+    assert found("茅台酒") == [("600519.SH", "listed", "茅台酒")]
     # a stock that has left the exchange since the master was made
     gone = runtime / "data/u0/pit/delisting_fresh/delisting_intervals.parquet"
     gone.parent.mkdir(parents=True)
