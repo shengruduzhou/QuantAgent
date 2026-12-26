@@ -209,7 +209,10 @@
   .vnext-shell .ops-dashboard { padding: var(--vnx-space-3); }
   .vnext-shell .ops-kpis, .vnext-shell .ops-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vnext-shell .ops-kpis strong { font-size: var(--vnx-text-lead); }
-  .vnext-shell .ops-stages small { font-size: var(--vnx-text-micro); }
-  .vnext-shell .ops-stages li { padding: 0 2px; }
-  .vnext-shell .ops-stages strong { font-size: var(--vnx-text-micro); }
+  /* One under the other: five names with their words do not fit beside each other. */
+  .vnext-shell .ops-stages { grid-template-columns: minmax(0, 1fr); gap: var(--vnx-space-1); }
+  .vnext-shell .ops-stages li { flex-direction: row; gap: var(--vnx-space-2); padding: 0; text-align: left; }
+  .vnext-shell .ops-stages li::before,
+  .vnext-shell .ops-stages li::after { content: none; }
+  .vnext-shell .ops-stages li span { flex-flow: row wrap; align-items: baseline; gap: 0 var(--vnx-space-2); }
 }

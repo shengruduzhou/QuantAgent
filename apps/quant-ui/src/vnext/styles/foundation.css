@@ -185,15 +185,15 @@
 
 .vnext-shell .data-table :is(tr, li):has(button[aria-pressed]) { cursor: pointer; }
 .vnext-shell .data-table tbody tr:hover > *,
-.vnext-shell .data-table li:hover { background: color-mix(in srgb, var(--vnx-primary) 6%, transparent); }
+.vnext-shell .data-table > ul > li:hover { background: color-mix(in srgb, var(--vnx-primary) 6%, transparent); }
 .vnext-shell .data-table tbody tr[data-selected] > *,
 .vnext-shell .data-table li[data-selected] { background: var(--vnx-surface-selected); color: var(--vnx-text-bright); }
 
 /* A row on a phone: its name, then every value with its label. */
 .vnext-shell .data-table > ul { margin: 0; padding: 0; list-style: none; }
-.vnext-shell .data-table li { padding: var(--vnx-space-3) var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); }
-.vnext-shell .data-table li:first-child { border-top: 0; }
-.vnext-shell .data-table li > div { color: var(--vnx-text-bright); font-weight: 600; }
+.vnext-shell .data-table > ul > li { padding: var(--vnx-space-3) var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .data-table > ul > li:first-child { border-top: 0; }
+.vnext-shell .data-table > ul > li > div { color: var(--vnx-text-bright); font-weight: 600; }
 .vnext-shell .data-table dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: var(--vnx-space-2) var(--vnx-space-3); margin: var(--vnx-space-2) 0 0; }
 /* Figures stand beside each other, their labels on one line; text takes the width. */
 .vnext-shell .data-table dl > div { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; }

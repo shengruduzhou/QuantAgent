@@ -165,8 +165,8 @@ describe("datasets", () => {
     const GAPS = { since: "2026-05-19", through: "2026-12-24", sourcePath: "runtime/panel.parquet", stocks: [
       { symbol: "600037.SH", name: "歌华有线", stopped: false, days: 48, first: "2026-05-19", last: "2026-07-24" }, { symbol: "600636.SH", name: null, stopped: true, days: 19, first: "2026-06-01", last: "2026-06-26" }] };
     open("/runtime?dataset=market_panel", { "/data/unexplained-gaps": GAPS });
-    const rows = within(await screen.findByRole("table", { name: "缺日线的股票" })).getAllByRole("row").slice(1);
-    expect(rows.map((row) => row.textContent)).toEqual(["歌华有线 600037.SH48 天2026-05-192026-07-24又有行情", "600636.SH 600636.SH19 天2026-06-012026-06-26不再有行情"]);
+    const rows = within(await screen.findByRole("list", { name: "缺日线的股票" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["歌华有线 600037.SH缺 48 个交易日，2026-05-19 至 2026-07-24，之后又有行情", "600636.SH缺 19 个交易日，2026-06-01 至 2026-06-26，之后不再有行情"]);
     expect(within(rows[0]).getByRole("link")).toHaveAttribute("href", "/stock-replay?symbol=600037.SH");
     const block = document.getElementById("missing-stocks") as HTMLElement;
     expect(block).toHaveTextContent("是现在算出来的：对照日行情面板、交易日历和停牌、退市的记录，规则和每日健康检查相同，从 2026-05-19 数到 2026-12-24。");

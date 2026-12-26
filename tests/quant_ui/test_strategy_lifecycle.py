@@ -211,7 +211,8 @@ def test_a_run_whose_job_failed_gives_the_reason_of_the_job_everywhere(quant_ui_
     (run,) = request(app, "GET", "/api/strategies/runs").json()["data"]
     detail = request(app, "GET", "/api/strategies/runs/run_a1").json()["data"]
     for conclusion in (run["conclusion"], detail["result"]["conclusion"]):
-        assert (conclusion["outcome"], conclusion["reasons"], conclusion["remediation"]) == ("incomplete", [reason], shown["failure"]["remediation"])
+        assert (conclusion["outcome"], conclusion["headline"], conclusion["reasons"]) == ("incomplete", f"没有跑成：{reason}", [])
+        assert conclusion["remediation"] == shown["failure"]["remediation"]
 
 
 def test_run_files_are_deleted_only_when_asked_and_only_together(quant_ui_settings) -> None:
