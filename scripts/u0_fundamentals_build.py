@@ -25,6 +25,7 @@ Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
 import hashlib
 import json
@@ -1114,6 +1115,8 @@ def mark_one_class(table: pd.DataFrame) -> None:
 
 def read_only(store: Path) -> str:
     """URI that opens ``store`` without writing: ``immutable`` unless changes still wait in its log."""
+    if not store.is_file():
+        raise SystemExit(f"{store} does not exist")     # an immutable open would create an empty file
     log = Path(f"{store}-wal")
     return f"file:{store.resolve()}?{'mode=ro' if log.exists() and log.stat().st_size else 'immutable=1'}"
 
@@ -1617,6 +1620,16 @@ def cmd_holders_pages(args) -> None:
     """Fetch again the reports of ``holders_<tag>`` whose number lies past the stored pages or beside its words."""
     if not args.allow_network:
         raise SystemExit("holders-pages downloads from cninfo: give --allow-network")
+    (args.root / "_raw").mkdir(parents=True, exist_ok=True)
+    with (args.root / "_raw" / "holder_pages.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:                      # two runs would double the pace
+            raise SystemExit(f"another holders-pages run holds {lock.name}") from exc
+        _fetch_holder_pages(args)
+
+
+def _fetch_holder_pages(args) -> None:
     marker = args.root / "_raw" / "HOST_REFUSED.json"
     if known := refusal(marker):
         raise SystemExit(f"the host refused us at {known['at']} ({known['reason']}); {marker} must be "

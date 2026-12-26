@@ -1,6 +1,7 @@
 """The holder-count commands of the fundamentals builder, on a root of a few invented documents."""
 from __future__ import annotations
 
+import fcntl
 import gzip
 import json
 import sqlite3
@@ -383,3 +384,18 @@ def test_outliers_need_both_neighbours_and_a_second_source_that_differs():
     found = build.one_report_outliers(table, vendor)
     assert found["holders"].tolist() == [9000]          # 100 is the vendor's too; 6000 has a neighbour like it
     assert (found["previous_holders"].iloc[0], found["next_holders"].iloc[0]) == (1000, 1000)
+
+
+def test_one_page_fetch_at_a_time(root, monkeypatch):
+    build.cmd_holders(_args(root))
+    monkeypatch.setattr(holder_pages, "fetch_pages", lambda *a, **k: pytest.fail("a request"))
+    with (root / "_raw" / "holder_pages.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="another holders-pages run"):
+            build.cmd_holders_pages(_args(root, stop_at=time(5, 45), allow_network=True))
+
+
+def test_opening_a_missing_store_creates_nothing(tmp_path):
+    with pytest.raises(SystemExit, match="does not exist"):
+        build.read_only(tmp_path / "filings.sqlite")
+    assert not list(tmp_path.iterdir())
