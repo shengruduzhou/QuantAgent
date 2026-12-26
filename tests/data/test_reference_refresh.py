@@ -53,3 +53,49 @@ def test_a_refresh_writes_table_ledger_and_manifest_into_the_named_folder(pit, t
     assert sorted(pd.read_parquet(new / "corporate_actions.parquet")["symbol"]) == ["000001.SZ", "600000.SH"]
     assert {path.name for path in new.iterdir()} == {"_corporate_actions", "corporate_actions.parquet", "corporate_actions_ledger.csv", "corporate_actions_manifest.json"}
     assert [path.name for path in (tmp_path / "pit").iterdir()] == ["corporate_actions.parquet"]
+
+
+def test_a_run_that_read_nothing_for_want_of_time_did_not_succeed(pit, tmp_path: Path) -> None:
+    ask = lambda minutes: pit.cmd_dividends(argparse.Namespace(out_dir=str(tmp_path / "pit_new"), limit=0, max_minutes=minutes))
+    assert ask(-1.0) == pit.EXIT_PAGES_UNREAD
+    assert ask(1.0) == 0 and ask(-1.0) == 0  # the second time there is nothing left to read
+
+
+def test_a_broken_page_file_is_set_aside_and_read_again(pit, tmp_path: Path, capsys) -> None:
+    new = tmp_path / "pit_new"
+    assert run(pit, new) == 0
+    broken = new / "_corporate_actions/sym_600000_SH.parquet"
+    broken.write_bytes(b"cut off")
+    assert run(pit, new) == 0 and "set aside" in capsys.readouterr().out
+    assert sorted(pd.read_parquet(new / "corporate_actions.parquet")["symbol"]) == ["000001.SZ", "600000.SH"]
+    assert broken.with_suffix(".broken").read_bytes() == b"cut off"
+    broken.write_bytes(b"cut off")  # and lost for good when nobody answers: then it does not count as read either
+    late = argparse.Namespace(out_dir=str(new), limit=0, max_minutes=-1.0)
+    assert pit.cmd_dividends(late) == pit.EXIT_PAGES_UNREAD
+    assert "600000.SH" not in (new / "corporate_actions_ledger.csv").read_text()
+
+
+@pytest.mark.parametrize("words", [["factors", "--held"], ["dividends", "--held", "--out-dir", "elsewhere"]])
+def test_an_option_that_would_do_nothing_is_refused(pit, monkeypatch, words) -> None:
+    monkeypatch.setattr(pit.sys, "argv", ["u0_pit_intervals.py", *words])  # refused before the question of the network
+    with pytest.raises(SystemExit) as stopped:
+        pit.main()
+    assert stopped.value.code == 2
+
+
+def test_the_notices_are_replaced_in_one_step(tmp_path: Path) -> None:
+    """The paper account refuses every buy while it cannot read them, so no reader may see half a file."""
+    spec = importlib.util.spec_from_file_location("u0_st_announcements_refresh", SCRIPT.parent / "u0_st_announcements.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    target = tmp_path / "events.parquet"
+    module._replace_parquet(pd.DataFrame({"a": [1]}), target)
+
+    class Broken(pd.DataFrame):
+        def to_parquet(self, path, **_):
+            Path(path).write_bytes(b"half")
+            raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        module._replace_parquet(Broken({"a": [2]}), target)
+    assert pd.read_parquet(target)["a"].tolist() == [1] and list(tmp_path.iterdir()) == [target]

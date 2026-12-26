@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 from datetime import datetime
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -21,6 +22,8 @@ from fastapi.testclient import TestClient
 
 from quantagent.data.ashare.session_gaps import delisting_execution_rows
 from quantagent.domain.ledger import CanonicalLedger, LedgerWriteUnavailable
+from quantagent.domain.lineage import Lineage
+from quantagent.domain.orders import CorporateAction
 from quantagent.paper.risk import RiskLimits
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -673,7 +676,15 @@ def test_the_daily_read_asks_only_for_what_keeps_the_account(world, monkeypatch,
         assert after["positions"] == {A: shares}
         assert [row["basis"] for row in after["corporateActions"]] == ([basis] if basis else [])
         assert (after["progress"]["blocked"] or {}).get("unread") == (None if basis else [A])
-        assert read() == code and len(asked) == (1 if basis else 2)
+        if not basis:
+            other = world.root / "data/u0/dividends_held/_corporate_actions/sym_000002_SZ.parquet"
+            other.write_bytes(b"cut off")  # of another stock: read again, and the held one still is
+            with (other.parents[1] / ".lock").open("w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                assert read() == 73 and len(asked) == 1
+            assert read() == code and len(asked) == 3 and not other.exists()
+        else:
+            assert read() == code and len(asked) == 1
     assert {path: path.read_bytes() for path in known} == known
     whole_market = next(spec for spec in DATASETS if spec.id == "corporate_actions").sources
     assert not any("dividends_held" in str(path) for pattern, _ in whole_market for path in world.root.glob(pattern))
@@ -767,6 +778,22 @@ def test_a_holding_nobody_says_the_worth_of_keeps_its_last_price_and_stops_nothi
         held = next(row for row in after["holdings"] if row["symbol"] == A)
         assert held | {"price": 10.0, "priceDate": MON, "delisted": TUE if dated else None, "value": 10_000.0} == held
         assert last(service)["state"] == "filled" and after["nav"] == pytest.approx(before["nav"], abs=10)
+
+
+def test_a_chain_that_says_it_the_old_way_is_refused(world, monkeypatch):
+    """The hash was right and the shares were back: the old name of a write-off was read as no effect at all."""
+    from quantagent.domain import ledger as chain
+
+    path = world.root / "old.jsonl"
+    old, read = CanonicalLedger(path), CanonicalLedger._record_from_dict
+    action = CorporateAction.create(symbol=A, ex_date=WED, lineage=Lineage(run_id="x"), booked={"basis": "delisting_writeoff"})
+    to_dict = CorporateAction.to_dict
+    monkeypatch.setattr(CorporateAction, "to_dict", lambda self: {("writtenOff" if key == "booked" else key): value for key, value in to_dict(self).items()})
+    monkeypatch.setattr(CanonicalLedger, "_record_from_dict", staticmethod(lambda payload: None))
+    old.append_corporate_action(action, trade_date=WED)
+    monkeypatch.setattr(CanonicalLedger, "_record_from_dict", staticmethod(read))
+    with pytest.raises(chain.LedgerCorruption, match="writtenOff"):
+        CanonicalLedger(path)
 
 
 def test_an_interruption_after_a_write_off_does_not_repeat_it(world, monkeypatch):

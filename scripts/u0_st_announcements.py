@@ -25,6 +25,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -429,7 +430,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     keep = ["announcement_id", "symbol", "plate", "orgId", "announcement_date", "title",
             "sec_name", "event", "adjunctUrl", "source_query", "raw_file"]
     ann[keep].to_parquet(cache / "announcements.parquet", index=False)
-    events.drop(columns=["text"]).to_parquet(cache / "events.parquet", index=False)
+    _replace_parquet(events.drop(columns=["text"]), cache / "events.parquet")
     episodes.to_parquet(cache / "episodes.parquet", index=False)
     summary = {
         "announcements": int(len(ann)), "state_events": int(len(events)),
@@ -443,6 +444,18 @@ def cmd_build(args: argparse.Namespace) -> int:
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     return 0
+
+
+def _replace_parquet(frame, path: Path) -> None:
+    """The paper account refuses every purchase while it cannot read this file: nobody may see half of it."""
+    partial = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        frame.to_parquet(partial, index=False)
+        with partial.open("rb+") as written:
+            os.fsync(written.fileno())
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 PERIODIC = "category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh"

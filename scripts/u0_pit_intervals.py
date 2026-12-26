@@ -203,6 +203,28 @@ def cmd_calendar(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+#: factors/dividends exit codes
+EXIT_PAGES_UNREAD = 4                 # --held: a page was not read; whole market: none was, though some are missing
+EXIT_HELD_LOCKED = 73                 # another --held run is at work
+
+
+def _staged(staging: Path, ledger_path: Path) -> tuple[dict[str, pd.DataFrame], set[str]]:
+    """What earlier runs read, by symbol, and whose file is broken: set aside, and no longer listed as read."""
+    found, lost = {}, set()
+    for path in sorted(staging.glob("sym_*.parquet")):
+        symbol = path.stem.replace("sym_", "").replace("_", ".")
+        try:
+            found[symbol] = pd.read_parquet(path)
+        except (OSError, ValueError) as exc:
+            if ledger_path.exists():
+                ledger = pd.read_csv(ledger_path, dtype=str, keep_default_na=False)
+                _atomic_text(ledger[ledger["symbol"] != symbol].to_csv(index=False), ledger_path)
+            path.replace(path.with_suffix(".broken"))
+            lost.add(symbol)
+            print(f"set aside, to be read again: {path.name}: {str(exc)[:100]}")
+    return found, lost
+
+
 def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = None) -> int:
     out = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
     if out.resolve() == OUT.resolve() and (OUT / f"{kind}.parquet").exists():
@@ -210,27 +232,31 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
         print(f"refused: the certified panels were built from {OUT / kind}.parquet; "
               "fetch the whole market into a new folder with --out-dir runtime/data/u0/pit_<date>")
         return 2
-    everyone = asked or sorted(_load_master()["symbol"].astype(str).unique())
-    symbols = everyone[:args.limit] if args.limit else everyone
     staging = out / f"_{kind}"
     staging.mkdir(parents=True, exist_ok=True)
     ledger_path = out / f"{kind}_ledger.csv"
-    done = set() if asked else {p.stem.replace("sym_", "").replace("_", ".") for p in staging.glob("sym_*.parquet")}
+    staged, lost = _staged(staging, ledger_path)
+    everyone = sorted({*asked} | lost if asked else _load_master()["symbol"].astype(str).unique())
+    symbols = everyone[:args.limit] if args.limit else everyone
+    done = set() if asked else set(staged)
     source = SinaSource(HttpClient(timeout=20, max_attempts=3))
     fetch = source.adjust_factors if kind == "adjust_factors" else source.dividends
 
     started = time.monotonic()
     deadline = started + args.max_minutes * 60
-    ledger_rows, written, empty, failed = [], 0, 0, 0
+    ledger_rows, written, empty, failed, late = [], 0, 0, 0, False
     for index, symbol in enumerate(symbols):
         if time.monotonic() > deadline:
             print(f"time budget reached after {index} symbols", flush=True)
+            late = any(symbol not in done for symbol in symbols[index:])
             break
         if symbol in done:
             continue
         result = fetch(symbol)
         if result.rows:
-            result.frame.to_parquet(staging / f"sym_{symbol.replace('.', '_')}.parquet", index=False)
+            path = staging / f"sym_{symbol.replace('.', '_')}.parquet"
+            _atomic_parquet(result.frame, path)
+            staged[symbol] = pd.read_parquet(path)
             written += 1
         elif result.retry_class == "EMPTY":
             empty += 1
@@ -249,19 +275,18 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
         pd.DataFrame(ledger_rows).to_csv(ledger_path, mode="a", index=False,
                                          header=not ledger_path.exists())
 
-    files = sorted(staging.glob("sym_*.parquet"))
-    if files:
-        frames = [pd.read_parquet(p) for p in files]
-        combined = pd.concat(frames, ignore_index=True)
-        combined.to_parquet(out / f"{kind}.parquet", index=False)
+    if staged:
+        combined = pd.concat([staged[symbol] for symbol in sorted(staged)], ignore_index=True)
+        _atomic_parquet(combined, out / f"{kind}.parquet")
     else:
         combined = pd.DataFrame()
-    payload = {"dataset": kind, "symbols_with_data": len(files), "rows": int(len(combined)),
+    payload = {"dataset": kind, "symbols_with_data": len(staged), "rows": int(len(combined)),
                "universe": len(everyone), "written_this_run": written, "empty": empty,
                "failed": failed, "source": "sina", "generated": _now()}
-    (out / f"{kind}_manifest.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out / f"{kind}_manifest.json")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
-    return 0
+    nothing_read = written + empty == 0
+    return EXIT_PAGES_UNREAD if (late or failed) and (asked or nothing_read) else 0
 
 
 def cmd_factors(args: argparse.Namespace) -> int:
@@ -284,8 +309,14 @@ def cmd_dividends(args: argparse.Namespace) -> int:
         print("nothing to read: no stock in the paper account went ex without a record that explains it")
         return 0
     args.out_dir = runtime / HELD_DIVIDENDS
-    _per_symbol(args, "corporate_actions", symbols)
-    return 4 if json.loads((args.out_dir / "corporate_actions_manifest.json").read_text())["failed"] else 0
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    with (args.out_dir / ".lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another run is reading: {lock.name}")
+            return EXIT_HELD_LOCKED
+        return _per_symbol(args, "corporate_actions", symbols)
 
 
 # ---------------------------------------------------------------------------
@@ -877,8 +908,10 @@ def main() -> int:
                              "artifact here instead of the live tables")
     parser.add_argument("--held", action="store_true",
                         help="dividends: only the stocks the paper account holds that went ex on a captured session "
-                             "with no record that explains it; exit 4 when a page could not be read")
+                             "with no record that explains it; exit 4 when a page was not read")
     args = parser.parse_args()
+    if args.held and (args.cmd != "dividends" or args.out_dir):
+        parser.error("--held is for dividends and has a folder of its own")
     if args.accept_change:
         if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():
             parser.error("--accept-change needs --reason and the halts or delistings command")
