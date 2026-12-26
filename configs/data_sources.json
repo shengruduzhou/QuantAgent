@@ -378,7 +378,7 @@
         {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_one_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_one_row", "without_a_row"]]},
         {"label": "已上市公司的报告几乎都读全了十名股东", "at": ["gates", "G2_complete_lists_by_year_and_type", "status"], "figure": "{0:.1%} 读全", "values": [["gates", "G2_complete_lists_by_year_and_type", "complete_overall"]]},
         {"label": "股数和比例互相对得上", "at": ["gates", "G3_arithmetic", "status"], "figure": "算过 {0:,} 行", "values": [["gates", "G3_arithmetic", "rows"]]},
-        {"label": "抽查的报告和东方财富的名单相同", "at": ["gates", "G4_second_source", "status"], "figure": "{0:.1%} 的股数相同，{1:.1%} 的名称相同", "values": [["gates", "G4_second_source", "all_shares_equal"], ["gates", "G4_second_source", "all_names_equal"]]},
+        {"label": "抽查的报告和东方财富的名单相同", "at": ["gates", "G4_second_source", "status"], "figure": "{0:.2%} 的股数相同，{1:.2%} 的名称相同", "values": [["gates", "G4_second_source", "all_shares_equal"], ["gates", "G4_second_source", "all_names_equal"]]},
         {"label": "只用当时已有的公告重建，结果相同", "at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows_that_differ"], "passes": 0, "needs": {"at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"},
         {"label": "缺的报告不集中在某一类公司", "at": ["gates", "G7_missing_is_not_concentrated", "status"]}
       ]
