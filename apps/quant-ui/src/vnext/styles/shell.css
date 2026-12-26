@@ -4,6 +4,7 @@
   height: 100vh;
   display: grid;
   grid-template-columns: 16.8em minmax(0, 1fr);
+  --vnext-dock-bar: 32px;
   grid-template-rows: minmax(48px, auto) 38px minmax(0, 1fr) var(--vnext-dock-height);
   overflow: hidden;
   background: linear-gradient(180deg, var(--vnx-canvas-top), var(--vnx-canvas) 180px);
@@ -341,7 +342,7 @@
 .vnext-language button[aria-pressed="true"] { background: var(--vnx-elevated); color: var(--vnx-text); }
 
 .vnext-feedback { position: relative; }
-.vnext-feedback-panel { position: absolute; top: 36px; right: 0; z-index: 80; display: grid; gap: var(--vnx-space-3); width: 360px; max-height: min(70vh, 620px); overflow: auto; padding: var(--vnx-space-4); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 20px 58px var(--vnx-shadow); color: var(--vnx-text); font-size: var(--vnx-text-body); }
+.vnext-feedback-panel { position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; display: grid; gap: var(--vnx-space-3); width: 360px; max-height: min(70vh, 620px); overflow: auto; padding: var(--vnx-space-4); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 20px 58px var(--vnx-shadow); color: var(--vnx-text); font-size: var(--vnx-text-body); }
 .vnext-feedback-panel form { display: grid; gap: var(--vnx-space-2); }
 .vnext-feedback-panel [role="radiogroup"] { display: flex; gap: var(--vnx-space-4); }
 .vnext-feedback-panel label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
@@ -351,7 +352,7 @@
 .vnext-feedback-panel ul { display: grid; gap: var(--vnx-space-3); margin: 0; padding: var(--vnx-space-3) 0 0; border-top: 1px solid var(--vnx-line); list-style: none; }
 
 .vnext-display { position: relative; }
-.vnext-display-menu { position: absolute; top: 36px; right: 0; z-index: 80; width: 292px; max-width: calc(100vw - 16px); padding: var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 20px 58px var(--vnx-shadow); }
+.vnext-display-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; width: 292px; max-width: calc(100vw - 16px); padding: var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 20px 58px var(--vnx-shadow); }
 .vnext-display-menu h3 { margin: var(--vnx-space-1) var(--vnx-space-2); color: var(--vnx-muted); font-size: var(--vnx-text-micro); font-weight: 600; }
 .vnext-display-menu > div + div { margin-top: var(--vnx-space-2); padding-top: var(--vnx-space-2); border-top: 1px solid var(--vnx-line-soft); }
 .vnext-display-menu button { display: grid; grid-template-columns: 24px minmax(0, 1fr) 18px; align-items: center; gap: var(--vnx-space-2); width: 100%; padding: var(--vnx-space-2); border: 0; border-radius: var(--vnx-radius-sm); background: none; color: var(--vnx-muted); text-align: left; }
@@ -654,7 +655,7 @@
 }
 
 .vnext-operations-dock > header {
-  height: 32px;
+  height: var(--vnext-dock-bar);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -717,7 +718,7 @@
 }
 
 .vnext-dock-body {
-  height: calc(100% - 32px);
+  height: calc(100% - var(--vnext-dock-bar));
   overflow: auto;
 }
 
@@ -953,6 +954,14 @@
   .vnext-workspace.split-right .vnext-workspace-pane.secondary { border-top: 1px solid var(--vnx-line-strong); border-left: 0; }
 }
 
+/* Under a finger. */
+@media (pointer: coarse) {
+  .vnext-shell { --vnext-dock-bar: 46px; }
+  .vnext-icon-button { width: var(--vnx-control); height: var(--vnx-control); }
+  .vnext-language button { min-width: var(--vnx-control); height: var(--vnx-control); }
+  .vnext-shell :is(.vnext-module-link, .vnext-status-button, .vnext-dock-tabs button, .vnext-dock-summary button, .vnext-display-menu button) { min-height: var(--vnx-control); }
+}
+
 /* Phone widths: only convenience controls are dropped, never the pipeline,
    live-trading or kill-switch chips. */
 @media (max-width: 760px) {
@@ -976,7 +985,7 @@
   .vnext-system-strip .vnext-status-chip { order: 2; }
   .vnext-brand-cluster { flex: 1; min-width: 0; }
   .vnext-page-name { display: block; overflow: hidden; color: var(--vnx-text-bright); font-size: var(--vnx-text-lead); text-overflow: ellipsis; white-space: nowrap; }
-  .vnext-global-search { flex: none; width: 32px; padding: 0; justify-content: center; }
+  .vnext-global-search { flex: none; width: var(--vnx-control); padding: 0; justify-content: center; }
   .vnext-global-search span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .vnext-system-strip > button.vnext-icon-button, .chip-more { display: none; }
   /* The button can sit anywhere in the wrapped bar, so its menu hangs from the bar. */

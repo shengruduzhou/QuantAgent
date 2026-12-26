@@ -94,6 +94,8 @@ def translate(text: str) -> str:
     for fixed, pattern, english, holes in patterns:
         if fixed in text and (match := pattern.fullmatch(text)):
             return _fill(english, dict(zip(holes, match.groups())))
+    if coded := re.fullmatch(r"([a-z]+(?:_[a-z]+)+: )(.+)", text, re.DOTALL):  # the code of a refusal before its words
+        return coded[1] + translate(coded[2])
     if inner := re.fullmatch(r"(.+?)\s*（([^（）]+)）", text, re.DOTALL):
         return f"{translate(inner[1])} ({_within(inner[2])})"
     for chinese, english in _BREAKS:

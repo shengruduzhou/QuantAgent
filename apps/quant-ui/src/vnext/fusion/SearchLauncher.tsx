@@ -6,7 +6,7 @@ import { refreshJobs } from "../../domain/jobs";
 import { formatNumber } from "../../utils/format";
 import { PastDuration } from "../operations/PastDuration";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
-import { NumberField, SelectField } from "../workbench/fields";
+import { NumberField, SelectField, allRight } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
 import { MIN_FACTORS, defaultDraft, searchRequest, trialPlan, type SearchDraft } from "./search";
 import { t, tx } from "../../i18n";
@@ -56,8 +56,8 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
           </fieldset>
           <div className="atlas-form">
             <SelectField label={t("持有周期")} value={String(draft.horizon)} options={options.horizons.map((days) => [String(days), t("{0} 个交易日", days)] as const)} onChange={(days) => change({ horizon: Number(days) })} />
-            <NumberField label={t("持仓数")} value={draft.topK} min={10} max={500} onCommit={(topK) => change({ topK })} />
-            <NumberField label={t("滚动验证折数")} value={draft.folds} min={3} max={12} onCommit={(folds) => change({ folds })} />
+            <NumberField label={t("持仓数")} value={draft.topK} whole min={10} max={500} onCommit={(topK) => change({ topK })} />
+            <NumberField label={t("滚动验证折数")} value={draft.folds} whole min={3} max={12} onCommit={(folds) => change({ folds })} />
             <NumberField label={t("每次换仓的成本（bps）")} value={draft.costBps} min={1} max={500} hint={t("一买一卖合计。按标准费率和滑点，2023-08-28 之前约 {0}，之后约 {1}", options.roundTripCostBps, options.roundTripCostBpsNow)} onCommit={(costBps) => change({ costBps })} />
           </div>
           <label className="atlas-check">
@@ -75,7 +75,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
               <PastDuration command="search-factor-fusion" />
               <Fact label={t("能证明什么")}>{tx("只能用来探索{0}", <small>{t("六项研究检查里有四项测不了：没有指数收益，SPA 检验也就做不了；数据没有记录每个值何时可知；没有封存的留出段。")}</small>)}</Fact>
             </dl>
-            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : t("启动搜索")}</button></div>
+            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={(event) => { if (allRight(event.currentTarget)) launch.mutate(); }}>{launch.isPending ? t("正在启动") : t("启动搜索")}</button></div>
             {obstacle ? <p className="job-note">{obstacle}</p> : <p className="atlas-note">{t("要读取 {0} 行。", count(options.rows))}</p>}
             {launch.error ? <TruthNotice tone="warning">{launch.error.message}</TruthNotice> : null}
           </div>

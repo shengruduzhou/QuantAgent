@@ -750,10 +750,13 @@ def test_status_names_everything_that_would_stop_the_next_list(store, monkeypatc
         assert part in out, part
 
 
-def test_the_program_ends_with_its_exit_code(tmp_path):
-    done = subprocess.run([sys.executable, str(app.REPO / "scripts/fund_forward.py"), "inputs", "--signal", "1990-01-01"],
-                          capture_output=True, text=True, check=False)
-    assert done.returncode == 3 and "REFUSED" in done.stdout
+def test_the_program_ends_with_its_exit_code():
+    """As a program of its own, with a calendar of its own: a machine without the data folder has none."""
+    say = ("import runpy, sys, pandas as pd; sys.path[:0] = ['scripts', 'src']; import u0_eod_snapshot; "
+           "u0_eod_snapshot.open_sessions = lambda: pd.DatetimeIndex(['2026-12-31']); "
+           "sys.argv = ['fund_forward.py', 'inputs', '--signal', '1990-01-01']; runpy.run_path('scripts/fund_forward.py', run_name='__main__')")
+    done = subprocess.run([sys.executable, "-c", say], cwd=app.REPO, capture_output=True, text=True, check=False)
+    assert done.returncode == 3 and "REFUSED: 1990-01-01 is not a trading session" in done.stdout, done.stderr
 
 
 @pytest.mark.parametrize(("case", "verdict"), [("", "PASS"), ("wrong name", "NOT A PROOF"), ("23 days", "NOT A PROOF"), ("edited", None), ("dirty", None), ("lists", None)])

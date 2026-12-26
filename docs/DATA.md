@@ -210,7 +210,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   工作日 05:45–13:10 JST 让出配额、可续跑；401/403 停止整次运行，不把证券标为失败。每只证券从**自己的**最后一根认证 bar
   续接（认证面板有 670 只止于 2026-07-23），重叠交易日不一致则整只扣下并列名。认证面板不改动。
 - **续接产物** `u0/panel/extended/<截止日>/forward_holdout_bars_raw.parquet`：落在 FRESH 隔离窗，刻意不叫 `daily_bars_raw`，
-  没有任何筛选脚本读取它。截至 2026-12-22 的版本（12-24 生成）：续接 562,115 行 / 5,591 只，与认证面板重叠的 26,950 行全部一致，0 只扣下；
+  没有任何筛选脚本读取它；只有已登记的 FUND_F33 名单程序在缺当晚快照时按天取收盘价与成交额，不算收益。截至 2026-12-22 的版本（12-24 生成）：续接 562,115 行 / 5,591 只，与认证面板重叠的 26,950 行全部一致，0 只扣下；
   停牌 747、退市 233 个只·日有据；唯一无解释的是 920305.BJ（102 日，已退市而无带日期来源），故 `status = INCOMPLETE`。
   `status = COMPLETE` 仅当每只证券每个开市日都有 K 线、带日期的停牌或退市记录；
   供应商回答为空也算缺口。`available_at` 为 16:30 CST（成交量含至 15:30 的盘后成交）。
@@ -343,6 +343,14 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - 首公告日的总资产/净资产可依赖日后副本（≤0.05%，未核对行 ≤0.5%），特征面板不用这些值。
 - `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
 - 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
+  这是 v6 及以前 `guidance_events` 所用的旧读法；这些表保持原样，但今后再运行 `events` 一步会用新读法，数值会略有不同。
+- 业绩预告与快报的首次公布值（`runtime/data/u0/earnings_events/`）：目录所列每份公告一行，由 `guidance_values.py` 与 `earnings_events.py`（冻结于提交 b3500337，
+  校验值写在命令里，不同即拒绝）从原文读出，命令 `notice-values`；修正公告另成一行，不改旧行。没有取到原文的一行标 `NOT_FETCHED` 或 `FETCH_ERROR`，没有数但占序号；
+  要用首次公告须看 `is_first`；`earlier_unclear` 是此前可能同期而说不清的公告数。`is_revision` 只按当时已知：标题自己的话（`says_revision`）或更早列出的同期公告。
+  只用 2018-09 以前的公告开发；2018-10 以后的正确率尚未检验，由 `notice-sample`
+  抽 300 份交独立读者检查（只抽一次，只从全窗的表 v1 抽；读者只拿 `v1_for_readers/`，答案留在表旁）。`growth_*` 照录公告印的变动幅度，亏损公司常指"亏损额的增减"，符号不可直接当作利润增减。
+  `prior_profit` 优先取公告自印的上年数，否则取首次报告值（后者自 2013 年报起才有）。`title_mark` 是巨潮后来加在标题上的字，当天看不到，不得作为特征（`title` 已去掉它）；标“更新后”的原文可能是换过的版本，换在哪天不知道。
+  `outliers_to_check` 含日后的数，只供核对。标记为 rehearsal / development 的目录是演练，不得用于研究。
 
 **三个财报项的日频表 `fundamentals/daily_v3/`**（`u0_fundamentals_build.py daily`，约 5 分钟、9 GB；`factors/company_fields.py`，门在 `research/company_fields_gates.py`）：2012-01-04 → 2025-08-29 每个交易日、r33 与 2012–2015 面板的每一行，
 `earnings_yield_q`、`roe_q`、`roa_change_4q`、`days_since_report`（最新报告公布后的日历天数）与 `report_overdue`。研究只能经 `factors/company_fields_loader.load` 读取：表的 sha256、面板的 sha256、每个所需股票日都有行，且 `g5_reading.json` 对这份表写着 PASS，缺一即拒绝。

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { FusionCandidate, FusionOptions, FusionSearch, FusionSearchDetail, JobSummary } from "../../api/types";
@@ -172,6 +172,17 @@ test("a launch sends one consistent horizon, its own directory and no trial coun
     factor_names: "ret_5d,vol_20d", single_factor_baselines: 2, random_controls: 8, include_genetic: true, top_k: 30, n_folds: 4,
     transaction_cost_bps: 32, output_dir: "runtime/reports/fusion/search_20261223-101530",
   });
+});
+
+test("no search starts while a field holds a number that does not count", async () => {
+  const fetchMock = open({ searches: [] });
+  const field = await screen.findByLabelText("持仓数");
+  fireEvent.change(field, { target: { value: "5000" } });
+  fireEvent.blur(field);
+  fireEvent.click(screen.getByRole("button", { name: "启动搜索" }));
+  expect(field).toHaveFocus();
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); }); // a request would have left by now
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/jobs/fusion-search"))).toBe(false);
 });
 
 test("nothing can be launched without two factors or without a readable trial count", async () => {

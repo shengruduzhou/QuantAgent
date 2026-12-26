@@ -120,7 +120,7 @@ function ConnectionChip({ apiState, realtime }: { apiState: "loading" | "ready" 
   const state = apiState === "ready" ? (live ? "ready" : "warning") : apiState;
   const label = apiState === "error" ? t("API 未连接") : apiState === "loading" ? t("连接中") : live ? t("已连接") : t("实时事件断开");
   return (
-    <span className={`vnext-status-chip vnext-collapsible-chip state-${state}`} title={t("API {0}；任务事件流 {1}", apiState, realtime.status)}>
+    <span className={`vnext-status-chip vnext-collapsible-chip state-${state}`} title={state === "ready" ? t("接口正常；任务状态实时更新") : apiState === "ready" ? t("接口正常；任务状态没有实时更新") : label}>
       {state === "ready" ? <WifiHigh size={14} /> : <WifiSlash size={14} />} <span className="chip-words">{label}</span>
     </span>
   );
@@ -137,8 +137,8 @@ function LiveChip({ account, state }: { account?: PaperAccount; state: "loading"
     return <span className="vnext-status-chip state-warning vnext-safety-chip" title={t("读不到交易策略，实盘状态未知")}>{tx("{0} 实盘状态未知", state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />)}</span>;
   }
   return live
-    ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}>{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
-    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? t("策略禁止实盘")}><LockKey size={14} /> {t("实盘已禁用")}</span>;
+    ? <span className="vnext-status-chip state-error vnext-safety-chip">{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
+    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={t("实盘交易：按规定禁用")}><LockKey size={14} /> {t("实盘已禁用")}</span>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {

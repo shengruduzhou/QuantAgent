@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import type { PaperHolding } from "../../api/paperAccount";
 import { paperAccount, riskState } from "../../test/paperAccount";
 import { buildVenueRuleRows, formatLimit, sessionLoss, type VenueRule } from "./venueRules";
 
@@ -14,7 +15,7 @@ test("the running account's own limit wins over the code default", () => {
 });
 
 test("a reading is measured, checked per order, or unmeasured with its reason; never 0", () => {
-  expect(row("max_drawdown", paperAccount({}, { drawdownFromPeak: 0.05 }))?.reading).toEqual({ kind: "measured", value: 0.05, used: 0.25 });
+  expect(row("max_drawdown", paperAccount({}, { drawdownFromPeak: 0.05 }))?.reading).toEqual({ kind: "measured", value: 0.05, used: 0.25, note: "2026-09-30 收盘" });
   expect(row("max_order_notional")?.reading).toEqual({ kind: "per_order" });
   expect(row("max_drawdown", paperAccount({}, { drawdownFromPeak: null, reasons: { drawdownFromPeak: "nav_unavailable" } }))?.reading)
     .toEqual({ kind: "unmeasured", reason: "净值不可得，无法计算" });
@@ -30,10 +31,17 @@ test("an unread account or a missing engine never reads as enforced", () => {
   expect(row("max_drawdown", detached)).toMatchObject({ enforced: false, reading: { kind: "unmeasured", reason: "风险引擎没有接入" } });
 });
 
-test("the largest concentration in the last portfolio check is the reading", () => {
-  const checks = [{ name: "industry:银行", passed: true, measured: 0.12 }, { name: "industry:食品", passed: true, measured: 0.21 }];
-  const account = paperAccount({}, { lastPortfolioCheck: { verdict: "APPROVED", approved: true, failed_checks: [], decided_at: "2026-09-30T07:00:00Z", checks } });
-  expect(row("max_industry_weight", account)?.reading).toMatchObject({ kind: "measured", value: 0.21 });
+test("the largest shares come from the holdings at the last close, whatever the last check was", () => {
+  const { holdings: [bank, liquor] } = paperAccount();
+  const holdings = [{ ...bank, weight: 0.12 }, { ...liquor, weight: 0.2 }, { ...bank, symbol: "600036.SH", name: "招商银行", weight: 0.15 }];
+  const reading = (id: string, rows: PaperHolding[] = holdings): unknown => buildVenueRuleRows([rule(id, 0.3)], paperAccount({ holdings: rows }, { lastPortfolioCheck: null }))[0].reading;
+  expect(reading("max_industry_weight")).toMatchObject({ kind: "measured", value: 0.27, note: "银行，2026-09-30 收盘" });
+  expect(reading("max_single_name_weight")).toMatchObject({ kind: "measured", value: 0.2, note: "贵州茅台，2026-09-30 收盘" });
+  expect(reading("max_gross_exposure")).toMatchObject({ kind: "measured", value: 0.47, note: "2026-09-30 收盘" });
+  expect(reading("max_gross_exposure", [])).toMatchObject({ kind: "measured", value: 0 });
+  // One unknown share leaves the largest unknown.
+  expect(reading("max_single_name_weight", [bank, { ...liquor, weight: null }])).toMatchObject({ kind: "unmeasured" });
+  expect(reading("max_industry_weight", [bank, { ...liquor, industry: null }])).toEqual({ kind: "unmeasured", reason: "有持仓没有行业归属" });
 });
 
 test("a gain on the day is a zero loss, and a missing opening value is unmeasured", () => {

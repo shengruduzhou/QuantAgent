@@ -11,7 +11,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { t } from "../../i18n";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
-import { accountBlockers, killSwitchView } from "../paper/accountState";
+import { accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { StandingChip } from "../research/standing";
 import { Panel } from "./Panel";
 
@@ -64,12 +64,13 @@ export function PaperCard(): JSX.Element {
       {!risk ? <Waiting pending={query.isPending} error={query.error} what={t("纸面账户")} /> : (
         <>
           <dl className="ops-figures" data-columns="2">
-            <div><dt>{t("净值（元）")}</dt><dd>{risk.nav === null ? <span title={risk.reasons.nav}>{t("未测量")}</span> : formatNumber(risk.nav, 0)}</dd></div>
+            <div><dt>{t("净值（元）")}</dt><dd>{risk.nav === null ? <span title={describeReason(risk.reasons.nav) ?? undefined}>{t("未测量")}</span> : formatNumber(risk.nav, 0)}</dd></div>
             <div><dt>{t("持仓")}</dt><dd>{t("{0} 只", Object.keys(account?.positions ?? {}).length)}</dd></div>
             <div><dt>{t("回撤 / 上限")}</dt><dd>{risk.drawdownFromPeak === null ? <span title={describeReason(risk.reasons.drawdownFromPeak) ?? undefined}>{t("未测量")}</span> : formatPercent(risk.drawdownFromPeak, 1)} / {risk.limits?.max_drawdown == null ? t("未配置") : formatPercent(risk.limits.max_drawdown, 0)}</dd></div>
             <div><dt>{t("风控")}</dt><dd><span className="ops-state" data-tone={kill.tone}>{kill.label}</span></dd></div>
           </dl>
           {blockers.map((blocker) => <p className="ops-body" key={blocker.text}>{blocker.text}</p>)}
+          {account && evidenceLine(account) ? <p className="ops-body">{evidenceLine(account)}</p> : null}
         </>
       )}
       <p className="ops-foot">{t("你在网页上下单的模拟账户，与盲测的候选组合无关。")}</p>

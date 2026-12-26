@@ -19,6 +19,7 @@ from services.quant_api.runtime_indexer.previews import preview_file
 from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, FeedbackNote, JobRequest
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
+from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
 from services.quant_api.services.paper_reasons import REASONS
 from quantagent.execution.order_manager import IdempotencyConflict
@@ -55,7 +56,7 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
 
     groups = [
         ("stock", "股票", [
-            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "detail": "A 股" if item["status"] == "listed" else "已退市",
+            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "detail": "A 股" if item["status"] == "listed" else "已退市", "delisted": item["status"] != "listed",
              "path": f"/stock-replay?{urlencode({'symbol': item['symbol']})}"}
             for item in svc.securities.search(q, limit)
         ]),
@@ -840,7 +841,7 @@ def paper_policy(request: Request) -> dict:
 
 def refusal(exc: SubmissionRejected) -> str:
     """The machine reason first, then what a person needs to know, in words where there are some."""
-    return f"{exc.reason}: {REASONS.get(exc.reason, exc)}"
+    return f"{exc.reason}: {exc.text}"
 
 
 @router.post("/paper/orders")
@@ -931,6 +932,6 @@ def cancel_paper_order(
 def paper_account(request: Request) -> dict:
     """Cash, positions, PnL and NAV — replayed from the ledger, never from memory."""
     try:
-        return response(services(request).paper_orders.account())
+        return response(services(request).paper_orders.account() | {"shell": shell_prefix(services(request).settings.project_root)})
     except WriterLockUnavailable as exc:
         raise HTTPException(409, str(exc))

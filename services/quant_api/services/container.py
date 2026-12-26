@@ -118,7 +118,7 @@ class ServiceContainer:
             # rather than allowed to over-commit the same cash.
             paper_orders=PaperOrderService(
                 resolved.runtime_root / "paper_orders",
-                market_source=PaperMarket(resolved.runtime_root, names=securities.name),
+                market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
                 sector_map_path=resolved.paper_sector_map,
             ),
         )

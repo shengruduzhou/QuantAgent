@@ -11,6 +11,7 @@ import { GoalInterval } from "./GoalInterval";
 import { KpiRow } from "./KpiRow";
 import { moved, readLayout, type PanelPlace } from "./layout";
 import { MarketToday } from "./MarketToday";
+import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { VNextDashboard } from "./VNextDashboard";
 
 vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
@@ -23,7 +24,8 @@ afterEach(() => {
 function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
   const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const path = Object.keys(routes).find((route) => String(input).includes(route));
-    return new Response(JSON.stringify({ status: "ready", data: path ? routes[path] : [], issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const data = path ? routes[path] : String(input).includes("/paper/account") ? paperAccount() : [];
+    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetch);
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>);
@@ -109,6 +111,22 @@ test("what nobody measured is unknown on the start page, never 0 and never an em
   const machine = await screen.findByRole("region", { name: "本机负载" });
   await waitFor(() => expect(machine).toHaveTextContent("处理器未知内存未知磁盘未知"));
   expect(within(machine).queryByRole("meter")).toBeNull();
+});
+
+test.each([
+  [{ booked: false, snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "今晚要采收盘快照", "warning"],
+  [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了收盘快照，停在 2026-09-30", "danger"],
+  [{ booked: false, exDatesKnown: false, unread: ["600519.SH"] }, "还要读分红页面", "warning"],
+  [{}, "下次快照 2026-10-09", undefined],
+])("what the held stocks need this evening stands first on the start page, and only then", async (part, words, tone) => {
+  const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
+  const { progress } = paperAccount();
+  show(<><KpiRow operations={operations} show={vi.fn()} /><PipelineHealthPanel view={operations} /></>, { "/paper/account": paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, ...part } } }) });
+  const note = await screen.findByText(`持仓 2 只；${words}`);
+  expect(note.dataset.tone).toBe(tone);
+  const todo = screen.getByRole("region", { name: /^每日流水线/ }).querySelector(".ops-todo") as HTMLElement;
+  expect(todo.textContent?.startsWith(tone ? `纸面账户：${words}。` : "不用做什么。")).toBe(true);
+  expect(within(todo).queryByRole("link", { name: "看要运行的命令" })?.getAttribute("href")).toBe(tone && "/paper");
 });
 
 test("a measured load is a number and a bar", async () => {

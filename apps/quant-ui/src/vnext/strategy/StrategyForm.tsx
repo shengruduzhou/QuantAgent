@@ -76,7 +76,7 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
       <details>
         <summary>{t("组合与验收标准")}</summary>
         <div className="atlas-surface-body atlas-form">
-          <NumbersField label={t("持仓数量候选")} values={draft.topKCandidates} min={5} max={500} hint={t("现在共 {0} 个候选组合，每个都计入试验次数。", candidateCount(draft))} onCommit={(topKCandidates) => onChange({ topKCandidates })} />
+          <NumbersField label={t("持仓数量候选")} values={draft.topKCandidates} whole min={5} max={500} hint={t("现在共 {0} 个候选组合，每个都计入试验次数。", candidateCount(draft))} onCommit={(topKCandidates) => onChange({ topKCandidates })} />
           <NumberField label={t("单票上限")} percent value={draft.maxWeightPerName} min={0.01} max={0.25} onCommit={(maxWeightPerName) => onChange({ maxWeightPerName })} />
           <NumberField label={t("行业上限")} percent value={draft.maxSectorWeight} min={0.05} max={1} hint={draft.sectorMapPath ? undefined : t("没有行业归属文件，这项不生效。")} onCommit={(maxSectorWeight) => onChange({ maxSectorWeight })} />
           <NumberField label={t("换手上限")} percent value={draft.maxTurnover} min={0.05} max={2} onCommit={(maxTurnover) => onChange({ maxTurnover })} />
@@ -93,12 +93,12 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
       <details>
         <summary>{t("训练与防过拟合标准")}</summary>
         <div className="atlas-surface-body atlas-form">
-          <NumberField label={t("滚动折数")} value={draft.nSplits} min={2} max={20} hint={t("每折评估 20 个交易日。")} onCommit={(nSplits) => onChange({ nSplits: Math.round(nSplits) })} />
+          <NumberField label={t("滚动折数")} value={draft.nSplits} min={2} max={20} hint={t("每折评估 20 个交易日。")} whole onCommit={(nSplits) => onChange({ nSplits })} />
           <SelectField label={t("训练窗口")} value={draft.splitMode} options={SPLITS} onChange={(splitMode) => onChange({ splitMode })} />
           <SelectField label={t("多个周期怎么合并")} value={draft.horizonBlendMethod} options={BLENDS} onChange={(horizonBlendMethod) => onChange({ horizonBlendMethod })} />
           <SelectField label={t("因子筛选")} value={draft.factorScreeningMode} options={SCREENING} onChange={(factorScreeningMode) => onChange({ factorScreeningMode })} />
-          <NumberField label={t("挑选组合用几天")} value={draft.selectionMinOosDays} min={20} max={1260} onCommit={(selectionMinOosDays) => onChange({ selectionMinOosDays: Math.round(selectionMinOosDays) })} />
-          <NumberField label={t("最终验收留几天")} value={draft.selectionMinHoldoutDays} min={10} max={504} hint={t("只看一次，不参与挑选。")} onCommit={(selectionMinHoldoutDays) => onChange({ selectionMinHoldoutDays: Math.round(selectionMinHoldoutDays) })} />
+          <NumberField label={t("挑选组合用几天")} value={draft.selectionMinOosDays} min={20} max={1260} whole onCommit={(selectionMinOosDays) => onChange({ selectionMinOosDays })} />
+          <NumberField label={t("最终验收留几天")} value={draft.selectionMinHoldoutDays} min={10} max={504} hint={t("只看一次，不参与挑选。")} whole onCommit={(selectionMinHoldoutDays) => onChange({ selectionMinHoldoutDays })} />
           <NumberField label={t("过拟合概率（PBO）上限")} value={draft.maxPbo} min={0} max={1} onCommit={(maxPbo) => onChange({ maxPbo })} />
           <NumberField label={t("DSR 下限")} value={draft.minDsrProbability} min={0} max={1} hint={t("按试验次数校正后的 Sharpe 概率。")} onCommit={(minDsrProbability) => onChange({ minDsrProbability })} />
           <NumberField label={t("SPA 检验 p 值上限")} value={draft.maxSpaPValue} min={0} max={1} onCommit={(maxSpaPValue) => onChange({ maxSpaPValue })} />

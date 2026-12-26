@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../../api/data";
@@ -185,6 +185,23 @@ describe("fetching", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "做什么" }), { target: { value: "akshare" } });
     expect(screen.getByRole("checkbox", { name: /允许联网/ })).not.toBeChecked();
     expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格和成交量都没有复权，成交量单位是股");
+  });
+
+  test("quotes are not recorded while a field holds a number that does not count", async () => {
+    let sent: unknown;
+    open("/runtime?view=fetch", { "/jobs/data": (_: URL, body: unknown) => { sent = body; return { ...JOB, type: "data" }; }, "/connections": [{ id: "tickflow", connected: true }] });
+    fireEvent.change(await screen.findByRole("combobox", { name: "做什么" }), { target: { value: "record" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "股票" }), { target: { value: "600519.SH" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /允许联网/ }));
+    const every = screen.getByRole("textbox", { name: "间隔（秒）" });
+    fireEvent.change(every, { target: { value: "1" } });
+    fireEvent.blur(every);
+    const start = screen.getAllByRole("button").find((button) => button.dataset.variant === "primary") as HTMLElement;
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(every).toHaveFocus();
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); }); // a request would have left by now
+    expect(sent).toBeUndefined();
   });
 
   test("an import offers the files waiting on the server", async () => {
