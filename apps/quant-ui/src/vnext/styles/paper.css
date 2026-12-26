@@ -8,12 +8,43 @@
 .vnext-shell .paper-headline { margin: 0; font-size: var(--vnx-text-lead); font-weight: 600; color: var(--vnx-text-bright); }
 .vnext-shell .paper-headline[role="alert"] { color: var(--vnx-danger); }
 
-.vnext-shell .paper-form { display: flex; flex-direction: column; gap: var(--vnx-space-4); }
-.vnext-shell .paper-form > form:last-child { display: flex; flex-direction: column; align-items: flex-start; gap: var(--vnx-space-3); }
-.vnext-shell .paper-form :is(.atlas-form, .atlas-facts) { width: 100%; }
+/* Nothing blocks: one line, then what the account is worth. */
+.vnext-shell .paper-status { color: var(--vnx-text-soft); font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .paper-figures .iw-metric-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+
+.vnext-shell .paper-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--vnx-space-4); }
+.vnext-shell .paper-form > :is(.atlas-form, .atlas-facts, .paper-notice, details) { width: 100%; }
 .vnext-shell .paper-form :is(p, h3) { margin: 0; }
 .vnext-shell .paper-form h3 { font-size: var(--vnx-text-body); color: var(--vnx-text-bright); }
-.vnext-shell .paper-warning { margin: 0; padding: var(--vnx-space-2) var(--vnx-space-3); border-left: 2px solid var(--vnx-warning); color: var(--vnx-text-soft); }
+.vnext-shell .paper-wrong { color: var(--vnx-danger); }
+.vnext-shell .paper-form input[aria-invalid] { border-color: var(--vnx-danger); }
+
+/* What was sent, taken back, refused, or will be: set apart from the text around it. */
+.vnext-shell .paper-notice {
+  --tone: var(--vnx-warning);
+  margin: 0;
+  padding: var(--vnx-space-2) var(--vnx-space-3);
+  border: 1px solid color-mix(in srgb, var(--tone) 46%, var(--vnx-line));
+  border-left-width: 3px;
+  border-radius: var(--vnx-radius-sm);
+  background: color-mix(in srgb, var(--tone) 9%, var(--vnx-surface-1));
+  color: var(--vnx-text);
+  font-size: var(--vnx-text-body);
+  line-height: 1.6;
+}
+.vnext-shell .paper-notice[data-tone="danger"] { --tone: var(--vnx-danger); }
+.vnext-shell .paper-notice[data-tone="success"] { --tone: var(--vnx-success); }
+.vnext-shell section > .paper-notice { margin: var(--vnx-space-3) var(--vnx-space-4); }
+
+/* Under a finger, or on a phone; below 16px iOS zooms into a field. */
+.vnext-shell .paper-form :is(input, select) { font-size: var(--paper-field, var(--vnx-text-body)); }
+@media (pointer: coarse) {
+  .vnext-shell :is(.paper-form, .paper-outcome) { --vnx-control: 44px; --paper-field: max(1rem, var(--vnx-text-lead)); }
+}
+@container pane (max-width: 760px) {
+  .vnext-shell :is(.paper-form, .paper-outcome) { --vnx-control: 44px; --paper-field: max(1rem, var(--vnx-text-lead)); }
+}
+
 .vnext-shell .paper-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); min-width: 210px; }
 .vnext-shell .paper-outcome small { flex-basis: 100%; }
 .vnext-shell .paper-line { white-space: nowrap; }

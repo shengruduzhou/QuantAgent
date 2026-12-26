@@ -1,11 +1,14 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { cancelPaperOrder, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
+import { cancelPaperOrder, inWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperProgress, type PaperSubmission } from "../../api/paperAccount";
 import { StateView } from "../../components/StateView";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { chinaTime, formatNumber, formatPercent, signed } from "../../utils/format";
-import { t } from "../../i18n";
-import { DataTable } from "../workbench/DataTable";
-import { costKinds, totalCost } from "./OrderForm";
+import { t, tx } from "../../i18n";
+import { DataTable, type Column } from "../workbench/DataTable";
+import { Fact } from "../workbench/parts";
+import { paid, paidKinds } from "./costs";
+import { orderWords } from "./OrderForm";
 
 const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" | "warning" | "danger" }> = {
   waiting: { label: t("等待成交") }, filled: { label: t("已成交"), tone: "success" }, partly_filled: { label: t("部分成交"), tone: "warning" },
@@ -13,49 +16,106 @@ const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" 
   interrupted: { label: t("处理中断"), tone: "danger" },
 };
 
-function Outcome({ row, cancel, busy }: { row: PaperSubmission; cancel?: () => void; busy: boolean }): JSX.Element {
+function Outcome({ row, children }: { row: PaperSubmission; children?: ReactNode }): JSX.Element {
+  const stopped = row.expected.length > 0;
   return (
     <span className="paper-outcome">
-      <span className="atlas-chip" data-tone={STATE[row.state].tone}>{STATE[row.state].label}</span>
-      {cancel ? <button type="button" className="atlas-action" disabled={busy} aria-label={t("撤回 {0} 的委托", row.name ?? row.symbol)} onClick={cancel}>{t("撤回")}</button> : null}
-      {row.fill ? <small>{t("{0} 股，每股 {1}", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3))}</small> : null}
-      {row.fill ? <small>{t("成本 {0}：{1}", formatNumber(totalCost(row.fill.costs)), costKinds(row.fill.costs))}</small> : null}
+      <span className="atlas-chip" data-tone={stopped ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
+      {children}
+      {stopped ? <small>{t("按最近的收盘价会被拒绝：{0}。没有计入其他等待中的委托。", row.expected.map(({ text }) => text).join(t("；")))}</small> : null}
+      {row.sessionOver ? <small>{t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日早上（北京时间 5 点，日本时间 6 点左右）。", row.session)}</small>
+        : row.state === "waiting" && !row.cancellable ? <small>{t("收盘集合竞价已经开始，不能再撤回。")}</small> : null}
+      {row.fill ? <small>{t("{0} 股，每股 {1}，滑点 {2} 已经算在里面", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
+      {row.fill ? <small>{t("另付费用 {0}：{1}", formatNumber(paid(row.fill.costs)), paidKinds(row.fill.costs))}</small> : null}
       {row.why ? <small>{row.why.text}</small> : null}
     </span>
   );
 }
 
-/** Every order entered here: the ones that wait first come first, because they are the newest. */
-export function Submissions(): JSX.Element {
+const rowKey = (row: PaperSubmission): string => `${row.runId}/${row.idempotencyKey}`;
+const enteredAt = (row: PaperSubmission): string => `${row.symbol} · ${chinaTime(row.enteredAt) ?? t("时间未记录")}`;
+const WHAT: Array<Column<PaperSubmission>> = [
+  { header: t("证券"), cell: (row) => row.name ?? row.symbol },
+  { header: t("委托"), cell: (row) => <><span className="paper-line">{row.side === "BUY" ? t("买入 {0} 股", formatNumber(row.quantity, 0)) : t("卖出 {0} 股", formatNumber(row.quantity, 0))}</span>{" "}<small>{row.limitPrice ? t("限价 {0}", formatNumber(row.limitPrice)) : t("按收盘价")}</small></> },
+  { header: t("委托日期"), short: true, minor: true, cell: (row) => row.session },
+];
+
+/** What still waits, with what stands against it; and the answer to a cancellation, whose row moves on to the finished ones. */
+export function WaitingOrders(): JSX.Element {
   const queryClient = useQueryClient();
   const query = usePaperSubmissions();
+  const [answer, busy] = [useRef<HTMLParagraphElement>(null), useRef(false)];
   const cancel = useMutation({
     mutationFn: cancelPaperOrder,
     onSettled: () => {
+      busy.current = false;
       void queryClient.invalidateQueries({ queryKey: PAPER_SUBMISSIONS_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: PAPER_ACCOUNT_QUERY_KEY });
     },
   });
-  const rows = query.isError ? undefined : query.data?.data;
+  useEffect(() => { if (cancel.data || cancel.error) answer.current?.focus(); }, [cancel.data, cancel.error]);
+  const take = (row: PaperSubmission): void => {
+    if (busy.current) return;
+    busy.current = true;
+    cancel.mutate(row);
+  };
+  const rows = query.isError ? undefined : query.data?.data.filter((row) => row.state === "waiting");
+  const words = (row: PaperSubmission): string => orderWords(row.side, row.quantity, row.name ?? row.symbol);
   return (
-    <section className="atlas-surface" aria-labelledby="paper-submissions-title">
-      <header className="atlas-surface-header"><h2 id="paper-submissions-title">{t("委托与成交")}</h2><small>{t("元，北京时间")}</small></header>
-      {cancel.error ? <p className="paper-warning" role="alert">{t("没有撤回：{0}", cancel.error.message)}</p> : null}
+    <section className="atlas-surface" aria-labelledby="paper-waiting-title">
+      <header className="atlas-surface-header"><h2 id="paper-waiting-title">{t("等待中的委托")}</h2><small>{t("提交时间为北京时间")}</small></header>
+      {cancel.error ? <p ref={answer} tabIndex={-1} className="paper-notice" data-tone="danger" role="alert">{unanswered(cancel.error) ? t("没有收到服务的回答，不知道撤回了没有。看这笔委托是不是还在等待，需要的话再撤一次。") : t("没有撤回：{0}。", inWords(cancel.error))}</p>
+        : cancel.data && cancel.variables ? <p ref={answer} tabIndex={-1} className="paper-notice" data-tone="success" role="status">{t("已撤回：{0}，委托日期 {1}。", words(cancel.variables), cancel.variables.session)}</p> : null}
       {!rows ? <StateView state={query.isPending ? "loading" : "error"} title={query.isPending ? undefined : t("读不到委托")} detail={query.error?.message ?? t("正在读取委托。")} />
-        : !rows.length ? <div className="atlas-surface-body"><p>{t("还没有委托。")}</p></div> : (
-          <DataTable
-            label={t("委托与成交")} rows={rows} rowKey={(row) => `${row.runId}/${row.idempotencyKey}`} height="list"
-            note={(row) => `${row.symbol} · ${chinaTime(row.enteredAt) ?? t("时间未记录")}`}
-            columns={[
-              { header: t("证券"), cell: (row) => row.name ?? row.symbol },
-              { header: t("委托"), cell: (row) => <><span className="paper-line">{row.side === "BUY" ? t("买入 {0} 股", formatNumber(row.quantity, 0)) : t("卖出 {0} 股", formatNumber(row.quantity, 0))}</span>{" "}<small>{row.limitPrice ? t("限价 {0}", formatNumber(row.limitPrice)) : t("按收盘价")}</small></> },
-              { header: t("成交日"), short: true, minor: true, cell: (row) => row.session },
-              { header: t("结果"), cell: (row) => <Outcome row={row} cancel={row.cancellable ? () => cancel.mutate(row) : undefined} busy={cancel.isPending} /> },
-              { header: t("现金变化"), numeric: true, cell: (row) => (row.fill ? signed(row.fill.cash) : "") },
-            ]}
-          />
-        )}
+        : !rows.length ? <div className="atlas-surface-body"><p>{t("没有等待中的委托。")}</p></div>
+          : <DataTable label={t("等待中的委托")} rows={rows} rowKey={rowKey} note={enteredAt} columns={[...WHAT, {
+            header: t("状态"), cell: (row) => (
+              <Outcome row={row}>{row.cancellable ? <button type="button" className="atlas-action" disabled={cancel.isPending} aria-label={t("撤回：{0}，委托日期 {1}", words(row), row.session)} onClick={() => take(row)}>{t("撤回")}</button> : null}</Outcome>),
+          }]} />}
     </section>
+  );
+}
+
+const PAGE = 20;
+
+/** Every order that has come to an end, the newest first. */
+export function DoneOrders(): JSX.Element | null {
+  const query = usePaperSubmissions();
+  const [shown, setShown] = useState(PAGE);
+  const rows = query.isError ? [] : query.data?.data.filter((row) => row.state !== "waiting") ?? [];
+  return !rows.length ? null : (
+    <section className="atlas-surface" aria-labelledby="paper-done-title">
+      <header className="atlas-surface-header"><h2 id="paper-done-title">{t("已结束的委托")}</h2><small>{t("元，提交时间为北京时间")}</small></header>
+      <DataTable label={t("已结束的委托")} rows={rows.slice(0, shown)} rowKey={rowKey} note={enteredAt} columns={[...WHAT,
+        { header: t("结果"), cell: (row) => <Outcome row={row} /> },
+        { header: t("现金变化"), numeric: true, cell: (row) => (row.fill ? signed(row.fill.cash) : "") }]} />
+      {rows.length > shown ? <div className="atlas-surface-body"><button type="button" className="atlas-action" onClick={() => setShown(shown + PAGE)}>{t("再显示 {0} 笔，还有 {1} 笔", Math.min(PAGE, rows.length - shown), rows.length - shown)}</button></div> : null}
+    </section>
+  );
+}
+
+/** Whether the last session that ended can be booked, what follows if not, and the two commands that see to it. */
+function TonightsData({ progress: { evidence, closedSession } }: { progress: PaperProgress }): JSX.Element {
+  const { session, booked, snapshot, exDatesKnown, unread, today } = evidence ?? {};
+  return (
+    <>
+      <p>{t("分红和送转在除权除息日入账。这需要当天收盘后手工更新两份数据；做完之前，账户停在前一天。")}</p>
+      {evidence ? (
+        <dl className="atlas-facts">
+          <Fact label={t("收盘快照")}>{snapshot ? t("{0} 的已采", session) : t("{0} 的没有采", session)}<small>{snapshot || booked ? null : today ? t("北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在 {0}，直到重新取得全市场的复权因子。", closedSession)
+            : t("已经错过，不能补采。账户停在 {0}，直到重新取得全市场的复权因子。", closedSession)}</small></Fact>
+          <Fact label={t("分红页面")}>{booked ? t("{0} 已入账，不用再查", session) : unread?.length ? t("还没有读：{0}", unread.join(t("、"))) : exDatesKnown ? t("{0} 查清了，没有要读的", session) : t("{0} 还不知道", session)}
+            <small>{booked || exDatesKnown ? null : unread?.length ? t("它们那天除权除息。读过之前，账户停在 {0}。", closedSession) : t("先要有前面各个交易日的数据和当天的快照，才知道哪只股票除权除息。")}</small></Fact>
+        </dl>
+      ) : null}
+      <details>
+        <summary>{t("要运行的命令")}</summary>
+        <ol>
+          <li>{tx("收盘后、北京时间 24 点之前：{0}", <code>scripts/u0_eod_snapshot.py capture --allow-network</code>)}</li>
+          <li>{tx("接着：{0}。多数日子没有要读的，它会马上结束。", <code>scripts/u0_pit_intervals.py dividends --held --allow-network</code>)}</li>
+        </ol>
+      </details>
+    </>
   );
 }
 
@@ -86,7 +146,7 @@ export function Holdings({ account: { holdings, progress } }: { account: PaperAc
       />
       <div className="atlas-surface-body">
         {holdings.filter((row) => row.writeOffDue || (row.delisted && !progress.delistingNoticesError)).map((row) => <p key={row.symbol}>{delistedText(row)}</p>)}
-        <p>{t("分红和送转在除权除息日入账。要知道那天有没有，当天收盘后须手工运行 scripts/u0_eod_snapshot.py capture --allow-network，再运行 scripts/u0_pit_intervals.py dividends --held --allow-network；缺了需要的数据，账户就停在前一天。")}</p>
+        <TonightsData progress={progress} />
       </div>
     </section>
   );

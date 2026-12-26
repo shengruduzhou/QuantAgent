@@ -1062,5 +1062,8 @@ def test_the_estimate_names_what_would_refuse_the_order(client, ask, code):
 def test_reasons_are_english_for_an_english_page(client):
     refused = client.post("/api/paper/orders", json=order("k", symbol="688001.SH"), headers={"Accept-Language": "en"})
     assert refused.status_code == 422 and not re.search("[\u4e00-\u9fff]", refused.text)
+    assert refused.json()["detail"] == "not_in_panel: Stocks of the STAR board (688…) cannot be ordered yet: their daily prices have not been accepted"
+    short = client.post("/api/paper/orders", json=order("s", side="SELL"), headers={"Accept-Language": "en"}).json()["detail"]
+    assert short.startswith("more_than_held: Not that many can be sold: 0 shares held, 0 of them sellable")
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "quantity": 30_000}, headers={"Accept-Language": "en"}).json()["data"]
     assert re.fullmatch("[A-Z][^\u4e00-\u9fff]+; [a-z][^\u4e00-\u9fff]+", seen["refusals"][0]["text"])

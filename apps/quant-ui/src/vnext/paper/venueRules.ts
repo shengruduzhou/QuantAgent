@@ -1,4 +1,4 @@
-import type { PaperAccount, PaperRiskLimits } from "../../api/paperAccount";
+import type { PaperAccount, PaperHolding, PaperRiskLimits } from "../../api/paperAccount";
 import { formatNumber, formatPercent } from "../../utils/format";
 import { reasonText } from "./accountState";
 import { t } from "../../i18n";
@@ -18,7 +18,8 @@ export interface VenueRule {
  * standing value, and an unmeasured one says why; neither is ever drawn as 0.
  */
 export type Reading =
-  | { kind: "measured"; value: number; used: number | null }
+  /** `note`: of what, and of which day. */
+  | { kind: "measured"; value: number; used: number | null; note: string }
   | { kind: "per_order" }
   | { kind: "unmeasured"; reason: string };
 
@@ -43,22 +44,30 @@ export function formatLimit(value: number | null, unit: VenueRule["unit"]): stri
 
 /** The names of a portfolio check, in the words of the limits it checks. */
 const CHECK: Record<string, string> = {
-  book_priceable: t("持仓都有价格"), gross_exposure: t("总仓位"), concentration: t("单只股票"), industry: t("单个行业"), daily_loss: t("单日亏损"), drawdown: t("回撤"),
+  book_priceable: t("持仓都有价格"), gross_exposure: t("全部持仓占净值"), concentration: t("一只股票占净值"), industry: t("一个行业占净值"), daily_loss: t("单日亏损"), drawdown: t("回撤"),
 };
 
-/** "concentration:600519.SH" → "单只股票 600519.SH"; an unknown name is shown as it is. */
+/** "concentration:600519.SH" → "一只股票占净值 600519.SH"; an unknown name is shown as it is. */
 export function checkName(code: string): string {
   const [name, subject = ""] = code.split(":");
   return `${CHECK[name] ?? name} ${subject}`.trim();
 }
 
-/** The largest value the last portfolio check measured under this name. */
-function checked(account: PaperAccount, name: string): number | null {
-  const values = (account.riskState.lastPortfolioCheck?.checks ?? [])
-    .filter((check) => check.name === name || check.name.startsWith(`${name}:`))
-    .flatMap((check) => (typeof check.measured === "number" ? check.measured : []));
-  return values.length ? Math.max(...values) : null;
+type Measured = [value: number, note: string];
+
+/** The largest share of the net value that the holdings of one name have together at the last close; null when one of them has no price or no name. */
+function largest({ holdings, progress }: PaperAccount, nameOf: (row: PaperHolding) => string | null): Measured | null {
+  const shares = new Map<string, number>();
+  for (const row of holdings) {
+    const name = nameOf(row);
+    if (row.weight === null || name === null) return null;
+    shares.set(name, (shares.get(name) ?? 0) + row.weight);
+  }
+  const [name, value] = [...shares].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
+  return [value, [name, closing(progress)].filter(Boolean).join(t("，"))];
 }
+
+const closing = ({ closedSession }: PaperAccount["progress"]): string => (closedSession ? t("{0} 收盘", closedSession) : "");
 
 /** The loss since the session opened, as the engine compares it. */
 export function sessionLoss({ riskState }: PaperAccount): number | null {
@@ -66,25 +75,27 @@ export function sessionLoss({ riskState }: PaperAccount): number | null {
   return riskState.nav === null || open === null || open <= 0 ? null : Math.max(0, 1 - riskState.nav / open);
 }
 
-function measure(id: string, account: PaperAccount): Reading | number {
+function measure(id: string, account: PaperAccount): Reading | Measured {
   const risk = account.riskState;
   const unmeasured = (key: string, fallback: string): Reading => ({ kind: "unmeasured", reason: reasonText(risk.reasons[key] ?? fallback) });
+  const day = risk.sessionTurnover?.session ?? "";
+  const dated = (value: number | null | undefined, note: string): Measured | null => (value === null || value === undefined ? null : [value, note]);
   if (id === INSTRUMENT_RULE) return { kind: "per_order" };
   if (!risk.riskEngineAttached) return unmeasured("riskEngine", "no_risk_engine_attached");
   switch (id) {
     case "max_drawdown":
-      return risk.drawdownFromPeak ?? unmeasured("drawdownFromPeak", "nav_unavailable");
+      return dated(risk.drawdownFromPeak, closing(account.progress)) ?? unmeasured("drawdownFromPeak", "nav_unavailable");
     case "max_daily_loss":
-      return sessionLoss(account) ?? unmeasured(risk.nav === null ? "nav" : "sessionStartEquity", "nav_unavailable");
+      return dated(sessionLoss(account), day) ?? unmeasured(risk.nav === null ? "nav" : "sessionStartEquity", "nav_unavailable");
     case "max_daily_turnover":
-      return risk.sessionTurnover?.fractionOfNav ?? unmeasured(risk.sessionTurnover ? "nav" : "sessionTurnover", "nav_unavailable");
+      return dated(risk.sessionTurnover?.fractionOfNav, day) ?? unmeasured(risk.sessionTurnover ? "nav" : "sessionTurnover", "nav_unavailable");
     case "max_industry_weight":
       if (risk.industryLimit?.mode === "refuse_unmeasured") return unmeasured("industryLimit", "no industry map");
-      return checked(account, "industry") ?? unmeasured("lastPortfolioCheck", "no_portfolio_check_run_in_this_process");
+      return largest(account, (row) => row.industry) ?? (risk.nav === null ? unmeasured("nav", "nav_unavailable") : { kind: "unmeasured", reason: t("有持仓没有行业归属") });
     case "max_single_name_weight":
-      return checked(account, "concentration") ?? (risk.lastPortfolioCheck ? { kind: "per_order" } : unmeasured("lastPortfolioCheck", "no_portfolio_check_run_in_this_process"));
+      return largest(account, (row) => row.name ?? row.symbol) ?? unmeasured("nav", "nav_unavailable");
     case "max_gross_exposure":
-      return checked(account, "gross_exposure") ?? unmeasured("lastPortfolioCheck", "no_portfolio_check_run_in_this_process");
+      return largest(account, () => "") ?? unmeasured("nav", "nav_unavailable");
     default:
       return { kind: "per_order" };
   }
@@ -101,7 +112,7 @@ export function buildVenueRuleRows(rules: VenueRule[], account: PaperAccount | u
       limit: formatLimit(limit, rule.unit),
       limitFromAccount,
       enforced: account ? rule.id === INSTRUMENT_RULE || account.riskState.riskEngineAttached : null,
-      reading: typeof measured === "number" ? { kind: "measured", value: measured, used: limit ? measured / limit : null } : measured,
+      reading: Array.isArray(measured) ? { kind: "measured", value: measured[0], used: limit ? measured[0] / limit : null, note: measured[1] } : measured,
     };
   });
 }
