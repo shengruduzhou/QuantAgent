@@ -486,8 +486,8 @@ class Study(earlier.Study):
             raise ValueError("the list has other days than the study")
         values = {}
         for name, (what, _) in hybrid_after.STYLES.items():
-            if what in self.columns.place:
-                x = self.columns.raw(days, what)
+            if what == hybrid_after.BOOK_TO_MARKET:
+                x = self.columns.raw(days, inputs.column_of(CATALOGUE, what))
                 values[name] = np.where(x == inputs.MISSING, np.nan, x)
             else:
                 values[name] = self.store[what][:, days] if what == "market_cap" else second.styles(self.store, self.device, {name: what})[name][:, days - start]

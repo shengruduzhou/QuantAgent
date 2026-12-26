@@ -15,9 +15,11 @@ from quantagent.research import alpha_result as result
 from quantagent.research.alpha_books import eligible
 from quantagent.research.alpha_steps import Store
 
+#: the row of the item-by-item table (its list and number) that says which column is book equity over market value
+BOOK_TO_MARKET = "HQZ B.2.2.1"
 #: name -> what the eligible stocks are ordered by, and whether the fifth with the largest (1) or the smallest values (-1) is bought against the other end
 STYLES = {"small size": ("market_cap", -1), "low volatility": ("ts_std(ret1, 60)", -1), "low turnover": ("ts_mean(turnover, 20)", -1),
-          "reversal": ("close / delay(close, 20)", -1), "value": ("bp", 1)}
+          "reversal": ("close / delay(close, 20)", -1), "value": (BOOK_TO_MARKET, 1)}
 PARTS, SIZES = 5, ("small", "middle", "large")
 A_YEAR = result.SESSIONS * 100
 
@@ -57,11 +59,9 @@ def on_styles(excess: pd.Series, styles: pd.DataFrame) -> dict:
     """Least squares of the daily net excess on the five returns. What is left and what they explain add up to the net excess.
 
     Each interval comes from ``alpha_result.interval`` on the estimate plus its daily influence, so that the error of the slopes is in it."""
-    if not styles.index.isin(excess.index).all():
-        raise ValueError("a style has a return on a day on which the book has none")
     x = styles.reindex(excess.index).fillna(0.0)                 # before the first purchase nobody holds anything
     if x.loc[styles.index[0]:].index.symmetric_difference(styles.index).size:
-        raise ValueError("a style has no return on a day of the book")
+        raise ValueError("a style has a return on other days than the book")
     middle = x - x.mean()
     turn = np.linalg.inv(middle.T.to_numpy() @ middle.to_numpy() / len(x))
     slope = turn @ (middle.to_numpy() * excess.to_numpy()[:, None]).mean(0)

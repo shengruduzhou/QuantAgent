@@ -19,7 +19,7 @@ from quantagent.research import hybrid_nets as nets
 from quantagent.research.alpha_second import LONG, SAME_AT_MOST, SAME_SHARE, WithItems, differences
 from quantagent.research.alpha_steps import EVERY, Store, Window, formula_ranks, trees
 from quantagent.research.alpha_study import ridge_scores
-from quantagent.research.hybrid_inputs import COMPANY, FLOWS, INTRADAY, OWN, PUBLISHED, Inputs
+from quantagent.research.hybrid_inputs import COMPANY, FLOWS, INTRADAY, OWN, PUBLISHED, STATE_COLUMNS, Inputs
 
 HORIZONS = (5, 20, LONG)
 RIDGE, TREES, SMALL, GRU = LEARNERS = ("ridge", "trees", "small", "gru")
@@ -135,8 +135,12 @@ class Year:
         if not self.inputs:
             return own
         universe = np.asarray(self.store["universe"][:, days])
-        more = [torch.tensor(x, device=self.device) for x in (self.inputs.read(days, self.names), self.inputs.states(days, universe))]
-        return torch.cat([own, *more])
+        out, at = torch.empty((len(own) + len(self.names) + len(STATE_COLUMNS), *own.shape[1:]), dtype=own.dtype, device=self.device), len(own)
+        out[:at] = own
+        for n, name in enumerate(self.names):    # one at a time: a window of all of them takes 5 GB, and neither memory has room for it twice
+            out[at + n] = torch.tensor(self.inputs.read(days, [name])[0], device=self.device)
+        out[at + len(self.names):] = torch.tensor(self.inputs.states(days, universe), device=self.device)
+        return out
 
     @cached_property
     def train(self) -> torch.Tensor:
@@ -153,7 +157,7 @@ class Year:
 
     def columns(self, model: Model, states: bool) -> torch.Tensor:
         """Which of the features a learner of this model is given. The states of the market are for trees and nets only."""
-        own = len(self.train) - len(self.names) - (6 if self.inputs else 0)
+        own = len(self.train) - len(self.names) - (len(STATE_COLUMNS) if self.inputs else 0)
         kept = set(self.inputs.without(*(g for g in model.without if g != OWN))) if self.inputs else set()
         take = [] if OWN in model.without else list(range(own))
         take += [own + n for n, name in enumerate(self.names) if name in kept]
@@ -195,7 +199,10 @@ def blind_to_late_labels(year: Year, seed: int, blocks: Sequence[int], features:
         raise ValueError(f"control 6: the labels after the cutoff of {w.year} decide which rows are fitted")
     differ = [] if torch.equal(year.target.nan_to_num(), other.target.nan_to_num()) else ["the target"]
     if features:
-        differ += [name for name in ("train", "test") if not torch.equal(getattr(year, name), getattr(other, name))]
+        for name in ("train", "test"):
+            if not torch.equal(getattr(year, name), getattr(other, name)):
+                differ.append(name)
+            del other.__dict__[name]             # the card has no room for both windows twice
     else:
         differ += [name for name, x in bars(year.store, int(year.days[0]), int(year.test_days[-1]))[0].items() if not np.array_equal(x, bars(store, int(year.days[0]), int(year.test_days[-1]))[0][name], equal_nan=True)]
     own, again = (rows_of(one.target, one.days, one.exits, blocks, garbled) for one, garbled in ((year, None), (other, seed)))
@@ -311,7 +318,7 @@ def year_scores(year: Year, out_of_gru: torch.Tensor, settings: nets.Settings, b
             weights = ridge(year.train[plain], year.target)
             asked = twice if name == MAIN else ()
             x, days = _of(year.train, whole), [_of(year.test, whole), *(v[whole] for t in asked for v in (t.stored, t.again))]
-            grown = forest(x, year.target, torch.cat(days, dim=2))
+            grown = forest(x, year.target, torch.cat(days, dim=2) if asked else days[0])
             raw = {RIDGE: line(weights, year.test[plain]), TREES: grown[:, :len(year.test_days)]}
             story[name] = {"features": len(plain)}
             if model.nets:

@@ -349,7 +349,7 @@ def test_what_section_8_wants_afterwards(bench, monkeypatch):
     store = SimpleNamespace(sessions=DAYS, symbols=pd.Index(["a", "b", "c"]), windows={2019: SimpleNamespace(test=(0, 0))})
     monkeypatch.setattr(runner.model, "Plain", lambda *folders: type("Made", (), {**vars(store), "__getitem__": lambda self, name: np.ones((3, len(DAYS)))})())
     monkeypatch.setattr(runner, "signal_days", lambda store, phase: days)
-    monkeypatch.setattr(runner.Study, "columns", SimpleNamespace(place={"bp": 0}, raw=lambda days, name: np.array([[inputs.MISSING, 5, 7]] * len(days)).T))
+    monkeypatch.setattr(runner.Study, "columns", SimpleNamespace(raw=lambda days, name: np.array([[inputs.MISSING, 5, 7 if name == "bp" else 0]] * len(days)).T))
     monkeypatch.setattr(runner.second, "styles", lambda store, device, of: {name: np.arange(3 * len(DAYS)).reshape(3, -1) for name in of})
     given = {}
     monkeypatch.setattr(runner.hybrid_after, "style_returns", lambda store, days, values: given.update(values))

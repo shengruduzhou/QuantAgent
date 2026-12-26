@@ -41,6 +41,15 @@ def test_the_table_of_definitions_is_that_of_the_code():
     assert set(kept["column"]) == {*inputs.columns(world.ON), *inputs.STATE_COLUMNS, "normalised_layers", "bars"} and not kept["column"].duplicated().any() and not kept.isna().any().any()
 
 
+def test_an_item_is_found_by_its_row(tmp_path):
+    path = tmp_path / "table.csv"
+    path.write_text("list,no,verdict,columns\nHQZ,1,in,a\nHQZ,2,in,b c\nHQZ,3,same,a\n")
+    assert inputs.column_of(path, "HQZ 1") == "a" and inputs.column_of(REPO / "configs/alpha_c37_catalogue.csv", "HQZ B.2.2.1") == "bp"
+    for wrong in ("HQZ 2", "HQZ 3", "HQZ 4"):
+        with pytest.raises(ValueError, match="not one column"):
+            inputs.column_of(path, wrong)
+
+
 def test_a_window_against_its_formula_by_hand():
     draw = np.random.default_rng(5)
     f = {name: draw.lognormal(size=(3, 90)) for name in ("loan_purchases", "loan_repayments", "amount", "twap", "close", "volume", "block_discount", "block_amount")}

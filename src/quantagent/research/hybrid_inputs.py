@@ -347,6 +347,15 @@ def catalogue(path: Path) -> dict[str, list[str]]:
     return out
 
 
+def column_of(path: Path, row: str) -> str:
+    """The one column behind an item of the table, named by its list and number: "HQZ B.2.2.1"."""
+    table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    found = table.loc[(table["list"] + " " + table["no"]).eq(row) & table["verdict"].eq("in"), "columns"].str.split().sum() or []
+    if len(found) != 1:
+        raise ValueError(f"{row} is not one column of the catalogue: {found}")
+    return found[0]
+
+
 @dataclass(frozen=True)
 class Tables:
     """甲 and 乙 on the grid of a study, and the quarter of the newest report behind 甲."""

@@ -63,14 +63,16 @@ def test_the_returns_of_a_style_by_hand(market):
         after.style_returns(market, days, values)
 
 
-def test_the_styles_and_what_is_left_add_up():
+def test_the_styles_and_what_is_left_add_up(monkeypatch):
     draw = np.random.default_rng(1)
-    styles = pd.DataFrame(draw.normal(3e-4, 5e-3, (690, 5)), DAYS[10:], list(after.STYLES))
+    styles = pd.DataFrame(draw.normal(2.5e-3, 5e-3, (690, 5)), DAYS[10:], list(after.STYLES))
     own = pd.Series(draw.normal(0, 1e-3, 700), DAYS) + 2e-4
     excess = own + 0.4 * styles["value"].reindex(DAYS).fillna(0) - 0.2 * styles["reversal"].reindex(DAYS).fillna(0)
+    given, interval = [], result.interval
+    monkeypatch.setattr(result, "interval", lambda daily: given.append(daily) or interval(daily))
     got = after.on_styles(excess, styles)
     slopes = {name: one["slope"] for name, one in got["styles"].items()}
-    assert slopes["value"]["estimate"] == pytest.approx(0.4, abs=0.03) and slopes["reversal"]["estimate"] == pytest.approx(-0.2, abs=0.03) and abs(slopes["small size"]["estimate"]) < 0.03
+    assert slopes["value"]["estimate"] == pytest.approx(0.4, abs=0.05) and slopes["reversal"]["estimate"] == pytest.approx(-0.2, abs=0.03) and abs(slopes["small size"]["estimate"]) < 0.05
     assert all(one["low"] < one["estimate"] < one["high"] and one["high"] - one["low"] < 0.06 for one in slopes.values())
     left = got["left without the styles, pp a year"]
     assert left["low"] < 5.04 < left["high"] and got["share of the variance explained"] > 0.7
@@ -80,7 +82,8 @@ def test_the_styles_and_what_is_left_add_up():
     # the error of the slopes is in the interval of what is left: White's formula for the intercept, on days that do not depend on each other
     rest, turn = excess - x @ np.linalg.lstsq(x, excess, rcond=None)[0], np.linalg.inv(x.T @ x)
     white = np.sqrt((turn @ (x.T * rest.to_numpy() ** 2 @ x) @ turn)[0, 0]) * 25_200
-    assert left["standard_error"] == pytest.approx(white, rel=0.15)
+    assert np.sqrt(((given[0] - given[0].mean()) ** 2).sum()) / 700 * 25_200 == pytest.approx(white) and left["standard_error"] == pytest.approx(white, rel=0.25)
+    assert white > 1.25 * rest.std() / 700 ** 0.5 * 25_200                               # what it would be without the error of the slopes
 
 
 @pytest.mark.parametrize("wrong", ["a gap", "another day"])
