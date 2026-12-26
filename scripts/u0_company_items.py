@@ -1,6 +1,6 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/r2/company_events.parquet, from exactly the inputs of ``daily_v4``
+  build   <data>/u0/fundamentals/company_items_v1/r3/company_events.parquet, from exactly the inputs of ``daily_v4``
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
@@ -120,7 +120,7 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
 
 def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame) -> dict:
     """C3: 400 random (company, day) pairs of the universe from 2015 on, every item, by the program in tests/factors/test_company_items.py."""
-    from tests.factors.test_company_items import Company, industry_on, plain, with_industry
+    from tests.factors.test_company_items import Company, industry_on, plain, with_growth_rank, with_industry, yearly_growth
 
     p, rng = daily.prices, np.random.default_rng(SEED)
     late = p.sessions.searchsorted(pd.Timestamp("2015-01-01"))
@@ -141,7 +141,8 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
         day = sessions[j]
         own, code = plain(company(i), day), industry_on(company(i), day)
         peers = [plain(company(n), day) for n in np.nonzero(p.universe[:, j])[0] if code is not None and industry_on(company(n), day) == code]
-        theirs.append(with_industry(own, peers))
+        everyone = [yearly_growth(company(n), day) for n in np.nonzero(p.universe[:, j])[0]]
+        theirs.append(with_growth_rank(with_industry(own, peers), yearly_growth(company(i), day) if p.universe[i, j] else None, everyone))
     out, worst = {}, []
     for name in ci.ITEMS:
         a, b = ours[name].astype(float), np.array([x[name] for x in theirs], dtype=float)

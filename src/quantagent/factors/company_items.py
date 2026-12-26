@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 from quantagent.data.ashare.industry_sw import industry_codes
 from quantagent.data.ashare.share_capital import shares_asof
@@ -33,7 +34,8 @@ from quantagent.factors.fields import PANELS, SEASONING, panel_rows
 from quantagent.factors.formula import PURE
 
 FIGURES = ("revenue", "net_profit_parent", "operating_cash_flow", "total_assets", "equity_parent")
-LAGS = 17                                        # the newest quarter and the sixteen before it: X_15 and its opening balance
+LAGS = 20                                        # the newest quarter and those before it: four years up to the last December, and their opening balance
+LONG = 16                                        # quarters of the volatilities
 YEAR, THREE_YEARS = 250, 750                     # sessions
 WINDOW, BEFORE = 3, 60                           # sessions of an announcement, and those it is compared with
 ONE_YEAR = (0, 1, 2, 3)
@@ -71,6 +73,7 @@ ITEMS: dict[str, Item] = {
                              "this is their capital turnover; their asset turnover divides by net operating assets"),
     "roa_ttm": Item("NI_TTM / mean(TA_1..TA_4)", ONE_YEAR, "Balakrishnan, Bartov & Faurel 2010", "a quarter's income over the assets before it"),
     "asset_turnover_ttm": Item("Rev_TTM / mean(TA_1..TA_4)", ONE_YEAR, "Haugen & Baker 1996", "sales over the assets a year before"),
+    "profit_to_liabilities": Item("NI_TTM / (TA_0 - EQ_0)", ONE_YEAR, "Ou & Penman 1989; Leippold, Wang & Zhou", "our equity is the parent's, so minority interests count as liabilities"),
     # growth and surprise
     "sue": Item("(NI_0 - NI_4) / std(NI_k - NI_(k+4), k = 0..7), at least 6", (), "Foster, Olsen & Shevlin 1984; Hou, Xue & Zhang 2020",
                 "earnings per share adjusted for splits; here the company's whole profit"),
@@ -79,6 +82,8 @@ ITEMS: dict[str, Item] = {
     "roa_change_4q": Item("NI_0/TA_1 - NI_4/TA_5", (0, 4), "FUND_C33; Balakrishnan, Bartov & Faurel 2010"),
     "revenue_growth_q": Item("Rev_0 / Rev_4 - 1", (0, 4), "Jegadeesh & Livnat 2006", "no paper of the order names this ratio"),
     "revenue_growth_ttm": Item("Rev_TTM / (Rev_4 + .. + Rev_7) - 1", tuple(range(8)), "Lakonishok, Shleifer & Vishny 1994", "ranks of five years of growth"),
+    "sales_growth_rank": Item("3 R(G_1) + 2 R(G_2) + R(G_3); G_n growth of the yearly revenue n-1 years before the newest December, R its rank from 0 to 1 in the universe", (),
+                              "Lakonishok, Shleifer & Vishny 1994; Hou, Qiao & Zhang", "five years; shortened to three, because our figures begin with the report of 2013"),
     "profit_acceleration": Item("(NI_0/TA_1 - NI_4/TA_5) - (NI_1/TA_2 - NI_5/TA_6)", (0, 1, 4, 5), "He & Narayanamoorthy 2020",
                                 "earnings per share, each yearly change over the share price"),
     "increases": Item("number of k = 0, 1, .. before the first with NI_k <= NI_(k+4), at most 8", (), "Barth, Elliott & Finn 1999", "years of growing yearly earnings"),
@@ -119,10 +124,11 @@ OVER_ME = {"ep_ttm": "net_profit_ttm", "bp": "equity", "sp_ttm": "revenue_ttm", 
            "earnings_yield_q": "net_profit_q", "market_leverage": "debt", "sp_q": "revenue_q", "cfp_q": "cash_flow_q", "assets_to_market": "assets"}
 #: items less their equally weighted mean over the stocks of the universe in the same Shenwan level-1 industry on that day
 IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_ttm", "margin_change_ia": "margin_change_4q", "asset_turnover_change_ia": "asset_turnover_change_4q"}
-FROM_PRICES = ("days_since_report", "issuance_1y", "issuance_3y", "share_growth_1y", "industry_concentration", "announcement_return",
+YEARLY_GROWTH = ("sales_growth_1", "sales_growth_2", "sales_growth_3")             # all three or none
+FROM_PRICES = ("days_since_report", "issuance_1y", "issuance_3y", "share_growth_1y", "industry_concentration", "sales_growth_rank", "announcement_return",
                "announcement_turnover")
 AT_EVENTS = tuple(name for name in ITEMS if name not in {*OVER_ME, *FROM_PRICES, *IN_INDUSTRY})
-COLUMNS = ["symbol", "available_at", "report_period", "ann_date", "report_available_at", *OVER_ME.values(), *AT_EVENTS]
+COLUMNS = ["symbol", "available_at", "report_period", "ann_date", "report_available_at", *OVER_ME.values(), *YEARLY_GROWTH, *AT_EVENTS]
 
 
 def _positive(x: np.ndarray) -> np.ndarray:
@@ -185,7 +191,13 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
 
         def volatility(x: np.ndarray) -> np.ndarray:
             x = np.where(since, x, np.nan)
-            return np.where(np.isfinite(x[:, 0]), _spread(x, 8), np.nan)
+            return np.where(np.isfinite(x[:, 0]), _spread(x[:, :LONG], 8), np.nan)
+
+        december = (newest + 1) % 4                                                    # quarters since the newest yearly report
+        yearly = _positive(np.stack([ytd["revenue"][np.arange(len(out)), december + 4 * n] for n in range(4)], axis=1))
+        one = np.stack([whole[np.arange(len(out)), december + k] for k in range(16)], axis=1).all(axis=1)
+        growth = yearly[:, :3] / yearly[:, 1:] - 1
+        growth[~(one & np.isfinite(growth).all(axis=1))] = np.nan
 
         grew = np.where(whole[:, :8] & whole[:, 4:12], ni[:, :8] - ni[:, 4:12], np.nan)
         stop = np.concatenate([~(grew > 0), np.ones((len(grew), 1), bool)], axis=1).argmax(axis=1)      # 8 when all eight grew
@@ -193,6 +205,7 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
         found = {
             "net_profit_ttm": year["ni"], "equity": book[:, 0], "revenue_ttm": year["rev"], "cash_flow_ttm": year["cfo"], "net_profit_q": ni[:, 0],
             "debt": liabilities[:, 0], "revenue_q": rev[:, 0], "cash_flow_q": cfo[:, 0], "assets": ta[:, 0],
+            **dict(zip(YEARLY_GROWTH, growth.T)), "profit_to_liabilities": year["ni"] / _positive(liabilities[:, 0]),
             "roa_ttm": year["ni"] / assets, "asset_turnover_ttm": year["rev"] / assets, "revenue_growth_ttm": year["rev"] / _positive(yearly_sales) - 1,
             "book_leverage": leverage[:, 0], "liability_growth": liabilities[:, 0] / _positive(liabilities[:, 4]) - 1,
             "absolute_accruals": np.abs(accruals / assets), "accrual_volatility": volatility((ni - cfo) / ta[:, 1:]), "cash_flow_volatility": volatility(cfo / _positive(rev)),
@@ -207,7 +220,7 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
             "percent_accruals": accruals / _positive(np.abs(ni[:, :4]).sum(axis=1)), "roa_volatility": volatility(roa), "cash_roa_volatility": volatility(cash_roa)}
     item_of = {column: name for name, column in OVER_ME.items()}
     for name, x in found.items():
-        for k in ITEMS[item_of.get(name, name)].quarters:
+        for k in () if name in YEARLY_GROWTH else ITEMS[item_of.get(name, name)].quarters:
             x = np.where(whole[:, k], x, np.nan)
         out[name] = x
     lag = (reports["ann_date"] - reports["report_period"]).dt.days.to_numpy(dtype=float)
@@ -342,6 +355,16 @@ class Daily:
             out[:, j] = np.where(code >= 0, found[code], np.nan)
         return out
 
+    def _growth_rank(self) -> np.ndarray:
+        """The weighted ranks among the stocks of the universe that have all three; any other stock is missing. Equal values share their mean rank."""
+        x = [np.where(self.prices.universe & self.current, self._of_event(name), np.nan) for name in YEARLY_GROWTH]
+        out = np.full(self.shape, np.nan)
+        for j in range(self.shape[1]):
+            there = np.isfinite(x[0][:, j])
+            if there.any():
+                out[there, j] = sum(w * rankdata(of[there, j]) / there.sum() for w, of in zip((3, 2, 1), x))
+        return out
+
     def _announcement(self, returns: bool) -> np.ndarray:
         """Of the newest report whose third session is over. Missing when the stock did not trade on all three sessions."""
         p, t = self.prices, self.table
@@ -392,6 +415,8 @@ class Daily:
             elif name in IN_INDUSTRY:
                 x = self._item(IN_INDUSTRY[name])
                 x -= self._of_industry(x, "mean")
+            elif name == "sales_growth_rank":
+                x = self._growth_rank()
             elif name == "industry_concentration":
                 x = self._of_industry(self._of_event("revenue_ttm"), "concentration")
             else:
@@ -410,8 +435,8 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r2"   # under runtime/data; the folder above holds the first table, without the columns added on 2026-12-27
-SHA256 = "2ccfbf79b63b90f5ff42e97fa9b0e3200754ce49619fc811d749474e40e98f8c"                         # of company_events.parquet
+FOLDER = "u0/fundamentals/company_items_v1/r3"   # under runtime/data; the folder above and r2 hold the first two tables, with fewer columns
+SHA256 = "not built yet"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 

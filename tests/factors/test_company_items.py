@@ -25,6 +25,7 @@ class Company:
     def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, membership):
         self.reports = [] if reports is None else [(r.report_period, r.ann_date, r.available_at) for r in reports.itertuples()]
         self.figures = {} if readings is None else {(r.report_period, f): (float(getattr(r, f)), r.available_at) for r in readings.itertuples() for f in ci.FIGURES}
+        self.by_month = {(period.year, period.month, f): x for (period, f), x in self.figures.items()}
         self.shares = [] if shares is None else [(r.available_at, r.effective_date, r.notice_date, r.total_shares) for r in shares.itertuples()
                                                  if r.quality_status == "OK" and r.total_shares > 0]
         self.days, self.close, self.factor, self.turnover, self.traded, self.market = days, close, factor, turnover, traded, market
@@ -67,6 +68,39 @@ def with_industry(own: dict[str, float], peers: list[dict[str, float]]) -> dict[
         own[name] = own[base] - mean(there(base)) if len(there(base)) >= 5 else NONE
     sales = [x for x in there("sales") if x > 0]
     own["industry_concentration"] = sum((x / sum(sales)) ** 2 for x in sales) if own["current"] and len(sales) >= 5 else NONE
+    return own
+
+
+def yearly_growth(c: Company, day: pd.Timestamp) -> tuple[float, float, float] | None:
+    """Growth of the yearly revenue of the newest three years with a December that is over at the newest report, or None."""
+    known = [r[0] for r in c.reports if r[2] <= day]
+    if not known or (day - max(known)).days > 300 or max(known) < due(day):
+        return None
+    last = max(known).year if max(known).month == 12 else max(known).year - 1
+
+    def figure(name: str, year: int, month: int) -> float:
+        value, since = c.by_month.get((year, month, name), (NONE, day))
+        return value if since <= day else NONE
+
+    sales = [figure("revenue", last - n, 12) for n in range(4)]
+    if not all(x > 0 for x in sales):
+        return None
+    assets = [figure("total_assets", last - 4, 12)] + [figure("total_assets", year, month) for year in range(last - 3, last + 1) for month in (3, 6, 9, 12)]
+    for before, after in zip(assets, assets[1:]):
+        if not (before > 0 and after > 0 and after < 2 * before and before < 2 * after):
+            return None
+    return sales[0] / sales[1] - 1, sales[1] / sales[2] - 1, sales[2] / sales[3] - 1
+
+
+def with_growth_rank(own: dict[str, float], growth: tuple | None, universe: list[tuple | None]) -> dict[str, float]:
+    """``universe``: ``yearly_growth`` of every stock of the universe on that day; ``growth`` is None for a stock outside it."""
+    three = [g for g in universe if g is not None]
+    if growth is None:
+        return own
+    own["sales_growth_rank"] = 0.0
+    for n, weight in enumerate((3, 2, 1)):
+        below, same = sum(g[n] < growth[n] for g in three), sum(g[n] == growth[n] for g in three)
+        own["sales_growth_rank"] += weight * (below + (same + 1) / 2) / len(three)
     return own
 
 
@@ -126,7 +160,7 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
                 "cash_roa_ttm": over(ttm(cfo), assets), "margin_ttm": over(ttm(ni), ttm(rev)), "asset_growth": over(ta(0), ta(4)) - 1,
                 "equity_growth": over(eq(0), eq(4)) - 1, "leverage_change_4q": over(ta(0), eq(0)) - over(ta(4), eq(4)),
                 "accruals_ttm": over(ttm(ni) - ttm(cfo), assets), "percent_accruals": over(ttm(ni) - ttm(cfo), sum(abs(ni(k)) for k in range(4))),
-                "sales": ttm(rev), "roa_ttm": over(ttm(ni), assets), "asset_turnover_ttm": over(ttm(rev), assets), "absolute_accruals": abs(over(ttm(ni) - ttm(cfo), assets)),
+                "sales": ttm(rev), "profit_to_liabilities": over(ttm(ni), ta(0) - eq(0)), "roa_ttm": over(ttm(ni), assets), "asset_turnover_ttm": over(ttm(rev), assets), "absolute_accruals": abs(over(ttm(ni) - ttm(cfo), assets)),
                 "liability_growth": over(ta(0) - eq(0), ta(4) - eq(4)) - 1}
     if one_company(*range(8)):
         out["revenue_growth_ttm"] = over(ttm(rev), rev(4) + rev(5) + rev(6) + rev(7)) - 1
@@ -300,7 +334,8 @@ def test_the_arrays_are_those_of_the_plain_program(world):
     for i, j in cells:
         day, code = p.sessions[j], industry_on(companies[p.symbols[i]], p.sessions[j])
         peers = [said(s, day) for n, (s, c) in enumerate(companies.items()) if p.universe[n, j] and code is not None and industry_on(c, day) == code]
-        theirs = with_industry(dict(said(p.symbols[i], day)), peers)
+        grown = {s: yearly_growth(c, day) for n, (s, c) in enumerate(companies.items()) if p.universe[n, j]}
+        theirs = with_growth_rank(with_industry(dict(said(p.symbols[i], day)), peers), grown.get(p.symbols[i]), list(grown.values()))
         for name in ci.ITEMS:
             assert _same(float(ours[name][i, j]), theirs[name]), (name, p.symbols[i], p.sessions[j], ours[name][i, j], theirs[name])
             both[name] += not math.isnan(theirs[name])
@@ -366,19 +401,20 @@ def _changed(world, symbol="000001.SZ", drop=None, late=None, **figures) -> ci.D
 def _missing(world, day="2019-09-30", **change) -> set[str]:
     """The items that a change takes away on a day on which 000001.SZ has all of them."""
     whole, now = (_values(d, "000001.SZ", day) for d in (world[0], _changed(world, **change)))
-    assert not any(math.isnan(x) for x in whole.values())
+    assert not any(math.isnan(x) for x in whole.values()), whole
     return {n for n, x in now.items() if math.isnan(x)}
 
 
 TTM = {"ep_ttm", "sp_ttm", "cfp_ttm", "roe_ttm", "cash_roa_ttm", "margin_ttm", "accruals_ttm", "percent_accruals", "cfp_ia", "absolute_accruals",
-       "roa_ttm", "asset_turnover_ttm"}
+       "roa_ttm", "asset_turnover_ttm", "profit_to_liabilities"}
 
 
 def test_an_unread_figure_takes_away_what_needs_it_and_nothing_else(world):
     """The newest report on 2019-09-30 is that of 2019-06-30."""
-    of_profit = {"ep_ttm", "roe_ttm", "margin_ttm", "accruals_ttm", "percent_accruals", "absolute_accruals", "roa_ttm"}
+    of_profit = {"ep_ttm", "roe_ttm", "margin_ttm", "accruals_ttm", "percent_accruals", "absolute_accruals", "roa_ttm", "profit_to_liabilities"}
     assert _missing(world, net_profit_parent={"2018-09-30": NONE}) >= of_profit and "sp_ttm" not in _missing(world, net_profit_parent={"2018-09-30": NONE})
-    assert _missing(world, equity_parent={"2019-06-30": NONE}) == {"bp", "bp_ia", "market_leverage", "equity_growth", "leverage_change_4q", "book_leverage", "liability_growth"}
+    assert _missing(world, equity_parent={"2019-06-30": NONE}) == {"bp", "bp_ia", "market_leverage", "equity_growth", "leverage_change_4q", "book_leverage", "liability_growth",
+                                                                                    "profit_to_liabilities"}
     assert _missing(world, equity_parent={"2019-03-31": -5.0}) == {"roe_q", "roe_change_4q"}
     assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cash_roa_ttm", "accruals_ttm", "percent_accruals", "cash_roa_volatility", "cfp_q", "cfp_ia", "absolute_accruals",
                                                                                           "accrual_volatility", "cash_flow_volatility"}
@@ -392,7 +428,7 @@ def test_a_jump_of_the_assets_takes_away_the_items_with_its_quarter(world):
     lost = _missing(world, total_assets=before)
     assert lost == TTM | long | {"profit_acceleration", "asset_growth", "equity_growth", "leverage_change_4q", "liability_growth", "revenue_growth_ttm"}
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2016-03-31")}           # one long ago: thirteen quarters are left
-    assert _missing(world, total_assets=before) == set()
+    assert _missing(world, total_assets=before) == {"sales_growth_rank"}                                   # which looks back to the first quarter of 2015
     unread = _missing(world, total_assets={"2019-03-31": NONE})                                            # not known is not a quarter of one company
     assert unread >= TTM | {"bp", "earnings_yield_q", "roe_q", "roa_change_4q"} and unread.isdisjoint({"issuance_1y", "report_delay", "announcement_return"})
 
@@ -437,6 +473,28 @@ def test_an_industry_by_hand():
     assert np.isnan(fewer.item("bp_ia")).all() and np.isnan(fewer.item("industry_concentration")).all()
 
 
+def test_the_growth_ranks_by_hand():
+    """Three stocks of the universe with three growths each, two of them equal; one without, one outside the universe."""
+    names, day, one = [f"00000{k}.SZ" for k in range(5)], pd.Timestamp("2019-09-30"), np.ones((5, 1))
+    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one, one, one, one, one > 0, np.array([1, 1, 1, 1, 0], bool)[:, None], one * 0, one.astype(int))
+    table = pd.DataFrame(np.nan, index=range(5), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
+        ann_date=day - pd.Timedelta(days=30), report_available_at=day, sales_growth_1=[0.1, 0.2, 0.3, NONE, 9], sales_growth_2=[0.5, 0.1, 0.1, NONE, 9],
+        sales_growth_3=[-0.2, 0.4, 0.0, NONE, 9])
+    x = ci.Daily(table, p).item("sales_growth_rank")[:, 0]
+    np.testing.assert_allclose(x, [(3 * 1 + 2 * 3 + 1) / 3, (3 * 2 + 2 * 1.5 + 3) / 3, (3 * 3 + 2 * 1.5 + 2) / 3, NONE, NONE], rtol=1e-6)
+
+
+def test_the_yearly_growth_is_that_of_the_yearly_reports(world):
+    """On 2019-09-30 the newest is that of 2018, although two quarters have been published since."""
+    daily, _, (_, readings, *_) = world
+    sales = readings[readings["symbol"].eq("000001.SZ")].set_index("report_period")["revenue"]
+    y = [sales[pd.Timestamp(f"{year}-12-31")] for year in (2018, 2017, 2016, 2015)]
+    p, row = daily.prices, daily.prices.symbols.get_loc("000001.SZ")
+    at = daily.table.iloc[daily.at[row, p.sessions.get_loc(pd.Timestamp("2019-09-30"))]]
+    assert [at[n] for n in ci.YEARLY_GROWTH] == pytest.approx([y[0] / y[1] - 1, y[1] / y[2] - 1, y[2] / y[3] - 1])
+    assert _missing(world, revenue={"2016-12-31": NONE}) == {"sales_growth_rank"} == _missing(world, total_assets={"2015-06-30": NONE})
+
+
 def test_the_long_statistics_need_their_minimum(world):
     own = world[2][1][lambda f: f["symbol"].eq("000001.SZ")].set_index("report_period")["total_assets"]
 
@@ -448,14 +506,17 @@ def test_the_long_statistics_need_their_minimum(world):
 
 
 def test_the_answer_to_an_announcement_is_known_at_the_close_of_the_third_session(world):
+    """Not on the evening of the announcement, nor on the next two: until then the items are those of the report before."""
     daily, companies, _ = world
     table, p = daily.table, daily.prices
     i = p.symbols.get_loc("000001.SZ")
     for day in table.loc[table["symbol"].eq("000001.SZ") & (table["available_at"] >= "2017-01-01"), "available_at"].iloc[:8]:
         j = p.sessions.get_loc(day)
-        x = daily.item("announcement_return")[i]
-        if p.traded[i, j:j + 3].all():
-            assert x[j - 1] == x[j] == x[j + 1] != x[j + 2] == x[j + 3]
+        assert p.sessions[j] > table.loc[table["symbol"].eq("000001.SZ") & table["available_at"].eq(day), "ann_date"].iloc[0]
+        for name in ("announcement_return", "announcement_turnover"):
+            x = daily.item(name)[i]
+            if p.traded[i, j:j + 3].all() and p.traded[i, j - 60:j].all():
+                assert x[j - 1] == x[j] == x[j + 1] != x[j + 2] == x[j + 3]
 
 
 def test_two_reports_of_one_period_or_known_on_their_own_day_are_refused(world):
@@ -545,7 +606,7 @@ BY_HAND = [
 0.04458 0.05862 0.09553 0.08194 0.11952 0.11938 0.25114 0.09324 0.08942 0.08239 0.09243 0.09431 0.10744 0.21787 0.12717 0.12560
 0.10145 0.08227 0.07041 0.06007 0.07889 0.06374 0.07987 0.06714 0.08700 0.07437 0.11356 0.07263 0.04626 0.08914 0.06870 0.11863
 0.08113 0.05619 0.13190 0.14660 0.10011 0.11795 0.11715 0.11357 0.14523 0.14872 0.09855 0.09285 0.27038 0.25328 0.38903""",
-     {"ep_ttm": 0.20572760849800073, "bp": 2.046557521944689, "sp_ttm": 0.5120806776181243, "cfp_ttm": 0.7446204083967202, "earnings_yield_q": 0.05152361878319659, "roe_q": 0.02579673498092082, "roe_ttm": 0.10623010936997225, "roa_q": 0.002276313576762354, "cash_roa_ttm": 0.03358356363820711, "margin_ttm": 0.40174843045223957, "asset_turnover_q": 0.005745972503624558, "sue": -0.0859875760869043, "sur": -1.198746573644871, "roe_change_4q": -0.002023957489814396, "roa_change_4q": -0.00030058253221351455, "revenue_growth_q": -0.08767091438947837, "profit_acceleration": 3.2624030725017784e-05, "increases": 0, "margin_change_4q": 0.032851535105457005, "asset_turnover_change_4q": -0.0013469245826230882, "asset_growth": 0.12702088522330468, "equity_growth": 0.07330317257384801, "market_leverage": 21.973432517903955, "leverage_change_4q": 0.5594153961501793, "issuance_1y": -0.06318661700029041, "issuance_3y": -0.16704867105308602, "accruals_ttm": -0.02430492158889097, "percent_accruals": -2.619448132572622, "roa_volatility": 0.00027270666753458674, "cash_roa_volatility": 0.022127761759110503, "days_since_report": 47, "report_delay": -1, "announcement_return": 0.11561012373712411, "announcement_turnover": 3.392458230341777, "sp_q": 0.130058222135003, "cfp_q": 0.6317957750029404, "assets_to_market": 24.019990039848643, "roa_ttm": 0.00927864204931614, "asset_turnover_ttm": 0.023095652268936985, "revenue_growth_ttm": -0.06463209183769329, "share_growth_1y": 0.0, "book_leverage": 11.73677738460254, "liability_growth": 0.13229904204924905, "absolute_accruals": 0.02430492158889097, "accrual_volatility": 0.02280367989503896, "cash_flow_volatility": 3.271022706903162}),
+     {"ep_ttm": 0.20572760849800073, "bp": 2.046557521944689, "sp_ttm": 0.5120806776181243, "cfp_ttm": 0.7446204083967202, "earnings_yield_q": 0.05152361878319659, "roe_q": 0.02579673498092082, "roe_ttm": 0.10623010936997225, "roa_q": 0.002276313576762354, "cash_roa_ttm": 0.03358356363820711, "margin_ttm": 0.40174843045223957, "asset_turnover_q": 0.005745972503624558, "sue": -0.0859875760869043, "sur": -1.198746573644871, "roe_change_4q": -0.002023957489814396, "roa_change_4q": -0.00030058253221351455, "revenue_growth_q": -0.08767091438947837, "profit_acceleration": 3.2624030725017784e-05, "increases": 0, "margin_change_4q": 0.032851535105457005, "asset_turnover_change_4q": -0.0013469245826230882, "asset_growth": 0.12702088522330468, "equity_growth": 0.07330317257384801, "market_leverage": 21.973432517903955, "leverage_change_4q": 0.5594153961501793, "issuance_1y": -0.06318661700029041, "issuance_3y": -0.16704867105308602, "accruals_ttm": -0.02430492158889097, "percent_accruals": -2.619448132572622, "roa_volatility": 0.00027270666753458674, "cash_roa_volatility": 0.022127761759110503, "days_since_report": 47, "report_delay": -1, "announcement_return": 0.11561012373712411, "announcement_turnover": 3.392458230341777, "sp_q": 0.130058222135003, "cfp_q": 0.6317957750029404, "assets_to_market": 24.019990039848643, "roa_ttm": 0.00927864204931614, "profit_to_liabilities": 0.009362561280781865, "asset_turnover_ttm": 0.023095652268936985, "revenue_growth_ttm": -0.06463209183769329, "share_growth_1y": 0.0, "book_leverage": 11.73677738460254, "liability_growth": 0.13229904204924905, "absolute_accruals": 0.02430492158889097, "accrual_volatility": 0.02280367989503896, "cash_flow_volatility": 3.271022706903162}),
     # an ordinary company; yuan
     ("600519.SH", 1, """
 2023-03-31 2023-04-26 2023-04-27 38,755,812,096.89 20,794,882,754.55 5,244,796,293.93 258,390,782,822.05 218,275,691,302.62
@@ -571,7 +632,7 @@ BY_HAND = [
 0.17418 0.19611 0.17565 0.19067 0.19470 0.10463 0.12894 0.16435 0.18138 0.18121 0.21981 0.16845 0.16367 0.18870 0.15295 0.14047
 0.21512 0.16312 0.24791 0.12203 0.13816 0.10166 0.12176 0.13741 0.12254 0.15330 0.21848 0.17049 0.15974 0.11840 0.10767 0.23418
 0.23252 0.40682 0.23518 0.16902 0.24253 0.14579 0.11623 0.15830 0.14741 0.16105 0.16385 0.22204 0.20383 0.20876 0.21864""",
-     {"ep_ttm": 0.030057852746726982, "bp": 0.0990079852693948, "sp_ttm": 0.05922084952818409, "cfp_ttm": 0.022144085207938646, "earnings_yield_q": 0.009432380826075823, "roe_q": 0.10528698854718363, "roe_ttm": 0.33005221853588607, "roa_q": 0.08175220135088392, "cash_roa_ttm": 0.19660037487224058, "margin_ttm": 0.5075552442458968, "asset_turnover_q": 0.15236310737884404, "sue": 3.9802502008551683, "sur": 4.392200079475051, "roe_change_4q": 0.014303417710439519, "roa_change_4q": 0.014169450387294903, "revenue_growth_q": 0.20002772907318198, "profit_acceleration": 0.007857853593515806, "increases": 8, "margin_change_4q": 0.002591669670575206, "asset_turnover_change_4q": 0.0257965351452943, "asset_growth": 0.028208667262659488, "equity_growth": 0.05557855733067011, "market_leverage": 0.01819586215273838, "leverage_change_4q": -0.03151109085971395, "issuance_1y": -0.02339157641204328, "issuance_3y": -0.04437790576452997, "accruals_ttm": 0.07026028170356678, "percent_accruals": 0.26328452685796294, "roa_volatility": 0.008922345209668909, "cash_roa_volatility": 0.05419599178463126, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.02234343211290042, "announcement_turnover": 1.1343937517858844, "sp_q": 0.017579304641268865, "cfp_q": 0.002378994706700832, "assets_to_market": 0.11720384742213318, "roa_ttm": 0.2668606565758074, "asset_turnover_ttm": 0.5257765723065223, "revenue_growth_ttm": 0.17394103622838486, "share_growth_1y": 0.0, "book_leverage": 1.1837817636954082, "liability_growth": -0.09891998326579082, "absolute_accruals": 0.07026028170356678, "accrual_volatility": 0.05619586510836636, "cash_flow_volatility": 0.42545697461324317}),
+     {"ep_ttm": 0.030057852746726982, "bp": 0.0990079852693948, "sp_ttm": 0.05922084952818409, "cfp_ttm": 0.022144085207938646, "earnings_yield_q": 0.009432380826075823, "roe_q": 0.10528698854718363, "roe_ttm": 0.33005221853588607, "roa_q": 0.08175220135088392, "cash_roa_ttm": 0.19660037487224058, "margin_ttm": 0.5075552442458968, "asset_turnover_q": 0.15236310737884404, "sue": 3.9802502008551683, "sur": 4.392200079475051, "roe_change_4q": 0.014303417710439519, "roa_change_4q": 0.014169450387294903, "revenue_growth_q": 0.20002772907318198, "profit_acceleration": 0.007857853593515806, "increases": 8, "margin_change_4q": 0.002591669670575206, "asset_turnover_change_4q": 0.0257965351452943, "asset_growth": 0.028208667262659488, "equity_growth": 0.05557855733067011, "market_leverage": 0.01819586215273838, "leverage_change_4q": -0.03151109085971395, "issuance_1y": -0.02339157641204328, "issuance_3y": -0.04437790576452997, "accruals_ttm": 0.07026028170356678, "percent_accruals": 0.26328452685796294, "roa_volatility": 0.008922345209668909, "cash_roa_volatility": 0.05419599178463126, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.02234343211290042, "announcement_turnover": 1.1343937517858844, "sp_q": 0.017579304641268865, "cfp_q": 0.002378994706700832, "assets_to_market": 0.11720384742213318, "roa_ttm": 0.2668606565758074, "profit_to_liabilities": 1.6519059385269872, "asset_turnover_ttm": 0.5257765723065223, "revenue_growth_ttm": 0.17394103622838486, "share_growth_1y": 0.0, "book_leverage": 1.1837817636954082, "liability_growth": -0.09891998326579082, "absolute_accruals": 0.07026028170356678, "accrual_volatility": 0.05619586510836636, "cash_flow_volatility": 0.42545697461324317}),
     # a year with a loss; yuan
     ("300498.SZ", 1, """
 2023-03-31 2023-04-26 2023-04-27 19,970,495,410.54 -2,749,104,585.54 -537,737,542.13 97,524,279,919.88 35,947,475,361.10
@@ -597,7 +658,7 @@ BY_HAND = [
 0.35678 0.37188 0.46363 0.47615 0.51667 0.39468 0.27147 0.66233 0.75252 0.49113 0.49027 0.76856 0.58883 1.65006 0.94600 1.19876
 0.70292 0.47495 0.34186 0.57479 0.50467 0.43324 1.07586 1.10498 0.64041 0.35982 1.58642 1.27179 2.17043 0.79593 0.78699 0.61500
 0.66015 0.70927 0.54056 0.59488 0.52797 0.51672 0.53466 0.69943 0.55340 0.59756 0.39176 0.56661 0.40218 0.51923 0.39568""",
-     {"ep_ttm": 0.05721077090423556, "bp": 0.3262757907903807, "sp_ttm": 0.8086498401663211, "cfp_ttm": 0.09932914166285531, "earnings_yield_q": -0.024952135403176694, "roe_q": -0.06924118080868442, "roe_ttm": 0.18685542627325624, "roa_q": -0.02802792156527339, "cash_roa_ttm": 0.11370770740211127, "margin_ttm": 0.07074850950625129, "asset_turnover_q": 0.2036050144946816, "sue": 0.1352624086068765, "sur": 0.9782871752398234, "roe_change_4q": 0.04673949202459438, "roa_change_4q": 0.010853850627449778, "revenue_growth_q": 0.36919379986032214, "profit_acceleration": -0.07319199927249904, "increases": 4, "margin_change_4q": 0.12035689628486634, "asset_turnover_change_4q": 0.052909351148005955, "asset_growth": 0.044462432107777956, "equity_growth": 0.2417529770770001, "market_leverage": 0.558899349674549, "leverage_change_4q": -0.5124574444119498, "issuance_1y": 0.013783070877719263, "issuance_3y": -0.05727788863777622, "accruals_ttm": -0.04821529007801459, "percent_accruals": -0.39320687445950087, "roa_volatility": 0.05335140383501077, "cash_roa_volatility": 0.047476617944842314, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.06137016018399297, "announcement_turnover": 0.6629232767815034, "sp_q": 0.18126138531555055, "cfp_q": -0.004880752821545924, "assets_to_market": 0.8851751404649296, "roa_ttm": 0.06549241732409668, "asset_turnover_ttm": 0.9257073792955285, "revenue_growth_ttm": 0.4204094912760145, "share_growth_1y": 0.031354498523617366, "book_leverage": 2.712966041153877, "liability_growth": -0.044190602359079886, "absolute_accruals": 0.04821529007801459, "accrual_volatility": 0.02936889701486994, "cash_flow_volatility": 0.13533013177410833}),
+     {"ep_ttm": 0.05721077090423556, "bp": 0.3262757907903807, "sp_ttm": 0.8086498401663211, "cfp_ttm": 0.09932914166285531, "earnings_yield_q": -0.024952135403176694, "roe_q": -0.06924118080868442, "roe_ttm": 0.18685542627325624, "roa_q": -0.02802792156527339, "cash_roa_ttm": 0.11370770740211127, "margin_ttm": 0.07074850950625129, "asset_turnover_q": 0.2036050144946816, "sue": 0.1352624086068765, "sur": 0.9782871752398234, "roe_change_4q": 0.04673949202459438, "roa_change_4q": 0.010853850627449778, "revenue_growth_q": 0.36919379986032214, "profit_acceleration": -0.07319199927249904, "increases": 4, "margin_change_4q": 0.12035689628486634, "asset_turnover_change_4q": 0.052909351148005955, "asset_growth": 0.044462432107777956, "equity_growth": 0.2417529770770001, "market_leverage": 0.558899349674549, "leverage_change_4q": -0.5124574444119498, "issuance_1y": 0.013783070877719263, "issuance_3y": -0.05727788863777622, "accruals_ttm": -0.04821529007801459, "percent_accruals": -0.39320687445950087, "roa_volatility": 0.05335140383501077, "cash_roa_volatility": 0.047476617944842314, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.06137016018399297, "announcement_turnover": 0.6629232767815034, "sp_q": 0.18126138531555055, "cfp_q": -0.004880752821545924, "assets_to_market": 0.8851751404649296, "roa_ttm": 0.06549241732409668, "profit_to_liabilities": 0.10236328050399378, "asset_turnover_ttm": 0.9257073792955285, "revenue_growth_ttm": 0.4204094912760145, "share_growth_1y": 0.031354498523617366, "book_leverage": 2.712966041153877, "liability_growth": -0.044190602359079886, "absolute_accruals": 0.04821529007801459, "accrual_volatility": 0.02936889701486994, "cash_flow_volatility": 0.13533013177410833}),
 ]
 
 
