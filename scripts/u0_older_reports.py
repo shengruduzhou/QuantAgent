@@ -4,6 +4,7 @@
           which begins in 2007; nothing is asked of cninfo for it
   fetch   their texts, into a store of their own; keeps clear of the morning job, stops at a refusal, goes on where it stopped
   read    the five figures of every document: first publications, their broken figures, and apart from them the corrected versions, which nobody checks
+  cross   what was not read and why, and the readings against each other: last year's columns, the quarters of a year, jumps
   draw    the documents to check (revision A5 of ENG_FV33), once, into configs/; to be committed before ``sheet``
   sheet   what two readers read blind, and apart from it the key
   judge   their answers; writes the sheet of the third reader, or of the 400 further controls, when the rules want one, else the verdict on every year
@@ -16,6 +17,7 @@ import argparse
 import json
 import sqlite3
 import subprocess
+from collections.abc import Iterable
 from datetime import time
 from pathlib import Path
 
@@ -24,6 +26,7 @@ import pandas as pd
 
 from quantagent.data.ashare import disclosures, filing_store
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
+from quantagent.data.ashare.slow_characteristics import quarter_number
 from quantagent.factors.company_items import _shares_then
 from quantagent.research import older_reports_check as check
 from quantagent.research.company_fields_gates import with_rests
@@ -138,6 +141,72 @@ def save_rests(args, code: dict) -> None:
     found = found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))
     build.save(found, out / "rests.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()), raw=(out / "readings.parquet",),
                extra={**code, "by_kind": found["how"].value_counts().to_dict()})
+
+
+def why_unread(cells: dict, has_text: bool, others: bool) -> dict[str, str]:
+    """{figure: reason} of the figures of one document that the program did not read."""
+    out = {}
+    for field in build.FIELDS:
+        cell = cells.get(field)
+        if others or cell is None or cell["blind"] is None:
+            out[field] = "report of another company" if others else "no text in the document" if not has_text else "no row with the name" if cell is None else \
+                "one figure or none in the row" if len(cell["values"]) < 2 else "columns not certain"
+    return out
+
+
+def last_year(cells: dict, field: str, period: pd.Timestamp, known: dict) -> bool | None:
+    """Whether another column of the row prints what the company first reported a year before (balances of a quarter: at the end of last year); None when unknown."""
+    balance = field in ("total_assets", "equity_parent")
+    before = known.get(pd.Timestamp(period.year - 1, 12, 31) if balance else period - pd.DateOffset(years=1) + pd.offsets.MonthEnd(0), {}).get(field)
+    cell = cells.get(field)
+    if before is None or np.isnan(before) or cell is None or cell["blind"] is None or len(cell["values"]) < 2:
+        return None
+    return any(build.filing_values.matches(before, v, cell["unit"], d) for v, d in zip(cell["values"], cell["decimals"]))
+
+
+def cross_checks(readings: pd.DataFrame, parsed: Iterable[tuple[str, dict, bool]]) -> dict:
+    """``parsed``: (announcement, cells, has a text). Nothing of the vendor is used."""
+    f = readings.assign(announcementId=readings["announcementId"].astype(str), year=readings["report_period"].dt.year)
+    known = {s: g.set_index("report_period")[list(build.FIELDS)].to_dict("index") for s, g in f.groupby("symbol")}
+    about, unread, printed = f.set_index("announcementId"), [], []
+    for a, cells, has_text in parsed:
+        r = about.loc[a]
+        unread += [(r["year"], r["report_type"], r["symbol"][-2:], field, why) for field, why in why_unread(cells, has_text, r["quality_status"] == "OTHER_COMPANY").items()]
+        printed += [(r["year"], field, same) for field in build.FIELDS if (same := last_year(cells, field, r["report_period"], known[r["symbol"]])) is not None]
+    unread = pd.DataFrame(unread, columns=["year", "type", "exchange", "field", "why"])
+    printed = pd.DataFrame(printed, columns=["year", "field", "same"])
+    f = f.sort_values(["symbol", "report_period"])
+    prior = f.groupby("symbol")[["report_period", "total_assets", "equity_parent", "revenue"]].shift()
+    next_quarter = (quarter_number(f["report_period"]) - quarter_number(prior["report_period"].fillna(pd.Timestamp(1990, 3, 31)))).eq(1)
+    ratio = {c: (f[c] / prior[c])[next_quarter] for c in ("total_assets", "equity_parent")}
+    falls = next_quarter & f["report_period"].dt.month.ne(3) & (f["revenue"] < prior["revenue"])      # the year to date of sales grows with every quarter
+    pairs = next_quarter & f["report_period"].dt.month.ne(3) & f["revenue"].notna() & prior["revenue"].notna()
+    jumps = pd.concat([f.loc[r.index[(r > 3) | (r < 1 / 3)], ["announcementId", "symbol", "report_period"]].assign(what=c, ratio=r[(r > 3) | (r < 1 / 3)]) for c, r in ratio.items()]
+                      + [f.loc[falls, ["announcementId", "symbol", "report_period"]].assign(what="revenue of the year to date falls", ratio=(f["revenue"] / prior["revenue"])[falls])])
+
+    def table(g) -> dict:
+        return {str(k): (v if isinstance(v, int) else round(float(v), 5)) for k, v in g.items()}
+
+    return {"documents": table(f.groupby("year").size()), "read_share": {field: table(f.groupby("year")[field].agg(lambda x: x.notna().mean())) for field in build.FIELDS},
+            "read_share_by_type": {f"{y} {k}": round(float(g[list(build.FIELDS)].notna().to_numpy().mean()), 5) for (y, k), g in f.groupby(["year", "report_type"])},
+            "unread_largest_groups": [[*map(str, k), int(n)] for k, n in unread.groupby(["why", "field", "type", "exchange"]).size().sort_values(ascending=False).head(40).items()],
+            "unread_by_year_and_reason": {str(y): {str(k): int(n) for k, n in g["why"].value_counts().items()} for y, g in unread.groupby("year")},
+            "last_year_printed_again": {str(field): {str(y): [round(float(x.mean()), 5), len(x)] for y, x in g.groupby("year")["same"]} for field, g in printed.groupby("field")},
+            "sales_year_to_date_fall": [int(falls.sum()), int(pairs.sum())], "balances_more_than_three_times": {c: [int(((r > 3) | (r < 1 / 3)).sum()), int(r.notna().sum())] for c, r in ratio.items()},
+            "jumps": jumps.astype(str).to_dict("records")}
+
+
+def cmd_cross(args) -> None:
+    folder, code = args.root / FOLDER, build.code_state() | reader()
+    target = folder / "cross.json"
+    if target.exists():
+        raise SystemExit(f"refusing to overwrite {target}")
+    readings = with_rests(pd.read_parquet(folder / "readings.parquet"), pd.read_parquet(folder / "rests.parquet"))
+    kinds = dict(zip(readings["announcementId"].astype(str), readings["report_type"]))
+    parsed = ((a, cells, bool(cells) or bool(filing_store.stored_texts(args.root / STORE, [a]).get(a, "").strip())) for a, _, cells, *_ in filing_store.reparse(args.root / STORE, kinds, 2))
+    result = cross_checks(readings, parsed)
+    target.write_text(json.dumps({**code, "readings_sha256": build.hash_file(folder / "readings.parquet"), **result}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps({k: v for k, v in result.items() if k != "jumps"}, ensure_ascii=False, indent=1))
 
 
 def seen_before(root: Path, f: pd.DataFrame) -> set[str]:
@@ -260,7 +329,7 @@ def cmd_judge(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("list", "fetch", "read", "draw", "sheet", "judge"))
+    parser.add_argument("command", choices=("list", "fetch", "read", "cross", "draw", "sheet", "judge"))
     parser.add_argument("--root", type=Path, default=build.DEFAULT_ROOT)
     parser.add_argument("--trial", type=int, help="fetch: only that many, drawn at random")
     parser.add_argument("--missing", type=int, default=0, help="read, draw: so many documents could not be had, after repeated tries")
@@ -269,7 +338,7 @@ def main() -> None:
     parser.add_argument("--more", type=Path, nargs="+", help="judge: the two, or three, filled sheets of the further controls")
     args = parser.parse_args()
     args.threads, args.workers, args.stop_at = 6, 2, time(5, 45)          # the pace is kept however many wait for an answer
-    {"list": cmd_list, "fetch": cmd_fetch, "read": cmd_read, "draw": cmd_draw, "sheet": cmd_sheet, "judge": cmd_judge}[args.command](args)
+    {"list": cmd_list, "fetch": cmd_fetch, "read": cmd_read, "cross": cmd_cross, "draw": cmd_draw, "sheet": cmd_sheet, "judge": cmd_judge}[args.command](args)
 
 
 if __name__ == "__main__":

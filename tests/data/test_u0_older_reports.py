@@ -147,6 +147,9 @@ def test_the_check_from_the_draw_to_the_verdict(small, monkeypatch, capsys):
     older.cmd_read(args)
     assert len(pd.read_parquet(small / older.FOLDER / "readings.parquet")) == 22
     assert pd.read_parquet(small / older.FOLDER / "readings_of_corrected_versions.parquet")["quality_status"].tolist() == ["NOT_CHECKED"]
+    older.cmd_cross(args)
+    cross = json.loads((small / older.FOLDER / "cross.json").read_text())
+    assert cross["unread_largest_groups"] == [["no row with the name", "revenue", "annual", "SZ", 1]] and cross["read_share"]["revenue"] == {"2011": round(21 / 22, 5)}
     older.cmd_draw(args)
     with pytest.raises(SystemExit, match="drawn once"):
         older.cmd_draw(args)
@@ -212,3 +215,21 @@ def test_only_the_years_that_passed_come_to_the_items():
         company_items.older_readings(readings, rests, verdict | {"status": "READ AGAIN"})
     with pytest.raises(ValueError, match="in the time of the others"):
         company_items.older_readings(readings.assign(report_period=pd.Timestamp("2013-12-31")), rests, verdict)
+
+
+def test_the_readings_against_each_other():
+    ends = pd.to_datetime(["2010-12-31", "2011-03-31", "2011-06-30", "2011-09-30", "2011-12-31"])
+    f = pd.DataFrame({"announcementId": list("abcde"), "symbol": "600001.SH", "report_period": ends, "report_type": ["annual", "q1", "semiannual", "q3", "annual"], "quality_status": "OK",
+                      "revenue": [100.0, 30, 25, 90, 120], "net_profit_parent": 1.0, "operating_cash_flow": 1.0, "total_assets": [1000.0, 1100, 1200, 12.0, 1300], "equity_parent": 500.0})
+
+    def cells(now, *others):
+        return {"blind": now, "values": [now, *others], "decimals": [0] * (1 + len(others)), "unit": 1.0}
+
+    parsed = [("a", {}, False), ("b", {"total_assets": cells(1100.0, 1000.0)}, True), ("d", {"total_assets": cells(12.0, 900.0), "revenue": {**cells(90.0, 1.0), "blind": None}}, True),
+              ("e", {"total_assets": cells(1300.0, 1010.0, 1000.0), "revenue": cells(120.0, 150.0), "equity_parent": {**cells(1.0), "blind": None}}, True)]
+    out = older.cross_checks(f, parsed)
+    assert out["last_year_printed_again"] == {"revenue": {"2011": [0.0, 1]}, "total_assets": {"2011": [round(2 / 3, 5), 3]}}
+    assert out["sales_year_to_date_fall"] == [1, 3] and out["balances_more_than_three_times"] == {"total_assets": [2, 4], "equity_parent": [0, 4]}
+    reasons = {(why, field): n for why, field, _, _, n in out["unread_largest_groups"]}
+    assert reasons[("no text in the document", "revenue")] == 1 and reasons[("columns not certain", "revenue")] == 1 and reasons[("one figure or none in the row", "equity_parent")] == 1
+    assert reasons[("no row with the name", "revenue")] == 1
