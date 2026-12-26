@@ -458,7 +458,8 @@ def finished(args) -> tuple[Path, dict, pd.DataFrame, pd.DataFrame]:
     return out, checks, pd.read_parquet(out / "holders.parquet"), pd.read_parquet(out / "summary.parquet")
 
 
-def record(out: Path, checks: dict, name: str, gate: dict) -> None:
+def record(out: Path, name: str, gate: dict) -> None:
+    checks = json.loads((out / "checks.json").read_text(encoding="utf-8"))      # another gate may have been written meanwhile
     for table in ("holders", "summary"):
         base.record_gates(out / f"{table}.manifest.json", {name: gate})
     checks["gates"][name] = gate
@@ -589,7 +590,7 @@ def cmd_second_source(args) -> int:
     found, differ = compare_vendor(rows, summary, answers)
     differ.to_csv(differences, index=False, encoding="utf-8-sig")
     gate = {**found, "limits": SECOND_SOURCE, "status": judged(found, SECOND_SOURCE)}
-    record(out, checks, "G4_second_source" if not end else f"G4_second_source{end}", gate)
+    record(out, "G4_second_source" if not end else f"G4_second_source{end}", gate)
     write_json(result, {"table_sha256": checks["table_sha256"], "sample": args.sample, "seed": args.sample_seed, "store": str(store),
                         "store_sha256": hash_file(store), "differences_sha256": hash_file(differences), **gate})
     print(json.dumps(gate, ensure_ascii=False))
@@ -727,7 +728,7 @@ def cmd_read(args) -> int:
     A row on which both agree is the reading. Where they differ, or one calls the row unreadable, a third reader decides, who
     gets the excerpts and an empty ``arbiter.csv`` (``..._for_arbiter/``), neither the two answers nor the table's values.
     """
-    out, checks, *_ = finished(args)
+    out, *_ = finished(args)
     folder, key_folder, third = (out.with_name(f"{out.name}_{end}") for end in ("for_readers", "reader_key", "for_arbiter"))
     if len(args.answers or []) != 2:
         raise SystemExit("read needs --answers with the files of two readers")
@@ -767,7 +768,7 @@ def cmd_read(args) -> int:
         gate |= found | {"unreadable_for_the_third_too": [f"{a} {b}" for a, b in unreadable], "unreadable_rows_allowed": MAX_UNREADABLE}
         gate["status"] = "NOT_RUN" if len(unreadable) > MAX_UNREADABLE else (
             "FAIL" if any(found["wrong"][k] > limit for k, limit in limits.items()) else "PASS")
-    record(out, checks, "G5_blind_reading", gate)
+    record(out, "G5_blind_reading", gate)
     print(json.dumps(gate, ensure_ascii=False))
     return 4 if gate["status"] == "FAIL" else 0
 
