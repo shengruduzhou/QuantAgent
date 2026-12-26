@@ -283,6 +283,11 @@ def test_halts_must_agree_with_an_exchange_register_that_covers_the_day():
     assert "only register ['300750.SZ']" in text
     # the register keeps an open halt after the delisting; the date removes it
     assert build(status=known(register={"SZ": HALTED_SZ | {"000016.SZ"}})).report["states"]["HALTED"] == 4
+    # the registers list B shares, which no capture asks for
+    b_too = known(register={"SH": HALTED_SH | {"900915.SH"}, "SZ": HALTED_SZ | {"200018.SZ"}})
+    assert build(status=b_too).report["halts_checked_against_register"] == ["SH", "SZ"]
+    text = reasons(body=flag(["sh600519"], "S"), status=b_too)
+    assert "only quotes ['600519.SH'], only register []" in text
 
 
 def test_a_halt_no_register_confirms_is_published_as_suspect():

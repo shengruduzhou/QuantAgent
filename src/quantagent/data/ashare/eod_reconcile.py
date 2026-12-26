@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import pandas as pd
 
 from quantagent.data.ashare.eod_snapshot import (
-    HALTED, TRADED_THEN_HALTED, name_marks, previous_close_off_limits)
+    HALTED, TRADED_THEN_HALTED, is_b_share, name_marks, previous_close_off_limits)
 from quantagent.data.ashare.symbols import ALL_BOARDS, identify
 
 RULE_ID = "ENG_EOD5"
@@ -36,10 +36,6 @@ MIN_LIMITS_COMPARED = 0.99
 REQUIRED_SESSIONS = 20
 REGISTERS = ("SH", "SZ")            # the BSE publishes no halt register
 CONVENTIONS = ("including_after_hours", "excluding_after_hours")
-
-
-def is_b_share(symbol: str) -> bool:
-    return identify(symbol).security_type == "B_share"
 
 
 def register_sha256(names: Iterable[str]) -> str:
