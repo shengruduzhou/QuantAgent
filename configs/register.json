@@ -42,6 +42,24 @@
       "source": "docs/ROADMAP.md"
     },
     {
+      "id": "minute-capture-schedule",
+      "asked": "2026-12-26",
+      "question": "是否每周六自动保存最近五个交易日的一分钟行情？",
+      "why": "免费来源只保留最近五个交易日，漏掉一周就再也补不回来。一次约 90 分钟，在后台运行。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/OPERATIONS.md"
+    },
+    {
+      "id": "blind-test-opening",
+      "asked": "2026-12-26",
+      "question": "盲测期的业绩什么时候打开，用哪一个检验？",
+      "why": "现有的 13 道闸门现在几乎不可能通过：即使策略每年真的多赚 30 个百分点，通过的机会也不到 1%。建议先不打开，另外登记一个只回答“是否跑赢等权组合”的检验，继续收集数据。代价是时间：有用的结论最早在 2028 年。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/ROADMAP.md"
+    },
+    {
       "id": "delisting-period",
       "asked": "2026-12-23",
       "question": "盲测的策略是否跳过退市整理期的股票？",
