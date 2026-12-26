@@ -367,21 +367,21 @@ def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
                   sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
     """(published EOD snapshots after ``through``, TickFlow's first-day bars they could not have).
 
-    Refused unless ENG_EOD4 is ACCEPTED now and every one of these sessions has its
+    Refused unless ENG_EOD5 is ACCEPTED now and every one of these sessions has its
     own full pass: acceptance bounds the failure rate per day only below 14%.
     """
     import u0_eod_snapshot as eod_script
 
     state = eod_script.acceptance_state()
     if state["state"] != "ACCEPTED":
-        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD4 is {state}")
+        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD5 is {state}")
     wanted = sessions[(sessions > through) & (sessions <= snapshot_through)]
     if not len(wanted):
         raise SystemExit("--snapshot-through adds no session")
     passed = eod_script.passing_sessions(wanted)
     unproven = [str(d.date()) for d in wanted if d not in passed]
     if unproven:
-        raise SystemExit(f"no full ENG_EOD4 pass for {unproven}")
+        raise SystemExit(f"no full ENG_EOD5 pass for {unproven}")
     listed = [pd.read_parquet(partition_path(Path(passed[d]["bars"]), s))[lambda bars: bars["trade_date"].eq(d)]
               for d in wanted for s in passed[d]["first_day_only_in_tickflow"]]
     return (pd.concat([align_to_tickflow(eod_script.load_published(d)[0], passed[d]["convention"])
@@ -402,7 +402,7 @@ def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
         for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
             if symbol in serving_before:
                 seams.append(SourceBoundary(symbol, str(first.date()), serving_before[symbol], "tencent_eod_snapshot",
-                                            "explicit --allow-snapshot-bars; ENG_EOD4 full pass"))
+                                            "explicit --allow-snapshot-bars; ENG_EOD5 full pass"))
     return pd.DataFrame([{k: v for k, v in asdict(s).items() if k != "metrics"} for s in seams],
                         columns=["symbol", "boundary_date", "provider_before", "provider_after", "reason"])
 
@@ -974,7 +974,7 @@ def main() -> int:
     assemble.add_argument("--through", required=True)
     assemble.add_argument("--allow-partial", action="store_true", help="delta-only preview; never a full panel")
     assemble.add_argument("--allow-snapshot-bars", action="store_true",
-                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD4 ACCEPTED)")
+                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD5 ACCEPTED)")
     assemble.add_argument("--snapshot-through", default=None)
     assemble.set_defaults(func=cmd_assemble)
     execution = sub.add_parser("execution")
