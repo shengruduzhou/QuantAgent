@@ -364,9 +364,18 @@ test("the date field holds what is typed until Enter or leaving, then goes once"
   typed(days(600)[100]);
   expect(field.value).toBe(days(600)[100]); // held as typed, and nothing has moved yet
   expect(crosshair).toBeNull();
+  expect(screen.getByText("按回车跳到这一天")).toBeInTheDocument();
   fireEvent.keyDown(field, { key: "Enter" });
   expect(crosshair).toBe(100);
   expect(time).toMatchObject({ start: 0, end: 249 });
+  expect(screen.queryByText("按回车跳到这一天")).toBeNull();
+  // a date with a part taken out: Enter brings back the day that is shown
+  typed("");
+  expect(screen.getByText("把日期写完，再按回车")).toBeInTheDocument();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.value).toBe(days(600)[100]);
+  expect(crosshair).toBe(100);
+  expect(screen.queryByText("把日期写完，再按回车")).toBeNull();
   act(() => time.onMove({ start: 200, end: 449 }));
   fireEvent.blur(field); // leaving does not go there a second time
   expect(time).toMatchObject({ start: 200, end: 449 });

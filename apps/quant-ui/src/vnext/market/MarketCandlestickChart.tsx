@@ -459,20 +459,30 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     typing.current.went = dates[index];
     setHeld((now) => (now === null ? null : dates[index]));
   };
-  const dateField = (
+  const dateInput = (
     <input type="date" className="kline-date" aria-label={t("跳到某一天")} min={dates[0]} max={dates[last]} value={held ?? dates[day] ?? ""}
       onFocus={() => { typing.current = { went: dates[day] ?? "", keys: false }; setHeld(dates[day] ?? ""); }}
       onPointerDown={() => { typing.current.keys = false; }}
       onKeyDown={(event) => {
         if (event.key === "Tab") return;
         typing.current.keys = true;
-        if (event.key === "Enter") go(event.currentTarget.value);
+        if (event.key !== "Enter") return;
+        // a date left half written gives way to the day that is shown
+        if (event.currentTarget.value) go(event.currentTarget.value);
+        else setHeld(dates[day] ?? "");
       }}
       onChange={(event) => {
         setHeld(event.target.value);
         if (!typing.current.keys) go(event.target.value);
       }}
       onBlur={(event) => { go(event.currentTarget.value); setHeld(null); }} />
+  );
+  const waits = held !== null && held !== (dates[day] ?? "");
+  const dateField = (
+    <span className="kline-date-box">
+      {dateInput}
+      {waits ? <small role="status">{held ? t("按回车跳到这一天") : t("把日期写完，再按回车")}</small> : null}
+    </span>
   );
 
   const swatch = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode =>

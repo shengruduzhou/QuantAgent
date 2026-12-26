@@ -78,7 +78,11 @@
   .vnext-shell .formula-outputs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .vnext-shell .kline-date { min-height: 36px; padding: 0 var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); color: var(--vnx-text); font: inherit; font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
-.vnext-shell .kline-step .kline-date { min-height: 44px; flex: 0 1 190px; min-width: 0; }
+/* the word under the field covers what is below it for the moment and moves nothing */
+.vnext-shell .kline-date-box { position: relative; display: inline-flex; min-width: 0; }
+.vnext-shell .kline-date-box small { position: absolute; top: calc(100% + 2px); left: 0; z-index: 3; padding: 2px var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); color: var(--vnx-text); font-size: var(--vnx-text-micro); white-space: nowrap; }
+.vnext-shell .kline-step .kline-date-box { flex: 0 1 190px; }
+.vnext-shell .kline-step .kline-date { min-height: 44px; flex: 1 1 auto; min-width: 0; }
 .vnext-shell .kline-step button { min-width: 56px; }
 .vnext-shell .kline-readout-day { display: block; padding: var(--vnx-space-2) var(--vnx-space-3); border-bottom: 1px solid var(--vnx-line); }
 .vnext-shell .kline-proof { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
