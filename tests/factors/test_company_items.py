@@ -70,8 +70,9 @@ def with_industry(own: dict[str, float], peers: list[dict[str, float]]) -> dict[
     for name, base in (("bp_ia", "bp"), ("cfp_ia", "cfp_q"), ("cfp_ttm_ia", "cfp_ttm"), ("margin_change_ia", "margin_change_4q"), ("margin_change_ttm_ia", "margin_change_ttm"),
                        ("asset_turnover_change_ia", "asset_turnover_change_4q"), ("asset_turnover_change_ttm_ia", "asset_turnover_change_ttm")):
         own[name] = own[base] - mean(there(base)) if len(there(base)) >= 5 else NONE
-    sales = [x for x in there("sales") if x > 0]
-    own["industry_concentration"] = sum((x / sum(sales)) ** 2 for x in sales) if own["current"] and len(sales) >= 5 else NONE
+    for name, base in (("industry_concentration", "sales"), ("industry_concentration_q", "sales_q")):
+        sales = [x for x in there(base) if x > 0]
+        own[name] = sum((x / sum(sales)) ** 2 for x in sales) if own["current"] and len(sales) >= 5 else NONE
     return own
 
 
@@ -121,7 +122,7 @@ def mean(values) -> float:
 
 
 def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
-    out = dict.fromkeys(ci.ITEMS, NONE) | {"sales": NONE, "current": False}
+    out = dict.fromkeys([*ci.ITEMS, "margin_change_ttm", "asset_turnover_change_ttm", "sales", "sales_q"], NONE) | {"current": False}
     j = c.days.index(day)
     known = [r for r in c.reports if r[2] <= day]
     if math.isnan(c.close[j]):
@@ -173,7 +174,7 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
         return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] * math.exp(c.split[j] - (so_far[-1] if so_far else 0.0)) if seen else NONE
 
     if one_company(0):
-        out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
+        out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "sales_q": rev(0), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
                 "market_leverage": over(tl(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)), "profit_to_liabilities": over(ni(0), tl(0)),
                 "margin_q": over(ni(0), rev(0)), "asset_turnover_q": over(rev(0), ta(1)), "book_leverage": over(ta(0), eq(0)),
                 "equity_growth_q": over(eq(0), eq(1)) - 1 if eq(0) > 0 else NONE, "liability_growth_q": over(tl(0), tl(1)) - 1 if tl(0) > 0 else NONE}
@@ -447,13 +448,13 @@ def _missing(world, day="2019-09-30", **change) -> set[str]:
     return {n for n, x in now.items() if math.isnan(x)}
 
 
-TTM = {"ep_ttm", "sp_ttm", "cfp_ttm", "cfp_ttm_ia", "margin_ttm", "margin_change_ttm", "margin_change_ttm_ia", "asset_turnover_change_ttm",
-       "asset_turnover_change_ttm_ia", "asset_turnover_ttm", "accruals_ttm", "absolute_accruals", "percent_accruals"}
+TTM = {"ep_ttm", "sp_ttm", "cfp_ttm", "cfp_ttm_ia", "margin_ttm", "margin_change_ttm_ia", "asset_turnover_change_ttm_ia",
+       "asset_turnover_ttm", "accruals_ttm", "absolute_accruals", "percent_accruals"}
 
 
 def test_an_unread_figure_takes_away_what_needs_it_and_nothing_else(world):
     """The newest report on 2019-09-30 is that of 2019-06-30."""
-    of_profit = {"ep_ttm", "margin_ttm", "margin_change_ttm", "margin_change_ttm_ia", "accruals_ttm", "absolute_accruals", "percent_accruals"}
+    of_profit = {"ep_ttm", "margin_ttm", "margin_change_ttm_ia", "accruals_ttm", "absolute_accruals", "percent_accruals"}
     assert _missing(world, net_profit_parent={"2018-09-30": NONE}) >= of_profit and "sp_ttm" not in _missing(world, net_profit_parent={"2018-09-30": NONE})
     of_liabilities = {"profit_to_liabilities", "liability_growth", "liability_growth_q", "liability_growth_3y"}
     assert _missing(world, equity_parent={"2019-06-30": NONE}) == of_liabilities | {"bp", "bp_ia", "market_leverage", "book_leverage", "equity_growth", "equity_growth_q",
@@ -470,7 +471,7 @@ def test_a_jump_of_the_assets_takes_away_the_items_with_its_quarter(world):
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2018-12-31")}           # a jump in the first quarter of 2019
     long = {"sue", "sur", "roa_volatility", "accrual_volatility", "cash_flow_volatility"}
     lost = _missing(world, total_assets=before)
-    assert lost == TTM | long | {"asset_growth", "margin_change_ttm", "margin_change_ttm_ia", "asset_turnover_change_ttm", "asset_turnover_change_ttm_ia", "equity_growth",
+    assert lost == TTM | long | {"asset_growth", "equity_growth",
                                   "equity_change_to_assets", "liability_growth", "liability_growth_3y", "revenue_growth_ttm",
                                   "revenue_growth_1q", "revenue_change_q_to_me", "sales_growth_rank"}
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2016-03-31")}           # one long ago: thirteen quarters are left
@@ -512,10 +513,12 @@ def test_an_industry_by_hand():
     industry = np.array([0, 0, 0, 0, 0, 0, -1])[:, None]
     p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one * 10, one, one, one * 10, one > 0, np.array([1, 1, 1, 1, 1, 0, 1], bool)[:, None], one * 0, industry, np.array([1, 0, 0, 0, 0, 0, -1])[:, None])
     table = pd.DataFrame(np.nan, index=range(n), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
-        ann_date=day - pd.Timedelta(days=30), report_available_at=day, equity=[10.0, 20, 30, 40, 100, 500, 7], revenue_ttm=[10.0, 20, 30, 40, 100, 500, 7])
+        ann_date=day - pd.Timedelta(days=30), report_available_at=day, equity=[10.0, 20, 30, 40, 100, 500, 7], revenue_ttm=[10.0, 20, 30, 40, 100, 500, 7],
+        revenue_q=[10.0, 10, 10, 10, 10, 90, 7])
     daily = ci.Daily(table, p)
     np.testing.assert_allclose(daily.item("bp_ia")[:, 0], [-0.3, -0.2, -0.1, 0, 0.6, 4.6, NONE], atol=1e-7)                                   # mean 0.4 of a value of 100
     np.testing.assert_allclose(daily.item("industry_concentration")[:, 0], [0.325] * 6 + [NONE], rtol=1e-6)                                  # (1 + 4 + 9 + 16 + 100) / 400
+    np.testing.assert_allclose(daily.item("industry_concentration_q")[:, 0], [0.2] * 6 + [NONE], rtol=1e-6)
     np.testing.assert_array_equal(daily.item("sin")[:, 0], [1, 0, 0, 0, 0, 0, NONE])
     fewer = ci.Daily(table.assign(equity=table["equity"].where(table.index != 2), revenue_ttm=table["revenue_ttm"].where(table.index != 2, -1.0)), p)
     assert np.isnan(fewer.item("bp_ia")).all() and np.isnan(fewer.item("industry_concentration")).all()
@@ -646,7 +649,7 @@ def test_two_reports_of_one_period_or_known_on_their_own_day_are_refused(world):
 
 def test_every_item_has_a_unit_a_paper_and_a_place():
     assert set(ci.UNITS) == set(ci.ITEMS) and all(i.paper and i.formula for i in ci.ITEMS.values())
-    assert {*ci.OVER_ME, *ci.FROM_PRICES, *ci.IN_INDUSTRY, *ci.AT_EVENTS} == set(ci.ITEMS) and set(ci.COLUMNS) >= {*ci.OVER_ME.values(), *ci.AT_EVENTS}
+    assert {*ci.OVER_ME, *ci.FROM_PRICES, *ci.IN_INDUSTRY, *ci.AT_EVENTS} == set(ci.ITEMS) and not set(ci.STEPS) & set(ci.ITEMS) and set(ci.COLUMNS) >= {*ci.OVER_ME.values(), *ci.AT_EVENTS}
     assert not check_window("2012-01-04", str(LAST_DAY.date()))
 
 

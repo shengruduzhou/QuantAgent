@@ -93,10 +93,8 @@ ITEMS: dict[str, Item] = {
     "margin_change_ia": Item("margin_change_4q - its mean in the industry", (0, 4), "LWZ 20"),
     "asset_turnover_change_4q": Item("Rev_0 / mean(TA_0, TA_1) - Rev_4 / mean(TA_4, TA_5)", (0, 4), "LWZ 13"),
     "asset_turnover_change_ia": Item("asset_turnover_change_4q - its mean in the industry", (0, 4), "LWZ 14"),
-    "margin_change_ttm": Item("NI_TTM / Rev_TTM - the same four quarters before", tuple(range(8)), "GHZ chpm"),
-    "margin_change_ttm_ia": Item("margin_change_ttm - its mean in the industry", tuple(range(8)), "GHZ chpmia"),
-    "asset_turnover_change_ttm": Item("Rev_TTM / mean(TA_0, TA_4) - the same four quarters before", tuple(range(8)), "GHZ chato"),
-    "asset_turnover_change_ttm_ia": Item("asset_turnover_change_ttm - its mean in the industry", tuple(range(8)), "GHZ chatoia"),
+    "margin_change_ttm_ia": Item("NI_TTM / Rev_TTM - the same four quarters before; less its mean in the industry", tuple(range(8)), "GHZ chpmia"),
+    "asset_turnover_change_ttm_ia": Item("Rev_TTM / mean(TA_0, TA_4) - the same four quarters before; less its mean in the industry", tuple(range(8)), "GHZ chatoia"),
     # investment and financing
     "asset_growth": Item("TA_0 / TA_4 - 1", ONE_YEAR, "HQZ B.2.3.2"),
     "equity_growth": Item("EQ_0 / EQ_4 - 1", ONE_YEAR, "GHZ egr"),
@@ -117,6 +115,7 @@ ITEMS: dict[str, Item] = {
     "accrual_volatility": Item("std((NI_k - CFO_k) / TA_(k+1), k = 0..11), at least 8", (), "LWZ 81", "sixteen quarters; shortened to twelve"),
     "cash_flow_volatility": Item("std(CFO_k / Rev_k, k = 0..11), at least 8", (), "HQZ B.2.4.19", "sixteen quarters; shortened to twelve"),
     "industry_concentration": Item("sum over the industry of (Rev_TTM / sum of Rev_TTM) squared", (), "LWZ 33"),
+    "industry_concentration_q": Item("the same of Rev_0", (), "LWZ 33"),
     "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine, another alcoholic drink or gambling, else 0", (), "GHZ sin", "tobacco too; Shenwan has no class of it"),
     # announcement
     "announcement_return": Item("sum over the sessions -2..+1 around the publication of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
@@ -131,14 +130,16 @@ OVER_ME = {"ep_ttm": "net_profit_ttm", "ep_q": "net_profit_q", "bp": "equity", "
 #: items less their equally weighted mean over the stocks of the universe in the same Shenwan level-1 industry on that day
 IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_q", "cfp_ttm_ia": "cfp_ttm", "margin_change_ia": "margin_change_4q", "margin_change_ttm_ia": "margin_change_ttm",
                "asset_turnover_change_ia": "asset_turnover_change_4q", "asset_turnover_change_ttm_ia": "asset_turnover_change_ttm"}
+#: columns of the table that are no items themselves, and the item made of each
+STEPS = {IN_INDUSTRY[name]: name for name in ("margin_change_ttm_ia", "asset_turnover_change_ttm_ia")}
 YEARLY_GROWTH = ("sales_growth_1", "sales_growth_2", "sales_growth_3")             # all three or none
 RANK_WEIGHTS = (5, 4, 3)
 #: six-digit classes of alcoholic drinks and gambling (博彩, 461001 of 2021): 白酒 啤酒 其他酒类 葡萄酒 黄酒 of 2014, 白酒 啤酒 其他酒类 of 2021 (SwClassCode_2014.xls, SwClassCode_2021.xls)
 SIN_CLASSES = ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602", "461001")
-FROM_PRICES = ("days_since_report", "issuance_3y", "share_growth_1y", "share_growth_20", "industry_concentration", "sales_growth_rank", "sin", "announcement_return",
-               "announcement_turnover")
+FROM_PRICES = ("days_since_report", "issuance_3y", "share_growth_1y", "share_growth_20", "industry_concentration", "industry_concentration_q", "sales_growth_rank", "sin",
+               "announcement_return", "announcement_turnover")
 AT_EVENTS = tuple(name for name in ITEMS if name not in {*OVER_ME, *FROM_PRICES, *IN_INDUSTRY})
-COLUMNS = ["symbol", "available_at", "report_period", "ann_date", "report_available_at", *OVER_ME.values(), *YEARLY_GROWTH, *AT_EVENTS]
+COLUMNS = ["symbol", "available_at", "report_period", "ann_date", "report_available_at", *OVER_ME.values(), *YEARLY_GROWTH, *STEPS, *AT_EVENTS]
 
 
 def _positive(x: np.ndarray) -> np.ndarray:
@@ -266,7 +267,7 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
             "liability_growth_q": owed[:, 0] / owed[:, 1] - 1, "liability_growth_3y": np.log(owed[:, 0] / owed[:, 12]), "book_leverage": ta[:, 0] / eq[:, 0],
             "accruals_ttm": accruals / ta[:, 4], "absolute_accruals": np.abs(accruals / ta[:, 4]), "percent_accruals": accruals / _positive(np.abs(year["ni"])),
             "roa_volatility": volatility(ni / middle), "accrual_volatility": volatility((ni - cfo) / ta[:, 1:]), "cash_flow_volatility": volatility(cfo / _positive(rev))}
-    item_of = {column: name for name, column in OVER_ME.items()} | dict.fromkeys(YEARLY_GROWTH, "sales_growth_rank")
+    item_of = {column: name for name, column in OVER_ME.items()} | dict.fromkeys(YEARLY_GROWTH, "sales_growth_rank") | STEPS
     for name, x in found.items():
         for k in ITEMS[item_of.get(name, name)].quarters:
             x = np.where(whole[:, k], x, np.nan)
@@ -474,7 +475,7 @@ class Daily:
                 return np.where(np.isfinite(p.close), self._announcement(name == "announcement_return"), np.nan)
             if name in OVER_ME:
                 x = self._of_event(OVER_ME[name]) / _positive(p.close * p.total_shares)
-            elif name in AT_EVENTS:
+            elif name in AT_EVENTS or name in STEPS:
                 x = self._of_event(name)
             elif name == "issuance_3y":
                 x = self._issuance()
@@ -488,7 +489,7 @@ class Daily:
             elif name == "sales_growth_rank":
                 x = self._growth_rank()
             else:
-                x = {"industry_concentration": lambda: self._of_industry(self._of_event("revenue_ttm"), "concentration")}[name]()
+                x = self._of_industry(self._of_event({"industry_concentration": "revenue_ttm", "industry_concentration_q": "revenue_q"}[name]), "concentration")
         return np.where(self.current & np.isfinite(p.close), x, np.nan)
 
 
@@ -512,8 +513,8 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r5"   # under runtime/data; the folder above, r2, r3 and r4 hold earlier tables with other definitions
-SHA256 = "458b46df2447ddfd60e8884842cb7205f36da450ac7a452483384c58ff44c95b"                         # of company_events.parquet
+FOLDER = "u0/fundamentals/company_items_v1/r6"   # under runtime/data; the folder above and r2 to r5 hold earlier tables with other definitions
+SHA256 = "not built yet"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 
@@ -543,4 +544,4 @@ def load(data: Path, symbols: pd.Index, sessions: pd.DatetimeIndex, items: Itera
     return out
 
 
-__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "UNITS", "events", "industries", "load", "prices", "read_prices", "read_splits"]
+__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "STEPS", "UNITS", "events", "industries", "load", "prices", "read_prices", "read_splits"]

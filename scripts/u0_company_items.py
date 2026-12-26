@@ -1,6 +1,6 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/r5/company_events.parquet, from exactly the inputs of ``daily_v4``
+  build   <data>/u0/fundamentals/company_items_v1/r6/company_events.parquet, from exactly the inputs of ``daily_v4``
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.

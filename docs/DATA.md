@@ -382,7 +382,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 文件只印“营业总收入”的填 `total_revenue`；含金融业务的集团与“营业收入”口径不同（约 1.2% 的报告相差 >1%）。
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
-- **公司特征表** `company_items_v1/r5/company_events.parquet`（`factors/company_items.py`，60 项）：只用五个首报数（收入、归母净利润、经营现金流、总资产、归母净资产）、股本、
+- **公司特征表** `company_items_v1/r6/company_events.parquet`（`factors/company_items.py`，59 项）：只用五个首报数（收入、归母净利润、经营现金流、总资产、归母净资产）、股本、
   申万行业和认证面板就能算的文献特征，定义照 `configs/alpha_c37_catalogue.csv` 甲组。表里每行是一家公司已知账目变动的一个交易日；`load` 按哈希读表，再配上价格与行业。
   - 最新报告按法规逾期、超过 300 天、缺任何一个读数、分母不为正，或所涉季度内总资产翻倍/减半（或无从判断）：一律为空，不用旧值顶替。
   - 首报值就是文件所印的数：公司自己印错的照留；只有我们读错单位的一处更正（`MISREAD`，300048.SZ 2014 年报经营现金流）。
