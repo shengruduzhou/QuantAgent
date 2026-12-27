@@ -228,6 +228,11 @@ def test_the_calibration_is_about_these_files_and_this_code(bench, monkeypatch):
     bench.write()("run")
 
 
+def test_the_calibration_names_all_the_code_that_decides_it():
+    own = {"hybrid_nets", "hybrid_model", "hybrid_calibration", "hybrid_inputs", "hybrid_sources", "alpha_steps", "alpha_study", "alpha_second", "model_comparison", "judge"}
+    assert {Path(name).stem for name in runner.LEARNED_BY} == own and all(len(digest) == 64 for digest in runner.learned_by().values())
+
+
 def test_another_folder_device_or_calibration_is_refused(bench):
     bench.first_round(real=True).ended()("pin")
     bench.write()
@@ -590,13 +595,18 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
                         ("one_setting", lambda *a: calls.append(1) or make(*a))):
         monkeypatch.setattr(runner.calibration, name, value)
     (tmp_path / "items").write_text("x")
-    monkeypatch.setattr(runner, "shut_gates", lambda: [])
+    shut = ["the gates of the company items: it has not passed"]
+    monkeypatch.setattr(runner, "shut_gates", lambda: shut)
     monkeypatch.setattr(runner, "features", lambda proofs=True: {"company items": tmp_path / "items"} | ({"proof, library": tmp_path / "none"} if proofs else {}))
     monkeypatch.setattr(nets, "GRU_BLOCKS", (2,))
     monkeypatch.setattr(nets, "SMALL_BLOCKS", (1, 10))
     monkeypatch.setattr(nets, "HALVED", {(2,): (2,), (1, 10): (1,)})
     monkeypatch.setattr(runner.calibration.calibrate, "__defaults__", (nets.GruSettings(),))
     command = ["calibrate", "--out", str(tmp_path / "out"), "--first", str(tmp_path / "first"), "--device", "cpu", "--calibration", str(tmp_path / "said.json")]
+    with pytest.raises(runner.guard.Refused):
+        runner.main(command)
+    assert "gates of the company" in capfd.readouterr().out and not (tmp_path / "out").exists()
+    shut.clear()
     runner.main(command)
     said = first.read_json(tmp_path / "said.json")
     assert calls == [1, 1] and set(said["inputs"]) == {"company items"} and set(said["code"]) == set(runner.LEARNED_BY) and len(said["drawn"]) == 10
