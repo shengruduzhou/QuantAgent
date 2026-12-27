@@ -202,6 +202,24 @@ def test_what_makes_the_change_missing():
         _holders(first, first)
 
 
+def test_the_report_before_is_one_that_was_public_by_then():
+    """The third quarter of 2015 came ten days after the year: the year was compared with the half-year, and nobody could know the late one."""
+    half, year, late = _report("2015-06-30", "2015-08-20", 1000), _report("2015-12-31", "2016-03-10", 2000, 2.0), _report("2015-09-30", "2016-03-20", 4000, 4.0, copied=2)
+    first, day, after = _report("2015-03-31", "2015-04-20", 1000), "2016-03-11", "2016-03-25"
+    for rows in ((half, year, late), (half, year)):                                       # the late one has a mark of its own, which is not the mark of the half-year
+        change = _holders(*rows)["holders_number_change"]
+        assert change[day] == change[after] == np.log(2.0)
+    assert np.isnan(_holders({**half, "same_number_quarters_ago": 1}, year, late)["holders_number_change"][day])
+    assert np.isnan(_holders(first, year, late)["holders_number_change"][day])            # 275 days back, however near the late one
+    lost = {**late, "report_period": pd.Timestamp("2015-09-30"), "ann_date": pd.Timestamp("2016-03-21"), "available_at": SESSIONS[-1]}
+    two_late = {**half, "available_at": SESSIONS[-2]}                                     # two late ones: the search goes on behind both
+    assert np.isnan(_holders(first, two_late, lost, year)["holders_number_change"][day])
+    found = inputs.before_it(pd.DataFrame([first, two_late, lost, year]).assign(symbol="600001.SH"))
+    assert found["report_period"].iloc[-1] == pd.Timestamp("2015-03-31") and found["report_period"].isna().tolist() == [True, False, False, False]
+    before, now = _report("2015-06-30", "2016-08-25", 1000), _report("2016-06-30", "2016-08-20", 1000)         # last year's half-year comes after this year's
+    assert np.isnan(_holders(before, now)["report_earlier"]["2016-08-30"]) and _holders({**before, "ann_date": pd.Timestamp("2015-08-30"), "available_at": SESSIONS[200]}, now)["report_earlier"]["2016-08-30"] == 10
+
+
 def test_items_of_the_notices():
     def of(*rows):
         frame = pd.DataFrame(rows, columns=["available_at", "classes", "stage"]).assign(symbol="600001.SH", kind="notice")

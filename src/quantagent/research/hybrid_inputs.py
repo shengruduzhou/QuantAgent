@@ -107,9 +107,9 @@ NOTICES = {name: Column(name, FLOWS, EXCHANGE) for name in ("reduction_running",
 NEWS = {"industry_attention": Column("industry_attention", FLOWS, since=2018)}       # its texts begin in February 2016 and it looks back 364 days
 GATED = {**HOLDERS, **NOTICES, **NEWS}
 GATED_TEXTS = {
-    "holders_number_change": ("股东户数的变化", "ln(ratio_to_previous)", "no newest report, overdue, over 200 days between the two reports, either number copied from an earlier report, listed less than 365 days, or no number"),
+    "holders_number_change": ("股东户数的变化", "ln(ratio_to_previous)", "no newest report, overdue, over 200 days between it and the latest earlier report that was public by then, either number copied from an earlier report, listed less than 365 days, or no number"),
     "value_per_holder": ("户均持股市值", "ln(market_cap / holders)", "no newest report, overdue, or no number"),
-    "report_earlier": ("报告比去年早几天", "(ann_date - report_period) of the same report last year less that of this one, in days", "no newest report, overdue, or no such report last year"),
+    "report_earlier": ("报告比去年早几天", "(ann_date - report_period) of the same report last year less that of this one, in days", "no newest report, overdue, or no such report last year that was public by then"),
     "reduction_running": ("减持计划进行中", f"1 with a reduction_plan in the last {HALF_YEAR} sessions and, after its day, no reduction_done whose stage is ended or result; else 0", "never"),
     "company_buying": ("公司或大股东买入", f"1 with a buyback_plan or holding_increase in the last {HALF_YEAR} sessions whose own stage is not ended; else 0", "never"),
     "inquiry": ("交易所问询", f"1 with an exchange_inquiry in the last {YEAR} sessions; else 0", "never"),
@@ -210,6 +210,16 @@ def quarters(rows: pd.DataFrame, symbols: pd.Index, sessions: pd.DatetimeIndex) 
     return _at(quarter_number(rows["report_period"]), newest(rows, symbols, sessions))
 
 
+def before_it(counted: pd.DataFrame) -> pd.DataFrame:
+    """Of each report the latest one of an earlier period that was public no later than it: the one that the table's ``ratio_to_previous`` compares with. ``counted``: the reports with a number, in order."""
+    by, back = counted.groupby("symbol")[["report_period", "available_at", "same_number_quarters_ago"]], 1
+    out = by.shift()
+    while (late := out["available_at"] > counted["available_at"]).any():
+        back += 1
+        out.loc[late] = by.shift(back).loc[late]
+    return out
+
+
 def holder_items(reports: pd.DataFrame, market_cap: np.ndarray, listed: pd.Series, symbols: pd.Index, sessions: pd.DatetimeIndex) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """Items 1, 2 and 6 of ALPHA_C36 from the numbers of shareholders, and the quarter of the newest report of each session."""
     r = reports.sort_values(["symbol", "report_period"], kind="stable").reset_index(drop=True)
@@ -217,14 +227,15 @@ def holder_items(reports: pd.DataFrame, market_cap: np.ndarray, listed: pd.Serie
         raise ValueError("two reports of one stock and period")
     r["holders"] = r["holders"].astype("Float64").where(r["quality_status"].eq("OK")).astype(float)
     counted = r[r["holders"] > 0]
-    then = counted.groupby("symbol")[["report_period", "same_number_quarters_ago"]].shift()
+    then = before_it(counted)
     near = (counted["report_period"] - then["report_period"]).dt.days <= 200
     copied = counted["same_number_quarters_ago"].notna() | then["same_number_quarters_ago"].notna()
     ratio = counted["ratio_to_previous"].astype(float)
     r["change"] = np.log(ratio.where((ratio > 0) & near & ~copied)).reindex(r.index)
     lag, number = (r["ann_date"] - r["report_period"]).dt.days, quarter_number(r["report_period"])
-    last_year = pd.Series(lag.to_numpy(float), index=pd.MultiIndex.from_arrays([r["symbol"], number + 4]))
-    r["earlier"] = last_year.reindex(pd.MultiIndex.from_arrays([r["symbol"], number])).to_numpy() - lag
+    last_year = pd.DataFrame({"lag": lag.to_numpy(float), "available_at": r["available_at"].to_numpy()}, index=pd.MultiIndex.from_arrays([r["symbol"], number + 4]))
+    last_year = last_year.reindex(pd.MultiIndex.from_arrays([r["symbol"], number])).reset_index(drop=True)
+    r["earlier"] = last_year["lag"].where(last_year["available_at"] <= r["available_at"]) - lag
 
     row = newest(r, symbols, sessions)
     quarter = _at(number, row)

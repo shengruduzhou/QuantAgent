@@ -75,9 +75,9 @@ group,column,name_zh,formula,missing_when,compared_with
 丁,shorts,融券余额 ÷ 市值,short_balance * close / market_cap,either part is missing,the universe
 丁,shorts_change_20,融券余额 ÷ 市值：较 20 日前的变化,"short_balance * close / market_cap, less the same 20 sessions before",it is missing on either day,the universe
 丁,on_margin_list,是否两融标的,on_margin_list,the exchange published no list that day,the universe
-丁,holders_number_change,股东户数的变化,ln(ratio_to_previous),"no newest report, overdue, over 200 days between the two reports, either number copied from an earlier report, listed less than 365 days, or no number",the same newest quarter
+丁,holders_number_change,股东户数的变化,ln(ratio_to_previous),"no newest report, overdue, over 200 days between it and the latest earlier report that was public by then, either number copied from an earlier report, listed less than 365 days, or no number",the same newest quarter
 丁,value_per_holder,户均持股市值,ln(market_cap / holders),"no newest report, overdue, or no number",the same newest quarter and tenth of market value
-丁,report_earlier,报告比去年早几天,"(ann_date - report_period) of the same report last year less that of this one, in days","no newest report, overdue, or no such report last year",the same newest quarter
+丁,report_earlier,报告比去年早几天,"(ann_date - report_period) of the same report last year less that of this one, in days","no newest report, overdue, or no such report last year that was public by then",the same newest quarter
 丁,reduction_running,减持计划进行中,"1 with a reduction_plan in the last 125 sessions and, after its day, no reduction_done whose stage is ended or result; else 0",never,less the mean of the exchange
 丁,company_buying,公司或大股东买入,1 with a buyback_plan or holding_increase in the last 125 sessions whose own stage is not ended; else 0,never,less the mean of the exchange
 丁,inquiry,交易所问询,1 with an exchange_inquiry in the last 250 sessions; else 0,never,less the mean of the exchange
