@@ -552,17 +552,18 @@ def test_the_folder_of_the_calibration_opens_nothing_else(tmp_path, monkeypatch,
     for path in (audits / "first/store/x", audits / "first/sealed/y", audits / "second/sealed/y", data / "gold/labels", tmp_path / "state/ledger", audits / "mine/inputs/z"):
         first.keep(path, lambda p: p.write_text("x"))
     (tmp_path / "link").symlink_to(audits / "first")
+    (tmp_path / "way").symlink_to(data)
     asked = []
-    monkeypatch.setattr(first, "LABELS", data / "gold/labels")
+    monkeypatch.setattr(first, "LABELS", tmp_path / "way/gold/labels")
     monkeypatch.setattr(first, "LEDGER", tmp_path / "state/ledger")
     monkeypatch.setattr(earlier, "FIRST", audits / "first")
     monkeypatch.setattr(runner, "_calibrate", lambda args, opened: asked.append(args.out))
-    shut = [audits / "first", audits / "first/store", audits / "first/sealed", audits / "first/new", audits, tmp_path, data, data / "gold", tmp_path / "state", tmp_path / "link", audits / "first/../first",
-            audits / "second", audits / "second/sealed", audits / "second/sealed/y"]
-    for out in shut:
+    shut = [audits / "first", audits / "first/store", audits / "first/sealed", audits / "first/new", audits, tmp_path, data, data / "gold", tmp_path / "state", tmp_path / "link", audits / "first/../first"]
+    others = [audits / "second", audits / "second/sealed", audits / "second/sealed/y"]
+    for out in shut + others:
         with pytest.raises(runner.guard.Refused):
             runner.calibrate(SimpleNamespace(first=audits / "first", out=out))
-        assert "--out holds" in capfd.readouterr().out
+        assert ("something that no calibration made" if out in others else "or a closed file") in capfd.readouterr().out
     fine = [audits / "new", audits / "mine", tmp_path / "elsewhere"]
     for out in fine:
         runner.calibrate(SimpleNamespace(first=audits / "first", out=out))
