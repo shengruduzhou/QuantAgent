@@ -531,7 +531,7 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar)
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r6"   # under runtime/data; the folder above and r2 to r5 hold earlier tables with other definitions
+FOLDER = "u0/fundamentals/company_items_v1/r7"   # under runtime/data
 SHA256 = "74f01f2225a9722cf171a36ed9bc1a9c203f4e5968ef880ecfae15ce0a16e0fd"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 

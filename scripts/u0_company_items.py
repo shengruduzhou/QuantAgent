@@ -36,7 +36,10 @@ REPORTS = ("u0/fundamentals/v6_20261226a/periodic_reports.parquet", "u0/fundamen
 READINGS = ("u0/fundamentals/v6_20261226a/first_reported_values.parquet", "u0/fundamentals/addendum_20261226b/first_reported_values.parquet")
 RESTS = "u0/fundamentals/rests_20261226b/figures.parquet"
 #: the readings of the older reports, their broken figures and the verdict on every report year, with the sha256 they were judged with
-OLDER = {f"u0/fundamentals/older_v1/{name}": "" for name in ("readings.parquet", "rests.parquet", "check/judgement.json")}
+OLDER = {f"u0/fundamentals/older_v1/{name}": digest for name, digest in (
+    ("readings.parquet", "41ca58f29e21c5052d4f78b1cf9a1ce97634dc7825d6c88a00bd92dd45835555"),
+    ("rests.parquet", "c5c0ccdaabc3844b59cb28321d85018c0edc1ea573f0e413807dfac03dbcc020"),
+    ("check/judgement.json", "6ed59d8a0408ad63efb59526833b958d51d60cc7ed34d14f7e56437e425eb238"))}      # every report year failed: none of the readings is used
 OLDER_END = pd.Timestamp("2013-09-30")
 #: point 7 of revision A5: when the share counts of the end of 2011 fail their check, ``sue`` and ``sur`` begin with those of the next quarter
 WITHOUT_2011 = np.datetime64("2012-03-31")

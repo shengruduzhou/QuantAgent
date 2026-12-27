@@ -671,6 +671,26 @@ def test_the_commands_write_once_and_about_one_table(commands, monkeypatch):
     assert ci.json.loads((args.out / "gates.json").read_text())["table"] == {"file": "company_events.parquet", "sha256": before}
 
 
+def test_a_report_year_that_failed_its_check_gives_nothing():
+    columns = ["symbol", "report_period", "ann_date", "available_at", "announcementId", *ci.FIGURES]
+    older = pd.DataFrame([("000001.SZ", pd.Timestamp(d), pd.Timestamp(d) + pd.Timedelta(days=30), pd.Timestamp(d) + pd.Timedelta(days=31), str(n), *[1.0 + n] * 5)
+                          for n, d in enumerate(("2009-12-31", "2010-03-31", "2010-12-31", "2012-06-30", "2013-09-30"))], columns=columns)
+    rests = pd.DataFrame(columns=["announcementId", "field", "printed", "value", "how", "quality_status"])
+
+    def used(*passed: int, status: str = "JUDGED") -> list[str]:
+        judgement = {"status": status, "years": {str(y): {"passed": y in passed} for y in range(2009, 2014)}}
+        out = script.older_readings(older, rests, judgement)
+        assert out.columns.tolist() == columns and out.equals(older.loc[out.index])
+        return out["announcementId"].tolist()
+
+    assert used() == used(status="NOT FINISHED") == [] and used(*range(2009, 2014)) == list("01234")
+    assert used(2010) == ["1", "2"] and used(2009, 2012, 2013) == ["0", "3", "4"]
+    with pytest.raises(ValueError, match="not judged"):
+        used(status="READ AGAIN")
+    with pytest.raises(ValueError, match="in the time of the others"):
+        script.older_readings(older.assign(report_period=pd.Timestamp("2013-12-31")), rests, {"status": "JUDGED", "years": {}})
+
+
 def test_other_older_readings_than_the_judged_ones_are_refused(tmp_path, monkeypatch):
     for name in (*script.REPORTS, *script.READINGS, script.RESTS, *ci.READ_AGAIN, *script.OLDER):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
