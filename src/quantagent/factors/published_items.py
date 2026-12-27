@@ -81,7 +81,8 @@ ITEMS: dict[str, Item] = {
                         "average daily instead of average monthly volume, a constant factor; bonus issues inside the window are not adjusted, LWZ say nothing about them"),
     "abturn": Item("turn_20 / turn_250", "ratio", "Liu, Stambaugh & Yuan 2019; HQZ B.1.1.5"),
     "hl_spread": Item("mean of 2 (high - low) / (high + low) over 20 sessions", "ratio", "Green, Hand & Zhang 2017, baspread", "neither HQZ nor LWZ have it"),
-    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "our total shares include H and B shares, valued at the A price; the paper counts A shares only"),
+    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "our total shares include H and B shares, valued at the A price; the paper counts A shares only; on a halted day the "
+                 "market value is that of the last day with a trade"),
     "size_ia": Item("size less its mean over the universe's stocks of the industry, at least five", "ln CNY", "Asness, Porter & Stevens 2000; LWZ 47"),
     "age": Item("ln(1 + calendar days since listing)", "ln days", "Jiang, Lee & Zhang 2005; HQZ B.2.4.10", "HQZ: months since the IPO, the same order"),
     # risk
