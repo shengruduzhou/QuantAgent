@@ -42,7 +42,7 @@ LARGER_THAN, EQUAL = 0.005, 0.003                # a difference; the third sourc
 COLUMNS = ["symbol", "trade_date", "step_ours", "step_second", "step_third", "third_supports", "in_errata", "unrecorded_payment", "is_st", "in_universe"]
 RULE = (f"Every two neighbouring days with a trade and a factor in both sources, 2012-01-04 to 2025-08-29, are compared: step = factor / factor of the day before. Listed: "
         f"|step_ours / step_second - 1| > {LARGER_THAN}; every row of factor_errata.csv; every day that published_items finds with a cash dividend on record that the panel does not have "
-        f"('record only'). A day once. third_supports: the nearer of the two when the third source is within {EQUAL} of it, else none; none also where it has no data. A row after "
+        f"('record only'). A day once. A listed day inside a halt has the steps since the last trade before it, missing where a source has no such day. third_supports: the nearer of the two when the third source is within {EQUAL} of it, else none; none also where it has no data. A row after "
         f"the panel's last day has the steps of factor_errata.csv and neither is_st nor in_universe. Listed means that the sources differ, not that ours is wrong.")
 HORIZONS, BEFORE, OWN, LIMIT_60 = (5, 20, 60), 60, 250, 0.001
 
@@ -64,10 +64,11 @@ def differences(ours: np.ndarray, second: np.ndarray, traded: np.ndarray, more: 
         for k in np.flatnonzero((np.abs(a / b - 1) > LARGER_THAN) | np.isin(both[1:], list(wanted))):
             out.append((i, int(both[k + 1]), int(both[k]), a[k], b[k]))
             wanted.discard(int(both[k + 1]))
-        for day in sorted(wanted):                                                          # the second source has no such day
-            if (at := int(np.searchsorted(own, day))) == len(own) or own[at] != day or not at:
-                raise SystemExit(f"stock {i} has no trade on session {day}, or none before it")
-            out.append((i, day, int(own[at - 1]), ours[i, day] / ours[i, own[at - 1]], np.nan))
+        for day in sorted(wanted):                                                          # halted that day, or the second source has no such day
+            if not np.isfinite(ours[i, day]) or not (at := int(np.searchsorted(own, day))):
+                raise SystemExit(f"stock {i} has no row on session {day}, or no trade before it")
+            before = int(own[at - 1])
+            out.append((i, day, before, ours[i, day] / ours[i, before], second[i, day] / second[i, before]))
     return out, compared
 
 

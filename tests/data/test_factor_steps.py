@@ -55,9 +55,14 @@ def test_a_step_during_a_halt_falls_on_the_next_trade(market):
     assert [(i, j, before) for i, j, before, *_ in rows] == [(ABOVE, 53, 47)]
 
 
-def test_an_erratum_on_a_day_without_a_trade_stops_the_run(market):
-    market[0].traded[LISTED, 60] = False
-    with pytest.raises(SystemExit, match="no trade"):
+def test_a_listed_day_inside_a_halt_is_listed_and_one_without_a_row_stops_the_run(market):
+    p, ours, second, *_ = market
+    p.traded[LISTED, 58:62] = False
+    second[LISTED, 58:62] = np.nan
+    row = steps.listed(*market)[0].iloc[1]
+    assert (row["trade_date"], row["step_ours"], row["third_supports"]) == (SESSIONS[60], 1.2, "none") and np.isnan(row["step_second"])
+    ours[LISTED, 60] = np.nan
+    with pytest.raises(SystemExit, match="no row"):
         steps.listed(*market)
 
 
