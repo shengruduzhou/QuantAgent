@@ -340,10 +340,14 @@ def year_scores(year: Year, out_of_gru: torch.Tensor, settings: nets.Settings, b
 
 
 def as_the_first_round(store: Plain, year: int, texts: Sequence[str], before: Mapping[str, np.ndarray], device: str) -> dict:
-    """Control 1: with 戊 alone and the 5- and 20-day target the ridge and the mean of ridge and trees are the ``before`` of the first round."""
-    own = Year(store, year, texts, None, device, (5, 20))
-    there = torch.tensor(np.asarray(store["universe"][:, own.test_days]), device=device)
-    ranks, score = mean_rank({RIDGE: line(ridge(own.train, own.target), own.test), TREES: forest(own.train, own.target, own.test)}, there)
+    """Control 1: with 戊 alone and the 5- and 20-day target the ridge and the mean of ridge and trees are the ``before`` of the first round.
+
+    The first round computed its inputs up to the last signal with a 5-day label, and the last of those have no target. That matters: on the card the last bits of
+    a formula with ``zscore`` depend on how many sessions are computed together, stocks that are almost tied change places, and the trees split elsewhere.
+    """
+    own, theirs = (Year(store, year, texts, None, device, horizons) for horizons in ((5, 20), (5,)))
+    train, there = theirs.train[:, :, :len(own.days)], torch.tensor(np.asarray(store["universe"][:, own.test_days]), device=device)
+    ranks, score = mean_rank({RIDGE: line(ridge(train, own.target), own.test), TREES: forest(train, own.target, own.test)}, there)
     found = {RIDGE: differences(ranks[RIDGE].cpu().numpy(), before[RIDGE]), MAIN: differences(score.cpu().numpy(), before[MAIN])}
     if any(c["same"] < SAME_SHARE or not c["largest"] <= SAME_AT_MOST for c in found.values()):
         raise ValueError(f"control 1: with the first round's inputs the scores of {year} are not those of the first round: {found}")
