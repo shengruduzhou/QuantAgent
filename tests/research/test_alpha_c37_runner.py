@@ -939,6 +939,7 @@ def test_a_corrected_file_of_a_builder_is_named_and_does_not_undo_the_proof(proo
     (proofs.repo / "src/shared.py").write_text("# corrected\n")
     proofs.git("commit", "-qam", "two")
     study = proofs.study()
+    assert [text for which in runner.PROOFS for text in runner.other_builder(which)] == study.not_proven()
     assert len(found := study.not_proven()) == 3 and all("another src/shared.py, and section 11 does not say why it may stand" in one for one in found)
     assert [study.proven(name).name for name in runner.PROOFS] == ["values.parquet"] * 3                         # a run that has begun goes on
     now = first.hash_file(proofs.repo / "src/shared.py")[:12]
@@ -1208,6 +1209,7 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
     (tmp_path / "items").write_text("x")
     shut = ["the gates of the company items: it has not passed"]
     monkeypatch.setattr(runner, "shut_gates", lambda: shut)
+    monkeypatch.setattr(runner, "other_builder", lambda which: [])
     monkeypatch.setattr(runner, "features", lambda proofs=True: {"company items": tmp_path / "items"} | ({"proof, library": tmp_path / "none"} if proofs else {}))
     monkeypatch.setattr(nets, "GRU_BLOCKS", (2,))
     monkeypatch.setattr(nets, "SMALL_BLOCKS", (1, 10))
@@ -1223,6 +1225,11 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
         with pytest.raises(runner.guard.Refused):
             runner.main(command)
     assert "another file than was named" in capfd.readouterr().out and not (tmp_path / "out").exists()
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "other_builder", lambda which: ["the proof of the company was made with another file"] if which == "company" else [])
+        with pytest.raises(runner.guard.Refused):
+            runner.main(command)
+    assert "made with another file" in capfd.readouterr().out and not (tmp_path / "out").exists()
     runner.main(command)
     said = first.read_json(tmp_path / "said.json")
     assert calls == [1, 1] and set(said["inputs"]) == {"company items"} and set(said["code"]) == {*runner.LEARNED_BY, runner.OF_THIS_FILE} and len(said["drawn"]) == 10

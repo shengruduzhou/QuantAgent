@@ -180,6 +180,11 @@ def shut_gates() -> list[str]:
     return found + (files.notices_open(given["gates, notices"], given["gates, notice classes"], given["notices of 丁"], on) if on else [])
 
 
+def other_builder(which: str) -> list[str]:
+    """The code of this proof that is another now and that section 11 does not excuse."""
+    return Study.changed_since(None, read_json(first.DATA / takes_part()["proofs"][which]["file"])["code"], f"the proof of the {which} was made with")
+
+
 def dropped() -> list[str]:
     """The items of 甲 and 乙 that their coverage gates take out."""
     given, whole = named(), inputs.catalogue(CATALOGUE)
@@ -333,7 +338,7 @@ class Study(earlier.Study):
             except (ValueError, OSError) as error:
                 found.append(f"{which}: {error}")
             else:
-                found += self.changed_since(read_json(first.DATA / takes_part()["proofs"][which]["file"])["code"], f"the proof of the {which} was made with")
+                found += other_builder(which)
         return found
 
     def not_listed(self) -> list[str]:
@@ -970,7 +975,7 @@ def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
     if folder == earlier.FIRST / "store" and (wrong := [name for name, digest in read_json(earlier.STORE).items() if not name.startswith(("y", "exit")) and hash_file(folder / name) != digest]):
         raise guard.Refused(f"not the features the searches of the first round read: {wrong}")
     given = {name: hash_file(path) for name, path in features(proofs=False).items()}
-    if shut := not_named(given) + shut_gates():
+    if shut := not_named(given) + shut_gates() + [text for which in PROOFS for text in other_builder(which)]:      # with the code of another proof it would be of no use at the start
         raise guard.Refused("; ".join(shut))
     about = {"inputs": given, "code": learned_by()}
     made = {**machine(args.device), "store": {path.name: hash_file(path) for path in sorted(folder.iterdir()) if not path.name.startswith(("y", "exit"))}}
