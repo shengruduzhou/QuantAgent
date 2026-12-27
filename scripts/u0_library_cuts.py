@@ -9,14 +9,18 @@ A row is known by its ``available_at``; the later rows do not exist in the files
 recursive means and running sums carry every earlier day, so a shorter one need not give the same bits. The builder's ``build`` itself is not called,
 because it goes on to compute later returns. States (ST, delisting periods, halts, limits) are none of the 158 factors and enter none: they are left out.
 
-The result file gives PASS when, on the last 60 sessions up to each day, every factor of every stock equals the stored file bit for bit, missing in the
+  day      one of the four days, in a process of its own, which gives its memory back; its result waits in <work>/<day>
+  collect  the four results, if they come from the same files and the same code, to the result file and proof.json; then they are removed from <work>
+
+The result file and proof.json, which the hybrid's program reads, pass when, on the last 60 sessions up to each day, every factor of every stock equals the stored file bit for bit, missing in the
 same places, and the prices and volumes that the libraries read do so over the whole history. The rebuilt values of the four days are kept whatever comes
-out: the hybrid's program ranks them within the universe of the day and scores them, and those ranks decide control 3. Nothing is overwritten.
+out: the hybrid's program ranks them within the universe of the day and scores them, and those ranks decide control 3. Nothing finished is overwritten.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -31,11 +35,12 @@ from quantagent.data.manifest import hash_file, utc_now_iso
 from quantagent.factors.fields import DECISION
 from scripts import build_full_universe_price_factors as library
 from scripts import build_u0_full_universe_gold as gold
+from scripts import u0_cut_days as cut_days
 from scripts.e1_econ_test import ALPHA_FEATURES, BASE_FEATURES, GTJA_FEATURES
 from scripts.u0_fundamentals_build import code_state
-from scripts.u0_published_items import CUTS, DATA, LIMIT, code_files, usage, write_json
+from scripts.u0_cut_days import DATA, LIMIT, PROOF, REBUILT, aside, code_files, unchanged, usage, write_json, write_proof
 
-FOLDER, RESULT, REBUILT = "u0/library_cut_days_v1", "result.json", "cut_days.parquet"
+FOLDER, RESULT, DAY = "u0/library_cut_days_v1", "result.json", "day.json"
 #: the stored files as ALPHA_C33 registered them (section 11), and the factors of the 158 that its first round takes from each
 PANEL = "gold/full_universe_r33"
 STORED = {"scoring_panel": "5efaeab1e3ce777dc769e731ff8352b5272a228a7601f707e834a44bb7fc3dc9", "factors_alpha101": "a62ff7571f46d5c103e9740d4ff1fba35ed5acfb7f90d71376b2aa881fbc9bf8",
@@ -54,6 +59,16 @@ def pinned(data: Path) -> dict[str, dict]:
     if stored != STORED:
         raise SystemExit(f"not the registered files: {[name for name in STORED if stored[name] != STORED[name]]}")
     return {"raw_inputs": gold.registered_inputs(data / "u0"), "stored": stored}
+
+
+def planned_rows(data: Path, day: pd.Timestamp) -> dict:
+    """How many rows there are to compare, counted on the stored scoring rows before anything is rebuilt: of the last sessions up to ``day`` for the
+    factors, of the whole history for what the libraries read. ``first``: the first of those sessions and of the history."""
+    days = pd.Series(pq.read_table(data / PANEL / "scoring_panel.parquet", columns=["trade_date"])["trade_date"].to_numpy())
+    each = days[days <= day].value_counts().sort_index()
+    if each.index[-1] != day:
+        raise SystemExit(f"{day.date()} is no session of the panel")
+    return {"factors": int(each.iloc[-SESSIONS:].sum()), "history": int(each.sum()), "first": [each.index[-min(SESSIONS, len(each))], each.index[0]]}
 
 
 # -- the inputs of the day ------------------------------------------------------------------------------
@@ -148,10 +163,10 @@ def compared(ours: Path, stored: Path, names: list[str], first: pd.Timestamp, da
     only = {"only_rebuilt": np.setdiff1d(a, b, assume_unique=True), "only_stored": np.setdiff1d(b, a, assume_unique=True)}
     extra = sum(map(len, only.values()))
     today = both % 100_000 == day.to_datetime64().astype("datetime64[D]").astype(np.int64)
-    filled, different = {}, {}
+    filled, filled_today, different, cells = {}, {}, {}, {}
     for name in names:
         x, y = column(ours, name, mine[in_a]), column(stored, name, theirs[in_b])
-        filled[name] = int(np.isfinite(y).sum())
+        filled[name], filled_today[name], cells[name] = int(np.isfinite(y).sum()), int(np.isfinite(y[today]).sum()), len(x) + extra
         wrong = (x.view(np.int64) != y.view(np.int64)) & ~(np.isnan(x) & np.isnan(y))
         if extra or wrong.any():
             gap = np.abs(x - y)[wrong & np.isfinite(x) & np.isfinite(y)]
@@ -160,7 +175,7 @@ def compared(ours: Path, stored: Path, names: list[str], first: pd.Timestamp, da
                 "missing_only_stored": int((wrong & np.isnan(y)).sum()), "largest": float(gap.max(initial=0.0)),
                 "first_cells": [[*cell_name(both[k]), float(x[k]), float(y[k])] for k in np.flatnonzero(wrong)[:SHOWN]]}
     return {"from": str(first.date()), "rows": len(both), **{k: {"rows": len(v), "first": [cell_name(n) for n in v[:SHOWN]]} for k, v in only.items()},
-            "cells_compared": (len(both) + extra) * len(names), "filled": filled, "different": different}
+            "cells_compared": cells, "filled": filled, "filled_on_the_day": filled_today, "different": different}
 
 
 def on_the_day(files: dict[str, Path], day: pd.Timestamp) -> pd.DataFrame:
@@ -176,70 +191,100 @@ def on_the_day(files: dict[str, Path], day: pd.Timestamp) -> pd.DataFrame:
 
 
 def one_day(data: Path, work: Path, day: pd.Timestamp) -> tuple[dict, pd.DataFrame]:
-    started, kept = perf_counter(), cut_inputs(data / "u0", work / "u0", day)
+    started, plan = perf_counter(), planned_rows(data, day)
+    first, start = plan.pop("first")
+    kept = cut_inputs(data / "u0", work / "u0", day)
     files = {name: work / f"{name}.parquet" for name in STORED}
     stored = {name: data / PANEL / f"{name}.parquet" for name in STORED}
     scoring_panel(work / "u0", files["scoring_panel"])
     shutil.rmtree(work / "u0")
-    days = np.unique(pq.read_table(stored["scoring_panel"], columns=["trade_date"])["trade_date"].to_numpy())
-    days = pd.DatetimeIndex(days[days <= day.to_datetime64()])
-    if days[-1] != day:
-        raise SystemExit(f"{day.date()} is no session of the panel")
-    out = {"input_rows": kept, "read_by_the_libraries": compared(files["scoring_panel"], stored["scoring_panel"], READ_BY_THE_LIBRARIES, days[0], day)}
+    out = {"planned_rows": plan, "input_rows": kept, "read_by_the_libraries": compared(files["scoring_panel"], stored["scoring_panel"], READ_BY_THE_LIBRARIES, start, day)}
     panel = library._load_panel(files["scoring_panel"], None)
     for family in library.FAMILIES:
         library.write_family(panel, family, files[f"factors_{family}"])
         print(f"{day.date()} {family}", usage(started), flush=True)
     del panel
-    first = days[-min(SESSIONS, len(days))]
     out["factors"] = {name: compared(files[name], stored[name], FACTORS[name], first, day) for name in STORED}
     values = on_the_day(files, day)
     for path in files.values():
         path.unlink()
-    out["passed"] = not any(x["different"] or x["only_rebuilt"]["rows"] or x["only_stored"]["rows"] for x in (out["read_by_the_libraries"], *out["factors"].values()))
+    out["passed"] = (not any(x["different"] or x["only_rebuilt"]["rows"] or x["only_stored"]["rows"] for x in (out["read_by_the_libraries"], *out["factors"].values()))
+                     and out["read_by_the_libraries"]["cells_compared"] == dict.fromkeys(READ_BY_THE_LIBRARIES, plan["history"]))
     out["runtime"] = usage(started)
     print(day.date(), "passed" if out["passed"] else "DIFFERENT", {k: v["cells"] for x in out["factors"].values() for k, v in x["different"].items()}, out["runtime"], flush=True)
     return out, values
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", type=Path, default=DATA)
-    parser.add_argument("--out", type=Path, help=f"a new folder; <data>/{FOLDER} without it")
-    parser.add_argument("--work", type=Path, required=True, help="a new folder for the files of one day at a time (about 10 GB); removed at the end")
-    args = parser.parse_args()
+def cmd_day(args: argparse.Namespace) -> None:
+    if (args.work / args.day).exists():
+        raise SystemExit(f"refusing to write: {args.work / args.day} is there")
+    loaded, before, code = code_files(), pinned(args.data), code_state()
+    with aside(args.work / args.day) as unfinished:
+        found, values = one_day(args.data, unfinished, pd.Timestamp(args.day))
+        now = unchanged(before, lambda: pinned(args.data), loaded)
+        values.to_parquet(unfinished / REBUILT, index=False)
+        write_json(unfinished / DAY, {"day": args.day, "found": found, "values_sha256": hash_file(unfinished / REBUILT), "inputs": before, "code_sha256": now, **code})
+        os.replace(unfinished, args.work / args.day)
+
+
+def cmd_collect(args: argparse.Namespace) -> None:
     out = args.out or args.data / FOLDER
-    if there := [str(p) for p in (out, args.work) if p.exists()]:
-        raise SystemExit(f"refusing to write: {there} exist already")
-    before, code, started = pinned(args.data), code_state(), perf_counter()
-    cuts, values = {}, []
-    args.work.mkdir(parents=True)
-    try:
-        for cut in CUTS:
-            cuts[cut], found = one_day(args.data, args.work, pd.Timestamp(cut))
-            values.append(found)
-    finally:
-        shutil.rmtree(args.work)
-    if before != pinned(args.data):
-        raise SystemExit("an input changed during the run; nothing was written")
-    names = [name for some in FACTORS.values() for name in some]
-    filled = {name: sum(c["factors"][file]["filled"][name] for c in cuts.values()) for file, some in FACTORS.items() for name in some}
-    empty = [name for name in names if not filled[name]]
-    passed = all(c["passed"] for c in cuts.values()) and not empty
-    out.mkdir(parents=True)
-    pd.concat(values, ignore_index=True).to_parquet(out / REBUILT, index=False)
-    write_json(out / RESULT, {
-        "result": "PASS" if passed else "FAIL", "made_at": utc_now_iso(),
-        "rule": f"every one of the {len(names)} factors on the last {SESSIONS} sessions up to each day, and what the libraries read on every session, equal the stored files bit for bit and are "
-                "missing in the same places. Control 3 of ALPHA_C37 is decided by the ranks of the rebuilt values, which the hybrid's program makes",
-        "columns": names, "columns_without_any_value": empty, "cells_compared": sum(x["cells_compared"] for c in cuts.values() for x in c["factors"].values()),
-        "different_factors": sorted({n for c in cuts.values() for x in c["factors"].values() for n in x["different"]}), "cuts": cuts,
-        "rebuilt_values": {"file": REBUILT, "sha256": hash_file(out / REBUILT), "rows": sum(map(len, values))}, "inputs": before,
-        "settings": {"first_day": START, "adjustment": "hfq", "factors_at_once": library.FACTORS_AT_ONCE, "known_at": "22:00 of the day, by available_at"},
-        **code, "code_sha256": code_files(), "runtime": usage(started), "limit": LIMIT})
-    print("PASS" if passed else "FAIL", hash_file(out / RESULT), usage(started))
+    if out.exists():
+        raise SystemExit(f"refusing to write: {out} is there")
+    if absent := [cut for cut in cut_days.CUTS if not (args.work / cut / DAY).exists()]:
+        raise SystemExit(f"not finished: {absent}")
+    before, state = pinned(args.data), code_state()
+    each = {cut: json.loads((args.work / cut / DAY).read_text(encoding="utf-8")) for cut in cut_days.CUTS}
+    code = each[cut_days.CUTS[0]]["code_sha256"]
+    now = code_files()
+    for cut, one in each.items():
+        if one["day"] != cut or one["inputs"] != before or hash_file(args.work / cut / REBUILT) != one["values_sha256"]:
+            raise SystemExit(f"{cut}: not a result from the registered files")
+        if one["code_sha256"] != code or any(code.get(name, sha) != sha for name, sha in now.items()) or any(one[name] != state[name] for name in state):
+            raise SystemExit(f"{cut}: another version of the code")
+    cuts, names = {cut: one["found"] for cut, one in each.items()}, [name for some in FACTORS.values() for name in some]
+
+    def over_the_days(what: str) -> dict[str, int]:
+        return {name: sum(c["factors"][file][what].get(name, 0) for c in cuts.values()) for file, some in FACTORS.items() for name in some}
+
+    empty = [name for name, n in over_the_days("filled_on_the_day").items() if not n]
+    values = pd.concat([pd.read_parquet(args.work / cut / REBUILT) for cut in cuts], ignore_index=True)
+    with aside(out) as unfinished:
+        values.to_parquet(unfinished / REBUILT, index=False)
+        passed = write_proof(unfinished, all(c["passed"] for c in cuts.values()) and not empty, over_the_days("cells_compared"),
+                                   dict.fromkeys(names, sum(c["planned_rows"]["factors"] for c in cuts.values())), list(cuts),
+                                   {x["path"].removeprefix("runtime/data/"): x["sha256"] for x in before["raw_inputs"].values()},
+                                   {f"{PANEL}/{name}.parquet": sha for name, sha in before["stored"].items()}, code)
+        write_json(unfinished / RESULT, {
+            "result": "PASS" if passed else "FAIL", "made_at": utc_now_iso(),
+            "rule": f"every one of the {len(names)} factors on the last {SESSIONS} sessions up to each day, and what the libraries read on every session, equal the stored files bit for bit and are "
+                    "missing in the same places; each has a value on one of the days. Control 3 of ALPHA_C37 is decided by the ranks of the rebuilt values, which the hybrid's program makes",
+            "columns": names, "columns_without_any_value": empty, "cells_compared": sum(over_the_days("cells_compared").values()),
+            "different_factors": sorted({n for c in cuts.values() for x in c["factors"].values() for n in x["different"]}), "cuts": cuts,
+            "rebuilt_values": {"file": REBUILT, "sha256": hash_file(unfinished / REBUILT), "rows": len(values)}, "inputs": before,
+            "settings": {"first_day": START, "adjustment": "hfq", "factors_at_once": library.FACTORS_AT_ONCE, "known_at": "22:00 of the day, by available_at"},
+            **state, "code_sha256": code, "limit": LIMIT})
+        os.replace(unfinished, out)
+    for cut in cuts:
+        shutil.rmtree(args.work / cut)
+    if not any(args.work.iterdir()):
+        args.work.rmdir()
+    print("PASS" if passed else "FAIL", hash_file(out / RESULT), "proof.json", hash_file(out / PROOF))
     if not passed:
         raise SystemExit(3)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("day", "collect"))
+    parser.add_argument("--day", choices=cut_days.CUTS, help="day: which one")
+    parser.add_argument("--data", type=Path, default=DATA)
+    parser.add_argument("--out", type=Path, help=f"collect: a new folder; <data>/{FOLDER} without it")
+    parser.add_argument("--work", type=Path, required=True, help="the folder of the four results; a day needs about 10 GB in it while it runs")
+    args = parser.parse_args()
+    if (args.command == "day") != (args.day is not None):
+        parser.error("--day goes with day, and only with it")
+    {"day": cmd_day, "collect": cmd_collect}[args.command](args)
 
 
 if __name__ == "__main__":

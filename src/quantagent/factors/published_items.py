@@ -5,6 +5,7 @@ appendix C) define it for China, and in its own words (GHZ) where they leave an 
 is cut to three years is "shortened", not a replication. Nothing here reads a return after the signal day or fits one to anything known
 before it, and nothing says whether an item is any good.
 
+The universe is the study's, that of the signal day (for a daily return that of its day), not the smaller one that is scored.
 The same everywhere: a month is 20 sessions, a year 250, three years 750 at most; a window ends with the signal day, whose prices
 are known by 22:00. ``r(a>b)`` is close[-b] / close[-a] - 1 on adjusted closes. ``m`` is the return of the study's universe on a day,
 weighted by the market value of the day before; no risk-free rate is taken off. Only usable days count: the stock traded and the value
@@ -44,8 +45,14 @@ TAIL = 0.05
 PEERS, LEADERS = 5, (3, 10)                      # stocks that an industry must have; the largest three tenths of them lead
 COLUMNS = ["symbol", "trade_date", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st", "is_suspended", "suspension_status",
            "delisting_writeoff", "buy_excluded", "ca_cash_per_share", "ca_basis"]
-#: the cash of a row with this basis is that of a dividend record; "factor_value_equivalent" is only the value of a step of the factor
-DIVIDEND = "corporate_action"
+#: what the panel says of a day on which the adjustment factor moved: a dividend record explains the step, and its cash is that of the record; or none
+#: does (there is no record, or one that does not fit)
+DIVIDEND, UNEXPLAINED = "corporate_action", "factor_value_equivalent"
+#: Why it is not known, or not entered, whether a day paid cash (ALPHA_C37 section 12): the panel marks a step as unexplained; the factor is another than on
+#: the stock's row before and the panel says nothing; the dividend table has cash and the panel says nothing; the day is not after the first row of a stock
+#: that was listed before it (a first row cannot be marked)
+MARKED, MOVED, NOT_ENTERED, NOT_SEEN = 1, 2, 3, 4
+A_STEP = 1e-9                                    # that the panel's builder takes for one
 
 
 @dataclass(frozen=True)
@@ -60,8 +67,8 @@ def _three(name: str, formula: str, unit: str, paper: str, differs: str = "") ->
     return {f"{name}_{k}": Item(formula.replace("{k}", str(k)), unit, paper, differs) for k in (MONTH, HALF_YEAR, YEAR)}
 
 
-_ACHARYA = ("shortened: HQZ take 60 months. r = return of the stock; illiquidity = mean of |ret1| / million CNY in a block, for the market its mean weighted by the market value "
-            "of the block before; eR, eC, eI = residuals of second-order autoregressions of the market's return, its illiquidity and the stock's (HQZ B2) on the same blocks; the "
+_ACHARYA = ("shortened: HQZ take 60 months. r = return of the stock; illiquidity = mean of |ret1| / million CNY in a block, for the market its mean over the stocks in the study "
+            "universe on the block's last day, weighted by the market value at the end of the block before; eR, eC, eI = residuals of second-order autoregressions of the market's return, its illiquidity and the stock's (HQZ B2) on the same blocks; the "
             "size of the market = total market value of all listed A shares, halted ones at their last close, at the end of the block before / that of the first block of 2012 "
             "(HQZ: CSI 300, January 1998)")
 ITEMS: dict[str, Item] = {
@@ -80,26 +87,28 @@ ITEMS: dict[str, Item] = {
                         "average daily instead of average monthly volume, a constant factor; bonus issues inside the window are not adjusted, LWZ say nothing about them"),
     "abturn": Item("turn_20 / turn_250", "ratio", "Liu, Stambaugh & Yuan 2019; HQZ B.1.1.5"),
     "hl_spread": Item("mean of 2 (high - low) / (high + low) over 20 sessions", "ratio", "Green, Hand & Zhang 2017, baspread", "neither HQZ nor LWZ have it"),
-    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "our total shares include H and B shares, valued at the A price; the paper counts A shares only"),
+    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "our total shares include H and B shares, valued at the A price; the paper counts A shares only; on a halted day the "
+                 "market value is that of the last day with a trade"),
     "size_ia": Item("size less its mean over the universe's stocks of the industry, at least five", "ln CNY", "Asness, Porter & Stevens 2000; LWZ 47"),
     "age": Item("ln(1 + calendar days since listing)", "ln days", "Jiang, Lee & Zhang 2005; HQZ B.2.4.10", "HQZ: months since the IPO, the same order"),
     # risk
-    "iv_250": Item("deviation of the residuals of ret1 on m over 250 sessions", "per day", "Ali, Hwang & Trombley 2003; HQZ B.1.2.1", "HQZ: renewed in June only"),
+    "iv_250": Item("deviation (n - 1) of the residuals of ret1 on m over 250 sessions", "per day", "Ali, Hwang & Trombley 2003; HQZ B.1.2.1", "HQZ: renewed in June only"),
     "iv_20": Item("the same over 20 sessions", "per day", "HQZ B.1.2.2"),
     "iv_w3": Item("the same on returns of blocks of 5 sessions, 150 blocks, at least 52; a block counts with four trading days", "per 5 days",
                   "Ali, Hwang & Trombley 2003; LWZ 35", "value-weighted market instead of equally weighted"),
     "beta_w3": Item("slope of that regression", "ratio", "Fama & MacBeth 1973; LWZ 4"),
     "tv_20": Item("deviation of ret1 over 20 sessions", "per day", "Ang, Hodrick, Xing & Zhang 2006; HQZ B.1.2.5; LWZ 68"),
     "isc_20": Item("skewness of the residuals of iv_20", "ratio", "HQZ B.1.2.6"),
-    "ts_20": Item("skewness of ret1 over 20 sessions", "ratio", "HQZ B.1.2.9"),
+    "ts_20": Item("skewness of ret1 over 20 sessions: mean d^3 / (mean d^2)^1.5, d = ret1 less its mean", "ratio", "HQZ B.1.2.9"),
     "cs_20": Item("E[e m'^2] / (sqrt(E[e^2]) E[m'^2]), e the residuals of iv_20, m' = m less its mean", "ratio", "Harvey & Siddique 2000; HQZ B.1.2.10"),
     "beta_250": Item("slope of ret1 on m over 250 sessions", "ratio", "HQZ B.1.2.12"),
     "beta_down_250": Item("the same on the days with m below its mean over the window", "ratio", "Ang, Chen & Xing 2006; HQZ B.1.2.13"),
-    "beta_dm_20": Item("sum of the slopes of ret1 on m of the day before, the day and the day after, over 20 sessions without the last one", "ratio",
+    "beta_dm_20": Item("sum of the slopes of ret1 on m of the day before, the day and the day after, over 20 sessions without the last one, at least 15 of the 19 usable", "ratio",
                        "Dimson 1979; HQZ B.1.2.15", "the last day is left out because its day after is not known; HQZ do not say what they do with it"),
-    "beta_fp": Item("correlation of three-day log returns over 750 sessions x deviation of ln(1 + ret1) over 250 / that of ln(1 + m)", "ratio",
+    "beta_fp": Item("correlation of three-day log returns (all three days usable) over 750 sessions x deviation of ln(1 + ret1) over 250 / that of ln(1 + m)", "ratio",
                     "Frazzini & Pedersen 2014; HQZ B.1.2.14", "shortened: HQZ take the correlation over five years"),
-    "price_delay": Item("1 - R2 on m / R2 on m and its four lags, on the blocks of iv_w3", "ratio", "Hou & Moskowitz 2005; LWZ 61"),
+    "price_delay": Item("1 - R2 on m / R2 on m and its four lags, both on the same blocks, those of iv_w3; plain R2", "ratio", "Hou & Moskowitz 2005; LWZ 61",
+                        "the program of Green, Hand & Zhang takes the adjusted R2"),
     **{f"beta_{name}": Item(f"{what} / Var(eR - eC) on 37 blocks of 20 sessions, at least 28", "ratio", "Acharya & Pedersen 2005; HQZ B.1.1.11", _ACHARYA)
        for name, what in (("ret", "Cov(r, eR)"), ("lcc", "Cov(eI, eC)"), ("lrc", "Cov(r, eC)"), ("lcr", "Cov(eI, eR)"), ("net", "Cov(r - eI, eR - eC)"))},
     "beta_m36": Item("slope of the stock's returns on the market's, 37 blocks of 20 sessions, at least 28", "ratio", "HQZ B.1.2.11", "shortened: HQZ take 60 months"),
@@ -109,17 +118,18 @@ ITEMS: dict[str, Item] = {
     "r_80_20": Item("r(80>20)", "return", "HQZ B.1.3.1 (months t-4 to t-2)"),
     "r_140_20": Item("r(140>20)", "return", "HQZ B.1.3.1 (months t-7 to t-2)"),
     "r_200_20": Item("r(200>20)", "return", "HQZ B.1.3.1 (months t-10 to t-2)"),
-    "r_240_20": Item("r(240>20)", "return", "HQZ B.1.3.1 (months t-12 to t-2)"),
+    "r_250_20": Item("r(250>20)", "return", "HQZ B.1.3.1 (months t-12 to t-2)"),
     "r_20_0": Item("r(20>0)", "return", "HQZ B.1.3.2"),
-    "r_720_240": Item("r(720>240)", "return", "HQZ B.1.3.3 (months t-36 to t-13)"),
+    "r_750_250": Item("r(750>250)", "return", "HQZ B.1.3.3 (months t-36 to t-13)", "shortened: HQZ also take months t-60 to t-13, which three years make the same"),
     "momentum_change": Item("r(140>20) - r(260>140)", "return", "Gettleman & Marks 2006; HQZ B.1.3.6", "LWZ 18 take months t-6 to t-1 less t-12 to t-7"),
     "industry_120": Item("mean r(120>0) of the universe's stocks of the industry, at least five, weighted by the market value 120 sessions ago", "return",
                          "HQZ B.1.3.4", "financial industries kept; the paper drops them"),
-    "industry_leaders_20": Item("the same with r(20>0) and the value 20 sessions ago, over the 30% of the stocks with the largest value", "return",
+    "industry_leaders_20": Item("the same with r(20>0) and the value 20 sessions ago, over the ceil(0.3 n) stocks with the largest value of the n that have one", "return",
                                 "HQZ B.1.3.5", "financial industries kept; the paper drops them"),
-    "industry_240_20": Item("mean r(240>20) of the universe's stocks of the industry, the stock itself included, at least five with a value, equally weighted", "return",
+    "industry_250_20": Item("mean r(250>20) of the universe's stocks of the industry, the stock itself included, at least five with a value, equally weighted", "return",
                             "Green, Hand & Zhang 2017, indmom (months t-12 to t-2)", "Shenwan level-1 industry instead of the two-digit SIC code"),
-    "high_250": Item("close / highest close of 250 sessions", "ratio", "HQZ B.1.3.8"),
+    "high_250": Item("close / highest close of 250 sessions, a halted day having the last one", "ratio", "HQZ B.1.3.8",
+                     "adjusted close, which includes dividends; the paper's price is adjusted for splits only"),
     "max5_20": Item("mean of the five highest ret1 of 20 sessions", "return", "Bali, Brown, Murray & Tang 2017; HQZ B.1.3.9"),
     "max1_20": Item("highest ret1 of 20 sessions", "return", "Bali, Cakici & Whitelaw 2011; LWZ 40"),
     "price": Item("raw close", "CNY", "HQZ B.1.3.10", "raw close; the paper adjusts for splits and delisting"),
@@ -129,13 +139,15 @@ ITEMS: dict[str, Item] = {
     "season_23": Item("mean of r(500>480) and r(750>730)", "return", "Heston & Sadka 2008; HQZ B.1.3.12", "shortened: HQZ take years two to five"),
     "season_other_23": Item("mean of the returns of 22 spans: 11 cut the same way from sessions 480 to 250 ago and 11 from 730 to 500 ago", "return", "Heston & Sadka 2008; HQZ B.1.3.12",
                             "shortened: HQZ take years two to five"),
-    # dividends, by the ex-day; missing when the stock was not listed on every session looked at
-    "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, each times the total shares of the session before it / (raw close x total shares)", "per year",
+    # dividends, by the ex-day; missing when the stock was not listed on every session looked at, or when it is not known of one of them whether it paid
+    # cash (MARKED to NOT_SEEN above), whatever else is on record
+    "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, each times the total shares of the session before it / (raw close x total shares); "
+                           "missing when it is not known of one of those sessions whether it paid", "per year",
                            "Litzenberger & Ramaswamy 1982; LWZ 28", "LWZ: over the market value at the end of the year"),
-    "dividend_start": Item("1 with a dividend in the last 250 sessions and none in the 250 before, else 0", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 25", "LWZ: calendar years"),
-    "dividend_stop": Item("1 with no dividend in the last 250 sessions and one in the 250 before, else 0", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 26", "LWZ: calendar years"),
+    "dividend_start": Item("1 with a dividend in the last 250 sessions and none in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 25", "LWZ: calendar years"),
+    "dividend_stop": Item("1 with no dividend in the last 250 sessions and one in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 26", "LWZ: calendar years"),
 }
-PAST = {"r_80_20": (80, 20), "r_140_20": (140, 20), "r_200_20": (200, 20), "r_240_20": (240, 20), "r_20_0": (20, 0), "r_720_240": (720, 240), "season_1": (250, 230)}
+PAST = {"r_80_20": (80, 20), "r_140_20": (140, 20), "r_200_20": (200, 20), "r_250_20": (250, 20), "r_20_0": (20, 0), "r_750_250": (750, 250), "season_1": (250, 230)}
 
 
 @dataclass(frozen=True)
@@ -156,13 +168,35 @@ class Trading:
     age: np.ndarray                              # calendar days since listing
     listed: np.ndarray                           # sessions since listing
     dividends: np.ndarray                        # CNY for all shares, on the ex-day; zero without a record
+    not_known: np.ndarray                        # why it is not known whether the day paid cash: MARKED to NOT_SEEN, or 0
     traded: np.ndarray
     universe: np.ndarray
     industry: np.ndarray
 
 
-def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, listed: pd.Series, calendar: pd.DatetimeIndex) -> Trading:
-    """The arguments of ``fields.build`` without its flows; every rule is the one there, and the checks compare the two."""
+def _not_known(panel: pd.DataFrame, dividends: pd.DataFrame, sessions: pd.DatetimeIndex, since: np.ndarray, symbols: pd.Index, grid: _Grid, cells: np.ndarray) -> np.ndarray:
+    """``Trading.not_known``. A record of the dividend table belongs to the stock's first row on or after its ex-day; one from before the listing to none."""
+    factor, cash = (grid.put(cells, panel[name].astype(float)) for name in ("adjust_factor", "ca_cash_per_share"))
+    marked, entered = (grid.put(cells, panel["ca_basis"].eq(basis).astype(float)) == 1 for basis in (UNEXPLAINED, DIVIDEND))
+    paid, there = np.zeros(factor.shape), np.isfinite(factor)
+    row = symbols.get_indexer(dividends["symbol"])
+    own = (row >= 0) & (dividends["cash_dividend_per_share"] > 0).to_numpy() & (dividends["ex_date"].to_numpy(dtype="datetime64[ns]") >= since[row])
+    for i, records in dividends[own].groupby(row[own]):
+        days = np.flatnonzero(there[i])
+        place = sessions[days].searchsorted(records["ex_date"])
+        np.add.at(paid[i], days[place[place < len(days)]], records["cash_dividend_per_share"].to_numpy()[place < len(days)])
+    if (entered & (np.abs(paid - cash) > A_STEP)).any():
+        raise ValueError("the panel enters another dividend than the table has: ALPHA_C37 section 12 does not say what that means")
+    with np.errstate(invalid="ignore"):
+        moved = there & (np.abs(factor / _before(_carry(factor)) - 1) > A_STEP)
+    first = np.where(there.any(axis=1), there.argmax(axis=1), -1)
+    before = np.arange(len(sessions)) <= np.where(since < sessions.to_numpy()[first], first, -1)[:, None]
+    return np.select([before, marked, moved & ~entered, (paid > 0) & ~entered], [NOT_SEEN, MARKED, MOVED, NOT_ENTERED], 0).astype(np.int8)
+
+
+def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, listed: pd.Series, calendar: pd.DatetimeIndex, dividends: pd.DataFrame) -> Trading:
+    """The arguments of ``fields.build`` without its flows, and the dividend table that the panels were built with; every other rule is the one there, and
+    the checks compare the two."""
     panel = panel[~panel["delisting_writeoff"].fillna(False).astype(bool)]
     if panel["buy_excluded"].isna().any():
         raise ValueError("a row of the panel does not say whether its stock may be bought")
@@ -188,7 +222,8 @@ def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame,
                        raw_close=raw, ret1=close / _before(close) - 1, volume=volume, tradable=tradable, turnover=volume / tradable,
                        amount=put("amount"), market_cap=np.where(there, _carry(np.where(traded, value, np.nan)), np.nan), age=np.where(age >= 0, age, np.nan),
                        listed=on_list, dividends=np.where(cash > 0, cash * _before(total), 0.0), traded=traded, universe=traded & ~marked & (on_list >= SEASONING),
-                       industry=industry_codes(membership, sessions, symbols)[0].T.copy())
+                       industry=industry_codes(membership, sessions, symbols)[0].T.copy(),
+                       not_known=_not_known(panel, dividends, sessions, since.to_numpy(dtype="datetime64[ns]"), symbols, grid, cells))
 
 
 # -- windows: one row for each session, one column for each day of its window ------------------
@@ -433,8 +468,12 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     paid = np.cumsum(p.dividends[i] != 0).astype(float)
     last, before = (paid - _shift(paid, YEAR))[first:] > 0, (_shift(paid, YEAR) - _shift(paid, 2 * YEAR))[first:] > 0
     on_list = p.listed[i, first:]
-    out["dividend_yield"] = np.where(on_list >= YEAR - 1, _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
-    out["dividend_start"], out["dividend_stop"] = (np.where((on_list >= 2 * YEAR - 1) & np.isfinite(_shift(paid, 2 * YEAR)[first:]), x, np.nan) for x in (last & ~before, before & ~last))
+
+    def every_day_known(k: int) -> np.ndarray:
+        return ~window(p.not_known[i] > 0, k).any(axis=1)
+
+    out["dividend_yield"] = np.where((on_list >= YEAR - 1) & every_day_known(YEAR), _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
+    out["dividend_start"], out["dividend_stop"] = (np.where((on_list >= 2 * YEAR - 1) & every_day_known(2 * YEAR) & np.isfinite(_shift(paid, 2 * YEAR)[first:]), x, np.nan) for x in (last & ~before, before & ~last))
 
     # past returns
     def past(a: int, b: int) -> np.ndarray:
@@ -451,8 +490,7 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     out["season_other_1"] = others(0) / OTHER_MONTHS
     out["season_23"] = (past(500, 480) + past(750, 730)) / 2
     out["season_other_23"] = (others(YEAR) + others(2 * YEAR)) / (2 * OTHER_MONTHS)
-    usable = window(traded, YEAR)
-    out["high_250"] = np.where(np.isfinite(_enough(usable, YEAR)), close[first:] / np.where(usable, window(close, YEAR), -np.inf).max(axis=1), np.nan)
+    out["high_250"] = close[first:] / np.fmax.reduce(window(close, YEAR), axis=1) * np.where(np.isfinite(_enough(window(traded, YEAR), YEAR)), 1.0, np.nan)
     usable = window(known, MONTH)
     best = np.sort(np.where(usable, window(ret, MONTH), -np.inf), axis=1)
     enough = np.isfinite(_enough(usable, MONTH))
@@ -521,10 +559,10 @@ def compute(p: Trading, first: int, make: Callable[[str, tuple[int, int]], np.nd
             out[f"lm_{k}"][:] = parts[f"_few_{k}"] + parts[f"_rest_{k}"] / (most + 1)
         size = np.log(p.market_cap)
         past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH)}
-        months = _past(p.close, p.traded, *PAST["r_240_20"])
+        months = _past(p.close, p.traded, *PAST["r_250_20"])
         for n, j in enumerate(range(first, len(p.sessions))):
             out["size_ia"][:, n] = size[:, j] - _of_industry(p, j, size[:, j])
-            out["industry_240_20"][:, n] = _of_industry(p, j, months[:, j])
+            out["industry_250_20"][:, n] = _of_industry(p, j, months[:, j])
             for name, k in (("industry_120", HALF_YEAR), ("industry_leaders_20", MONTH)):
                 then = p.market_cap[:, j - k] if j >= k else np.full(shape[0], np.nan)
                 out[name][:, n] = _of_industry(p, j, past[k][:, j], then, leaders=k == MONTH)
