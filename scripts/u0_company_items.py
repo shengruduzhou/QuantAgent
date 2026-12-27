@@ -21,9 +21,10 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
+from quantagent.data.ashare.slow_characteristics import quarter_number
 from quantagent.data.manifest import hash_file
 from quantagent.factors import company_items as ci
-from quantagent.factors.company_fields import AGE, LAST_DAY
+from quantagent.factors.company_fields import AGE, LAST_DAY, company_changes, registered_items
 from quantagent.factors.fields import DECISION
 from quantagent.research.company_fields_gates import with_rests
 from scripts.u0_fundamentals_build import code_state, save
@@ -117,22 +118,51 @@ def cmd_build(args) -> None:
          extra={**code, "inputs_sha256": before, "per_share_from": str(frames["per_share_from"]), "units": ci.UNITS, "misread_corrected": MISREAD, "items": {k: vars(v) for k, v in ci.ITEMS.items()}})
 
 
-def same_as_daily(daily: ci.Daily, data: Path) -> dict:
-    """C1: the three items and the age of the report, on every row of ``daily_v4``. It has no readings before the annual reports of 2013: a value
-    it lacks may stand here on a day before ``FIRST_SCORED``, on no later one."""
+def old_rule(keys: pd.DataFrame, reports: pd.DataFrame, readings: pd.DataFrame) -> dict[str, dict[str, np.ndarray]]:
+    """Why ``daily_v4`` leaves out a value that may stand here, by its own function: {reason: {item: the rows of ``keys``}}. A jump of total assets only
+    takes away a quarter that is a difference, so not a first one; an unread total only what needs it: ``roa_change_4q`` needs those of the quarters 1 and 5."""
+    base = registered_items(keys.assign(market_value=np.nan), reports, readings)
+    if not base[["symbol", "trade_date"]].equals(keys[["symbol", "trade_date"]]):
+        raise ValueError("the rows are not in the order of company and day")
+    why = company_changes(base, readings)
+    quarter = quarter_number(base["report_period"]).to_numpy()                        # a row with a value has a report
+    total = readings.loc[readings["total_assets"] > 0, ["symbol", "report_period", "available_at"]]
+    since = pd.Series(total["available_at"].to_numpy(), pd.MultiIndex.from_arrays([total["symbol"], quarter_number(total["report_period"])]))
+
+    def there(ago: int) -> np.ndarray:
+        return since.reindex(pd.MultiIndex.from_arrays([base["symbol"], quarter - ago])).to_numpy() <= base["trade_date"].to_numpy()
+
+    first = base["report_period"].dt.month.eq(3).to_numpy()
+    jump, unknown = (dict(zip(("ep_q", "roe_q", "roa_change_4q"), (why[r][c] for c in ("earnings_yield_q", "roe_q", "roa_change_4q")))) for r in ("asset_jump", "assets_not_known"))
+    return {"asset_jump": {name: np.asarray(x) & first for name, x in jump.items()},
+            "assets_not_known": {name: np.asarray(x) & (~(there(0) & there(4)) & there(1) & there(5) if name == "roa_change_4q" else True) for name, x in unknown.items()}}
+
+
+def same_as_daily(daily: ci.Daily, frames: dict, data: Path) -> dict:
+    """C1: the three items and the age of the report, on every row of ``daily_v4``. What both have is equal and nothing is missing here. A value it lacks may
+    stand here on a day before ``FIRST_SCORED``, as it has no readings before the annual reports of 2013; and later where its rule is the reason (``old_rule``)."""
     p, out = daily.prices, {}
-    for name, column in SHARED.items():
-        theirs = pd.read_parquet(data / f"{DAILY}.parquet", columns=["symbol", "trade_date", column])
-        row, column = p.symbols.get_indexer(theirs["symbol"]), p.sessions.get_indexer(theirs["trade_date"])
-        ours, value = daily.item(name), theirs.iloc[:, 2].to_numpy(dtype=np.float32)
+    keys = pd.read_parquet(data / f"{DAILY}.parquet", columns=["symbol", "trade_date"])
+    row, column = p.symbols.get_indexer(keys["symbol"]), p.sessions.get_indexer(keys["trade_date"])
+    recent, reasons = keys["trade_date"].to_numpy() >= FIRST_SCORED, None
+    for name, theirs in SHARED.items():
+        value = pd.read_parquet(data / f"{DAILY}.parquet", columns=[theirs]).iloc[:, 0].to_numpy(dtype=np.float32)
+        ours = daily.item(name)
         found = ours[row, column]
         new = np.isfinite(found) & np.isnan(value)
-        late = new & (theirs["trade_date"].to_numpy() >= FIRST_SCORED)
+        late, explained = np.flatnonzero(new & recent), {}
+        left = np.ones(len(late), bool)
+        if len(late) and name != "days_since_report":
+            some = keys.iloc[late].sort_values(["symbol", "trade_date"], ignore_index=True)
+            for reason, items in old_rule(some, frames["reports"], frames["readings"]).items():
+                explained[reason] = {int(y): int(n) for y, n in some.loc[items[name], "trade_date"].dt.year.value_counts().sort_index().items()}
+                left &= ~items[name]
         elsewhere = np.isfinite(ours).sum() - np.isfinite(found).sum()
-        out[name] = {"rows": len(theirs), "outside_the_grid": int(((row < 0) | (column < 0)).sum()), "filled": int(np.isfinite(value).sum()),
-                     "differences": int((np.isfinite(value) & (found != value)).sum()), "only_here": int(new.sum()), "only_here_from_2016_on": int(late.sum()), "values_without_a_row_there": int(elsewhere)}
-    good = all(x["rows"] == int(np.isfinite(p.close).sum()) and x["filled"] > 0 and not (x["differences"] or x["only_here_from_2016_on"] or x["outside_the_grid"] or x["values_without_a_row_there"])
-               for x in out.values())
+        out[name] = {"rows": len(keys), "outside_the_grid": int(((row < 0) | (column < 0)).sum()), "filled": int(np.isfinite(value).sum()),
+                     "differences": int((np.isfinite(value) & (found != value)).sum()), "only_here": int(new.sum()), "only_here_from_2016_on_by_reason_and_year": explained,
+                     "only_here_from_2016_on_without_a_reason": int(left.sum()), "values_without_a_row_there": int(elsewhere)}
+    good = all(x["rows"] == int(np.isfinite(p.close).sum()) and x["filled"] > 0
+               and not (x["differences"] or x["only_here_from_2016_on_without_a_reason"] or x["outside_the_grid"] or x["values_without_a_row_there"]) for x in out.values())
     return {"passed": good, "items": out}
 
 
@@ -287,7 +317,7 @@ def cmd_check(args) -> None:
     daily = ci.Daily(table, ci.read_prices(args.data))
     seconds = perf_counter() - started
     result = {"table_sha256": hash_file(path), "inputs_sha256": before, **code, "quantiles": QUANTILES}
-    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, lambda day: ci.read_prices(args.data, day))),
+    for name, gate in (("C1", lambda: same_as_daily(daily, frames, args.data)), ("C2", lambda: truncated(daily, frames, lambda day: ci.read_prices(args.data, day))),
                        ("C3", lambda: against_the_plain_program(daily, frames, membership))):
         result[name] = gate()
         if name == "C2":

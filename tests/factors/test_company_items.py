@@ -16,6 +16,7 @@ from quantagent.factors import company_items as ci
 from scripts import u0_company_items as script
 from quantagent.factors import fields
 from quantagent.factors.company_fields import LAST_DAY
+from quantagent.factors import company_fields
 from quantagent.research import older_reports_check as check
 
 NONE = float("nan")
@@ -75,8 +76,13 @@ def with_industry(own: dict[str, float], peers: list[dict[str, float]]) -> dict[
         own[name] = own[base] - mean(there(base)) if len(there(base)) >= 5 else NONE
     for name, base in (("industry_concentration", "sales"), ("industry_concentration_q", "sales_q")):
         sales = [x for x in there(base) if x > 0]
-        own[name] = sum((x / sum(sales)) ** 2 for x in sales) if own["current"] and len(sales) >= 5 else NONE
+        own[name] = sum((x / sum(sales)) ** 2 for x in sales) if own["priced"] and len(sales) >= 5 else NONE
     return own
+
+
+def two_companies(before: float, after: float) -> bool:
+    """Total assets of the end of a quarter at least twice, or at most half, those of the quarter before; not when one of them is not known."""
+    return before > 0 and after > 0 and (after >= 2 * before or after <= before / 2)
 
 
 def yearly_growth(c: Company, day: pd.Timestamp) -> tuple[float, float, float] | None:
@@ -95,10 +101,10 @@ def yearly_growth(c: Company, day: pd.Timestamp) -> tuple[float, float, float] |
         return value if since <= day else NONE
 
     assets = [figure("total_assets", when) for when in calendar]
-    for after, before in zip(assets, assets[1:]):
-        if not (before > 0 and after > 0 and after < 2 * before and before < 2 * after):
-            return None
     sales = [figure("revenue", when) - (0 if when[1] == 3 else figure("revenue", (when[0], when[1] - 3))) for when in calendar[:16]]
+    for n, when in enumerate(calendar[:16]):
+        if when[1] != 3 and two_companies(assets[n + 1], assets[n]):
+            return None
     years = [sum(sales[4 * n:4 * n + 4]) for n in range(4)]
     return (years[0] / years[1] - 1, years[1] / years[2] - 1, years[2] / years[3] - 1) if all(y > 0 for y in years) else None
 
@@ -125,11 +131,12 @@ def mean(values) -> float:
 
 
 def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
-    out = dict.fromkeys([*ci.ITEMS, "margin_change_ttm", "asset_turnover_change_ttm", "sales", "sales_q"], NONE) | {"current": False}
+    out = dict.fromkeys([*ci.ITEMS, "margin_change_ttm", "asset_turnover_change_ttm", "sales", "sales_q"], NONE) | {"priced": False}
     j = c.days.index(day)
     known = [r for r in c.reports if r[2] <= day]
     if math.isnan(c.close[j]):
         return out
+    out |= {"priced": True} | issued(c, j)
     its_class = industry_on(c, day, 4)
     if its_class is not None:
         out["sin"] = float(its_class in ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602", "461001"))
@@ -140,14 +147,16 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
     out |= announced(c, j, known)
     if (day - newest).days > 300 or newest < due(day):
         return out
-    out["current"] = True
 
     def figure(name: str, k: int) -> float:
         value, since = c.figures.get((back(newest, k), name), (NONE, day))
         return value if since <= day else NONE
 
     def single(name: str, k: int) -> float:
-        return figure(name, k) if back(newest, k).month == 3 else figure(name, k) - figure(name, k + 1)
+        """The first quarter as it is printed; any other is a difference, which says nothing when it may be that of two companies."""
+        if back(newest, k).month == 3:
+            return figure(name, k)
+        return NONE if two_companies(ta(k + 1), ta(k)) else figure(name, k) - figure(name, k + 1)
 
     def ni(k): return single("net_profit_parent", k)
     def rev(k): return single("revenue", k)
@@ -155,18 +164,10 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
     def ta(k): return figure("total_assets", k) if figure("total_assets", k) > 0 else NONE
     def eq(k): return figure("equity_parent", k)
 
-    def one_company(*quarters: int) -> bool:
-        return all(ta(k) / ta(k + 1) < 2 and ta(k) / ta(k + 1) > 0.5 for k in quarters)
-
     def ttm(x) -> float: return x(0) + x(1) + x(2) + x(3)
     def tl(k): return ta(k) - eq(k)
 
-    def shares_on(when: pd.Timestamp) -> float:
-        seen = [s for s in c.shares if s[0] <= when]
-        return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] if seen else NONE
-
-    def value_on(i: int) -> float: return c.close[i] * shares_on(c.days[i])
-    me = value_on(j)
+    me = c.close[j] * shares_on(c, day)
     changed = max(r[2] for r in known)           # the session on which the known accounts changed last
 
     def shares_of(k: int) -> float:
@@ -178,59 +179,62 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
         so_far = [c.split[i] for i, d in enumerate(c.days[:j + 1]) if d <= end]
         return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] * math.exp(c.split[j] - (so_far[-1] if so_far else 0.0)) if seen else NONE
 
-    if one_company(0):
-        out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "sales_q": rev(0), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
-                "market_leverage": over(tl(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)), "profit_to_liabilities": over(ni(0), tl(0)),
-                "margin_q": over(ni(0), rev(0)), "asset_turnover_q": over(rev(0), ta(1)), "book_leverage": over(ta(0), eq(0)),
-                "equity_growth_q": over(eq(0), eq(1)) - 1 if eq(0) > 0 else NONE, "liability_growth_q": over(tl(0), tl(1)) - 1 if tl(0) > 0 else NONE}
-    if one_company(0, 1):
-        out |= {"revenue_change_q_to_me": over(rev(0) - rev(1), me), "revenue_growth_1q": over(rev(0), rev(1)) - 1 if rev(0) > 0 else NONE}
-    if one_company(0, 1, 2, 3):
-        cash = ttm(ni) - ttm(cfo)
-        out |= {"ep_ttm": over(ttm(ni), me), "sp_ttm": over(ttm(rev), me), "cfp_ttm": over(ttm(cfo), me), "roe_ttm": over(ttm(ni), eq(4)), "margin_ttm": over(ttm(ni), ttm(rev)), "sales": ttm(rev),
-                "asset_turnover_ttm": over(ttm(rev), ta(4)), "accruals_ttm": over(cash, ta(4)), "absolute_accruals": abs(over(cash, ta(4))),
-                "percent_accruals": over(cash, abs(ttm(ni))), "asset_growth": over(ta(0), ta(4)) - 1, "equity_change_to_assets": over(eq(0) - eq(4), ta(4)),
-                "equity_growth": over(eq(0), eq(4)) - 1 if eq(0) > 0 else NONE, "liability_growth": over(tl(0), tl(4)) - 1 if tl(0) > 0 else NONE}
-    if one_company(0, 4):
-        out |= {"earnings_change_q_to_me": over(ni(0) - ni(4), me), "roe_change_4q": over(ni(0), eq(1)) - over(ni(4), eq(5)), "roa_change_4q": over(ni(0), ta(1)) - over(ni(4), ta(5)),
-                "revenue_growth_q": over(rev(0), rev(4)) - 1 if rev(0) > 0 else NONE, "margin_change_4q": over(ni(0), rev(0)) - over(ni(4), rev(4)),
-                "asset_turnover_change_4q": over(rev(0), mean([ta(0), ta(1)])) - over(rev(4), mean([ta(4), ta(5)]))}
-    if one_company(*range(8)):
-        sales, profit = (sum(x(k) for k in range(4, 8)) for x in (rev, ni))
-        out |= {"margin_change_ttm": over(ttm(ni), ttm(rev)) - over(profit, sales),
-                "asset_turnover_change_ttm": over(ttm(rev), mean([ta(0), ta(4)])) - over(sales, mean([ta(4), ta(8)]))}
-    if one_company(*range(8)) and ttm(rev) > 0:
-        out["revenue_growth_ttm"] = over(ttm(rev), rev(4) + rev(5) + rev(6) + rev(7)) - 1
-    if one_company(*range(12)) and tl(0) > 0 and tl(12) > 0:
+    out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "sales_q": rev(0), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
+            "market_leverage": over(tl(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)), "profit_to_liabilities": over(ni(0), tl(0)),
+            "margin_q": over(ni(0), rev(0)), "asset_turnover_q": over(rev(0), ta(1)), "book_leverage": over(ta(0), eq(0)),
+            "equity_growth_q": over(eq(0), eq(1)) - 1 if eq(0) > 0 else NONE, "liability_growth_q": over(tl(0), tl(1)) - 1 if tl(0) > 0 else NONE}
+    out |= {"revenue_change_q_to_me": over(rev(0) - rev(1), me), "revenue_growth_1q": over(rev(0), rev(1)) - 1 if rev(0) > 0 else NONE}
+    cash = ttm(ni) - ttm(cfo)
+    out |= {"ep_ttm": over(ttm(ni), me), "sp_ttm": over(ttm(rev), me), "cfp_ttm": over(ttm(cfo), me), "roe_ttm": over(ttm(ni), eq(4)), "margin_ttm": over(ttm(ni), ttm(rev)), "sales": ttm(rev),
+            "asset_turnover_ttm": over(ttm(rev), ta(4)), "accruals_ttm": over(cash, ta(4)), "absolute_accruals": abs(over(cash, ta(4))),
+            "percent_accruals": over(cash, abs(ttm(ni))), "asset_growth": over(ta(0), ta(4)) - 1, "equity_change_to_assets": over(eq(0) - eq(4), ta(4)),
+            "equity_growth": over(eq(0), eq(4)) - 1 if eq(0) > 0 else NONE, "liability_growth": over(tl(0), tl(4)) - 1 if tl(0) > 0 else NONE}
+    out |= {"earnings_change_q_to_me": over(ni(0) - ni(4), me), "roe_change_4q": over(ni(0), eq(1)) - over(ni(4), eq(5)), "roa_change_4q": over(ni(0), ta(1)) - over(ni(4), ta(5)),
+            "revenue_growth_q": over(rev(0), rev(4)) - 1 if rev(0) > 0 else NONE, "margin_change_4q": over(ni(0), rev(0)) - over(ni(4), rev(4)),
+            "asset_turnover_change_4q": over(rev(0), mean([ta(0), ta(1)])) - over(rev(4), mean([ta(4), ta(5)]))}
+    sales, profit = (sum(x(k) for k in range(4, 8)) for x in (rev, ni))
+    out |= {"margin_change_ttm": over(ttm(ni), ttm(rev)) - over(profit, sales),
+            "asset_turnover_change_ttm": over(ttm(rev), mean([ta(0), ta(4)])) - over(sales, mean([ta(4), ta(8)]))}
+    if ttm(rev) > 0:
+        out["revenue_growth_ttm"] = over(ttm(rev), sales) - 1
+    if tl(0) > 0 and tl(12) > 0:
         out["liability_growth_3y"] = math.log(tl(0)) - math.log(tl(12))
 
-    clean = 0                                    # quarters since the last one that was not of one company
-    while clean < 12 and one_company(clean):
-        clean += 1
     for name, x in (("sue", ni), ("sur", rev)):
-        changes = [over(x(k), shares_of(k)) - over(x(k + 4), shares_of(k + 4)) for k in range(8) if k + 4 < clean]
+        changes = [over(x(k), shares_of(k)) - over(x(k + 4), shares_of(k + 4)) for k in range(8)]
         there = [d for d in changes if not math.isnan(d)]
         if len(there) >= 6 and not math.isnan(changes[0]) and statistics.stdev(there) > 0:
             out[name] = changes[0] / statistics.stdev(there)
     for name, a, b in (("roa_volatility", ni, lambda k: mean([ta(k), ta(k + 1)])), ("accrual_volatility", lambda k: ni(k) - cfo(k), lambda k: ta(k + 1)),
                        ("cash_flow_volatility", cfo, rev)):
-        ratios = [over(a(k), b(k)) for k in range(clean)]
-        there = [r for r in ratios if not math.isnan(r)]
-        if len(there) >= 8 and not math.isnan(ratios[0]) and statistics.stdev(there) > 0:
+        there = [r for r in (over(a(k), b(k)) for k in range(12)) if not math.isnan(r)]
+        if len(there) >= 8 and statistics.stdev(there) > 0:
             out[name] = statistics.stdev(there)
     count = 0
-    while count < 8 and one_company(count, count + 4) and ni(count) > ni(count + 4):
+    while count < 8 and ni(count) > ni(count + 4):
         count += 1
-    if count == 8 or one_company(count, count + 4) and ni(count) <= ni(count + 4):
+    if count == 8 or ni(count) <= ni(count + 4):
         out["increases"] = float(count)
+    return out
 
-    if j >= 750 and value_on(j - 750) > 0 and me > 0:
-        out["issuance_3y"] = math.log(me / value_on(j - 750)) - math.log(c.close[j] * c.factor[j] / (c.close[j - 750] * c.factor[j - 750]))
+
+def shares_on(c: Company, when: pd.Timestamp) -> float:
+    seen = [s for s in c.shares if s[0] <= when]
+    return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] if seen else NONE
+
+
+def issued(c: Company, j: int) -> dict[str, float]:
+    """The three items of the shares; no report is asked."""
+    def value_on(i: int) -> float: return c.close[i] * shares_on(c, c.days[i])
+    out = {}
+    if j >= 750 and value_on(j - 750) > 0 and value_on(j) > 0:
+        out["issuance_3y"] = math.log(value_on(j) / value_on(j - 750)) - math.log(c.close[j] * c.factor[j] / (c.close[j - 750] * c.factor[j - 750]))
     for name, sessions in (("share_growth_1y", 250), ("share_growth_20", 20)):
         if j >= sessions and not math.isnan(c.close[j - sessions]):
             given = sum(c.split[i] - c.split[i - 1] for i in range(j - sessions + 1, j + 1))               # bonus shares of the ex-days since
-            out[name] = math.log(over(shares_on(day), shares_on(c.days[j - sessions]))) - given
-    out["share_growth_20"] = math.exp(out["share_growth_20"]) - 1
+            out[name] = math.log(over(shares_on(c, c.days[j]), shares_on(c, c.days[j - sessions]))) - given
+    if "share_growth_20" in out:
+        out["share_growth_20"] = math.exp(out["share_growth_20"]) - 1
     return out
 
 
@@ -294,6 +298,8 @@ def _world(seed=5, missing=0.0):
             f.loc[f.index[-9], "equity_parent"] = -50.0
         if n == 2:
             f["total_assets"] *= np.where(f["report_period"] >= "2017-06-30", 2.6, 1) * np.where(f["report_period"] >= "2019-12-31", 0.4, 1)
+        if n == 7:
+            f["total_assets"] *= np.where(f["report_period"] >= "2018-03-31", 2.3, 1)                          # in a first quarter
         if n == 3:
             late = f["report_period"].isin(pd.to_datetime(["2017-12-31", "2018-09-30"]))                     # after the report of the next quarter
             f.loc[late, "ann_date"] += pd.Timedelta(days=100)
@@ -451,6 +457,53 @@ def test_reports_without_any_reading_have_no_items(world):
     assert len(table) > 0 and table[[*ci.OVER_ME.values(), *ci.AT_EVENTS]].isna().all().all()
     found = ci.Daily(table, daily.prices)
     assert np.isfinite(found.item("days_since_report")).any() and np.isnan(found.item("bp")).all()
+
+
+def test_what_the_table_of_alpha_c34_lacks_has_a_reason(world, tmp_path):
+    """Its own program on the made-up companies. The eighth doubled its assets in a first quarter, the second has unread ones."""
+    daily, _, (reports, readings, panel, shares, *_) = world
+    theirs = company_fields.build(panel[["symbol", "trade_date", "close"]], shares, reports, readings).reset_index(drop=True)
+    frames, path = {"reports": reports, "readings": readings}, tmp_path / f"{script.DAILY}.parquet"
+    path.parent.mkdir(parents=True)
+
+    def compared(table: pd.DataFrame) -> dict:
+        table.to_parquet(path, index=False)
+        return script.same_as_daily(daily, frames, tmp_path)
+
+    found = compared(theirs)
+    assert found["passed"] and all(x["differences"] == x["only_here_from_2016_on_without_a_reason"] == 0 for x in found["items"].values())
+    said = {name: found["items"][name]["only_here_from_2016_on_by_reason_and_year"] for name in ("ep_q", "roe_q", "roa_change_4q")}
+    assert all(sum(x["asset_jump"].values()) > 0 and sum(x["assets_not_known"].values()) > 0 for x in said.values())
+    assert set(said["ep_q"]["asset_jump"]) == {2018} and set(said["roa_change_4q"]["asset_jump"]) == {2018, 2019}
+    assert sum(sum(x.values()) for x in said["ep_q"].values()) == found["items"]["ep_q"]["only_here"]
+    # counted again, a company and a day at a time
+    row = {s: n for n, s in enumerate(daily.prices.symbols)}
+    here = {name: daily.item(name) for name in said}
+    known = {(r.symbol, r.report_period): (r.total_assets, r.available_at) for r in readings.itertuples() if r.total_assets > 0}
+    count = {name: {"asset_jump": 0, "assets_not_known": 0} for name in said}
+    for r in theirs.itertuples():
+        j = daily.prices.sessions.get_loc(r.trade_date)
+        for name, column in (("ep_q", "earnings_yield_q"), ("roe_q", "roe_q"), ("roa_change_4q", "roa_change_4q")):
+            if math.isnan(getattr(r, column)) and np.isfinite(here[name][row[r.symbol], j]):
+                total = [known.get((r.symbol, back(r.report_period, k)), (NONE, r.trade_date)) for k in range(6)]
+                total = [x if since <= r.trade_date else NONE for x, since in total]
+                if name == "roa_change_4q":
+                    assert not math.isnan(total[1] + total[5])
+                of_two = two_companies(total[1], total[0]) or name == "roa_change_4q" and two_companies(total[5], total[4])
+                assert not of_two or r.report_period.month == 3
+                count[name]["asset_jump" if of_two else "assets_not_known"] += 1
+    assert count == {name: {reason: sum(x.values()) for reason, x in of.items()} for name, of in said.items()}
+    # nothing else may differ
+    both = theirs.index[theirs["roe_q"].notna() & theirs["trade_date"].ge("2017-01-01")][5]
+    lacking = theirs.index[theirs["symbol"].eq("000003.SZ") & theirs["trade_date"].eq("2017-09-29")][0]
+    assert math.isnan(theirs.loc[lacking, "roe_q"])                                                        # a jump in a second quarter: neither has it
+    for cell, value in ((both, 0.5), (both, NONE), (lacking, 0.5)):
+        wrong = theirs.copy()
+        wrong.loc[cell, "roe_q"] = value
+        found = compared(wrong)
+        assert not found["passed"] and all(x["differences"] + x["only_here_from_2016_on_without_a_reason"] == (name == "roe_q") for name, x in found["items"].items())
+    with pytest.raises(ValueError, match="not in the order"):
+        script.old_rule(theirs[["symbol", "trade_date"]].iloc[[900, 5]].reset_index(drop=True), reports, readings)
 
 
 def test_what_the_checks_describe(world):
@@ -733,34 +786,117 @@ def test_an_unread_figure_takes_away_what_needs_it_and_nothing_else(world):
                                                                                     "equity_change_to_assets"}
     assert _missing(world, equity_parent={"2019-06-30": 1e9}) == of_liabilities                            # more equity than assets, as 000035.SZ printed for 2013
     assert _missing(world, equity_parent={"2019-03-31": -5.0}) == {"roe_q", "roe_change_4q", "equity_growth_q"}
-    assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cfp_ttm_ia", "cfp_q", "cfp_ia", "accruals_ttm", "absolute_accruals", "percent_accruals",
-                                                                          "accrual_volatility", "cash_flow_volatility"}
+    assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cfp_ttm_ia", "cfp_q", "cfp_ia", "accruals_ttm", "absolute_accruals", "percent_accruals"}
 
 
-def test_a_jump_of_the_assets_takes_away_the_items_with_its_quarter(world):
-    readings = world[2][1]
-    own = readings[readings["symbol"].eq("000001.SZ")].set_index("report_period")["total_assets"]
-    before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2018-12-31")}           # a jump in the first quarter of 2019
-    long = {"sue", "sur", "roa_volatility", "accrual_volatility", "cash_flow_volatility"}
-    lost = _missing(world, total_assets=before)
-    assert lost == TTM | long | {"roe_ttm", "asset_growth", "equity_growth",
-                                  "equity_change_to_assets", "liability_growth", "liability_growth_3y", "revenue_growth_ttm",
-                                  "revenue_growth_1q", "revenue_change_q_to_me", "sales_growth_rank"}
-    before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2017-12-31")}           # five quarters before the newest
-    lost = _missing(world, total_assets=before)
-    assert {"margin_change_ttm_ia", "asset_turnover_change_ttm_ia", "revenue_growth_ttm"} <= lost and lost.isdisjoint({"margin_ttm", "asset_turnover_ttm"})
-    before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2016-03-31")}           # one long ago: thirteen quarters are left
-    assert _missing(world, total_assets=before) == {"sales_growth_rank"}                                   # which looks back to the third quarter of 2015
-    unread = _missing(world, total_assets={"2019-03-31": NONE})                                            # not known is not a quarter of one company
-    assert unread >= TTM | {"bp", "ep_q", "roe_q", "roa_change_4q"} and unread.isdisjoint({"issuance_3y", "share_growth_20", "sin", "announcement_return"})
+def _larger(world, since: str, times=2.5) -> dict:
+    """The balances of 000001.SZ before a quarter divided: they jump in it."""
+    own = world[2][1][lambda f: f["symbol"].eq("000001.SZ")].set_index("report_period")
+    return {name: {str(p.date()): x / times for p, x in own[name].items() if p < pd.Timestamp(since)} for name in ("total_assets", "equity_parent")}
 
 
-def test_an_overdue_report_takes_away_all_that_needs_accounts(world):
+FLOWS_NOW = {"ep_q", "sp_q", "cfp_q", "cfp_ia", "roe_q", "roa_q", "profit_to_liabilities", "margin_q", "asset_turnover_q", "roe_change_4q", "roa_change_4q", "revenue_growth_q",
+             "revenue_growth_1q", "revenue_change_q_to_me", "earnings_change_q_to_me", "increases", "margin_change_4q", "margin_change_ia", "asset_turnover_change_4q",
+             "asset_turnover_change_ia", "sue", "sur"}
+
+
+def test_a_jump_of_the_assets_takes_away_the_difference_of_its_quarter_alone(world):
+    """Section 12 of the preregistration. The newest report on 2019-11-29 is that of the third quarter, on 2019-05-31 that of the first."""
+    balances = {"bp", "bp_ia", "assets_to_market", "market_leverage", "book_leverage", "asset_growth", "equity_growth", "equity_growth_q", "equity_change_to_assets", "liability_growth",
+                "liability_growth_q", "liability_growth_3y"}
+    late = _larger(world, "2019-09-30")
+    lost, now = _missing(world, "2019-11-29", **late), _values(_changed(world, **late), "000001.SZ", "2019-11-29")
+    assert lost == TTM | FLOWS_NOW | {"roe_ttm", "revenue_growth_ttm", "sales_growth_rank"} and not lost & balances
+    was = _values(world[0], "000001.SZ", "2019-11-29")
+    assert now["asset_growth"] == pytest.approx(2.5 * (1 + was["asset_growth"]) - 1, rel=1e-5)               # what a jump does to a growth is not taken away
+    assert _missing(world, "2019-05-31", **_larger(world, "2019-03-31")) == set()                          # a first quarter is printed, not a difference
+    # in the middle: sums and differences with that quarter, the change against a year ago too
+    assert _missing(world, "2019-11-29", **_larger(world, "2018-09-30")) == {"roe_change_4q", "roa_change_4q", "revenue_growth_q", "earnings_change_q_to_me", "margin_change_4q", "margin_change_ia",
+                                                                             "asset_turnover_change_4q", "asset_turnover_change_ia", "sue", "sur", "margin_change_ttm_ia", "increases",
+                                                                             "asset_turnover_change_ttm_ia", "revenue_growth_ttm", "sales_growth_rank"}
+    assert _missing(world, "2019-11-29", **_larger(world, "2016-12-31")) == {"sales_growth_rank"}
+    for times, gone in ((2.0, True), (1.999, False), (0.5, True), (0.501, False)):                            # twice and a half are jumps
+        own = world[2][1][lambda f: f["symbol"].eq("000001.SZ")].set_index("report_period")["total_assets"]
+        changed = {"2019-09-30": times * own[pd.Timestamp("2019-06-30")]}
+        assert math.isnan(_values(_changed(world, total_assets=changed), "000001.SZ", "2019-11-29")["ep_q"]) is gone
+
+
+def _by_hand(world, day: str, of, among, **change) -> tuple[float, float]:
+    """(the item of the program, the deviation of the ratios of the quarters ``among`` before the newest, from the figures of 000001.SZ as they are changed)."""
+    name, top, bottom = of
+    daily = _changed(world, **change)
+    f = world[2][1][lambda f: f["symbol"].eq("000001.SZ")].set_index("report_period").copy()
+    for figure, values in change.items():
+        for period, value in values.items():
+            f.loc[pd.Timestamp(period), figure] = value
+    p = daily.prices
+    newest = daily.table.iloc[daily.at[p.symbols.get_loc("000001.SZ"), p.sessions.get_loc(pd.Timestamp(day))]]["report_period"]
+
+    def single(figure: str, k: int) -> float:
+        end = back(newest, k)
+        return f[figure].get(end, NONE) - (0 if end.month == 3 else f[figure].get(back(newest, k + 1), NONE))
+
+    return _values(daily, "000001.SZ", day)[name], statistics.stdev(top(single, k) / bottom(single, lambda k: f["total_assets"].get(back(newest, k), NONE), k) for k in among)
+
+
+ROA = ("roa_volatility", lambda x, k: x("net_profit_parent", k), lambda x, ta, k: (ta(k) + ta(k + 1)) / 2)
+ACCRUALS = ("accrual_volatility", lambda x, k: x("net_profit_parent", k) - x("operating_cash_flow", k), lambda x, ta, k: ta(k + 1))
+CASH = ("cash_flow_volatility", lambda x, k: x("operating_cash_flow", k), lambda x, ta, k: x("revenue", k))
+
+
+def test_the_volatilities_leave_out_one_quarter_and_count_those_on_both_sides(world):
+    day = "2019-11-29"
+    for of in (ROA, ACCRUALS, CASH):
+        for since, k in (("2019-09-30", 0), ("2018-09-30", 4)):                                              # eleven of the twelve
+            ours, by_hand = _by_hand(world, day, of, [n for n in range(12) if n != k], **_larger(world, since))
+            assert ours == pytest.approx(by_hand, rel=1e-5)
+    # a total that nobody read, six quarters before the newest: only what needs it
+    unread = {"total_assets": {"2018-03-31": NONE}}
+    before, now = _values(world[0], "000001.SZ", day), _values(_changed(world, **unread), "000001.SZ", day)
+    assert [now[n] for n in ("sue", "sur", "cash_flow_volatility")] == [before[n] for n in ("sue", "sur", "cash_flow_volatility")]
+    assert _missing(world, day, **unread) == set()
+    for of, left_out in ((ROA, (5, 6)), (ACCRUALS, (5,))):
+        ours, by_hand = _by_hand(world, day, of, [n for n in range(12) if n not in left_out], **unread)
+        assert ours == pytest.approx(by_hand, rel=1e-5) and ours != before[of[0]]
+
+
+def test_a_report_year_that_failed_its_check_leaves_the_others(world):
+    """No reading of 2017 at all. On 2019-11-29 the twelve quarters are those from the fourth of 2016 to the third of 2019: eight are left, and seven of those whose total
+    assets at both ends are known (not the first of 2018)."""
+    year = {name: {f"2017-{end}": NONE for end in ("03-31", "06-30", "09-30", "12-31")} for name in ci.FIGURES}
+    always = {"sue", "sur", "sales_growth_rank", "revenue_growth_ttm", "margin_change_ttm_ia", "asset_turnover_change_ttm_ia"}
+    assert _missing(world, "2019-11-29", **year) == always | {"roa_volatility", "accrual_volatility"}
+    assert _missing(world, "2019-11-29", **{name: {k: v for k, v in x.items() if k != "2017-12-31"} for name, x in year.items()}) == always
+
+
+def test_an_overdue_report_takes_away_what_needs_the_accounts_of_the_company(world):
     late = _changed(world, drop=pd.Timestamp("2019-06-30"))
     assert not any(math.isnan(x) for x in _values(late, "000001.SZ", "2019-08-30").values())
     for day in ("2019-09-02", "2019-09-30"):
-        assert {n for n, x in _values(late, "000001.SZ", day).items() if not math.isnan(x)} == {"days_since_report", "sin", "announcement_return",
-                                                                                                   "announcement_turnover"}
+        own = _values(late, "000001.SZ", day)
+        assert {n for n, x in own.items() if not math.isnan(x)} == {"days_since_report", "sin", "announcement_return", "announcement_turnover", *ci.OF_OTHERS}
+        before = _values(world[0], "000001.SZ", day)
+        assert all(own[n] == before[n] for n in ("share_growth_1y", "share_growth_20", "issuance_3y"))
+
+
+def test_an_overdue_company_does_not_count_in_its_industry(world):
+    """Its revenue changes nobody's concentration, its own one is that of the others, and with four of them there is none."""
+    day, names = "2019-09-30", ("industry_concentration", "industry_concentration_q")
+    late, other = (_changed(world, drop=pd.Timestamp("2019-06-30"), **x) for x in ({}, {"revenue": {"2019-03-31": 9e9}}))
+    p = late.prices
+    j, i = p.sessions.get_loc(pd.Timestamp(day)), p.symbols.get_loc("000001.SZ")
+    peers = np.flatnonzero((p.industry[:, j] == p.industry[i, j]) & np.isfinite(p.close[:, j]))
+    for name in names:
+        x, y, was = (d.item(name)[peers, j] for d in (late, other, world[0]))
+        assert np.isfinite(x).all() and len(set(x.tolist())) == 1 and x.tolist() == y.tolist() and x[0] != was[0]
+        sales = [s for s in late._of_event({"industry_concentration": "revenue_ttm"}.get(name, "revenue_q"))[[n for n in peers if n != i and p.universe[n, j] and late.current[n, j]], j] if s > 0]
+        assert x[0] == pytest.approx(sum((s / sum(sales)) ** 2 for s in sales), rel=1e-6)
+    counted = [n for n in peers if n != i and p.universe[n, j] and late.current[n, j]]
+    universe = p.universe.copy()
+    universe[counted[4:], j] = False
+    few = ci.Daily(late.table, dataclasses.replace(p, universe=universe))
+    enough = ci.Daily(world[0].table, dataclasses.replace(p, universe=universe))
+    assert all(np.isnan(few.item(n)[peers, j]).all() and np.isfinite(enough.item(n)[peers, j]).all() for n in names)
 
 
 def test_an_older_report_counts_from_the_session_after_its_day_too(world):
@@ -818,7 +954,7 @@ def test_the_three_growths_are_of_four_quarters_each(world):
     p, row = daily.prices, daily.prices.symbols.get_loc("000001.SZ")
     at = daily.table.iloc[daily.at[row, p.sessions.get_loc(pd.Timestamp("2019-09-30"))]]
     assert [at[n] for n in ci.YEARLY_GROWTH] == pytest.approx([y[0] / y[1] - 1, y[1] / y[2] - 1, y[2] / y[3] - 1])
-    assert _missing(world, revenue={"2016-03-31": NONE}) == {"sales_growth_rank"} == _missing(world, total_assets={"2015-06-30": NONE})
+    assert _missing(world, revenue={"2016-03-31": NONE}) == {"sales_growth_rank"} and _missing(world, total_assets={"2015-06-30": NONE}) == set()
 
 
 def test_the_shares_of_a_quarter_are_those_known_when_the_accounts_changed():
@@ -837,13 +973,13 @@ def test_the_shares_of_a_quarter_are_those_known_when_the_accounts_changed():
 
 
 def test_the_long_statistics_need_their_minimum(world):
-    own = world[2][1][lambda f: f["symbol"].eq("000001.SZ")].set_index("report_period")["total_assets"]
+    """The newest quarter on 2019-09-30 is the second of 2019, the last of the twelve the third of 2016. A profit to 30 September that is not read takes away two quarters,
+    one to 31 December one."""
+    def without(*ends: str) -> set[str]:
+        return _missing(world, net_profit_parent=dict.fromkeys(ends, NONE))
 
-    def since(period: str) -> set[str]:
-        return _missing(world, total_assets={str(p.date()): x / 2.5 for p, x in own.items() if p < pd.Timestamp(period)})
-
-    assert "sue" not in since("2016-12-31") and "sue" in since("2017-03-31")                               # ten quarters after the jump, then nine
-    assert "roa_volatility" not in since("2017-06-30") and "roa_volatility" in since("2017-09-30")         # eight, then seven
+    assert "roa_volatility" not in without("2016-09-30", "2017-09-30") and "roa_volatility" in without("2016-09-30", "2017-09-30", "2018-12-31")          # eight, then seven
+    assert "sue" not in without("2016-09-30") and "sue" in without("2016-09-30", "2017-12-31")               # six changes, then five
 
 
 def test_the_answer_to_an_announcement_is_known_at_the_close_of_the_session_after_it(world):

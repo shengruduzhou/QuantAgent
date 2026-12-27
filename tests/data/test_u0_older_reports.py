@@ -269,7 +269,7 @@ def test_the_reader_of_a_place_is_replaced_twice_at_most(small, monkeypatch, cap
         if n == 0:
             with pytest.raises(SystemExit, match="differ in 1 rows"):
                 older.cmd_judge(args)
-        args.third = _filled(folder / "for_readers/third_sheet.csv", small / "third.csv")
+        args.third = _another(_filled(folder / "for_readers/third_sheet.csv", small / "third.csv"), f"third{n}.csv")          # who decides between other two answers anew
         older.cmd_judge(args)
         if n == 0:
             with pytest.raises(SystemExit, match="are void"):
@@ -339,7 +339,14 @@ def test_answers_stand_once_they_are_given(small, monkeypatch, capsys):
     args.answers = [first, second]
     with pytest.raises(SystemExit, match="differ in 1 rows"):
         older.cmd_judge(args)
-    args.more = [args.more[0], _another(args.more[0], "e2.csv")]                    # the second of the further controls after he saw that he differs
+    pair, third = args.more, folder / "for_readers/more_third_sheet.csv"
+    args.more = [*pair, _filled(third, small / "f.csv")]
+    older.cmd_judge(args)
+    (folder / "judgement.json").unlink()
+    args.more = [*pair, _filled(third, small / "f2.csv", {row: "66"})]
+    with pytest.raises(SystemExit, match="reader 3 of more_sheet.csv has answered already"):
+        older.cmd_judge(args)
+    args.more = [pair[0], _another(pair[0], "e2.csv")]                    # the second of the further controls after he saw that he differs
     with pytest.raises(SystemExit, match="reader 2 of more_sheet.csv has answered already"):
         older.cmd_judge(args)
     assert not (folder / "judgement.json").exists()

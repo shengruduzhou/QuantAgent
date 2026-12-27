@@ -380,6 +380,13 @@ def test_a_garbled_further_control_is_an_error_of_the_reader():
     out = check.judge(found, key, (both, both), {}, _shares(found), (more, (garbled, garbled), {}))
     assert out["status"] == "JUDGED" and out["more_answered_wrongly"] == [2, 2] and out["error_rate_of_equal_figures"] == 1 / 600
     assert sum(sum(x) for x in out["unreadable_by_year_and_reader"].values()) == 4
+    # the two others agree on another figure than the program's: who could not read it has not given it
+    good, other = _read(more, readings), _read(more, readings, {0: ("66.00", "元")})
+    one = _read(more, readings, {0: ("unreadable", "")})
+    i = more["row_id"][0]
+    for readers, last, wrong, third in (((one, other), other, [1, 0], 0), ((other, one), other, [0, 1], 0), ((other, good), one, [1, 0], 1), ((other, good), good, [1, 0], 0)):
+        out = check.judge(found, key, (both, both), {}, _shares(found), (more, readers, {i: last[i]}))
+        assert out["more_answered_wrongly"] == wrong and out["third_reader_answered_more_wrongly"] == third, (wrong, third)
 
 
 def test_the_readers_are_told_the_two_words_apart():
