@@ -26,6 +26,8 @@ class Stock:
         (self.close, self.high, self.low, self.raw, self.ret, self.volume, self.turnover, self.amount, self.cap, self.age,
          self.listed, self.tradable) = (np.full(size, NONE) for _ in range(12))
         self.traded, self.universe, self.dividend = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool), {}
+        #: a halt of which the panels have no row: session -> (the last adjusted close, the last market value, the session on which a row came again)
+        self.halt = {}
         #: sessions of which nobody knows whether they paid, or which paid without the panel saying so, each with the reason
         self.unknown_payment = {}
         cash_records = [] if records is None or pd.isna(listed) else sorted((day, paid) for day, paid in zip(records["ex_date"], records["cash_dividend_per_share"]) if paid > 0 and day >= listed)
@@ -41,6 +43,8 @@ class Stock:
             if gone is True:
                 continue
             j = place[day]
+            for silent in range(j if before is None else before + 1, j):               # nothing between the row before and this one: the halt went on
+                self.halt[silent] = (last_close, last_cap, j)
             shares_before = total(days[j - 1]) if j else NONE                          # in the order of time
             shares_now, tradable_now = total(day), tradable(day)
             if volume > 0:
@@ -148,6 +152,15 @@ def r_squared(y, columns):
     return 1 - fsum(e * e for e in regression(y, columns)[1]) / fsum((v - a) ** 2 for v in y)
 
 
+def last_close(s: Stock, j: int) -> float:
+    """The adjusted close of session j; a halted day keeps the last one, also when no row says so."""
+    return s.halt[j][0] if j in s.halt else float(s.close[j])
+
+
+def last_value(s: Stock, j: int) -> float:
+    return s.halt[j][1] if j in s.halt else float(s.cap[j])
+
+
 def trades(s: Stock, first: int, last: int) -> int:
     return sum(s.traded[max(first, 0):last + 1].tolist())
 
@@ -178,20 +191,30 @@ class Everyone:
                     weighted[j].append(s.cap[j - 1] * s.ret[j])
                     weights[j].append(s.cap[j - 1])
         self.m = [fsum(a) / fsum(b) if b else NONE for a, b in zip(weighted, weights)]
-        for name in ("value", "tail", "cost", "industries", "month"):              # each day once
+        #: of a session the first one on which every halt without a row is over, so that the later signal days all see the same
+        self.settled = [max([s.halt[j][2] for s in self.stocks if j in s.halt], default=j) for j in range(size)]
+        for name in ("_value", "tail", "_cost", "industries", "month"):            # each day once
             setattr(self, name, functools.cache(getattr(self, name)))
 
     def month(self, j: int) -> float:
         return math.prod(1 + self.m[d] for d in range(j - 19, j + 1)) - 1
 
-    def value(self, j: int) -> float:
-        """The market value of every stock on the list over that at the end of the first twenty sessions."""
-        then, now = (fsum(s.cap[d] for s in self.stocks if s.cap[d] == s.cap[d]) for d in (19, j))
-        return now / then
+    def value(self, j: int, today: int) -> float:
+        """The market value of every stock on the list over that at the end of the first twenty sessions. A halted one counts with its last value; where no row
+        says that it was halted, that is seen on the day ``today`` if a row has come again by then."""
+        return self._value(j, min(today, self.settled[j]))
 
-    def cost(self, j: int) -> float:
+    def _value(self, j: int, today: int) -> float:
+        def total(d):
+            return fsum(v for s in self.stocks if d not in s.halt or s.halt[d][2] <= today for v in [last_value(s, d)] if v == v)
+        return total(j) / total(19)
+
+    def cost(self, j: int, today: int) -> float:
         """The market's illiquidity in the block that ends with j; each stock's is cut at a cost of 30%."""
-        top, bottom, most = [], [], 29.75 / (0.3 * self.value(j - 20))
+        return self._cost(j, min(today, self.settled[j - 20]))
+
+    def _cost(self, j: int, today: int) -> float:
+        top, bottom, most = [], [], 29.75 / (0.3 * self.value(j - 20, today))
         for s in self.stocks:
             if s.universe[j] and s.cap[j - 20] == s.cap[j - 20]:
                 x = illiquidity(s, j)
@@ -229,9 +252,9 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         return found if len(found) >= 0.75 * k else None
 
     def r(a, b):
-        if j - a < 0 or isnan(s.close[j - a]) or isnan(s.close[j - b]) or trades(s, j - a + 1, j - b) < 0.75 * (a - b):
+        if j - a < 0 or isnan(last_close(s, j - a)) or isnan(last_close(s, j - b)) or trades(s, j - a + 1, j - b) < 0.75 * (a - b):
             return NONE
-        return s.close[j - b] / s.close[j - a] - 1
+        return last_close(s, j - b) / last_close(s, j - a) - 1
 
     for k in (20, 120, 250):
         for name, x in (("turn", s.turnover), ("dtv", s.amount)):
@@ -268,7 +291,7 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         out["beta_down_250"] = regression(y, [x])[0][0]
     own = [log(1 + s.ret[d]) for d in days(250) if s.traded[d] and not isnan(s.ret[d])]
     both = [(log(s.close[d] / s.close[d - 3]), fsum(log(1 + m[n]) for n in (d - 2, d - 1, d))) for d in days(750)
-            if d >= 3 and all(s.traded[n] and not isnan(s.ret[n]) for n in (d - 2, d - 1, d))]
+            if d - 2 >= max(j - 749, 1) and all(s.traded[n] and not isnan(s.ret[n]) for n in (d - 2, d - 1, d))]
     if len(own) >= 187.5 and len(both) >= 562.5:
         y, x = zip(*both)
         out["beta_fp"] = covariance(x, y) / deviation(x) / deviation(y) * deviation(own) / deviation([log(1 + m[d]) for d in days(250)])
@@ -293,13 +316,13 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         spans[start], early = [], start
         while not isnan(r(start, stop)) and early > stop:
             late = early - (20 if early == start else 21)
-            spans[start].append(s.close[j - late] / s.close[j - early] - 1)
+            spans[start].append(last_close(s, j - late) / last_close(s, j - early) - 1)
             early = late
     if spans[230]:
         out["season_other_1"] = mean(spans[230])
     if spans[480] and spans[730]:
         out["season_other_23"] = mean(spans[480] + spans[730])
-    v = [s.close[d] for d in days(250) if not isnan(s.close[d])]                      # also on a halted day, which has the last one
+    v = [last_close(s, d) for d in days(250) if not isnan(last_close(s, d))]           # also on a halted day, which has the last one
     out["high_250"] = s.close[j] / max(v) if trades(s, j - 249, j) >= 187.5 else NONE
     if v := of(s.ret, 20):
         best = sorted(v, reverse=True)
@@ -319,10 +342,10 @@ def _months(out: dict[str, float], s: Stock, j: int, market: Everyone) -> None:
         return dict(zip(rows, regression(y, x)[1]))
 
     def cut(e):
-        return min(illiquidity(s, e), 29.75 / (0.3 * market.value(e - 20)))
+        return min(illiquidity(s, e), 29.75 / (0.3 * market.value(e - 20, j)))
     e_r = residuals({e: tuple(market.month(e - 20 * lag) for lag in range(3)) for e in ends})
-    e_c = residuals({e: tuple(0.25 + 0.3 * market.cost(e - 20 * lag) * market.value(e - 20) for lag in range(3)) for e in ends})
-    rows = {e: tuple(0.25 + 0.3 * cut(e - 20 * lag) * market.value(e - 20) for lag in range(3)) for e in ends
+    e_c = residuals({e: tuple(0.25 + 0.3 * market.cost(e - 20 * lag, j) * market.value(e - 20, j) for lag in range(3)) for e in ends})
+    rows = {e: tuple(0.25 + 0.3 * cut(e - 20 * lag) * market.value(e - 20, j) for lag in range(3)) for e in ends
             if all(not isnan(illiquidity(s, e - 20 * lag)) for lag in range(3))}
     if len(rows) < 27.75:
         return
@@ -337,8 +360,9 @@ def _months(out: dict[str, float], s: Stock, j: int, market: Everyone) -> None:
 
 def _dividends(out: dict[str, float], s: Stock, j: int) -> None:
     """A day of ``unknown_payment`` in (t-250, t] leaves no yield, one in (t-500, t] no start and no stop; so does a first row of a stock listed before it
-    that lies after the window's first day, since the days before that row were not seen either."""
-    if s.listed[j] >= 249 and not any(j - 250 < d <= j for d in s.unknown_payment):    # it was on the list on the first of the 250 sessions
+    that lies after the window's first day, since the days before that row were not seen either. Without a dividend the yield is 0, however short the time
+    since the listing; start and stop need 500 sessions on the list."""
+    if s.listed[j] >= 0 and not any(j - 250 < d <= j for d in s.unknown_payment):
         out["dividend_yield"] = fsum(cash for d, cash in s.dividend.items() if j - 250 < d <= j) / s.cap[j]
     if s.listed[j] >= 499 and not any(j - 500 < d <= j for d in s.unknown_payment):
         last, before = any(j - 250 < d <= j for d in s.dividend), any(j - 500 < d <= j - 250 for d in s.dividend)
@@ -360,10 +384,10 @@ def _others(out: dict[str, float], s: Stock, j: int, stocks: list[Stock], indust
     peers = [x for x, name in zip(stocks, industries) if mine is not None and name == mine and x.universe[j]]
     sizes = [log(x.cap[j]) for x in peers if not isnan(x.cap[j])]
     out["size_ia"] = log(s.cap[j]) - mean(sizes) if len(sizes) >= 5 else NONE
-    year = [x.close[j - 20] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250] + x.close[j - 20]) and trades(x, j - 249, j - 20) >= 172.5]
+    year = [last_close(x, j - 20) / last_close(x, j - 250) - 1 for x in peers if j >= 250 and not isnan(last_close(x, j - 250) + last_close(x, j - 20)) and trades(x, j - 249, j - 20) >= 172.5]
     out["industry_250_20"] = mean(year) if len(year) >= 5 else NONE
     for name, k in (("industry_120", 120), ("industry_leaders_20", 20)):
-        found = [(x.cap[j - k], x.close[j] / x.close[j - k] - 1) for x in peers if j >= k and not isnan(x.cap[j - k] + x.close[j - k]) and trades(x, j - k + 1, j) >= 0.75 * k]
+        found = [(last_value(x, j - k), x.close[j] / last_close(x, j - k) - 1) for x in peers if j >= k and not isnan(last_value(x, j - k) + last_close(x, j - k)) and trades(x, j - k + 1, j) >= 0.75 * k]
         if len(found) >= 5:
             found.sort(key=lambda f: -f[0])
             if k == 20:
@@ -415,5 +439,5 @@ BY_HAND = {
     ("000415.SZ", "2018-07-24"): {"turn_20": NONE, "r_20_0": NONE, "tv_20": NONE, "price": 4.30},
     ("300750.SZ", "2018-09-05"): {
         "price": 61.39, "size": log(61.39 * 2172437000), "age": log(1 + 19 + 31 + 31 + 5), "r_20_0": 61.39 / 71.52 - 1, "turn_60_now": sum(CATL) / 60 / 217243733,
-        "r_80_20": NONE, "turn_120": NONE, "beta_w3": NONE, "dividend_yield": NONE, "dividend_stop": NONE, "season_1": NONE},
+        "r_80_20": NONE, "turn_120": NONE, "beta_w3": NONE, "dividend_yield": 0.0, "dividend_stop": NONE, "season_1": NONE},        # its first dividend had its ex-day on 22 July 2019
 }

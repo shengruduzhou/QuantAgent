@@ -9,7 +9,8 @@ The universe is the study's, that of the signal day (for a daily return that of 
 The same everywhere: a month is 20 sessions, a year 250, three years 750 at most; a window ends with the signal day, whose prices
 are known by 22:00. ``r(a>b)`` is close[-b] / close[-a] - 1 on adjusted closes. ``m`` is the return of the study's universe on a day,
 weighted by the market value of the day before; no risk-free rate is taken off. Only usable days count: the stock traded and the value
-is known; a halted day is left out, not zero. An item is missing when fewer than 75% of the sessions of its window are usable.
+is known; a halted day is left out, not zero. Where the table says that a halted day keeps the last close, it does so also when the panels have no row of it
+(the halts at the end of 2015, where the two panels join), once the stock has its next row; other items do not see such a day, and the first return after it is unknown. An item is missing when fewer than 75% of the sessions of its window are usable.
 A statistic of ``m`` alone uses every session of the window, one of stock and market the usable ones. Deviations divide by n - 1,
 skewness and co-skewness are ratios of plain means. A regressor that is a lag may lie before the window. Prices and shares are those of
 ``factors.fields``, in float64.
@@ -37,10 +38,12 @@ MONTH, HALF_YEAR, YEAR, THREE_YEARS = 20, 120, 250, 750
 QUARTER, OTHER_MONTHS, OTHER_MONTH = 60, 11, 21       # the eleven other months of a year: ten of 21 sessions and, the oldest, one of 20
 USABLE = 0.75                                    # of the sessions of a window
 BLOCK, BLOCKS, LEAST_BLOCKS, LAGS = 5, 150, 52, 4                    # the weeks of the papers
+THREE_DAYS = 3                                   # of the returns of beta_fp, all inside its window
 MONTHS = 37                                      # blocks of 20 sessions in three years, for what the papers do with months
 FEW_SHARES = 150_000                             # raw shares traded on a day
 #: Acharya & Pedersen: the cost of a trade in per cent is 0.25 + 0.30 x illiquidity (per million) x size of the market, 30 at most
 COST, PER_ILLIQUIDITY, MOST_COST, MILLION = 0.25, 0.30, 30.0, 1e6
+AUTOREGRESSION = 2                               # blocks before each of the 37
 TAIL = 0.05
 PEERS, LEADERS = 5, (3, 10)                      # stocks that an industry must have; the largest three tenths of them lead
 COLUMNS = ["symbol", "trade_date", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st", "is_suspended", "suspension_status",
@@ -105,7 +108,7 @@ ITEMS: dict[str, Item] = {
     "beta_down_250": Item("the same on the days with m below its mean over the window", "ratio", "Ang, Chen & Xing 2006; HQZ B.1.2.13"),
     "beta_dm_20": Item("sum of the slopes of ret1 on m of the day before, the day and the day after, over 20 sessions without the last one, at least 15 of the 19 usable", "ratio",
                        "Dimson 1979; HQZ B.1.2.15", "the last day is left out because its day after is not known; HQZ do not say what they do with it"),
-    "beta_fp": Item("correlation of three-day log returns (all three days usable) over 750 sessions x deviation of ln(1 + ret1) over 250 / that of ln(1 + m)", "ratio",
+    "beta_fp": Item("correlation of the 748 three-day log returns that lie in 750 sessions (all three days usable, at least 563 of them) x deviation of ln(1 + ret1) over 250 / that of ln(1 + m)", "ratio",
                     "Frazzini & Pedersen 2014; HQZ B.1.2.14", "shortened: HQZ take the correlation over five years"),
     "price_delay": Item("1 - R2 on m / R2 on m and its four lags, both on the same blocks, those of iv_w3; plain R2", "ratio", "Hou & Moskowitz 2005; LWZ 61",
                         "the program of Green, Hand & Zhang takes the adjusted R2"),
@@ -139,10 +142,10 @@ ITEMS: dict[str, Item] = {
     "season_23": Item("mean of r(500>480) and r(750>730)", "return", "Heston & Sadka 2008; HQZ B.1.3.12", "shortened: HQZ take years two to five"),
     "season_other_23": Item("mean of the returns of 22 spans: 11 cut the same way from sessions 480 to 250 ago and 11 from 730 to 500 ago", "return", "Heston & Sadka 2008; HQZ B.1.3.12",
                             "shortened: HQZ take years two to five"),
-    # dividends, by the ex-day; missing when the stock was not listed on every session looked at, or when it is not known of one of them whether it paid
-    # cash (MARKED to NOT_SEEN above), whatever else is on record
-    "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, each times the total shares of the session before it / (raw close x total shares); "
-                           "missing when it is not known of one of those sessions whether it paid", "per year",
+    # dividends, by the ex-day; missing when it is not known of one of the sessions looked at whether it paid cash (MARKED to NOT_SEEN above), whatever
+    # else is on record, and start and stop also when the stock was not listed on every one of them
+    "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, or since the listing when that is later, each times the total shares of the session before it / (raw close x total shares); "
+                           "zero without one; missing when it is not known of one of those sessions whether it paid", "per year",
                            "Litzenberger & Ramaswamy 1982; LWZ 28", "LWZ: over the market value at the end of the year"),
     "dividend_start": Item("1 with a dividend in the last 250 sessions and none in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 25", "LWZ: calendar years"),
     "dividend_stop": Item("1 with no dividend in the last 250 sessions and one in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 26", "LWZ: calendar years"),
@@ -172,6 +175,11 @@ class Trading:
     traded: np.ndarray
     universe: np.ndarray
     industry: np.ndarray
+    #: for the items that say "a halted day keeps the last close": ``close`` and ``market_cap`` that also have the sessions of a halt of which the panels
+    #: have no row, those between two rows of a stock
+    kept_close: np.ndarray
+    kept_cap: np.ndarray
+    next_row: np.ndarray                         # the first session from this one on that has a row of the stock; ``len(sessions)`` when there is none
 
 
 def _not_known(panel: pd.DataFrame, dividends: pd.DataFrame, sessions: pd.DatetimeIndex, since: np.ndarray, symbols: pd.Index, grid: _Grid, cells: np.ndarray) -> np.ndarray:
@@ -212,15 +220,18 @@ def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame,
     marked = np.logical_or.reduce([put(name) != 0 for name in ("is_suspended", "is_st", "buy_excluded")])          # an unknown mark counts as one
     since = listed.reindex(symbols)
     on_list = np.where(since.notna().to_numpy()[:, None], calendar.get_indexer(sessions) - calendar.searchsorted(since.to_numpy(dtype="datetime64[ns]"))[:, None], np.nan)
-    close = np.where(there, _carry(np.where(traded, raw * factor, np.nan)), np.nan)
+    kept, count = _carry(np.where(traded, raw * factor, np.nan)), len(sessions)
+    close = np.where(there, kept, np.nan)
+    next_row = np.minimum.accumulate(np.where(there, np.arange(count, dtype=np.int32), np.int32(count))[:, ::-1], axis=1)[:, ::-1]
     with np.errstate(divide="ignore", invalid="ignore"):
         age = (sessions.to_numpy()[None] - since.to_numpy(dtype="datetime64[ns]")[:, None]) / np.timedelta64(1, "D")
         total = shares_asof(shares, sessions, symbols, "total_shares").T
         tradable = shares_asof(shares, sessions, symbols, "listed_a_shares").T
         value, cash = raw * total, grid.put(cells, panel["ca_cash_per_share"].where(panel["ca_basis"].eq(DIVIDEND), 0.0).astype(float))
-        return Trading(symbols, sessions, close=close, high=np.where(traded, put("high") * factor, close), low=np.where(traded, put("low") * factor, close),
+        kept_cap = _carry(np.where(traded, value, np.nan))
+        return Trading(symbols, sessions, kept_close=np.where(next_row < count, kept, np.nan), kept_cap=np.where(next_row < count, kept_cap, np.nan), next_row=next_row, close=close, high=np.where(traded, put("high") * factor, close), low=np.where(traded, put("low") * factor, close),
                        raw_close=raw, ret1=close / _before(close) - 1, volume=volume, tradable=tradable, turnover=volume / tradable,
-                       amount=put("amount"), market_cap=np.where(there, _carry(np.where(traded, value, np.nan)), np.nan), age=np.where(age >= 0, age, np.nan),
+                       amount=put("amount"), market_cap=np.where(there, kept_cap, np.nan), age=np.where(age >= 0, age, np.nan),
                        listed=on_list, dividends=np.where(cash > 0, cash * _before(total), 0.0), traded=traded, universe=traded & ~marked & (on_list >= SEASONING),
                        industry=industry_codes(membership, sessions, symbols)[0].T.copy(),
                        not_known=_not_known(panel, dividends, sessions, since.to_numpy(dtype="datetime64[ns]"), symbols, grid, cells))
@@ -297,10 +308,11 @@ class Market:
     block: np.ndarray                            # its return over 5 sessions
     month: np.ndarray                            # and over 20
     tail: np.ndarray                             # common tail risk of 20 sessions
-    size: np.ndarray                             # market value of all A shares at the end of the block before, over that of the first block of the panels
+    size: np.ndarray                             # market value of all A shares at the end of the block before, over that of the first block of the panels;
+                                                 # as known on each session from ``first`` on, x the ends of its 37 blocks and of the two before them
     illiquidity: np.ndarray                      # stocks x sessions, per million CNY, before the cap
-    capped: np.ndarray                           # number of stocks of the universe whose illiquidity the cap cuts,
-    counted: np.ndarray                          # out of so many
+    capped: np.ndarray                           # number of stocks of the universe whose illiquidity the cap cuts in the block that ends then, if any signal day uses it,
+    counted: np.ndarray                          # out of so many; as the last such day sees it
     of_return: np.ndarray                        # innovations of the market's return, sessions from ``first`` on x blocks
     of_illiquidity: np.ndarray
 
@@ -313,13 +325,18 @@ def _illiquidity(p: Trading, i: int, length: int, first: int) -> np.ndarray:
         return _sum(np.where(usable, _windows(impact, length, first), 0.0)) / _enough(usable, length)
 
 
-def _innovations(x: np.ndarray, first: int, size: np.ndarray | None = None) -> np.ndarray:
-    """Residuals of the second-order autoregression of ``x`` over the blocks of each window. With ``size`` it is that of the cost
-    0.25 + 0.30 x size, all three terms with the size of the market that belongs to the first (HQZ B2)."""
-    terms = [_shift(x, MONTH * lag) for lag in range(3)]
+def _ends(x: np.ndarray, first: int) -> np.ndarray:
+    """``x`` at the ends of the 37 blocks of 20 sessions and of the two before them."""
+    return _blocks(x, MONTH, MONTHS + AUTOREGRESSION, first)
+
+
+def _innovations(x: np.ndarray, size: np.ndarray | None = None) -> np.ndarray:
+    """Residuals of the second-order autoregression of ``x`` over the blocks of each window; ``x`` and ``size`` as ``_ends`` gives them. With ``size``
+    it is that of the cost 0.25 + 0.30 x size, all three terms with the size of the market that belongs to the first (HQZ B2)."""
+    terms = [x[:, AUTOREGRESSION - lag:AUTOREGRESSION - lag + MONTHS] for lag in range(AUTOREGRESSION + 1)]
     if size is not None:
-        terms = [COST + PER_ILLIQUIDITY * one * size for one in terms]
-    y, *lags = (_blocks(one, MONTH, MONTHS, first) for one in terms)
+        terms = [COST + PER_ILLIQUIDITY * one * size[:, AUTOREGRESSION:] for one in terms]
+    y, *lags = terms
     usable = np.logical_and.reduce([np.isfinite(one) for one in (y, *lags)])
     n = _enough(usable, MONTHS)
     dy, dx = _centred(y, usable, n), [_centred(one, usable, n) for one in lags]
@@ -331,18 +348,35 @@ def _most(size: np.ndarray) -> np.ndarray:
     return (MOST_COST - COST) / (PER_ILLIQUIDITY * size)
 
 
+def _total(p: Trading, j: int, known: int) -> float:
+    """Market value of all A shares on session ``j``. A stock without a row that day has its last value when session ``known`` or one before it has its next
+    row; on the days until then nobody could tell from the panels that it would come back."""
+    now = p.kept_cap[:, j]
+    return now[np.isfinite(now) & (p.next_row[:, j] <= known)].sum()
+
+
+def _sizes(p: Trading, first: int) -> np.ndarray:
+    """``Market.size``: the total of the block before each end, as known on the signal day, over that of the first block of the panels."""
+    count, missing = len(p.sessions), ~np.isfinite(p.close) & np.isfinite(p.kept_cap)
+    last = np.where(missing, p.next_row, 0).max(axis=0)                                # from this session on every such row is known
+    total = np.array([_total(p, j, max(int(last[j]), j)) for j in range(count)])
+    out = np.full((count - first, MONTHS + AUTOREGRESSION), np.nan, order="F")          # as ``_ends`` lies in memory: a sum depends on it in its last bit
+    for n in range(out.shape[1]):
+        of = np.arange(first, count) - MONTH * (out.shape[1] - n)                      # one block before the end
+        out[of >= 0, n] = total[of[of >= 0]]
+        for row in np.flatnonzero((of >= 0) & (last[np.maximum(of, 0)] > np.arange(first, count))):
+            out[row, n] = _total(p, int(of[row]), first + int(row))
+    return out / _total(p, min(MONTH, count) - 1, first)
+
+
 def market(p: Trading, first: int) -> Market:
     """Only the stocks that count are summed, in the order of their symbols: who else is in the panel changes no digit."""
     count = len(p.sessions)
-    m, value, tail, average = (np.full(count, np.nan) for _ in range(4))
+    m, tail = np.full(count, np.nan), np.full(count, np.nan)
     capped, counted = np.zeros(count, dtype=int), np.zeros(count, dtype=int)
     illiquidity = np.stack([_illiquidity(p, i, MONTH, 0) for i in range(len(p.symbols))]) * MILLION
     with np.errstate(divide="ignore", invalid="ignore"):
-        for j in range(count):
-            now = p.market_cap[:, j]
-            value[j] = now[np.isfinite(now)].sum()
-        size = _shift(value, MONTH) / value[min(MONTH, count) - 1]
-        most, returns = _most(size), []
+        size, returns = _sizes(p, first), []
         for j in range(count):
             r = p.ret1[:, j]
             returns.append(r[p.universe[:, j] & np.isfinite(r)])
@@ -351,19 +385,29 @@ def market(p: Trading, first: int) -> Market:
                 inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(r)
                 m[j] = (w[inside] * r[inside]).sum() / w[inside].sum()
             if j >= MONTH:
-                w, x = p.market_cap[:, j - MONTH], illiquidity[:, j]
-                inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(x)
-                average[j] = (w[inside] * np.minimum(x[inside], most[j])).sum() / w[inside].sum()
-                capped[j], counted[j] = (x[inside] > most[j]).sum(), inside.sum()
                 pooled = np.concatenate(returns[-MONTH:])
                 low = np.quantile(pooled, TAIL) if len(pooled) else 0.0
                 if low < 0:
                     tail[j] = np.log(pooled[pooled < low] / low).mean()
+
+        def average(j: int, most: float) -> tuple[float, int, int]:
+            """The market's illiquidity in the block that ends with ``j``, how many stocks the cap cuts and out of how many."""
+            w, x = p.market_cap[:, j - MONTH], illiquidity[:, j]
+            inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(x)
+            return (w[inside] * np.minimum(x[inside], most)).sum() / w[inside].sum(), (x[inside] > most).sum(), inside.sum()
+
+        averages, found = np.full(size.shape, np.nan, order="F"), {}
+        for (row, n), one in np.ndenumerate(size):
+            j = first + row - MONTH * (size.shape[1] - 1 - n)
+            if np.isfinite(one):
+                if (j, one) not in found:                                              # nearly always the same on all signal days
+                    found[j, one] = average(j, _most(one))
+                averages[row, n], capped[j], counted[j] = found[j, one]
     known, log = np.isfinite(m), np.log1p(m)
     year = _windows(known, YEAR, 0)
     n, month = _enough(year, YEAR), np.prod(1 + _windows(m, MONTH, 0), axis=1) - 1
     return Market(m, _sum(np.where(year, _windows(m, YEAR, 0), 0.0)) / n, _deviation(_centred(_windows(log, YEAR, 0), year, n), n), _sum(_windows(log, 3, 0)),
-                  np.prod(1 + _windows(m, BLOCK, 0), axis=1) - 1, month, tail, size, illiquidity, capped, counted, _innovations(month, first), _innovations(average, first, size))
+                  np.prod(1 + _windows(m, BLOCK, 0), axis=1) - 1, month, tail, size, illiquidity, capped, counted, _innovations(_ends(month, first)), _innovations(averages, size))
 
 
 # -- the items of one stock --------------------------------------------------------------------
@@ -371,7 +415,7 @@ def market(p: Trading, first: int) -> Market:
 def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.ndarray]:
     """float64 values from session ``first`` on; ``_few``, ``_rest`` and ``_least`` are the parts of ``lm``, which needs the other stocks."""
     out: dict[str, np.ndarray] = {}
-    close, ret, traded, amount, turnover, m = p.close[i], p.ret1[i], p.traded[i], p.amount[i], p.turnover[i], market.m
+    close, kept, ret, traded, amount, turnover, m = p.close[i], p.kept_close[i], p.ret1[i], p.traded[i], p.amount[i], p.turnover[i], market.m
     known = traded & np.isfinite(ret)
 
     def window(x: np.ndarray, length: int) -> np.ndarray:
@@ -425,9 +469,10 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     own = _deviation(_centred(window(log, YEAR), usable, n), n)
     three = np.log(close / _shift(close, 3))
     whole = known & np.isfinite(three) & np.isfinite(market.three_days) & (_shift(known.astype(float), 1) == 1) & (_shift(known.astype(float), 2) == 1)
-    usable = window(whole, THREE_YEARS)
+    inside = THREE_YEARS - THREE_DAYS + 1                                              # the first of the three days is in the window too
+    usable = window(whole, inside)
     n = _enough(usable, THREE_YEARS)
-    dy, dx = _centred(window(three, THREE_YEARS), usable, n), _centred(window(market.three_days, THREE_YEARS), usable, n)
+    dy, dx = _centred(window(three, inside), usable, n), _centred(window(market.three_days, inside), usable, n)
     out["beta_fp"] = _sum(dy * dx) / np.sqrt(_sum(dy * dy) * _sum(dx * dx)) * own / market.deviation[first:]
 
     def blocks(x: np.ndarray) -> np.ndarray:
@@ -455,7 +500,7 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
         n = _enough(usable, MONTHS)
         dy, dx = _centred(y, usable, n), _centred(x, usable, n)
         out[name] = _sum(dy * dx) / _sum(dx * dx)
-    own = _innovations(np.minimum(market.illiquidity[i], _most(market.size)) , first, market.size)
+    own = _innovations(np.minimum(_ends(market.illiquidity[i], first), _most(market.size)), market.size)
     usable = np.logical_and.reduce([np.isfinite(x) for x in (y, own, market.of_return, market.of_illiquidity)])
     n = _enough(usable, MONTHS)
     r, e_i, e_r, e_c = (_centred(x, usable, n) for x in (y, own, market.of_return, market.of_illiquidity))
@@ -472,17 +517,17 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     def every_day_known(k: int) -> np.ndarray:
         return ~window(p.not_known[i] > 0, k).any(axis=1)
 
-    out["dividend_yield"] = np.where((on_list >= YEAR - 1) & every_day_known(YEAR), _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
+    out["dividend_yield"] = np.where((on_list >= 0) & every_day_known(YEAR), _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
     out["dividend_start"], out["dividend_stop"] = (np.where((on_list >= 2 * YEAR - 1) & every_day_known(2 * YEAR) & np.isfinite(_shift(paid, 2 * YEAR)[first:]), x, np.nan) for x in (last & ~before, before & ~last))
 
     # past returns
     def past(a: int, b: int) -> np.ndarray:
-        return _past(close, traded, a, b)[first:]
+        return _past(kept, traded, a, b)[first:]
 
     def others(b: int) -> np.ndarray:
         """Sum of the returns of the eleven spans that end ``b`` sessions ago; the days with a trade are counted over all of them."""
         ends = [*(b + OTHER_MONTH * n for n in range(OTHER_MONTHS)), b + YEAR - MONTH]
-        spans = [_shift(close, late) / _shift(close, early) - 1 for late, early in zip(ends, ends[1:])]
+        spans = [_shift(kept, late) / _shift(kept, early) - 1 for late, early in zip(ends, ends[1:])]
         return np.where(np.isfinite(past(ends[-1], b)), np.sum(spans, axis=0)[first:], np.nan)
 
     out |= {name: past(*ends) for name, ends in PAST.items()}
@@ -490,7 +535,7 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     out["season_other_1"] = others(0) / OTHER_MONTHS
     out["season_23"] = (past(500, 480) + past(750, 730)) / 2
     out["season_other_23"] = (others(YEAR) + others(2 * YEAR)) / (2 * OTHER_MONTHS)
-    out["high_250"] = close[first:] / np.fmax.reduce(window(close, YEAR), axis=1) * np.where(np.isfinite(_enough(window(traded, YEAR), YEAR)), 1.0, np.nan)
+    out["high_250"] = close[first:] / np.fmax.reduce(window(kept, YEAR), axis=1) * np.where(np.isfinite(_enough(window(traded, YEAR), YEAR)), 1.0, np.nan)
     usable = window(known, MONTH)
     best = np.sort(np.where(usable, window(ret, MONTH), -np.inf), axis=1)
     enough = np.isfinite(_enough(usable, MONTH))
@@ -558,20 +603,20 @@ def compute(p: Trading, first: int, make: Callable[[str, tuple[int, int]], np.nd
         for k, most in largest.items():
             out[f"lm_{k}"][:] = parts[f"_few_{k}"] + parts[f"_rest_{k}"] / (most + 1)
         size = np.log(p.market_cap)
-        past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH)}
-        months = _past(p.close, p.traded, *PAST["r_250_20"])
+        past = {k: _past(p.kept_close, p.traded, k, 0) for k in (HALF_YEAR, MONTH)}
+        months = _past(p.kept_close, p.traded, *PAST["r_250_20"])
         for n, j in enumerate(range(first, len(p.sessions))):
             out["size_ia"][:, n] = size[:, j] - _of_industry(p, j, size[:, j])
             out["industry_250_20"][:, n] = _of_industry(p, j, months[:, j])
             for name, k in (("industry_120", HALF_YEAR), ("industry_leaders_20", MONTH)):
-                then = p.market_cap[:, j - k] if j >= k else np.full(shape[0], np.nan)
+                then = p.kept_cap[:, j - k] if j >= k else np.full(shape[0], np.nan)
                 out[name][:, n] = _of_industry(p, j, past[k][:, j], then, leaders=k == MONTH)
     return out
 
 
 # -- the stored table --------------------------------------------------------------------------------
 
-FOLDER = "u0/published_items_v1"                 # under runtime/data
+FOLDER = "u0/published_items_v2"                 # under runtime/data; v1 stays on file, it left three rows of the table unfollowed (ALPHA_C37 section 12)
 MANIFEST_SHA256 = "not built yet"                # of its manifest.json, which holds the hash of every other file
 
 
