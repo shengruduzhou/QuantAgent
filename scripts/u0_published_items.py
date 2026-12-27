@@ -5,7 +5,8 @@
   check   P0 to P3, the figures of P4, and P6 to checks.json beside them; when P0, P1 and P2 pass, the manifest without which nothing can be loaded; proof.json last
   gates   P0 to P6 to gates.json, which a study reads beside the hash of the table. It passes when somebody has read the extremes: --causes is a json file
           {"checks_sha256": of the checks.json that was read, "items": {name: {"cause": why its values are that far out, "fault": whether one of them is wrong}}};
-          without it P4 is null and gates.json waits: it may be written again
+          without it P4 is null and gates.json waits: it may be written again. With it the comparison with the first table must be there and have passed
+          (u0_published_items_compare.py, compared.json)
 
 P0 the inputs are those of ``fields.build`` · P1 the plain program of u0_published_items_plain.py on random stock-days,
 with more of them from young stocks and from windows with a halt that has no rows · P2 the same from
@@ -54,6 +55,8 @@ NO_ROWS = ({2016: 5653, 2017: 93}, 140)
 REASONS = {pi.MARKED: "marked", pi.MOVED: "moved", pi.NOT_ENTERED: "record only", pi.NOT_SEEN: "first row"}
 PAIRS, MORE, SEED, WORKERS = 400, 50, 37, 8      # stock-days of P1: of all that are scored, and of each of ``harder``
 QUANTILES, EXTREMES, LEAST_COVERAGE, ALIKE, EVERY = (0.001, 0.01, 0.5, 0.99, 0.999), 20, 0.6, 0.99, 5
+#: the first table, which left three rows of the item-by-item table unfollowed, and the comparison of the second one with it
+OLD, OLD_SHA256, COMPARED = "u0/published_items_v1", "152bc0e64a3c904c9bf2032c20ba548c1ce5c6a7973767473c052738d6acb9a2", "compared.json"
 UNCHECKED, STOCKS, SESSIONS, CHECKS, MANIFEST, GATES = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "checks.json", "manifest.json", "gates.json"
 
 
@@ -464,6 +467,14 @@ def not_of_one_run(args: argparse.Namespace, name: str, checks: dict, proof: dic
     return [what for what, good in agree.items() if not good]
 
 
+def compared_with_the_first(folder: Path, manifest_sha256: str) -> dict[str, str]:
+    path = folder / COMPARED
+    said = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if said.get("passed") is not True or said.get("new") != manifest_sha256 or said.get("old") != OLD_SHA256:
+        raise SystemExit(f"{path} does not say that this table was compared with the first one and passed")
+    return {"file": COMPARED, "sha256": hash_file(path)}
+
+
 def cmd_gates(args: argparse.Namespace) -> None:
     """P0, P1, P2, P4 and P5 can fail the table. An item with too little coverage drops out of a study (P3), and P6 only names what is alike."""
     target = args.out / GATES
@@ -480,6 +491,7 @@ def cmd_gates(args: argparse.Namespace) -> None:
     items = pi.load(args.out, hash_file(args.out / name), name)
     if other := not_of_one_run(args, name, checks, proof):
         raise SystemExit(f"the files do not belong together: {'; '.join(other)}")
+    compared = None if args.causes is None else compared_with_the_first(args.out, hash_file(args.out / name))
     gates = {
         "P0": checks["P0"],
         "P1": {"passed": checks["P1"]["passed"], "stock_days": checks["P1"]["pairs"], "beside": checks["P1"]["beside"], "seed": checks["P1"]["seed"], "values_compared": sum(x["both"] for x in checks["P1"]["items"].values()),
@@ -493,7 +505,7 @@ def cmd_gates(args: argparse.Namespace) -> None:
         "P5": by_hand(items),
         "P6": {"passed": True, "threshold": checks["P6"]["threshold"], "alike": checks["P6"]["pairs"]}}
     passed = name == MANIFEST and all(gate["passed"] for gate in gates.values())
-    write_json(target, {"passed": passed, "table": {"file": name, "sha256": hash_file(args.out / name)}, "gates": gates, "checked_at_commit": checks["commit"], **state})
+    write_json(target, {"passed": passed, "table": {"file": name, "sha256": hash_file(args.out / name)}, "compared": compared, "gates": gates, "checked_at_commit": checks["commit"], **state})
     print(GATES, hash_file(target), "passed" if passed else "FAILED", {gate: x["passed"] for gate, x in gates.items()})
     if not passed:
         raise SystemExit(3)

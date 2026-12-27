@@ -311,6 +311,14 @@ def test_another_number_of_days_without_a_row_stops_the_run(files, monkeypatch):
     assert not files.out.exists()
 
 
+def test_the_check_too_stops_at_another_number_of_days_without_a_row(files, monkeypatch):
+    table.cmd_build(files)
+    monkeypatch.setattr(table, "NO_ROWS", (table.NO_ROWS[0], 5))
+    with pytest.raises(SystemExit, match="stop and ask.*2016: 7"):
+        table.cmd_check(files)
+    assert _nothing_is_left(files)
+
+
 def test_the_plain_program_looks_at_young_stocks_and_at_halts_without_rows(built, world):
     p, everywhere = built[0], np.ones((len(NAMES), len(SESSIONS) - FIRST), bool)
     young, near, far = table.harder(p, FIRST, everywhere).values()
@@ -778,6 +786,17 @@ def test_the_result_of_the_gates(files, built, monkeypatch):
     files.causes, path = files.out.parent / "causes.json", files.out / table.GATES
     causes = {"checks_sha256": table.hash_file(files.out / "checks.json"), "items": {name: {"cause": "made up", "fault": False} for name in pi.ITEMS}}
 
+    right_comparison = {"passed": True, "old": table.OLD_SHA256, "new": table.hash_file(files.out / "manifest.json")}
+    files.causes.write_text(table.json.dumps(causes))
+    path.unlink()
+    for wrong in (None, {**right_comparison, "passed": False}, {**right_comparison, "old": "0"}, {**right_comparison, "new": "0"}, {}):
+        if wrong is not None:
+            (files.out / table.COMPARED).write_text(table.json.dumps(wrong))
+        with pytest.raises(SystemExit, match="compared with the first one and passed"):
+            table.cmd_gates(files)
+        assert not path.exists()
+    (files.out / table.COMPARED).write_text(table.json.dumps(right_comparison))
+
     def run(causes=causes, by_hand=right) -> dict:
         path.unlink(missing_ok=True)
         files.causes.write_text(table.json.dumps(causes))
@@ -788,7 +807,8 @@ def test_the_result_of_the_gates(files, built, monkeypatch):
             assert stopped.code == 3, stopped.code
         return table.json.loads(path.read_text())
     found = run()
-    assert list(found) == ["passed", "table", "gates", "checked_at_commit", "commit"] and found["passed"] is True and list(found["gates"]) == [f"P{n}" for n in range(7)] and all(x["passed"] is True for x in found["gates"].values())
+    assert found["compared"] == {"file": "compared.json", "sha256": table.hash_file(files.out / "compared.json")} and waits["compared"] is None
+    assert list(found) == ["passed", "table", "compared", "gates", "checked_at_commit", "commit"] and found["passed"] is True and list(found["gates"]) == [f"P{n}" for n in range(7)] and all(x["passed"] is True for x in found["gates"].values())
     assert found["table"] == {"file": "manifest.json", "sha256": table.hash_file(files.out / "manifest.json")}
     assert forms["P1"].items() <= found["gates"]["P1"]["unknown_payments"].items() and len(found["gates"]["P1"]["unknown_payments"]["record_only"]) == 2
     assert found["gates"]["P1"]["stock_days"] == 25 and list(found["gates"]["P1"]["beside"].values()) == [5, 5, 5] and found["gates"]["P1"]["disagree"] == 0 and found["gates"]["P5"]["figures"] == 2
@@ -838,6 +858,8 @@ def _only_files_of_one_run(files, path) -> None:
     causes = table.json.loads(files.causes.read_text())
     for file, content, what in [
             (checks, empty, "checks.json, by the manifest; the days of checks.json; the stock-days of P1"), (checks, {**said, "runtime": 0}, "checks.json, by the manifest"),
+            *((checks, {**said, "P1": {**said["P1"], "beside": beside}}, "checks.json, by the manifest; the stock-days of P1 in checks.json$") for beside in (
+                {}, {**said["P1"]["beside"], "listed fewer than 250 sessions": 4}, dict(list(said["P1"]["beside"].items())[1:]))),
             (proof, {"passed": True}, "the days of proof.json; the cells of proof.json; the inputs and the code of proof.json; the table of proof.json; cut_days.parquet"),
             *((proof, {**proven, "code": code}, "the inputs and the code of proof.json") for code in (
                 {}, {**proven["code"], "another.py": "0"}, dict(list(proven["code"].items())[1:]), {**proven["code"], "scripts/u0_published_items.py": "0"})),
@@ -899,7 +921,7 @@ def test_only_cells_with_a_cause_may_differ_from_the_first_table(files, tmp_path
     before.__file__ = pi.__file__
     monkeypatch.setitem(sys.modules, before.__name__, before)
     exec(compile(text, before.__name__, "exec"), before.__dict__)
-    first = files.data / compare.OLD
+    first = files.data / table.OLD
 
     def old_table(spoil=lambda arrays: None) -> list[str]:
         table.shutil.rmtree(first, ignore_errors=True)
@@ -911,15 +933,26 @@ def test_only_cells_with_a_cause_may_differ_from_the_first_table(files, tmp_path
             np.save(first / f"{name}.npy", x)
             about["extra"]["file_sha256"][f"{name}.npy"] = table.hash_file(first / f"{name}.npy")
         (first / table.MANIFEST).write_text(table.json.dumps(about))
-        monkeypatch.setattr(compare, "OLD_SHA256", table.hash_file(first / table.MANIFEST))
-        (files.out / compare.RESULT).unlink(missing_ok=True)
+        monkeypatch.setattr(table, "OLD_SHA256", table.hash_file(first / table.MANIFEST))
+        (files.out / table.COMPARED).unlink(missing_ok=True)
         try:
             compare.main()
         except SystemExit as stopped:
             assert stopped.code == 3, stopped.code
-        return table.json.loads((files.out / compare.RESULT).read_text())
+        return table.json.loads((files.out / table.COMPARED).read_text())
     monkeypatch.setattr(compare, "code_state", lambda: {"commit": "none"})
     monkeypatch.setattr("sys.argv", ["x", "--data", str(files.data)])
+    monkeypatch.setattr(compare, "COUNTED", {"dividend_yield": ("newly present", 0)})
+    monkeypatch.setattr(compare, "NO_VALUE", {})
+    count = old_table()["the auditor's counts"]["dividend_yield"]["found"]
+    assert count > 100
+    for auditor, no_value, good in ((count, {}, True), (count + 1, {}, False), (count + 188, {"689009.SH": {"stock-days": 188}}, False)):          # the last: explained by days that are not there
+        monkeypatch.setattr(compare, "COUNTED", {"dividend_yield": ("newly present", auditor)})
+        monkeypatch.setattr(compare, "NO_VALUE", no_value)
+        found = old_table()
+        assert found["passed"] is good and found["without a cause"] == {} and bool(found["counts that come out otherwise"]) is not good
+    monkeypatch.setattr(compare, "COUNTED", {"dividend_yield": ("newly present", count)})
+    monkeypatch.setattr(compare, "NO_VALUE", {})
     found = old_table()
     assert found["passed"] and found["without a cause"] == {}
     changed = {"dividend_yield", "beta_fp", *compare.CLOSES, *compare.OF_PEERS, *compare.LIQUIDITY}
@@ -932,5 +965,23 @@ def test_only_cells_with_a_cause_may_differ_from_the_first_table(files, tmp_path
         arrays["dividend_start"][0, 5] = np.nan
         arrays["dividend_yield"][young, late] += 1                                                 # it has been listed for 250 sessions
         arrays["r_20_0"][0, t] = 0.5
+        assert np.isnan(arrays["turn_250"][young, 0])
+        arrays["turn_250"][young, 0] = 0.5                                                          # no longer there
     found = old_table(spoil)
-    assert not found["passed"] and found["without a cause"] == {"turn_20": 1, "dividend_start": 1, "dividend_yield": 1, "r_20_0": 1}
+    assert not found["passed"] and found["without a cause"] == {"turn_20": 1, "dividend_start": 1, "dividend_yield": 1, "r_20_0": 1, "turn_250": 1}
+    (files.out / table.COMPARED).unlink()
+    monkeypatch.setattr(table, "OLD_SHA256", "0")
+    with pytest.raises(SystemExit, match="is not the first table"):
+        compare.main()
+    assert not (files.out / table.COMPARED).exists()
+
+
+def test_young_stock_days_without_a_market_value_are_named(built):
+    from scripts import u0_published_items_compare as compare
+
+    p, i = built[0], NAMES.index(YOUNG)
+    everywhere, cap, found = np.ones((len(NAMES), len(SESSIONS) - FIRST), bool), p.market_cap.copy(), built[1]["dividend_yield"].copy()
+    cap[i, 1100:1104] = found[i, 1100 - FIRST:1104 - FIRST] = np.nan
+    named = {"stock-days": 4, "first": str(SESSIONS[1100].date()), "last": str(SESSIONS[1103].date())}
+    assert compare.without_a_value(dataclasses.replace(p, market_cap=cap), FIRST, everywhere, found) == {YOUNG: named}
+    assert compare.without_a_value(p, FIRST, everywhere, found) == {YOUNG: {**named, "with a market value": True}}
