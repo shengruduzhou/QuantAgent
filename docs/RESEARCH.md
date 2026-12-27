@@ -74,6 +74,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 - [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：设计写于第一轮的裁决之前，2026-12-27 登记（`794c2647`），同日裁决**有效**：净超额 +10.27 pp/年，95% [4.10, 16.42]；
   未过的还是 DSR 与年内回撤两道闸门，不得冻结为候选；三个财报项没有证明有用；与第一轮的每日超额相关 0.94，不是独立的证实。
   Runner：`scripts/alpha_c34.py {pin | check | run} --out DIR`。
+- [ALPHA_C35](research/preregistrations/ALPHA_C35_preregistration.md)（同一份名单在次日上午成交，还是等到收盘）：设计写于第一轮的裁决之前，2026-12-27 裁决**上午更差**：每年 −0.82 pp，登记区间 [−1.53, −0.28]（逐日的较宽区间含零，证据不强）；
+  成交仍放在收盘，问题二（按上午的标签重新学）按写死的表不运行。N = 321。全部数字与不能据此声称的在 EXPERIMENT_LEDGER。Runner：`scripts/alpha_c35.py`。
 - [ALPHA_C37](research/preregistrations/ALPHA_C37_preregistration.md)（混合多因子模型：公开文献的指标、公司财报、资金与持有人、自己的因子）：**草案，未登记**，设计写于第一轮的裁决之前；无论前几轮的裁决如何都运行。还没有程序。它取代 ALPHA_C36。
 - [ALPHA_C38](research/preregistrations/ALPHA_C38_preregistration.md)（从日线与小时线的序列里直接学出来的短周期因子，与 ALPHA_C37 各占一半；这一族的最后一轮）：**草案，未登记**，写于第一轮裁决之前；前几轮的裁决如何都运行。
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（因子风险模型）：**结束**。C1、C2 均 **REJECTED**
