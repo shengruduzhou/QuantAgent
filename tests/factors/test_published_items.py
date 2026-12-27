@@ -216,6 +216,14 @@ def test_a_case_that_the_text_does_not_know_stops_the_run(files, monkeypatch):
     assert not files.out.exists()
 
 
+@pytest.mark.parametrize("reason", ["moved", "record only"])
+def test_a_registered_day_that_is_no_longer_found_stops_the_run(files, monkeypatch, reason):
+    monkeypatch.setattr(table, "NO_MARK", {**table.NO_MARK, reason: table.NO_MARK[reason] | {(PLAIN, "2016-03-01")}})
+    with pytest.raises(SystemExit, match=rf"stop and ask.*'{reason}'.*\[\('{PLAIN}', '2016-03-01'\)\]"):
+        table.cmd_build(files)
+    assert not files.out.exists()
+
+
 def test_the_cost_of_a_stock_that_hardly_trades_is_cut(built):
     market = pi.market(built[0], FIRST)
     assert 0 < market.capped.sum() < market.counted.sum() / 50
@@ -589,6 +597,19 @@ def test_the_proof_does_not_pass_when_another_gate_fails(files, monkeypatch, gat
     assert table.json.loads((files.out / table.PROOF).read_text())["passed"] is False and not (files.out / "manifest.json").exists()
 
 
+@pytest.mark.parametrize("reason", ["marked", "moved", "record only", "first row"])
+def test_the_two_programs_must_find_the_same_unknown_days(files, monkeypatch, reason):
+    """P1 fails on one day that only the plain program finds, although no value differs."""
+    table.cmd_build(files)
+    honest = table.against_the_plain_program
+    monkeypatch.setattr(table, "against_the_plain_program", lambda items, world, universe, unknown, pairs: honest(items, world, universe, {**unknown, reason: unknown[reason][1:]}, pairs))
+    with pytest.raises(SystemExit):
+        table.cmd_check(files)
+    found = table.json.loads((files.out / "checks.json").read_text())["P1"]
+    assert found["passed"] is False and found["unknown_payments"]["both_programs_agree"] is False and found["disagreements"] == []
+    assert not (files.out / "manifest.json").exists()
+
+
 @pytest.mark.parametrize("skip", ["an item", "a stock"])
 def test_what_was_not_compared_makes_the_proof_fail(files, monkeypatch, skip):
     """The number of cells to compare is counted on the inputs beforehand, not taken from the comparison."""
@@ -703,6 +724,8 @@ def _only_files_of_one_run(files, path) -> None:
     for file, content, what in [
             (checks, empty, "checks.json, by the manifest; the days of checks.json; the stock-days of P1"), (checks, {**said, "runtime": 0}, "checks.json, by the manifest"),
             (proof, {"passed": True}, "the days of proof.json; the cells of proof.json; the inputs and the code of proof.json; the table of proof.json; cut_days.parquet"),
+            *((proof, {**proven, "code": code}, "the inputs and the code of proof.json") for code in (
+                {}, {**proven["code"], "another.py": "0"}, dict(list(proven["code"].items())[1:]), {**proven["code"], "scripts/u0_published_items.py": "0"})),
             (proof, {**proven, "days": ["2019-04-26"]}, "the days of proof.json"), (proof, {**proven, "outputs": {f"{pi.FOLDER}/manifest.json": "0"}}, "the table of proof.json"),
             (proof, {**proven, "values": {**proven["values"], "sha256": "0"}}, "cut_days.parquet"), (files.out / table.REBUILT, None, "cut_days.parquet")]:
         before = file.read_bytes()
@@ -729,11 +752,15 @@ def test_the_files_are_named_as_they_lie_under_the_data(files, tmp_path, monkeyp
 
 # -- three real companies by hand ------------------------------------------------------------------------
 
+#: The manifest of 2026-12-27. It stands here and in docs/DATA.md: the proof names the builder's files, so none of them may change any more.
+BUILT = "152bc0e64a3c904c9bf2032c20ba548c1ce5c6a7973767473c052738d6acb9a2"
+
+
 @pytest.fixture(scope="module")
 def items():
-    if not (table.DATA / pi.FOLDER / "manifest.json").exists() or len(pi.MANIFEST_SHA256) != 64:
+    if not (table.DATA / pi.FOLDER / "manifest.json").exists():
         pytest.skip("the table is not on this computer")
-    return pi.load(table.DATA / pi.FOLDER)
+    return pi.load(table.DATA / pi.FOLDER, BUILT)
 
 
 def test_three_companies_by_hand(items):
