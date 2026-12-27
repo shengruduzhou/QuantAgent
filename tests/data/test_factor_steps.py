@@ -37,12 +37,12 @@ def market(monkeypatch):
 def test_a_difference_above_half_a_percent_is_listed_and_one_below_is_not(market):
     rows, compared = steps.listed(*market)
     assert rows.columns.tolist() == steps.COLUMNS and NAMES[BELOW] not in set(rows["symbol"])
-    assert compared == {"pairs": 4 * 119 - 1, "our steps": 3, "our steps on days that the second source lacks": 0}
+    assert compared == {"pairs": 4 * 119 - 1, "our steps": 3, "pairs with a trade of ours between that the second source lacks": 1}
     above, listed, paid, later = (rows.iloc[k] for k in range(4))
     assert (above["symbol"], above["trade_date"], above["third_supports"], above["in_errata"], above["is_st"], above["in_universe"]) == (NAMES[ABOVE], SESSIONS[50], "second", True, True, True)
     assert above["step_ours"] == pytest.approx(1.1066) and above["step_second"] == pytest.approx(1.1)
     assert (listed["symbol"], listed["in_errata"], listed["third_supports"]) == (NAMES[LISTED], True, "none") and np.isnan(listed["step_third"])    # the third source ends before
-    assert (paid["unrecorded_payment"], paid["in_errata"], paid["step_ours"]) == (True, False, 1.0) and np.isnan(paid["step_second"])
+    assert (paid["unrecorded_payment"], paid["in_errata"], paid["step_ours"]) == (True, False, 1.0) and paid["step_second"] == 1.0
     assert later["trade_date"] == pd.Timestamp("2025-10-31") and later["third_supports"] == "second" and pd.isna(later["is_st"]) and pd.isna(later["in_universe"])
     said = steps.about(rows)
     assert said["more than 0.5%"] == {"all": 1, "ours": 0, "second": 1, "none": 0} and said["more than 2.0%"]["all"] == 0 and len(said["not among the differences"]) == 3
@@ -52,7 +52,16 @@ def test_a_step_during_a_halt_falls_on_the_next_trade(market):
     p, ours, second, *_ = market
     p.traded[ABOVE, 48:53] = False
     rows, _ = steps.differences(ours, second, p.traded)
-    assert [(i, j, before) for i, j, before, *_ in rows] == [(ABOVE, 53, 47)]
+    assert [row[:4] for row in rows] == [(ABOVE, 53, 47, 53)]
+
+
+def test_a_payment_that_shows_up_after_a_gap_of_the_second_source_is_listed_once_on_its_day(market):
+    p, ours, second, *_ = market
+    second[PAID, 68:75], second[PAID, 75:] = np.nan, 1.007
+    rows = steps.listed(*market)[0].query("symbol == @NAMES[@PAID]")
+    assert rows["trade_date"].tolist() == [SESSIONS[70], pd.Timestamp("2025-10-31")] and rows["step_second"].tolist() == [1.007, 1.007] and rows["unrecorded_payment"].tolist() == [True, False]
+    with pytest.raises(SystemExit, match="between the same two"):
+        steps.differences(ours, second, p.traded, {PAID: {70, 71}})
 
 
 def test_a_listed_day_inside_a_halt_is_listed_and_one_without_a_row_stops_the_run(market):
@@ -60,7 +69,7 @@ def test_a_listed_day_inside_a_halt_is_listed_and_one_without_a_row_stops_the_ru
     p.traded[LISTED, 58:62] = False
     second[LISTED, 58:62] = np.nan
     row = steps.listed(*market)[0].iloc[1]
-    assert (row["trade_date"], row["step_ours"], row["third_supports"]) == (SESSIONS[60], 1.2, "none") and np.isnan(row["step_second"])
+    assert (row["trade_date"], row["step_ours"], row["third_supports"]) == (SESSIONS[60], 1.2, "none") and row["step_second"] == 1.2
     ours[LISTED, 60] = np.nan
     with pytest.raises(SystemExit, match="no row"):
         steps.listed(*market)

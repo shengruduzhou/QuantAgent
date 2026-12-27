@@ -42,7 +42,7 @@ LARGER_THAN, EQUAL = 0.005, 0.003                # a difference; the third sourc
 COLUMNS = ["symbol", "trade_date", "step_ours", "step_second", "step_third", "third_supports", "in_errata", "unrecorded_payment", "is_st", "in_universe"]
 RULE = (f"Every two neighbouring days with a trade and a factor in both sources, 2012-01-04 to 2025-08-29, are compared: step = factor / factor of the day before. Listed: "
         f"|step_ours / step_second - 1| > {LARGER_THAN}; every row of factor_errata.csv; every day that published_items finds with a cash dividend on record that the panel does not have "
-        f"('record only'). A day once. A listed day inside a halt has the steps since the last trade before it, missing where a source has no such day. third_supports: the nearer of the two when the third source is within {EQUAL} of it, else none; none also where it has no data. A row after "
+        f"('record only'). A day once. A listed day between two compared days, in a halt or where the second source has no bar, has the steps from the one to the other, and that pair stands under this day alone. third_supports: the nearer of the two when the third source is within {EQUAL} of it, else none; none also where it has no data. A row after "
         f"the panel's last day has the steps of factor_errata.csv and neither is_st nor in_universe. Listed means that the sources differ, not that ours is wrong.")
 HORIZONS, BEFORE, OWN, LIMIT_60 = (5, 20, 60), 60, 250, 0.001
 
@@ -50,25 +50,26 @@ HORIZONS, BEFORE, OWN, LIMIT_60 = (5, 20, 60), 60, 250, 0.001
 # -- the list -----------------------------------------------------------------------------------------------
 
 def differences(ours: np.ndarray, second: np.ndarray, traded: np.ndarray, more: Mapping[int, set[int]] | None = None) -> tuple[list[tuple], dict[str, int]]:
-    """Rows ``stock, day, day before, step_ours, step_second`` where the two differ by more than ``LARGER_THAN``, and the days ``more`` of a stock whatever they show.
-    All arrays: stocks x sessions, factors. A day without a trade has no step: it falls on the next one with a trade."""
-    out, compared = [], {"pairs": 0, "our steps": 0, "our steps on days that the second source lacks": 0}
+    """Rows ``stock, day, from, to, step_ours, step_second`` where the two differ by more than ``LARGER_THAN``, and the days ``more`` of a stock whatever they show.
+
+    All arrays: stocks x sessions, factors. ``from`` and ``to`` are neighbours among the days with a trade and a factor in both sources, and ``day`` is ``to``. One of the days ``more``
+    that lies between the two, in a halt or where the second source has no bar, takes the steps of the pair, and the pair is listed under that day alone.
+    """
+    out, compared = [], {"pairs": 0, "our steps": 0, "pairs with a trade of ours between that the second source lacks": 0}
     for i in range(len(ours)):
         own = np.flatnonzero(traded[i] & np.isfinite(ours[i]))
-        both, wanted = own[np.isfinite(second[i, own])], set((more or {}).get(i, ()))
+        both, day_of = own[np.isfinite(second[i, own])], {}
         a, b = (x[i, both[1:]] / x[i, both[:-1]] for x in (ours, second))
         compared["pairs"] += len(a)
         compared["our steps"] += int((np.abs(a - 1) > 1e-6).sum())
-        moves = own[1:][np.abs(ours[i, own[1:]] / ours[i, own[:-1]] - 1) > 1e-6]
-        compared["our steps on days that the second source lacks"] += len(np.setdiff1d(moves, both))
-        for k in np.flatnonzero((np.abs(a / b - 1) > LARGER_THAN) | np.isin(both[1:], list(wanted))):
-            out.append((i, int(both[k + 1]), int(both[k]), a[k], b[k]))
-            wanted.discard(int(both[k + 1]))
-        for day in sorted(wanted):                                                          # halted that day, or the second source has no such day
-            if not np.isfinite(ours[i, day]) or not (at := int(np.searchsorted(own, day))):
-                raise SystemExit(f"stock {i} has no row on session {day}, or no trade before it")
-            before = int(own[at - 1])
-            out.append((i, day, before, ours[i, day] / ours[i, before], second[i, day] / second[i, before]))
+        compared["pairs with a trade of ours between that the second source lacks"] += int((np.diff(np.searchsorted(own, both)) > 1).sum())
+        for day in sorted((more or {}).get(i, ())):
+            pair = int(np.searchsorted(both, day)) - 1
+            if not np.isfinite(ours[i, day]) or not 0 <= pair < len(a) or pair in day_of:
+                raise SystemExit(f"stock {i}, session {day}: no row that day, no trade before or after it in both sources, or two listed days between the same two trades")
+            day_of[pair] = day
+        for k in sorted({*np.flatnonzero(np.abs(a / b - 1) > LARGER_THAN).tolist(), *day_of}):
+            out.append((i, day_of.get(k, int(both[k + 1])), int(both[k]), int(both[k + 1]), a[k], b[k]))
     return out, compared
 
 
@@ -104,8 +105,8 @@ def listed(p: pi.Trading, ours: np.ndarray, second: np.ndarray, st: np.ndarray, 
         more.setdefault(int(i), set()).add(int(j))
     found, compared = differences(ours, second, p.traded, more)
     rows = []
-    for i, j, before, a, b in found:
-        key, c = (p.symbols[i], p.sessions[j]), third(p.symbols[i], p.sessions[before], p.sessions[j])
+    for i, j, before, after, a, b in found:
+        key, c = (p.symbols[i], p.sessions[j]), third(p.symbols[i], p.sessions[before], p.sessions[after])
         rows.append((*key, a, b, c, supported(a, b, c), key in named, key in payments, None if np.isnan(st[i, j]) else bool(st[i, j]), bool(p.universe[i, j])))
     for x in later.itertuples():
         rows.append((x.symbol, pd.Timestamp(x.ex_date), x.step_ours, x.step_tushare, x.step_baostock, supported(x.step_ours, x.step_tushare, x.step_baostock), True, False, None, None))
