@@ -388,7 +388,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 文件只印“营业总收入”的填 `total_revenue`；含金融业务的集团与“营业收入”口径不同（约 1.2% 的报告相差 >1%）。
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
-- **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，71 项；**2026-12-27 已建成，P4 未通过，待决定**；`manifest.json` sha256 `152bc0e64a3c904c9bf2032c20ba548c1ce5c6a7973767473c052738d6acb9a2`）：`scripts/u0_published_items.py build --catalogue <对照表> | check | gates --causes <极端值的原因>`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
+- **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，71 项；**2026-12-27 已建成，P0–P6 全部通过**；`manifest.json` sha256 `152bc0e64a3c904c9bf2032c20ba548c1ce5c6a7973767473c052738d6acb9a2`）：`scripts/u0_published_items.py build --catalogue <对照表> | check | gates --causes <极端值的原因>`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
   定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历、主表与 r33 所用的分红送转记录表 `u0/pit/corporate_actions.parquet`（sha256 固定）。
   市值一律是最近一个有成交日的收盘价 × 当日总股本：停牌日的 `size` 不随停牌期间的股本或除权变动（停牌股票不在股票池内）。股息只认分红记录能解释因子变动的除权日。
   执行面板标为 `factor_value_equivalent` 的日子（没有记录，或记录不能解释因子的变动；2014 年以来 203 次，其中 106 次没有记录）不知道有没有现金分红：最近 250 个交易日内有这样的日子时 `dividend_yield` 缺失，500 个交易日内有时 `dividend_start`、`dividend_stop` 缺失（ALPHA_C37 §12）。
@@ -396,9 +396,9 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   两套程序各自找出这些日子，必须相同；（甲）（乙）与登记的 9 次不同即停止，先问。不用记录表补算金额，不改面板。
   `check` 通过后才写 `manifest.json`，最后写 `proof.json`；`gates` 写 `gates.json`（P0–P6）：清单、检查结果、证明与重建值必须出自同一次运行；没有 `--causes` 时 P4 为 null，二十个极端值逐个看过原因之后再写才通过。覆盖按打分宇宙算。研究只经 `published_items.load` 读取，并把上面的 sha256 传给它：`published_items.py` 列在 `proof.json` 的程序清单里，写进那个文件会使证明失效。没有计算过任何一项与其后收益的关系。
   **覆盖不足、按规则出局的 7 项**（某年低于 60%，回看约 740–750 个交易日而延伸面板从 2012 年起）：`beta_ret`、`beta_lcc`、`beta_lrc`、`beta_lcr`、`beta_net`（2017 年 55.8%、2018 年 59.9%）、`season_23`（2018 年 58.4%）、`season_other_23`（2017 年 51.8%、2018 年 54.3%）。其余 64 项每年不低于 67%。
-  **极端值（P4）**：没有发现程序的错误。22 项的极端值涉及 ALPHA_C37 §12 列出的两种已知缺陷，未改动任何值，原因一栏写明“已知缺陷（1）”或“（2）”。`gates.json`（`03e662d9…`）仍为 FAILED，只因 `beta_fp`：
-  300374.SZ 2018-01-22（第 6 位）的窗口里有 2017-12-27 的配股，因子 1.0881，交易所参考价为 1.0787，§12 没有列；按参考价该值由 3.992 变为 3.996，位次不变。统计审计已决定以上述名单为准（ALPHA_C37 §12）；名单的 sha256 写入 §12 之后再运行一次 `gates`。
-  两份较早的结果留档：`gates.superseded_p4_faults.json`（`bc304de1…`，22 项未通过）与 `gates.superseded_beta_fp.json`（`76979c9a…`，曾写为通过，漏看了上面这一处，**作废**）。
+  **极端值（P4）**：没有发现程序的错误。24 项的极端值涉及 ALPHA_C37 §12 列出的两种已知缺陷，未改动任何值，原因一栏写明“已知缺陷（1）”或“（2）”。`gates.json`（`3b6d4b7b…`）P0–P6 全部通过。通过之前最后一处未决是 `beta_fp`：
+  300374.SZ 2018-01-22（第 6 位）的窗口里有 2017-12-27 的配股，因子 1.0881，交易所参考价为 1.0787，§12 没有列；按参考价该值由 3.992 变为 3.996，位次不变。统计审计已决定以上述名单为准（ALPHA_C37 §12）；名单的 sha256 写入 §12（85082cb7）之后重新运行 `gates`，通过。
+  三份较早的结果留档：`gates.superseded_beta_fp_unlisted.json`（`03e662d9…`，名单写入 §12 之前，只因 `beta_fp` 未通过）、`gates.superseded_p4_faults.json`（`bc304de1…`，22 项未通过）与 `gates.superseded_beta_fp.json`（`76979c9a…`，曾写为通过，漏看了上面这一处，**作废**）。
   - 已知缺陷（1），复权因子三步错误（重整的新股给了债权人和投资人，因子却按送给全体股东计算；与第二来源比较）：002506.SZ 2015-08-12（2.99，应为 1.57）、600145.SH 2020-06-30（3.95，应为 2.60）、000564.SZ 2021-12-31（3.20，应为 2.38）。
     打分宇宙内 28 项共 13,725 格（0.002%）受影响，其中行业动量 `industry_250_20` 6,600 格、`industry_120` 3,447 格是同行业公司。002506.SZ 是 15 项的极端值（`iv_250`、`iv_w3`、`beta_w3`、`beta_m36`、`r_140_20`、`season_1` 等）。
   - 已知缺陷（2），流通股本登记偏晚：有些变动在来源里只有其后定期报告的公告日（见“历史股本”）。688525.SH 2024-01-02 解禁 2.12 亿股，到 2024-04-30 才可用，其间换手率高 6.4 倍，是 `turn_*`、`vturn_*`、`turn_60_now` 的极端值；300647.SZ、301089.SZ、301111.SZ、301316.SZ 也在其中，影响较小。
