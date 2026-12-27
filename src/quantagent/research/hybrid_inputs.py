@@ -504,10 +504,10 @@ def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches
     for column, values, group in every_value(store, tables, sources, switches, first, last):
         x, could = placed(column, values, group, universe, exchange), can[column.listed]
         covered = {year: round(float(((x != MISSING) & could)[:, years == year].sum() / max(could[:, years == year].sum(), 1)), 5) for year in files if year >= column.since}
-        few = not covered or min(covered.values()) < COVERED
-        if column.group in (COMPANY, PUBLISHED) and few != (column.name in dropped):
+        few, ruled = not covered or min(covered.values()) < COVERED, column.group in (COMPANY, PUBLISHED)
+        if ruled and few != (column.name in dropped):
             against[column.name] = min(covered.values(), default=None)
-        if few or column.name in dropped:
+        if column.name in dropped if ruled else few:
             left_out[column.name] = {"group": column.group, "coverage": covered}
             continue
         put(column.name, column.group, x, compared_with=column.among, coverage=covered)
