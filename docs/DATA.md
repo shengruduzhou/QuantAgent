@@ -356,7 +356,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **闸门**（逐年数字在 `checks.json`）：标题：每天至少 5 条，每条有标题，至少 98% 与节目单一致；正文：另要每天至少 5 条有正文，全年至少 98% 有正文，并与每份公开副本至少 98% 逐字相同。没有副本可比的年份最好只能是 NOT COMPARED。
   标题 / 正文的结果：**2016、2021 年 FAIL / FAIL**（2016 年正文 97.2%，10-27 不足 5 条；2021 年缺一天）；2017–2020 年 PASS / NOT COMPARED；2022–2026 年 PASS / PASS。
 - 公开副本只用来核对：`DuckBurnIncense/xin-wen-lian-bo`、`yuekcc/cctv_news`（MIT 许可，2022 年起）。文字属于广播方：只供私人研究，不得转发。
-- **任何由新闻构造的特征，在登记之前不得与收益配对**；检验只有草案（[POLICY_C33](research/preregistrations/POLICY_C33_preregistration.md)）。
+- **任何由新闻构造的特征，在登记之前不得与收益配对**；检验只有草案（[POLICY_C33](research/preregistrations/POLICY_C33_preregistration.md)）；2026-12-27 去歧义词的阅读照它自己的规则停止（§10），新闻一列不进 ALPHA_C37。
 
 ## 2. 训练数据集 schema
 
