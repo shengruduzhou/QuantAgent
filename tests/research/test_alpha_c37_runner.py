@@ -449,6 +449,16 @@ def test_what_has_nothing_to_do_with_the_result_is_started_again_as_it_is(bench)
     assert bench.calls[0] == "year_2021" and len(bench.calls) == len(STEPS) - STEPS.index("year_2021") + 12
 
 
+@pytest.fixture
+def heard():
+    """No signal is ignored, though the tests themselves may run under nohup."""
+    before = {number: signal.signal(number, signal.SIG_DFL) for number in (signal.SIGTERM, signal.SIGHUP)}
+    yield
+    for number, handler in before.items():
+        signal.signal(number, handler)
+
+
+@pytest.mark.usefixtures("heard")
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGKILL"])
 def test_a_run_that_is_ended_from_outside_is_in_the_ledger(bench, monkeypatch, name):
     """The signal comes in the middle of a step. Who is killed outright cannot say so, the next start does: what lay on the disk in that moment is put back."""
