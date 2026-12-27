@@ -1233,6 +1233,15 @@ def test_the_shares_at_the_start_of_a_window(name, given, value):
     assert first == pytest.approx(value, abs=1e-7, rel=1e-6, nan_ok=True) and second == pytest.approx(value, abs=1e-12, rel=1e-9, nan_ok=True)
 
 
+def test_a_share_row_that_cannot_be_used_counts_nowhere(world):
+    daily, _, (_, _, panel, shares, member, listed) = world
+    row = shares.sort_values("effective_date").groupby("symbol").head(1).assign(notice_date=lambda x: x["available_at"], total_shares=7e8)
+    found = _prices(panel, pd.concat([shares, row.assign(quality_status="REVIEW"), row.assign(total_shares=0.0), row.assign(total_shares=NONE)]), member, listed)
+    assert (found.counts["total_shares"] != 7e8).all()
+    np.testing.assert_array_equal(ci.shares_before(found, 20), ci.shares_before(daily.prices, 20))
+    np.testing.assert_array_equal(found.total_shares, daily.prices.total_shares)
+
+
 # -- three companies by hand, on 2023-06-15 ------------------------------------------------------
 # Printed in the first filing of each period: end, day of the filing, session from which it counts, revenue, profit, cash flow (since January),
 # assets, equity. Then close, adjustment factor and shares on the day and 20, 250 and 750 sessions before; the shares at the twelve quarter ends and
