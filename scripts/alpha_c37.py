@@ -558,8 +558,12 @@ class Opened:
 
 def calibrate(args: argparse.Namespace) -> None:
     """Section 9 on made-up labels. The store it is given refuses every label: that is the lock. ``Opened`` is a second one, with the limits it names, and the result says what was opened."""
-    closed = (first.LABELS, first.LEDGER, earlier.FIRST.parent)
-    with Opened(args.first.resolve() / "store", args.out.resolve(), closed, (first.DATA,)) as opened:
+    closed, store, out = (first.LABELS, first.LEDGER, earlier.FIRST.parent), args.first.resolve() / "store", args.out.resolve()
+    if any(path.resolve().is_relative_to(out) for path in (store, *closed)) or out.is_relative_to(store.parent):
+        raise guard.Refused("--out holds the first round or a closed file, or lies in the first round: everything under --out can be opened")
+    if out.exists() and (not out.is_dir() or {path.name for path in out.iterdir()} - {"calibration", "inputs"}):
+        raise guard.Refused("--out holds something that no calibration made; give it a new folder")
+    with Opened(store, out, closed, (first.DATA,)) as opened:
         _calibrate(args, opened)
 
 

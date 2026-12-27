@@ -546,6 +546,29 @@ def test_the_calibration_closes_labels_ledger_and_every_audit_folder(tmp_path, m
     assert made == [(earlier.FIRST.resolve() / "store", tmp_path / "out", (first.LABELS, first.LEDGER, earlier.FIRST.parent), (first.DATA,))] and earlier.FIRST.parent.name == "cycle33"
 
 
+def test_the_folder_of_the_calibration_opens_nothing_else(tmp_path, monkeypatch, capfd):
+    """Everything under --out is exempt from the guard, so nothing closed may lie there."""
+    audits, data = tmp_path / "audits/cycle33", tmp_path / "data"
+    for path in (audits / "first/store/x", audits / "first/sealed/y", audits / "second/sealed/y", data / "gold/labels", tmp_path / "state/ledger", audits / "mine/inputs/z"):
+        first.keep(path, lambda p: p.write_text("x"))
+    (tmp_path / "link").symlink_to(audits / "first")
+    asked = []
+    monkeypatch.setattr(first, "LABELS", data / "gold/labels")
+    monkeypatch.setattr(first, "LEDGER", tmp_path / "state/ledger")
+    monkeypatch.setattr(earlier, "FIRST", audits / "first")
+    monkeypatch.setattr(runner, "_calibrate", lambda args, opened: asked.append(args.out))
+    shut = [audits / "first", audits / "first/store", audits / "first/sealed", audits / "first/new", audits, tmp_path, data, data / "gold", tmp_path / "state", tmp_path / "link", audits / "first/../first",
+            audits / "second", audits / "second/sealed", audits / "second/sealed/y"]
+    for out in shut:
+        with pytest.raises(runner.guard.Refused):
+            runner.calibrate(SimpleNamespace(first=audits / "first", out=out))
+        assert "--out holds" in capfd.readouterr().out
+    fine = [audits / "new", audits / "mine", tmp_path / "elsewhere"]
+    for out in fine:
+        runner.calibrate(SimpleNamespace(first=audits / "first", out=out))
+    assert asked == fine
+
+
 # -- its own steps ---------------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
