@@ -340,6 +340,13 @@ def test_another_folder_device_or_calibration_is_refused(bench):
             bench.study(**wrong)
 
 
+def test_a_machine_without_a_card_has_no_name_of_one(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    said = runner.machine("cuda")
+    assert (said["device"], said["card"]) == ("cuda", None) and said["versions"]["torch"].split("+")[0] == torch.__version__.split("+")[0]
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize("fails", ["known_20190426", "gru_2020", "year_2021", "again_2019"])
 def test_a_control_that_does_not_hold_leaves_no_price(bench, fails):
     bench.first_round()("pin")
@@ -717,7 +724,7 @@ def test_a_corrected_file_of_a_builder_is_named_and_does_not_undo_the_proof(proo
     (proofs.repo / "src/shared.py").write_text("# corrected\n")
     proofs.git("commit", "-qam", "two")
     study = proofs.study()
-    assert len(found := study.not_proven()) == 3 and all("another src/shared.py, and section 11 does not say why" in one for one in found)
+    assert len(found := study.not_proven()) == 3 and all("another src/shared.py, and section 11 does not say why it may stand" in one for one in found)
     assert [study.proven(name).name for name in runner.PROOFS] == ["values.parquet"] * 3                         # a run that has begun goes on
     runner.DOC.write_text("## 11. x\n\n`src/shared.py`：只改了一句说明\n\n## 12. y\n")
     assert study.not_proven() == []

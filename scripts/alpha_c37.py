@@ -91,7 +91,7 @@ LEARNED_BY = tuple(f"src/quantagent/{name}.py" for name in (
     "research/hybrid_nets", "research/hybrid_model", "research/hybrid_calibration", "research/hybrid_inputs", "research/hybrid_sources", "research/alpha_steps", "research/alpha_study", "research/alpha_second",
     "research/model_comparison", "factors/judge", "factors/fields", "factors/formula", "factors/formula_engine", "factors/library", "factors/company_fields", "factors/published_items", "factors/evaluation",
     "quant_math/performance", "data/ashare/slow_characteristics", "data/ashare/minute_bars", "data/ashare/industry_sw", "data/ashare/share_capital"))
-#: what decides the scores: that, how labels are read and made, and this file. ``twice`` counts for these files alone, or section 11 says why a change of one alters no result
+#: what decides the scores: that, how labels are read and made, and this file. ``twice`` counts for these files alone, or section 11 says why the record may stand after a change of one
 FITTED_BY = (*LEARNED_BY, "src/quantagent/data/label_contract.py", "src/quantagent/data/ashare/gold_bridge.py", "src/quantagent/data/ashare/execution_panel.py", "scripts/alpha_c37.py")
 MAIN, BEFORE, EVERYONE = model.MAIN, earlier.BEFORE, first.EVERYONE
 ABLATIONS = tuple(name for name in model.MODELS if name != MAIN)
@@ -185,10 +185,9 @@ def file_at(commit: str, name: str) -> str | None:
 
 
 def machine(device: str) -> dict:
-    """On what something was computed."""
-    import torch
-
-    return {"device": device, "card": torch.cuda.get_device_name() if device == "cuda" else None, "versions": {name: version(name) for name in ("numpy", "pandas", "scipy", "pyarrow", "torch", "lightgbm")}}
+    """On what something was computed. The card is asked for its name in a process of its own, which gives back what it holds of the card."""
+    name = subprocess.run([sys.executable, "-c", "import torch; print(torch.cuda.get_device_name())"], capture_output=True, text=True).stdout.strip() if device == "cuda" else ""
+    return {"device": device, "card": name or None, "versions": {name: version(name) for name in ("numpy", "pandas", "scipy", "pyarrow", "torch", "lightgbm")}}
 
 
 class Study(earlier.Study):
@@ -224,9 +223,9 @@ class Study(earlier.Study):
         return [f"section {n} is not that of the final commit" for n in range(1, 10) if guard.section(text, n) != guard.section(final, n)]
 
     def changed_since(self, then: Mapping[str, str], what: str) -> list[str]:
-        """Files that are others now and are not named in section 11: a line with `path`：and why no result changes. So a corrected error of the program does not end a round that has begun."""
+        """Files that are others now and are not named in section 11: a line with `path`：what was changed and why it may stand. So a corrected error of the program does not end a round that has begun."""
         text = guard.section(DOC.read_text(), 11)
-        return [f"{what} another {name}, and section 11 does not say why this changes no result" for name, digest in then.items()
+        return [f"{what} another {name}, and section 11 does not say why it may stand" for name, digest in then.items()
                 if (not (REPO / name).is_file() or hash_file(REPO / name) != digest) and not re.search(rf"`{re.escape(name)}`：\S", text)]
 
     def not_proven(self) -> list[str]:
