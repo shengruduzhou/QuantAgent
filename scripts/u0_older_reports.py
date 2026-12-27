@@ -310,18 +310,33 @@ def write_sheet(out: Path, name: str, key: pd.DataFrame, texts: dict[str, str]) 
     return path
 
 
-def fix_answers(out: Path, sheet: str, digests: list[str], between: list[str], voids: list[dict]) -> None:
-    """A reading stands from the first time it is given: another file in its place only after it was void. ``digests``: of the first two readers, or
-    of the third, whose reading stands as long as the two (``between``) that he decides between."""
-    path = out / "answers.json"
-    known, void = json.loads(path.read_text(encoding="utf-8")) if path.exists() else [], {v["sha256"] for v in voids}
-    for place, digest in enumerate(digests, 3 if between else 1):
-        one = {"sheet": sheet, "place": place, "sha256": digest, "between": between}
-        stands = [k for k in known if (k["sheet"], k["place"], k["between"]) == (sheet, place, between) and k["sha256"] not in void]
-        if any(k["sha256"] != digest for k in stands):
-            raise SystemExit(f"reader {place} of {sheet}.csv has answered already: {stands[0]['sha256']}")
-        known += [] if stands else [one]
-    path.write_text(json.dumps(known, indent=1), encoding="utf-8")
+def reading(out: Path, sheet: str, place: int, path: Path, of: pd.DataFrame, between: list[str], voids: list[dict]) -> tuple[dict, str]:
+    """(the answers of one reader, what he still has to do). They stand from the first time they are given: another file in his place only after it was void;
+    that of the third reader stands as long as the two (``between``) that he decides between. Rows that are not in the form he writes again once, in the file
+    ``<name>.again.csv`` beside his answers."""
+    given = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    answers, malformed = check.answers(of, given)
+    register, digest, void = out / "answers.json", build.hash_file(path), {v["sha256"] for v in voids}
+    known = json.loads(register.read_text(encoding="utf-8")) if register.exists() else []
+    stands = [k for k in known if (k["sheet"], k["place"], k["between"]) == (sheet, place, between) and k["sha256"] not in void]
+    if any(k["sha256"] != digest for k in stands):
+        raise SystemExit(f"reader {place} of {sheet}.csv has answered already: {stands[0]['sha256']}")
+    if not stands:
+        stands = [{"sheet": sheet, "place": place, "sha256": digest, "between": between, "written_again": None, "rows_written_again": len(malformed), "still_not_in_the_form": 0}]
+        known += stands
+    todo, again = "", path.with_suffix(".again.csv")
+    if malformed and not again.exists():
+        form = out / f"for_readers/again_{sheet}_{place}_{digest[:8]}.csv"
+        check.for_readers(of[of["row_id"].isin(malformed)]).to_csv(form, index=False, encoding="utf-8-sig")
+        lines = [n for n, i in enumerate(given["row_id"], 2) if i in set(malformed)]
+        todo = f"reader {place} of {sheet}.csv: the lines {lines} are not in the form; the same reader writes them again, once: {form}, his answers as {again}"
+    elif malformed:
+        answers, still = check.answers(of, given, pd.read_csv(again, dtype=str, keep_default_na=False, encoding="utf-8-sig"))
+        if stands[0]["written_again"] not in (None, build.hash_file(again)):
+            raise SystemExit(f"reader {place} of {sheet}.csv has written these rows again already: {stands[0]['written_again']}")
+        stands[0] |= {"written_again": build.hash_file(again), "still_not_in_the_form": len(still)}
+    register.write_text(json.dumps(known, indent=1), encoding="utf-8")
+    return answers, todo
 
 
 def cmd_judge(args) -> None:
@@ -340,31 +355,32 @@ def cmd_judge(args) -> None:
         raise SystemExit(f"the answers {sorted(used)} are void")
     found, key, more = map(pd.read_parquet, paths.values())
 
-    def given(path: Path, of: pd.DataFrame) -> dict:
-        return check.answers(of, pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig"))
+    def two_readers(paths: list[Path], of: pd.DataFrame, sheet: str) -> tuple[dict, dict]:
+        read = [reading(out, sheet, n, p, of, [], voids) for n, p in enumerate(paths, 1)]
+        if todo := [x for _, x in read if x]:
+            raise SystemExit("\n".join(todo))
+        return read[0][0], read[1][0]
 
-    def third_reader(of: pd.DataFrame, one: dict, two: dict, path: Path | None, name: str) -> dict:
-        ask = of[of["row_id"].isin(check.disputed(of, one, two))]
-        if len(ask) and path is None:
+    def third_reader(of: pd.DataFrame, both: tuple[dict, dict], between: list[Path], path: Path | None, sheet: str, name: str) -> dict:
+        ask = of[of["row_id"].isin(check.disputed(of, *both))]
+        if not len(ask):
+            return {}
+        if path is None:
             written = write_sheet(out, name, ask, filing_store.stored_texts(args.root / STORE, ask["announcementId"]))
             raise SystemExit(f"the two readers differ in {len(ask)} rows: {written} is for a third")
-        return given(path, ask) if len(ask) else {}
+        answers, todo = reading(out, sheet, 3, path, ask, [digests[str(p)] for p in between], voids)
+        if todo:
+            raise SystemExit(todo)
+        return answers
 
-    readers = tuple(given(p, key) for p in args.answers)
-    own = [digests[str(p)] for p in args.answers]
-    fix_answers(out, "sheet", own, [], voids)
-    if args.more and not (out / "for_readers/more_sheet.csv").exists() or not args.more and (out / "for_readers/more_sheet.csv").exists():
+    readers = two_readers(args.answers, key, "sheet")
+    if bool(args.more) != (out / "for_readers/more_sheet.csv").exists():
         raise SystemExit("the further controls are read when, and as soon as, their sheet is there: --more")
-    third = third_reader(key, *readers, args.third, "third_sheet")
-    if third:
-        fix_answers(out, "sheet", [digests[str(args.third)]], own, voids)
+    third = third_reader(key, readers, args.answers, args.third, "sheet", "third_sheet")
     others = None
     if args.more:
-        both, theirs = tuple(given(p, more) for p in args.more[:2]), [digests[str(p)] for p in args.more]
-        fix_answers(out, "more_sheet", theirs[:2], [], voids)
-        others = more, both, third_reader(more, *both, args.more[2] if len(args.more) > 2 else None, "more_third_sheet")
-        if others[2]:
-            fix_answers(out, "more_sheet", theirs[2:], theirs[:2], voids)
+        both = two_readers(args.more[:2], more, "more_sheet")
+        others = more, both, third_reader(more, both, args.more[:2], args.more[2] if len(args.more) > 2 else None, "more_sheet", "more_third_sheet")
     shares = pd.read_parquet(build.DATA / "pit/share_capital/share_capital.parquet")
     of = fixed_list(args.root).set_index("announcementId").loc[found.loc[found["year"].eq(2011) & found["report_type"].eq("annual"), "announcementId"].unique()]
     none = pd.DataFrame({"symbol": pd.Series(dtype=str), "trade_date": pd.Series(dtype="datetime64[ns]"), "ca_share_ratio": pd.Series(dtype=float)})

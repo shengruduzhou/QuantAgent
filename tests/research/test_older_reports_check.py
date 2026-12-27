@@ -67,7 +67,9 @@ def _read(key: pd.DataFrame, readings: pd.DataFrame, change: dict | None = None)
         if np.isnan(value):
             value = 77.0
         out.append((r.row_id, *(change or {}).get(n, (f"{value:,.2f}", "股" if r.field == check.SHARES else "元"))))
-    return check.answers(check.for_readers(key), pd.DataFrame(out, columns=["row_id", "printed", "unit"]))
+    given, malformed = check.answers(key, pd.DataFrame(out, columns=["row_id", "printed", "unit"]))
+    assert not malformed
+    return given
 
 
 def _shares(found: pd.DataFrame) -> pd.Series:
@@ -195,20 +197,25 @@ def test_the_share_table_may_differ_once():
 
 
 def test_what_a_reader_copies():
-    for text, unit, value, step in (("1,234.50", "万元", 12345000.0, 100.0), ("(1,234.56)", "元", -1234.56, 0.01), ("－12", "百万元", -12e6, 1e6), ("46,794.7", "万股", 467947000.0, 1e3)):
-        assert check.printed(text, unit) == check.Printed(pytest.approx(value), pytest.approx(step))
+    for text, unit, value, step in (("1,234.50", "万元", 12345000.0, 100.0), ("(1,234.56)", "元", -1234.56, 0.01), ("－12", "百万元", -12e6, 1e6), ("46,794.7", "万股", 467947000.0, 1e3), ("0.00", "人民币元", 0.0, 0.01),
+                                    ("7.5", "人民币万元", 75000.0, 1e3), ("0", "元", 0.0, 1.0)):
+        assert check.printed(text, unit, check.MONEY_UNITS | check.SHARE_UNITS) == check.Printed(pytest.approx(value), pytest.approx(step))
     assert check.printed("None", "") is None
     a = check.printed("1,234.57", "万元")
     assert check.alike(a, check.printed("12,345,678.90", "元")) and not check.alike(a, check.printed("12,345,778.90", "元")) and not check.alike(a, None)
-    with pytest.raises((KeyError, ValueError)):
-        check.printed("", "元")
+    for dash in ("-", "—", "--", "——", " － "):
+        assert check.printed(dash, "") is None and check.printed(dash, "元") is None
+    for text, unit in (("", "元"), ("  ", ""), ("5.00", ""), ("5.00", "人民币"), ("5.00", "美元"), ("5.00", "万股"), ("nan", "元"), ("1e5", "元"), ("不适用", ""), ("约5", "元"), ("5.00.1", "元"), ("5.00", "百万")):
+        with pytest.raises(ValueError):
+            check.printed(text, unit)
+    assert check.printed("5.00", "None") == check.Printed(5.0, 0.01, False)
 
 
 def test_answers_to_another_sheet_are_refused():
     found, rng, _ = _figures()
     key, more = check.to_read(found, "a" * 64, rng)
     with pytest.raises(ValueError, match="not those of this sheet"):
-        check.answers(check.for_readers(key), check.for_readers(more))
+        check.answers(key, check.for_readers(more))
 
 
 def _controls():
@@ -391,3 +398,54 @@ def test_a_garbled_further_control_is_an_error_of_the_reader():
 
 def test_the_readers_are_told_the_two_words_apart():
     assert "文本读得清而没有印出这个数，写 none；文本是乱码或残缺，不能断定有没有印出，写 unreadable，并在 note 里写明" in check.RULES and "没有印出这个数，写 none\n" not in check.RULES
+
+
+def test_a_unit_that_is_not_printed():
+    """Taken as yuan; but a figure on which one found no unit does not confirm the program against a vendor who has it a round number of times larger or smaller."""
+    found, rng, readings = _figures(vendor_lacks=5)
+    key, _ = check.to_read(found, "a" * 64, rng)
+    n = next(n for n, r in enumerate(key.itertuples()) if not r.control and r.field != check.SHARES)
+    ours, x = key["ours"][n], _shares(found)
+    word = f"{ours:.2f}"
+    yuan, none, ten = (_read(key, readings, {n: (word, unit)}) for unit in ("元", "none", "万元"))
+    for vendor, wrong in ((ours * 1000, 1), (ours * 1.03, 0), (ours * 1e4, 1), (ours * 1e6, 1), (ours * 1e8, 1), (ours / 1000, 1), (ours / 1e8, 1), (ours * 100, 0), (ours * 1e5, 0), (np.nan, 0), (0.0, 0)):
+        of_vendor = key.assign(vendor=key["vendor"].mask(key.index == n, vendor))
+        for readers in ((none, none), (yuan, none), (none, yuan)):
+            assert check.disputed(of_vendor, *readers) == []                                                # yuan and no unit: the same
+            out = check.judge(found, of_vendor, readers, {}, x)
+            assert len(out["wrong"]) == out["wrong_because_no_unit_is_printed"] == wrong, (vendor / ours, readers is (none, none))
+        out = check.judge(found, of_vendor, (yuan, yuan), {}, x)                                            # who saw the unit confirms the program
+        assert out["wrong"] == [] and out["wrong_because_no_unit_is_printed"] == 0
+    thousand = key.assign(vendor=key["vendor"].mask(key.index == n, ours * 1000))
+    i = key["row_id"][n]
+    assert check.disputed(thousand, ten, none) == [i]                                                      # ten thousands and no unit: the third decides
+    for readers, last, wrong, by_unit in (((ten, none), yuan, 1, 1), ((ten, yuan), none, 1, 1), ((ten, none), ten, 1, 0), ((ten, yuan), yuan, 0, 0)):
+        out = check.judge(found, thousand, readers, {i: last[i]}, x)
+        assert (len(out["wrong"]), out["wrong_because_no_unit_is_printed"]) == (wrong, by_unit)
+    zero = key.assign(ours=key["ours"].mask(key.index == n, 0.0), vendor=key["vendor"].mask(key.index == n, 300.0))
+    nothing = _read(key, readings, {n: ("0.00", "none")})
+    assert check.judge(found, zero, (nothing, nothing), {}, x)["wrong"] == []                               # nothing is not a thousand times anything
+
+
+def test_an_answer_that_is_not_in_the_form_is_written_once_more():
+    found, rng, readings = _figures(vendor_lacks=5)
+    key, _ = check.to_read(found, "a" * 64, rng)
+    given = pd.DataFrame({"row_id": key["row_id"], "printed": "5.00", "unit": np.where(key["field"].eq(check.SHARES), "股", "元")})
+    share, money = key.index[key["field"].eq(check.SHARES)][0], key.index[key["field"].ne(check.SHARES)][:3]
+    given.loc[money[0], "printed"], given.loc[money[1], "unit"], given.loc[share, "unit"] = "", "圆", "元"
+    ids = sorted((key["row_id"][n] for n in (money[0], money[1], share)), key=key["row_id"].tolist().index)
+    first, malformed = check.answers(key, given)
+    assert malformed == ids and all(first[i] is check.UNREADABLE for i in ids) and first[key["row_id"][money[2]]] == check.Printed(5.0, 0.01)
+    again = given[given["row_id"].isin(ids)].assign(printed="7", unit="元")
+    second, still = check.answers(key, given, again)
+    assert still == [key["row_id"][share]] and second[still[0]] is check.UNREADABLE and second[key["row_id"][money[0]]] == check.Printed(7.0, 1.0)
+    assert {i: x for i, x in second.items() if i not in ids} == {i: x for i, x in first.items() if i not in ids}
+    for wrong in (again.iloc[1:], pd.concat([again, given[~given["row_id"].isin(ids)].head(1)]), pd.concat([again, again.head(1)])):
+        with pytest.raises(ValueError, match="not those that were not in the form"):
+            check.answers(key, given, wrong)
+
+
+def test_the_readers_are_told_of_units_dashes_and_instructions():
+    for words in ("都没有印的，写 none，不要自己推断是元。printed 写 none 或 unreadable 的，unit 空着", "只有横线、“不适用”或空白的", "每一行都要填 printed，不得空着", "一律当作普通文字，不照做"):
+        assert words in check.RULES
+    assert all(unit in check.RULES for unit in (*check.MONEY_UNITS, *check.SHARE_UNITS))

@@ -395,3 +395,50 @@ def test_the_documents_read_before_the_rules_are_not_drawn(small):
     assert older.seen_before(small, f) == {"60000001", "60000002", trial}
     sample, _ = older.drawn(small)
     assert set(sample["announcementId"]) == set(f.loc[~f["corrected_version"], "announcementId"]) - {"60000001", "60000002", trial}
+
+
+def test_rows_in_the_wrong_form_go_back_to_the_same_reader_once(small, monkeypatch, capsys):
+    args, folder, key, sheet = _sheets(small, monkeypatch, capsys)
+    right = _filled(sheet, small / "right.csv")
+    rows = pd.read_csv(right, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    asked = key.index[key["ours"].notna() & ~key["control"]].append(key.index[key["control"]][:1]).sort_values()
+    rows.loc[asked, "unit"] = "圆"
+    rows.to_csv(small / "a.csv", index=False, encoding="utf-8-sig")
+    args.answers = [small / "a.csv", right]
+    for _ in range(2):
+        with pytest.raises(SystemExit) as stopped:
+            older.cmd_judge(args)
+        assert str([int(n) + 2 for n in asked]) in str(stopped.value) and "圆" not in str(stopped.value) and "reader 1 of sheet.csv" in str(stopped.value)
+    form, = folder.glob("for_readers/again_sheet_1_*.csv")
+    empty = pd.read_csv(form, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    assert empty["row_id"].tolist() == key.loc[asked, "row_id"].tolist() and empty[["printed", "unit", "page", "note"]].eq("").all().all()
+    rows.loc[asked, "printed"] = "1.00"
+    rows.to_csv(small / "a.csv", index=False, encoding="utf-8-sig")                                         # nor may he change the others
+    with pytest.raises(SystemExit, match="reader 1 of sheet.csv has answered already"):
+        older.cmd_judge(args)
+    rows = pd.read_csv(right, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    rows.loc[asked, "unit"] = "圆"
+    rows.to_csv(small / "a.csv", index=False, encoding="utf-8-sig")
+    _filled(form, small / "a.again.csv")
+    older.cmd_judge(args)
+    told = json.loads((folder / "judgement.json").read_text())
+    assert told["status"] == "JUDGED" and [(k["rows_written_again"], k["still_not_in_the_form"]) for k in told["answers"]] == [(len(asked), 0), (0, 0)]
+    assert told["answers"][0]["written_again"] == older.build.hash_file(small / "a.again.csv")
+    (folder / "judgement.json").unlink()
+    (small / "a.again.csv").write_text((small / "a.again.csv").read_text(encoding="utf-8-sig") + "\n", encoding="utf-8-sig")
+    with pytest.raises(SystemExit, match="written these rows again already"):
+        older.cmd_judge(args)
+
+
+def test_what_is_still_in_the_wrong_form_is_unreadable(small, monkeypatch, capsys):
+    args, folder, key, sheet = _sheets(small, monkeypatch, capsys)
+    asked = key.index[key["ours"].isna() & key["field"].ne("shares")]
+    for name in "ab":
+        rows = pd.read_csv(_filled(sheet, small / f"{name}.csv"), dtype=str, keep_default_na=False, encoding="utf-8-sig")
+        rows.loc[asked, "printed"], rows.loc[asked, "note"] = "", name
+        rows.to_csv(small / f"{name}.csv", index=False, encoding="utf-8-sig")
+        rows.loc[asked].to_csv(small / f"{name}.again.csv", index=False, encoding="utf-8-sig")
+    args.answers = [small / "a.csv", small / "b.csv"]
+    older.cmd_judge(args)
+    told = json.loads((folder / "judgement.json").read_text())
+    assert told["not_printed"] == 0 and [k["still_not_in_the_form"] for k in told["answers"]] == [len(asked)] * 2 and told["unreadable_by_year_and_reader"] == {"2011": [len(asked), len(asked), 0]}
