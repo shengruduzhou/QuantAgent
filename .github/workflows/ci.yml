@@ -118,7 +118,16 @@ jobs:
         run: python -c "import torch; print(torch.__version__)"
       - name: Tests that need PyTorch
         shell: bash
-        run: python -m pytest -q -rs $(git grep -l 'importorskip("torch")' -- tests)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rfEs $(git grep -l 'importorskip("torch")' -- tests) 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" | head -20 | while IFS= read -r line; do
+            echo "::error title=pytest::${line:0:900}"
+          done || true
 
   # QMT/MiniQMT is a Windows-only client requiring a funded broker account, so
   # it cannot be genuinely exercised on a hosted Ubuntu runner. This job runs
