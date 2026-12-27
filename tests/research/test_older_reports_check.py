@@ -308,3 +308,79 @@ def test_the_errors_of_the_third_reader_are_counted_but_do_not_void_him(monkeypa
     last = _read(more, readings, {0: ("60.00", "元"), 1: ("90.00", "元")})
     out = check.judge(found, key, (both, both), {}, x, (more, (one, two), {i: last[i] for i in check.disputed(more, one, two)}))
     assert out["more_answered_wrongly"] == [2, 0] and out["third_reader_answered_more_wrongly"] == 1 and out["error_rate_of_equal_figures"] == 2 / 600
+
+
+def _digest(rows) -> str:
+    return check.hashlib.sha256("|".join(map(str, rows)).encode()).hexdigest()[:16]
+
+
+def test_the_draw_the_controls_and_the_order_are_these():
+    """Written down once: another seed, another order of the draws or a sheet that is not shuffled gives other ones."""
+    found, key, more, *_ = _controls()
+    assert check.SEED == 20261227
+    assert (_digest(found["announcementId"]), _digest(key["row_id"]), _digest(more["row_id"])) == ("32b04738996b5812", "dce3265c122da072", "a30535e0cd77e177")
+
+
+def test_the_finer_of_two_readings_that_agree_is_the_figure():
+    """1,234.57 in ten thousands and 12,345,678.90 are alike; the program has a figure like the first and unlike the second."""
+    found, rng, readings = _figures(vendor_lacks=5)
+    key, _ = check.to_read(found, "a" * 64, rng)
+    n = next(n for n, r in enumerate(key.itertuples()) if not r.control and r.field != check.SHARES)
+    key.loc[n, "ours"] = 12345699.0
+    coarse, fine = _read(key, readings, {n: ("1,234.57", "万元")}), _read(key, readings, {n: ("12,345,678.90", "元")})
+    for readers in ((coarse, fine), (fine, coarse)):
+        out = check.judge(found, key, readers, {}, _shares(found))
+        assert out["third_reader_rows"] == 0 and [w["field"] for w in out["wrong"]] == [key["field"][n]]
+    assert check.judge(found, key, (coarse, coarse), {}, _shares(found))["wrong"] == []
+
+
+@pytest.mark.parametrize("one, two, third, not_printed", [
+    ("none", "none", "-", 1), ("none", "unreadable", "none", 1), ("none", "unreadable", "unreadable", 0), ("none", "unreadable", "5.00", 0), ("unreadable", "none", "none", 1),
+    ("unreadable", "unreadable", "-", 0), ("5.00", "unreadable", "-", 0), ("5.00", "none", "unreadable", 0), ("5.00", "none", "none", 1)])
+def test_a_garbled_text_does_not_say_that_a_figure_is_not_printed(one, two, third, not_printed):
+    """Of a figure the program did not read: only two readers who are certain take it out of the count."""
+    found, rng, readings = _figures()
+    found.loc[found.index[found["year"].eq(2009)][:1], ["ours", "equal"]] = np.nan, False
+    key, _ = check.to_read(found, "a" * 64, rng)
+    n, = (n for n, r in enumerate(key.itertuples()) if np.isnan(r.ours) and r.field != check.SHARES)
+    readers = tuple(_read(key, readings, {n: (x, "元")}) for x in (one, two))
+    asked = check.disputed(key, *readers)
+    assert asked == ([] if third == "-" else [key["row_id"][n]])
+    out = check.judge(found, key, readers, {i: _read(key, readings, {n: (third, "元")})[i] for i in asked}, _shares(found))
+    year = out["years"][2009]
+    assert out["not_printed"] == not_printed and year["figures"] == 500 - not_printed and year["read"] == round(499 / (500 - not_printed), 5)
+    assert out["unreadable_by_year_and_reader"] == {y: [int(x == "unreadable" and y == 2009) for x in (one, two, third)] for y in range(2009, 2014)}
+
+
+def test_where_the_program_has_a_figure_unreadable_is_as_none():
+    found, rng, readings = _figures(vendor_lacks=5)
+    key, _ = check.to_read(found, "a" * 64, rng)
+    n = next(n for n, r in enumerate(key.itertuples()) if not r.control and r.field != check.SHARES)
+    control = next(n for n, r in enumerate(key.itertuples()) if r.control)
+    share = next(n for n, r in enumerate(key.itertuples()) if r.field == check.SHARES)
+    good, x = _read(key, readings), _shares(found)
+    none, garbled = (_read(key, readings, {k: (word, "") for k in (n, control, share)}) for word in ("none", "Unreadable"))
+    results = [check.judge(found, key, readers, {}, x) for readers in ((none, none), (none, garbled), (garbled, garbled))]
+    for out in results:
+        assert len(out["wrong"]) == 1 and out["controls_answered_wrongly"] == [1, 1] and out["errors_of_the_program_in_controls"] == []
+        assert out["shares_at_the_end_of_2011"]["read_by_the_readers"] == 99 and out["not_printed"] == 0
+    # a number against it goes to the third reader, who decides
+    asked = check.disputed(key, good, garbled)
+    assert asked == [key["row_id"][k] for k in sorted((n, control, share))]
+    for last, wrong, legible in ((good, 0, 100), (garbled, 1, 99), (none, 1, 99)):
+        out = check.judge(found, key, (good, garbled), {i: last[i] for i in asked}, x)
+        assert len(out["wrong"]) == wrong and out["controls_answered_wrongly"] == [0, 1] and out["shares_at_the_end_of_2011"]["read_by_the_readers"] == legible
+        assert sum(out["unreadable_by_year_and_reader"][y][1] for y in range(2009, 2014)) == 3
+
+
+def test_a_garbled_further_control_is_an_error_of_the_reader():
+    found, key, more, readings, own = _controls()
+    both = _read(key, readings, {own[0]: ("1.00", "元")})
+    garbled = _read(more, readings, {0: ("unreadable", ""), 1: ("unreadable", "")})
+    out = check.judge(found, key, (both, both), {}, _shares(found), (more, (garbled, garbled), {}))
+    assert out["status"] == "JUDGED" and out["more_answered_wrongly"] == [2, 2] and out["error_rate_of_equal_figures"] == 1 / 600
+    assert sum(sum(x) for x in out["unreadable_by_year_and_reader"].values()) == 4
+
+
+def test_the_readers_are_told_the_two_words_apart():
+    assert "文本读得清而没有印出这个数，写 none；文本是乱码或残缺，不能断定有没有印出，写 unreadable，并在 note 里写明" in check.RULES and "没有印出这个数，写 none\n" not in check.RULES

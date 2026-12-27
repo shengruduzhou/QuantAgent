@@ -33,7 +33,7 @@ QUESTION = ["row_id", "file", "item"]
 ANSWER = ["printed", "unit", "page", "note"]
 SHARE_UNITS = {"股": 1.0, "千股": 1e3, "万股": 1e4, "百万股": 1e6, "亿股": 1e8}
 RULES = """每行一个数。只看 file 一栏的文本（文件的前若干页；换页符之间为一页，第一页是 1）。
-printed  照印的数字，连同千分位、小数位与负号或括号；文本里没有印出这个数，写 none
+printed  照印的数字，连同千分位、小数位与负号或括号；文本读得清而没有印出这个数，写 none；文本是乱码或残缺，不能断定有没有印出，写 unreadable，并在 note 里写明
 unit     所印数字的单位：元、千元、万元、百万元、亿元（股本：股、千股、万股、百万股、亿股）；不是人民币的在 note 里写明
 page     页码
 note     空着，或写明不寻常之处：同一个数印了几个不同的值、文字不清、单位没有印出
@@ -134,10 +134,15 @@ class Printed:
     step: float
 
 
-def printed(text: str, unit: str) -> Printed | None:
+UNREADABLE = "unreadable"                        # the text is garbled: nobody can say whether the figure is printed (point 13)
+
+
+def printed(text: str, unit: str) -> Printed | str | None:
     x = text.strip().replace(",", "").replace("，", "").replace(" ", "").replace("－", "-").replace("−", "-").replace("（", "(").replace("）", ")")
     if x.lower() == "none":
         return None
+    if x.lower() == UNREADABLE:
+        return UNREADABLE
     if x.startswith("(") and x.endswith(")"):
         x = "-" + x[1:-1]
     scale = (UNITS | SHARE_UNITS)[unit.strip()]
@@ -149,39 +154,57 @@ def alike(a: Printed | None, b: Printed | None) -> bool:
     return a is b if a is None or b is None else abs(a.value - b.value) <= rounding(max(a.step, b.step))
 
 
-def answers(sheet: pd.DataFrame, given: pd.DataFrame) -> dict[str, Printed | None]:
+def answers(sheet: pd.DataFrame, given: pd.DataFrame) -> dict[str, Printed | str | None]:
     if given["row_id"].duplicated().any() or set(given["row_id"]) != set(sheet["row_id"]):
         raise ValueError("the answers are not those of this sheet, or not all of them")
     return {i: printed(p, u) for i, p, u in zip(given["row_id"], given["printed"], given["unit"])}
 
 
+def not_read(key: pd.DataFrame) -> set[str]:
+    """The rows of which the program has no figure. All that matters of them is whether two readers are certain that it is not printed."""
+    return set(key.loc[key["ours"].isna() & key["field"].ne(SHARES), "row_id"])
+
+
+def _as_none(given: Mapping, but: set[str]) -> dict:
+    """In every other row who cannot read the figure has not given it, just as who does not find it."""
+    return {i: None if x is UNREADABLE and i not in but else x for i, x in given.items()}
+
+
 def disputed(key: pd.DataFrame, one: Mapping, two: Mapping) -> list[str]:
-    """The rows a third reader has to read. Of a figure the program did not read it only matters whether it is printed."""
-    unread = key.set_index("row_id")["ours"].isna() & key.set_index("row_id")["field"].ne(SHARES)
-    return [i for i in key["row_id"] if ((one[i] is None) != (two[i] is None) if unread[i] else not alike(one[i], two[i]))]
+    """The rows a third reader has to read."""
+    unread = not_read(key)
+    one, two = _as_none(one, unread), _as_none(two, unread)
+    return [i for i in key["row_id"] if ((one[i] is None) != (two[i] is None) if i in unread else not alike(one[i], two[i]))]
 
 
-NOBODY = "three different answers"
+NOBODY, NOT_CERTAIN = "three different answers", "perhaps printed"
 
 
-def truth(i: str, one: Mapping, two: Mapping, third: Mapping, asked: list[str]):
-    if i not in asked:
-        a, b = one[i], two[i]
-        return a if b is None or a is not None and a.step <= b.step else b
-    for a, b in ((one[i], third[i]), (two[i], third[i])):
-        if (a is None and b is None) or (a is not None and b is not None and alike(a, b)):
-            return a
-    return NOBODY
+def truths(key: pd.DataFrame, readers: tuple[Mapping, Mapping], third: Mapping) -> dict:
+    """The settled answer to every row, by two of the readers; the finer one of two alike."""
+    unread, asked = not_read(key), set(disputed(key, *readers))
+    if set(third) != asked:
+        raise ValueError(f"a third reader has to read {len(asked)} rows")
+    out, (one, two, last) = {}, (_as_none(x, unread) for x in (*readers, third))
+    for i in key["row_id"]:
+        said = [one[i], two[i], *([last[i]] if i in asked else [])]
+        if i in unread:
+            out[i] = None if sum(x is None for x in said) >= 2 else NOT_CERTAIN
+        elif i not in asked:
+            out[i] = None if said[0] is None else min(said, key=lambda x: x.step)
+        else:
+            out[i] = next((x for x in said[:2] if alike(x, said[2])), NOBODY)
+    return out
 
 
 def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mapping], third: Mapping, shares_then: pd.Series,
           more: tuple[pd.DataFrame, tuple[Mapping, Mapping], Mapping] | None = None) -> dict:
     """``shares_then``: the share table's number at the end of 2011 by announcement. ``more``: the 400 further controls, their two readers and the third."""
     known = dict(zip(key["row_id"], key.to_dict("records")))
-    ask = disputed(key, *readers)
-    if set(third) != set(ask):
-        raise ValueError(f"a third reader has to read {len(ask)} rows")
-    true = {i: truth(i, *readers, third, ask) for i in known}
+    true = truths(key, readers, third)
+    sheets = [(key, (*readers, third)), *([(more[0], (*more[1], more[2]))] if more else [])]
+    unreadable = {int(y): [sum(x.get(i) is UNREADABLE for of, given in sheets for i in of.loc[of["year"].eq(y), "row_id"] for x in given[n:n + 1]) for n in range(3)] for y in sorted(found["year"].unique())}
+    readers, third = tuple(_as_none(x, not_read(key)) for x in readers), _as_none(third, not_read(key))
 
     def ours(row: Mapping) -> Printed:
         return Printed(row["ours"], row["step"])
@@ -207,7 +230,7 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
 
     checked = {i: r for i, r in known.items() if r["control"]}
     program, wrong = settled(checked, readers, third, true)
-    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong[:2], "third_reader_answered_wrongly": wrong[2], "void_sheet": "sheet",
+    out = {"rows": len(key), "third_reader_rows": len(third), "unreadable_by_year_and_reader": unreadable, "controls": len(checked), "controls_answered_wrongly": wrong[:2], "third_reader_answered_wrongly": wrong[2], "void_sheet": "sheet",
            "void_readers": [n > WRONG_ALLOWED for n in wrong[:2]],
            "errors_of_the_program_in_controls": [{"row_id": i, "announcementId": known[i]["announcementId"], "field": known[i]["field"]} for i in program]}
     if any(out["void_readers"]):
@@ -217,11 +240,8 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
     rate = 0.0
     if program:
         others, both, last = more
-        rows, asked = dict(zip(others["row_id"], others.to_dict("records"))), disputed(others, *both)
-        if set(last) != set(asked):
-            raise ValueError(f"a third reader has to read {len(asked)} rows of the further controls")
-        facts = {i: truth(i, *both, last, asked) for i in rows}
-        found_too, bad = settled(rows, both, last, facts)
+        rows, facts = dict(zip(others["row_id"], others.to_dict("records"))), truths(others, both, last)
+        found_too, bad = settled(rows, tuple(_as_none(x, set()) for x in both), _as_none(last, set()), facts)
         out |= {"more_controls": len(rows), "more_answered_wrongly": bad[:2], "third_reader_answered_more_wrongly": bad[2], "void_sheet": "more_sheet",
                 "void_readers": [n > MORE_WRONG_ALLOWED for n in bad[:2]]}
         if any(out["void_readers"]):

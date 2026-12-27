@@ -310,6 +310,20 @@ def write_sheet(out: Path, name: str, key: pd.DataFrame, texts: dict[str, str]) 
     return path
 
 
+def fix_answers(out: Path, sheet: str, digests: list[str], between: list[str], voids: list[dict]) -> None:
+    """A reading stands from the first time it is given: another file in its place only after it was void. ``digests``: of the first two readers, or
+    of the third, whose reading stands as long as the two (``between``) that he decides between."""
+    path = out / "answers.json"
+    known, void = json.loads(path.read_text(encoding="utf-8")) if path.exists() else [], {v["sha256"] for v in voids}
+    for place, digest in enumerate(digests, 3 if between else 1):
+        one = {"sheet": sheet, "place": place, "sha256": digest, "between": between}
+        stands = [k for k in known if (k["sheet"], k["place"], k["between"]) == (sheet, place, between) and k["sha256"] not in void]
+        if any(k["sha256"] != digest for k in stands):
+            raise SystemExit(f"reader {place} of {sheet}.csv has answered already: {stands[0]['sha256']}")
+        known += [] if stands else [one]
+    path.write_text(json.dumps(known, indent=1), encoding="utf-8")
+
+
 def cmd_judge(args) -> None:
     """``--answers`` first reader, second reader; ``--third``, ``--more`` first, second and (when asked for) third reader of the further controls."""
     code, out = build.code_state(), args.root / FOLDER / "check"
@@ -337,11 +351,20 @@ def cmd_judge(args) -> None:
         return given(path, ask) if len(ask) else {}
 
     readers = tuple(given(p, key) for p in args.answers)
+    own = [digests[str(p)] for p in args.answers]
+    fix_answers(out, "sheet", own, [], voids)
+    if args.more and not (out / "for_readers/more_sheet.csv").exists() or not args.more and (out / "for_readers/more_sheet.csv").exists():
+        raise SystemExit("the further controls are read when, and as soon as, their sheet is there: --more")
     third = third_reader(key, *readers, args.third, "third_sheet")
+    if third:
+        fix_answers(out, "sheet", [digests[str(args.third)]], own, voids)
     others = None
     if args.more:
-        both = tuple(given(p, more) for p in args.more[:2])
+        both, theirs = tuple(given(p, more) for p in args.more[:2]), [digests[str(p)] for p in args.more]
+        fix_answers(out, "more_sheet", theirs[:2], [], voids)
         others = more, both, third_reader(more, *both, args.more[2] if len(args.more) > 2 else None, "more_third_sheet")
+        if others[2]:
+            fix_answers(out, "more_sheet", theirs[2:], theirs[:2], voids)
     shares = pd.read_parquet(build.DATA / "pit/share_capital/share_capital.parquet")
     of = fixed_list(args.root).set_index("announcementId").loc[found.loc[found["year"].eq(2011) & found["report_type"].eq("annual"), "announcementId"].unique()]
     none = pd.DataFrame({"symbol": pd.Series(dtype=str), "trade_date": pd.Series(dtype="datetime64[ns]"), "ca_share_ratio": pd.Series(dtype=float)})
@@ -360,7 +383,7 @@ def cmd_judge(args) -> None:
         target = out / "judgement.json"
         if target.exists():
             raise SystemExit(f"refusing to overwrite {target}")
-        target.write_text(json.dumps({**code, **about, "answers_sha256": digests, "void_answers": voids, **result}, ensure_ascii=False, indent=1), encoding="utf-8")
+        target.write_text(json.dumps({**code, **about, "answers_sha256": digests, "answers": json.loads((out / "answers.json").read_text(encoding="utf-8")), "void_answers": voids, **result}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def main() -> None:

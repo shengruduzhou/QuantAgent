@@ -295,3 +295,96 @@ def test_a_reader_changed_after_the_first_older_text_draws_nothing(small):
     older.cmd_read(argparse.Namespace(root=small, missing=1))
     with pytest.raises(SystemExit, match="the first text of 2020-01-01"):
         older.cmd_draw(argparse.Namespace(root=small, missing=1))
+
+
+def _sheets(small, monkeypatch, capsys):
+    args = argparse.Namespace(root=small, missing=1, answers=None, third=None, more=None)
+    older.cmd_read(args)
+    older.cmd_draw(args)
+    monkeypatch.setattr(older, "SAMPLE_SHA256", older.build.hash_file(older.SAMPLE))
+    older.cmd_sheet(args)
+    folder = small / older.FOLDER / "check"
+    return args, folder, pd.read_parquet(folder / "key/key.parquet"), folder / "for_readers/sheet.csv"
+
+
+def _another(path, name: str):
+    """The same answers in a file of its own."""
+    copy = path.with_name(name)
+    copy.write_text(path.read_text(encoding="utf-8-sig") + "\n" * (sum(map(ord, name)) % 50 + 1), encoding="utf-8-sig")
+    return copy
+
+
+def test_answers_stand_once_they_are_given(small, monkeypatch, capsys):
+    """After 400 more controls were asked for, nobody corrects the first answers, nor leaves the further ones out."""
+    args, folder, key, sheet = _sheets(small, monkeypatch, capsys)
+    wrong = {key.loc[key["control"], "row_id"].iloc[0]: "55"}
+    first = _filled(sheet, small / "a.csv", wrong)
+    second, right = _another(first, "b.csv"), _filled(sheet, small / "right.csv")
+    args.more = [_another(first, "x.csv"), _another(first, "yy.csv")]
+    args.answers = [first, second]
+    with pytest.raises(SystemExit, match="when, and as soon as"):
+        older.cmd_judge(args)                                                       # there is no sheet of further controls yet
+    args.more = None
+    older.cmd_judge(args)
+    assert (folder / "for_readers/more_sheet.csv").exists()
+    with pytest.raises(SystemExit, match="as soon as, their sheet is there"):
+        older.cmd_judge(args)
+    more = folder / "for_readers/more_sheet.csv"
+    row = pd.read_csv(more, dtype=str, encoding="utf-8-sig")["row_id"].iloc[0]
+    args.more = [_filled(more, small / "d.csv"), _filled(more, small / "e.csv", {row: "66"})]
+    for answers in ([right, _another(right, "right2.csv")], [first, right], [second, first]):
+        args.answers = answers
+        with pytest.raises(SystemExit, match="has answered already"):
+            older.cmd_judge(args)
+    args.answers = [first, second]
+    with pytest.raises(SystemExit, match="differ in 1 rows"):
+        older.cmd_judge(args)
+    args.more = [args.more[0], _another(args.more[0], "e2.csv")]                    # the second of the further controls after he saw that he differs
+    with pytest.raises(SystemExit, match="reader 2 of more_sheet.csv has answered already"):
+        older.cmd_judge(args)
+    assert not (folder / "judgement.json").exists()
+
+
+def test_the_third_answers_once_too(small, monkeypatch, capsys):
+    args, folder, key, sheet = _sheets(small, monkeypatch, capsys)
+    share = key.loc[key["field"].eq("shares"), "row_id"].iloc[0]
+    args.answers = [_filled(sheet, small / "a.csv"), _filled(sheet, small / "b.csv", {share: "1"})]
+    with pytest.raises(SystemExit, match="differ in 1 rows"):
+        older.cmd_judge(args)
+    args.third = _filled(folder / "for_readers/third_sheet.csv", small / "c.csv", {share: "1"})
+    older.cmd_judge(args)
+    told = json.loads((folder / "judgement.json").read_text())
+    assert [(k["sheet"], k["place"]) for k in told["answers"]] == [("sheet", 1), ("sheet", 2), ("sheet", 3)] and {k["sha256"] for k in told["answers"]} == set(told["answers_sha256"].values())
+    args.third = _filled(folder / "for_readers/third_sheet.csv", small / "c2.csv")
+    with pytest.raises(SystemExit, match="reader 3 of sheet.csv has answered already"):
+        older.cmd_judge(args)
+
+
+@pytest.mark.parametrize("name", ["figures", "key", "more"])
+def test_a_changed_key_judges_nothing(small, monkeypatch, capsys, name):
+    args, folder, key, sheet = _sheets(small, monkeypatch, capsys)
+    one = _filled(sheet, small / "a.csv")
+    args.answers, path = [one, _another(one, "b.csv")], folder / f"key/{name}.parquet"
+    pd.read_parquet(path).assign(vendor=1.0).to_parquet(path, index=False)
+    with pytest.raises(SystemExit, match="the key or the sheet is not the one"):
+        older.cmd_judge(args)
+
+
+def test_the_sheet_is_written_once_and_by_the_reader_of_the_draw(small, monkeypatch, capsys):
+    args, folder, *_ = _sheets(small, monkeypatch, capsys)
+    with pytest.raises(SystemExit, match="refusing to write into"):
+        older.cmd_sheet(args)
+    folder.rename(small / "elsewhere")
+    now = older.reader()
+    monkeypatch.setattr(older, "reader", lambda: now | {"reader_sha256": {k: "0" for k in now["reader_sha256"]}})
+    with pytest.raises(SystemExit, match="not of the same reader"):
+        older.cmd_sheet(args)
+    assert not folder.exists()
+
+
+def test_the_documents_read_before_the_rules_are_not_drawn(small):
+    f = older.fixed_list(small)
+    trial = f.sample(older.TRIAL, random_state=1)["announcementId"].item()
+    assert older.seen_before(small, f) == {"60000001", "60000002", trial}
+    sample, _ = older.drawn(small)
+    assert set(sample["announcementId"]) == set(f.loc[~f["corrected_version"], "announcementId"]) - {"60000001", "60000002", trial}
