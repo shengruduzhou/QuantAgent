@@ -5,8 +5,10 @@ The order of the ledger, the seals and the corrections are the code of the earli
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -294,39 +296,91 @@ def test_a_rehearsal_shows_no_mean_return(bench):
 
 # -- the text ------------------------------------------------------------------------------------------------------
 
-def test_the_text_is_that_of_the_commit_before_the_verdict(bench, monkeypatch):
-    study = SimpleNamespace(of_the_first=lambda kind: {"recorded_at": "2026-12-27T08:00:00+09:00"})
-    monkeypatch.setattr(runner, "DOC", runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md")
-    assert bench.not_final(study) == []
-    real, changed = runner.DOC.read_text(), runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
-    for old, section in (("权重不拟合", 5), ("每 5 个交易日选 250 只等权", 6), ("各留第", None), ("|t| ≤ 2.5", 9)):
-        if section:
-            assert old in real
-            monkeypatch.setattr(Path, "read_text", lambda self, *a, _read=Path.read_text, _old=old, **k: _read(self, *a, **k).replace(_old, "其他", 1) if self == changed else _read(self, *a, **k))
-            assert bench.not_final(study) == [f"section {section} is not that of the final commit"]
-            monkeypatch.undo()
-            monkeypatch.setattr(runner, "DOC", changed)
-    late = SimpleNamespace(of_the_first=lambda kind: {"recorded_at": "2026-12-27T07:00:00+09:00"})
-    assert "not older than" in bench.not_final(late)[0]
+def first_verdict(at: str) -> SimpleNamespace:
+    return SimpleNamespace(of_the_first=lambda kind: {"recorded_at": at})
+
+
+def test_the_text_is_that_of_the_commit_before_the_verdict(bench, monkeypatch, tmp_path):
+    """On a repository of its own: GitHub fetches the newest commit alone."""
+    repo, doc = tmp_path / "repo", tmp_path / "repo/docs/text.md"
+    text = "# a study\n" + "".join(f"\n## {n}. rule {n}\n\nas agreed {n}\n" for n in range(1, 13))
+
+    def git(*command: str) -> str:
+        when = "2026-12-27T07:27:00+09:00"
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", *command], cwd=repo, check=True, capture_output=True, text=True,
+                              env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}).stdout.strip()
+
+    first.keep(doc, lambda p: p.write_text(text))
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "final")
+    monkeypatch.setattr(runner, "REPO", repo)
+    monkeypatch.setattr(runner, "DOC", doc)
+    monkeypatch.setattr(runner, "FINAL", git("rev-parse", "HEAD"))
+    doc.write_text(text.replace("as agreed 11", "filled in").replace("as agreed 12", "a log"))
+    git("commit", "-q", "-am", "registered")
+    late = first_verdict("2026-12-27T08:00:00+09:00")
+    assert bench.not_final(late) == []
+    for n in range(1, 10):
+        doc.write_text(text.replace(f"as agreed {n}\n", "other\n"))
+        assert bench.not_final(late) == [f"section {n} is not that of the final commit"]
+    assert "not older than" in bench.not_final(first_verdict("2026-12-27T07:00:00+09:00"))[0]
     monkeypatch.setattr(runner, "FINAL", "a" * 40)
-    assert "not part of this history" in bench.not_final(study)[0]
-    assert re.fullmatch("[0-9a-f]{40}", "c54f9a601932a5225c6a59903b8269e955458da1")
+    assert "not part of this history" in bench.not_final(late)[0]
 
 
-def test_the_real_draft_can_be_registered(bench, monkeypatch):
-    """Once the rows of section 11 are filled in, nothing else in the text keeps the program from running."""
+def test_the_real_text_is_that_of_the_final_commit(bench, monkeypatch):
+    if subprocess.run(["git", "cat-file", "-e", f"{runner.FINAL}^{{commit}}"], cwd=runner.REPO, capture_output=True).returncode:
+        pytest.skip("this checkout does not have the final commit")
+    monkeypatch.setattr(runner, "DOC", REAL)
+    assert runner.FINAL == "c54f9a601932a5225c6a59903b8269e955458da1" and bench.not_final(first_verdict("2026-12-27T08:00:00+09:00")) == []
+
+
+REAL = runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
+OPEN, SHUT, LEDGER_ROWS = "状态：**草案，未登记**", "**状态：REGISTERED**", ("path", "entries", "last hash")
+
+
+def as_registered(text: str) -> str:
+    """What the registration does to a draft: the status and the two tables of section 11. A registered text stays as it is."""
+    if re.search(rf"^{re.escape(SHUT)}", text, re.M):
+        return text
+    names = ["first round", "calibration", "labels", "quarantine", "company items"]
+    rows = "\n".join(f"| {name} | {n:064x} |" for n, name in enumerate(names, 1))
+    for old, new in ((OPEN, SHUT), ("| 输入 | sha256 |\n|---|---|\n", f"| 输入 | sha256 |\n|---|---|\n{rows}\n"), ("/state/trial_ledger.jsonl |\n", f"/state/trial_ledger.jsonl |\n| entries | 50 |\n| last hash | {'a' * 64} |\n")):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+@pytest.mark.parametrize("state", ["as it stands now", "once it is registered"])
+def test_the_real_text_as_a_draft_and_registered(bench, monkeypatch, state):
+    """This holds before and after the registration: a draft is refused for what is open in it alone, and the registered text is accepted with the rows it has."""
+    text = REAL.read_text()
+    text = as_registered(text) if state == "once it is registered" else text
+    draft = OPEN in text
+    assert draft != bool(re.search(rf"^{re.escape(SHUT)}", text, re.M)) and runner.guard.ledger_path(text) == Path("/home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl")
     bench.first_round(real=True).ended()("pin")
-    text = (runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md").read_text()
-    ledger = str(runner.first.LEDGER)
-    assert text.count("| path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |") == 1 and text.count("状态：**草案，未登记**") == 1
-    rows = "\n".join(f"| {name} | {digest} |" for name, digest in bench.study().made_from["inputs"].items())
-    text = text.replace("状态：**草案，未登记**", "**状态：REGISTERED**").replace("| 输入 | sha256 |\n|---|---|", f"| 输入 | sha256 |\n|---|---|\n{rows}", 1)
-    text = text.replace("| path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |",
-                        f"| path | {ledger} |\n| entries | 1 |\n| last hash | {TrialLedger(bench.path).read()[0]['record_hash']} |")
+    if draft:
+        assert set(runner.guard.registered(text)) == {"path"}
+        runner.DOC.write_text(text.replace(str(runner.guard.ledger_path(text)), str(first.LEDGER)))
+        said = bench.study().problems()
+        assert said[0] == "its status is not REGISTERED" and "section 11 does not say what the ledger held" in said and all("section 11 does not" in one for one in said[1:])
+        text = as_registered(text)
+    given = {name: digests[0] for name, digests in runner.guard.registered(text).items() if name not in LEDGER_ROWS}
+    ledger = runner.guard.registered(text)
+    assert int(ledger["entries"][0]) > 0 and all(re.fullmatch("[0-9a-f]{64}", digest) for digest in (ledger["last hash"][0], *given.values()))
+    assert {"first round", "calibration", "labels", "quarantine", "company items"} <= set(given)
+    # the machine of the registration is not here: its files are taken to have the hashes the text names, and its ledger is that of the test
+    monkeypatch.setattr(runner.Study, "made_from", {"inputs": given}, raising=False)
+    first.keep_json(bench.tmp / "calibration.json", {**first.read_json(bench.tmp / "calibration.json"), "inputs": {"company items": given["company items"]}})
+    for name, value in (("path", first.LEDGER), ("entries", 1), ("last hash", TrialLedger(bench.path).read()[0]["record_hash"])):
+        text = text.replace(f"| {name} | {ledger[name][0]} |", f"| {name} | {value} |")
     runner.DOC.write_text(text)
     assert bench.study().problems() == []
-    runner.DOC.write_text(text.replace("## 12.", "| a source | its title |\n\n## 12.", 1))
-    assert "names a source" in bench.study().problems()[0]
+    for old, new, why in ((SHUT, OPEN, "not REGISTERED"), ("## 12.", "| a source | its title |\n\n## 12.", "names a source"), (given["labels"], "0" * 64, "does not give labels")):
+        runner.DOC.write_text(text.replace(old, new, 1))
+        said = bench.study().problems()
+        assert len(said) == 1 and why in said[0]
 
 
 def test_what_section_8_wants_afterwards(bench, monkeypatch):
