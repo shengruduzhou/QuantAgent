@@ -235,6 +235,7 @@ def test_the_notices_need_every_gate_and_the_classes_of_each_item(tmp_path):
     whole = dict.fromkeys(files.NOTICE_GATES, "PASS")
     for more, why in (({"verdict": "BLOCKED"}, "have not passed"), ({"status": {n: "PASS" for n in files.NOTICE_GATES if n != "7_cut"}, "gates": {}}, "lack the gates ['7_cut']"), ({"gates_sha256": "0"}, "about another ['gates']"),
                       ({"vendor_check_sha256": "0"}, "about another ['vendor_check']"), ({"status": {**whole, "5_times": "FAIL"}, "gates": {"5_times": {"status": "FAIL"}}}, "not passed: ['5_times']"),
+                      ({"status": {**whole, "4_listing": "NOT_RUN"}, "gates": {"4_listing": {"status": "NOT_RUN"}}}, "not passed: ['4_listing']"),
                       ({"gates": {"5_times": {"status": "FAIL"}}}, "does not say what its gates say"), ({"vendor": {"table_sha256": "0"}}, "another table of notices: ['vendor check']"), ({"made": {"content_sha256": "0"}}, "['manifest']"),
                       ({"read": {"table_sha256": "0"}}, "['reading of the classes']"), ({"made": {"partial": True}}, "not known to be whole"), ({"made": {"partial": None}}, "not known to be whole"),
                       ({"read": {"classes": {**dict.fromkeys(names, right), "exchange_inquiry": {**right, "passes": False}}}}, "inquiry reads classes that have not passed: ['exchange_inquiry']"),

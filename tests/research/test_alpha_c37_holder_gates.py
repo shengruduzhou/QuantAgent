@@ -16,7 +16,8 @@ inputs = gates.inputs
 def made(tmp_path_factory):
     store = world.store(tmp_path_factory.mktemp("gates") / "store")
     sources = world.sources(store)
-    reports = sources.holders.sort_values(["symbol", "report_period"], ignore_index=True)
+    late = sources.holders["symbol"].isin(store.symbols[42:48]) & (sources.holders["report_period"] >= "2015-12-31")         # three of each exchange are overdue from May on
+    reports = sources.holders[~late].sort_values(["symbol", "report_period"], ignore_index=True)
     before = [own[(own["report_period"] < r.report_period) & (own["available_at"] <= r.available_at)]["holders"] for _, own in reports.groupby("symbol") for r in own.itertuples()]
     ratio = [round(now / earlier.iloc[-1], 4) if len(earlier) else np.nan for now, earlier in zip(reports["holders"], before)]     # an annual report may come after that of the first quarter
     return store, sources.__class__(sources.listed, reports.assign(ratio_to_previous=ratio))
