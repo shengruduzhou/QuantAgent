@@ -14,7 +14,7 @@ import json
 import os
 import resource
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from time import perf_counter
 
@@ -149,9 +149,13 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], prices_on: Calla
         if cut in DAYS:
             days.append(pd.DataFrame({"symbol": q.symbols, "trade_date": day, **kept}))
         out[cut] = {"sessions": n, "stocks": len(rows), "planned_cells_of_each_item": planned[cut], "cells_compared": cells, "differences": unequal, "filled": filled}
-    # the readings begin with 2009 and the prices with 2012: at the first cut neither four years of the one nor three of the other are there
-    good = all(not c["differences"] and set(c["cells_compared"].values()) == {c["planned_cells_of_each_item"]} and (day == EARLIER_CUTS[0] or all(c["filled"].values())) for day, c in out.items())
-    return {"passed": bool(out) and good, "cuts": out}, pd.concat(days, ignore_index=True) if days else pd.DataFrame()
+    good = bool(out) and all(not c["differences"] and set(c["cells_compared"].values()) == {c["planned_cells_of_each_item"]} for c in out.values()) and filled_somewhere(out.values())
+    return {"passed": good, "cuts": out}, pd.concat(days, ignore_index=True) if days else pd.DataFrame()
+
+
+def filled_somewhere(cuts: Iterable[dict]) -> bool:
+    """Every item has a value up to one of the days: an item that looks back three years may have none yet at the first ones."""
+    return all(any(c["filled"].get(name) for c in cuts) for cuts in (list(cuts),) for name in ci.ITEMS)
 
 
 def write_json(path: Path, content: object) -> None:
@@ -172,7 +176,7 @@ def write_proof(folder: Path, found: dict, inputs: dict[str, str], outputs: dict
     cuts = [found["cuts"][day] for day in DAYS]
     cells = {name: sum(c["cells_compared"].get(name, 0) for c in cuts) for name in ci.ITEMS}
     planned = sum(c["planned_cells_of_each_item"] for c in cuts)
-    passed = bool(outputs) and planned > 0 and set(cells.values()) == {planned} and not any(c["differences"] for c in cuts) and all(all(c["filled"].values()) for c in cuts)
+    passed = bool(outputs) and planned > 0 and set(cells.values()) == {planned} and not any(c["differences"] for c in cuts) and filled_somewhere(cuts)
     write_json(folder / "proof.json", {"passed": passed, "days": list(DAYS), "columns": {name: {"cells": n} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
                                        "code": code, "values": {"file": REBUILT, "sha256": hash_file(folder / REBUILT)}})
     return passed

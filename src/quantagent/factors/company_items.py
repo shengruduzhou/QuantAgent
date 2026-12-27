@@ -211,10 +211,11 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
         """Row of ``frame`` about the quarter ``ago`` before the newest one, -1 when it was not published by that session."""
         at = pd.MultiIndex.from_arrays([frame["symbol"], quarter_number(frame["report_period"])]).get_indexer(
             pd.MultiIndex.from_arrays([out["symbol"], newest - ago]))
-        return np.where((at >= 0) & (frame["available_at"].to_numpy()[at] <= day), at, -1)
+        since = np.append(frame["available_at"].to_numpy(dtype="datetime64[ns]"), np.datetime64("NaT"))      # -1 is the last: no such report
+        return np.where(since[at] <= day, at, -1)
 
     at = np.column_stack([place(readings, k) for k in range(LAGS)])
-    ytd = {f: np.where(at >= 0, readings[f].to_numpy(dtype=float)[at], np.nan) for f in FIGURES}
+    ytd = {f: np.append(readings[f].to_numpy(dtype=float), np.nan)[at] for f in FIGURES}
     alone = (newest[:, None] - np.arange(LAGS - 1)) % 4 == 0
     ni, rev, cfo = (np.where(alone, ytd[f][:, :-1], ytd[f][:, :-1] - ytd[f][:, 1:]) for f in ("net_profit_parent", "revenue", "operating_cash_flow"))
     ta, eq, book = _positive(ytd["total_assets"]), _positive(ytd["equity_parent"]), ytd["equity_parent"]

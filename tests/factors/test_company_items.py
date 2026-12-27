@@ -421,12 +421,11 @@ def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
         return ci.json.loads((tmp_path / "proof.json").read_text())
 
     cells = sum(10 * int((daily.prices.sessions <= day).sum()) for day in script.DAYS)
-    empty = {n for c in list(found["cuts"].values())[1:] for n, x in c["filled"].items() if not x}
-    for c in found["cuts"].values():
-        c["filled"] |= dict.fromkeys(empty, 1)                                                              # ten companies do not fill every item
+    assert found["passed"] and found["cuts"]["2018-06-08"]["filled"]["issuance_3y"] == 0 < found["cuts"]["2019-05-06"]["filled"]["issuance_3y"]      # one day with values is enough
     out = proof(found)
     assert out["passed"] and out["days"] == list(script.DAYS) and out["columns"] == {name: {"cells": cells} for name in ci.ITEMS}
     assert out["values"] == {"file": script.REBUILT, "sha256": ci.hash_file(tmp_path / script.REBUILT)}
+    found["cuts"]["2018-06-08"]["filled"]["bp"] = 0
     for spoil in (lambda c: c["filled"].update(bp=0), lambda c: c["cells_compared"].update(bp=cells - 1), lambda c: c["cells_compared"].pop("bp"), lambda c: c["differences"].update(bp=1)):
         spoiled = {"cuts": {k: {n: dict(v) if isinstance(v, dict) else v for n, v in c.items()} for k, c in found["cuts"].items()}}
         spoil(spoiled["cuts"]["2019-05-06"])
@@ -438,6 +437,15 @@ def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
     industry[daily.prices.symbols.get_loc("600007.SH"), daily.prices.sessions.get_indexer(pd.bdate_range("2018-06-01", "2018-06-19"))] = -1
     ended = ci.Daily(daily.table, dataclasses.replace(daily.prices, industry=industry))
     assert {"bp_ia", "industry_concentration"} <= set(script.truncated(ended, frames, lambda day: _on(world, day), ("2018-06-08",))[0]["cuts"]["2018-06-08"]["differences"])
+
+
+def test_reports_without_any_reading_have_no_items(world):
+    """As on a day before the first one, when no older year passed its check."""
+    daily, _, (reports, readings, panel, shares, *_) = world
+    table = ci.events(reports, readings.iloc[:0], shares, _splits(panel))
+    assert len(table) > 0 and table[[*ci.OVER_ME.values(), *ci.AT_EVENTS]].isna().all().all()
+    found = ci.Daily(table, daily.prices)
+    assert np.isfinite(found.item("days_since_report")).any() and np.isnan(found.item("bp")).all()
 
 
 def test_what_the_checks_describe(world):
