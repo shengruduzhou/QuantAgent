@@ -439,7 +439,7 @@ def test_what_a_step_takes_is_kept_and_the_most_of_several_tries(bench, monkeypa
             pass
 
     monkeypatch.setattr(runner, "Watch", Seen)
-    for card in (5.0, 6.0):
+    for card in (6.0, 5.0):
         with study.watched("year_2020"):
             first.keep_json(bench.out / "card/year_2020.json", {"GiB": card})
     kept = first.read_json(bench.out / "peaks.json")["year_2020"]
