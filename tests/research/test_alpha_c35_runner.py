@@ -334,7 +334,7 @@ def test_the_real_text_is_registered_with_each_input_once() -> None:
     given = runner.guard.registered(text)
     names = ["panel from 2012-01-04", "panel from 2016-01-04", "morning execution", "quarantine"]
     assert [*given] == [*names, "path", "entries", "last hash"] and all(len(values) == 1 for values in given.values())
-    assert all(re.fullmatch("[0-9a-f]{64}", given[n][0]) for n in [*names, "last hash"]) and given["entries"][0].isdigit()
+    assert all(re.fullmatch("[0-9a-f]{64}", given[n][0]) for n in [*names, "last hash"]) and int(given["entries"][0]) > 0
     assert runner.guard.unregistered(text, {n: given[n][0] for n in names}) == []
     draft = re.sub(r"^\*\*状态：REGISTERED\*\*", "状态：**草案，未登记**", text, flags=re.M)
     assert runner.guard.unregistered(draft, {n: given[n][0] for n in names}) == ["its status is not REGISTERED"]
