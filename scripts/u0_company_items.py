@@ -168,7 +168,7 @@ def code_files() -> dict[str, str]:
     """sha256 of every file of this repository that is loaded."""
     repo = Path(__file__).resolve().parents[1]
     files = {Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
-    return {str(f.relative_to(repo)): hash_file(f) for f in sorted(files) if f.is_relative_to(repo) and f.suffix == ".py"}
+    return {str(f.relative_to(repo)): hash_file(f) for f in sorted(files) if f.is_relative_to(repo) and f.suffix == ".py" and f.is_file()}      # torch names modules without a file
 
 
 def write_proof(folder: Path, found: dict, inputs: dict[str, str], outputs: dict[str, str], code: dict[str, str]) -> bool:

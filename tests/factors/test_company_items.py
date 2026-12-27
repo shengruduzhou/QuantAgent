@@ -402,7 +402,7 @@ def test_nothing_before_a_day_depends_on_what_came_after_it(world):
 
 def _on(world, day: pd.Timestamp) -> ci.Prices:
     *_, panel, shares, member, listed = world[2]
-    return _prices(panel[panel["trade_date"] <= day], shares[shares["available_at"] <= day], ci.members_known(member, day), listed)
+    return _prices(panel[panel["trade_date"] <= day], shares[shares["available_at"] <= day], ci.members_known(member, day, CALENDAR), listed)
 
 
 def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
@@ -459,6 +459,24 @@ def test_what_the_checks_describe(world):
     assert cell["read_newest_first"]["period"][0] == cell["report_period"] and set(coverage) == set(shape) == set(ci.ITEMS)
 
 
+def test_what_was_known_of_the_industries_on_every_day():
+    """Four companies: a class that begins years after its row was available, a successor told late, a gap of a month before a late one, an end without a successor."""
+    d, sessions, symbols = pd.Timestamp, pd.bdate_range("2018-01-01", "2018-12-31"), pd.Index(list("abcd"))
+    f = pd.DataFrame([("a", "one", d("2014-03-24"), d("2018-05-31"), d("1991-03-01")), ("a", "two", d("2018-06-01"), pd.NaT, d("1991-03-01")),
+                      ("b", "one", d("2017-01-02"), d("2018-06-01"), d("2017-01-02")), ("b", "two", d("2018-06-04"), pd.NaT, d("2018-07-10")),
+                      ("c", "one", d("2017-01-02"), d("2018-06-01"), d("2017-01-02")), ("c", "two", d("2018-07-02"), pd.NaT, d("2018-07-10")),
+                      ("d", "one", d("2017-01-02"), d("2018-09-14"), d("2017-01-02"))], columns=["symbol", "industry", "start_date", "end_date", "available_at"])
+
+    def named(rows, days):
+        codes, names = ci.industry_codes(rows, days, symbols)
+        return np.append(names, "")[codes]                                                                  # the numbers depend on the names there are
+
+    whole = named(f, sessions)
+    assert [len(set(whole[:, n])) for n in range(4)] == [2, 2, 3, 2]
+    for n, day in enumerate(sessions):
+        np.testing.assert_array_equal(named(ci.members_known(f, day, sessions), sessions[:n + 1]), whole[:n + 1], err_msg=str(day))
+
+
 def test_the_gates_need_every_part():
     names = list(ci.ITEMS)
 
@@ -484,6 +502,43 @@ def test_the_gates_need_every_part():
                   (checks, {"passed": True}, judged, read.iloc[1:]), (checks, {"passed": True}, judged, read.assign(cause=" ")), (checks, {"passed": True}, judged, read.assign(value="3")),
                   (checks, {"passed": True}, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, {"passed": True}, judged, read)):
         assert not script.gates(*wrong)["passed"]
+
+
+def test_the_hybrid_model_accepts_both_result_files(tmp_path):
+    """Its own functions read what this program writes; made-up values, the four days of its control 3."""
+    hybrid = pytest.importorskip("quantagent.research.hybrid_sources", reason="the hybrid model is not on this branch")
+    table, other = tmp_path / "company_events.parquet", tmp_path / "other.parquet"
+    pd.DataFrame({"symbol": ["000001.SZ"]}).to_parquet(table)
+    pd.DataFrame({"symbol": ["000002.SZ"]}).to_parquet(other)
+    symbols, days = pd.Index(["000001.SZ", "600000.SH"]), ["2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"]
+    pd.concat([pd.DataFrame({"symbol": symbols, "trade_date": pd.Timestamp(day), **{name: np.float32([n, np.nan]) for n, name in enumerate(ci.ITEMS)}}) for day in days]).to_parquet(tmp_path / script.REBUILT, index=False)
+    cut = {"planned_cells_of_each_item": 7, "cells_compared": dict.fromkeys(ci.ITEMS, 7), "differences": {}, "filled": dict.fromkeys(ci.ITEMS, 3)}
+    name, digest = f"{ci.FOLDER}/company_events.parquet", ci.hash_file(table)
+    code, registered = script.code_files(), {name: digest, script.RESTS: "r", "another/file": "x"}
+    assert {"scripts/u0_company_items.py", "src/quantagent/factors/company_items.py"} <= set(code)
+    columns = [*(n for n in ci.ITEMS if n != "days_since_report"), "days_since_report"]
+    assert len(columns) == 60
+
+    def said(outputs: dict, differences: dict) -> dict:
+        script.write_proof(tmp_path, {"cuts": {day: {**cut, "differences": differences} for day in days}}, {script.RESTS: "r"}, outputs, code)
+        return ci.json.loads((tmp_path / "proof.json").read_text())
+
+    values = hybrid.proof(said({name: digest}, {}), tmp_path, columns, registered, Path(script.__file__).resolve().parents[1], days)
+    on = hybrid.grid_on({values: columns}, symbols, pd.Timestamp(days[1]))
+    assert on.shape == (60, 2) and on[:, 0].tolist() == [list(ci.ITEMS).index(n) for n in columns] and np.isnan(on[:, 1]).all()
+    for outputs, differences, words in (({name: digest}, {"bp": 1}, "has not passed"), ({name: ci.hash_file(other)}, {}, "other files"), ({"not/registered": digest}, {}, "does not read")):
+        with pytest.raises(ValueError, match=words):
+            hybrid.proof(said(outputs, differences), tmp_path, columns, registered, Path(script.__file__).resolve().parents[1], days)
+
+    judged = {"status": "JUDGED", "shares_at_the_end_of_2011": {}, "years": {str(y): {"passed": True} for y in range(2009, 2014)}}
+    checks = {"table_sha256": digest, "C1": {"passed": True}, "C2": {"passed": True, "cuts": dict.fromkeys(days)}, "C3": {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []},
+              "C4": {n: {"by_year": {str(y): 0.9 for y in script.YEARS}} for n in ci.ITEMS},
+              "C5": {n: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [{"symbol": f"{k:06d}.SZ", "trade_date": "2017-03-01", "value": 9.0 + k}]} for k, n in enumerate(ci.ITEMS)}}
+    read = script.most_extreme(checks["C5"]).assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
+    script.write_json(tmp_path / "gates.json", script.gates(checks, {"passed": True}, judged, read))
+    gates = ci.json.loads((tmp_path / "gates.json").read_text())
+    assert hybrid.gates_open(gates, table) == [] and len(gates["gates"]) == 6 and hybrid.gates_open(gates, other)
+    assert hybrid.gates_open(ci.json.loads(ci.json.dumps(script.gates(checks, {"passed": False}, judged, read), default=str)), table)
 
 
 def test_the_universe_and_its_return_are_those_of_the_fields(world):

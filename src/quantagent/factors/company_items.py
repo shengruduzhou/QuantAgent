@@ -507,12 +507,14 @@ def read_splits(data: Path, last: pd.Timestamp = LAST_DAY) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
-def members_known(membership: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
-    """The memberships known at 22:00 of a day. That one of them ended is known when it did, or when the one after it is."""
-    known = membership["available_at"] <= day + DECISION
-    rows = membership[known]
-    following = rows["symbol"].map(membership[~known].groupby("symbol")["start_date"].min())
-    return rows.assign(end_date=rows["end_date"].where((rows["end_date"] <= day) & (following.isna() | (rows["end_date"] >= following))))
+def members_known(membership: pd.DataFrame, day: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.DataFrame:
+    """The memberships in force and known by 22:00 of a day. One that ended is still open here when the one that takes over on the next session is
+    not known yet: that it ended is known with its successor (``industry_codes``). An end without one, or before a gap, is known when it comes."""
+    since = membership[["start_date", "available_at"]].max(axis=1)
+    rows, later = membership[since <= day + DECISION], membership[since > day + DECISION]
+    following = rows["symbol"].map(later.groupby("symbol")["start_date"].min())
+    taken_over = following.notna().to_numpy() & (sessions.searchsorted(following) <= sessions.searchsorted(rows["end_date"], side="right"))
+    return rows.assign(end_date=rows["end_date"].where((rows["end_date"] <= day).to_numpy() & ~taken_over))
 
 
 def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
@@ -522,9 +524,10 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
     days = pd.read_parquet(pit / "trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     parts = (panel_rows(data, str(max(FIRST_DAY, pd.Timestamp(year, 1, 1)).date()), str(min(last, pd.Timestamp(year, 12, 31)).date()), _PANEL)
              for year in range(FIRST_DAY.year, last.year + 1))
+    calendar = pd.DatetimeIndex(days).sort_values().unique()
     shares = pd.read_parquet(pit / "share_capital/share_capital.parquet", filters=[("available_at", "<=", last + DECISION)])
-    return prices(parts, shares, members_known(pd.read_parquet(pit / "industry_sw/industry_sw.parquet"), last),
-                  pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
+    return prices(parts, shares, members_known(pd.read_parquet(pit / "industry_sw/industry_sw.parquet"), last, calendar),
+                  pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar)
 
 
 FOLDER = "u0/fundamentals/company_items_v1/r6"   # under runtime/data; the folder above and r2 to r5 hold earlier tables with other definitions
