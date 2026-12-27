@@ -26,6 +26,7 @@ class Stock:
         (self.close, self.high, self.low, self.raw, self.ret, self.volume, self.turnover, self.amount, self.cap, self.age,
          self.listed, self.tradable) = (np.full(size, NONE) for _ in range(12))
         self.traded, self.universe, self.dividend = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool), {}
+        self.unknown_payment = []                # sessions on which the factor moved and the dividend records do not say why
         self.industries = [] if members is None else sorted(zip(*(members[c] for c in ("start_date", "end_date", "available_at", "industry"))), key=lambda r: r[0])
         total, tradable = (self._shares(shares, c) for c in ("total_shares", "listed_a_shares"))
         opened = None if pd.isna(listed) else min((n for d, n in calendar.items() if d >= listed), default=None)
@@ -51,6 +52,8 @@ class Stock:
                 self.ret[j] = last_close / self.close[j - 1] - 1
             if basis == "corporate_action" and cash > 0:
                 self.dividend[j] = cash * shares_before
+            if basis == "factor_value_equivalent":
+                self.unknown_payment.append(j)
             if opened is not None:
                 if day >= listed:
                     self.age[j] = (day - listed).days
@@ -316,9 +319,10 @@ def _months(out: dict[str, float], s: Stock, j: int, market: Everyone) -> None:
 
 
 def _dividends(out: dict[str, float], s: Stock, j: int) -> None:
-    if s.listed[j] >= 249:                       # it was on the list on the first of the 250 sessions
+    """On a day of ``unknown_payment`` nobody knows whether cash was paid: such a day in (t-250, t] leaves no yield, one in (t-500, t] no start and no stop."""
+    if s.listed[j] >= 249 and not any(j - 250 < d <= j for d in s.unknown_payment):    # it was on the list on the first of the 250 sessions
         out["dividend_yield"] = fsum(cash for d, cash in s.dividend.items() if j - 250 < d <= j) / s.cap[j]
-    if s.listed[j] >= 499:
+    if s.listed[j] >= 499 and not any(j - 500 < d <= j for d in s.unknown_payment):
         last, before = any(j - 250 < d <= j for d in s.dividend), any(j - 500 < d <= j - 250 for d in s.dividend)
         out["dividend_start"], out["dividend_stop"] = float(last and not before), float(before and not last)
 

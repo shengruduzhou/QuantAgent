@@ -384,7 +384,8 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
 - **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，71 项；**程序已写成，表尚未建**）：`scripts/u0_published_items.py build --catalogue <对照表> | check | gates --causes <极端值的原因>`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
   定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历与主表（sha256 固定）。
-  市值一律是最近一个有成交日的收盘价 × 当日总股本：停牌日的 `size` 不随停牌期间的股本或除权变动（停牌股票不在股票池内）。股息只认有分红记录的除权日；因子有台阶而没有分红记录的（2014 年以来 209 次）按没有股息算。
+  市值一律是最近一个有成交日的收盘价 × 当日总股本：停牌日的 `size` 不随停牌期间的股本或除权变动（停牌股票不在股票池内）。股息只认分红记录能解释因子变动的除权日。
+  执行面板标为 `factor_value_equivalent` 的日子（没有记录，或记录不能解释因子的变动；2014 年以来 203 次，其中 106 次没有记录）不知道有没有现金分红：最近 250 个交易日内有这样的日子时 `dividend_yield` 缺失，500 个交易日内有时 `dividend_start`、`dividend_stop` 缺失（ALPHA_C37 §12）。
   `check` 通过后才写 `manifest.json`，最后写 `proof.json`；`gates` 在二十个极端值逐个看过原因之后写 `gates.json`（P0–P6）。覆盖按打分宇宙算。研究只经 `published_items.load` 读取。没有计算过任何一项与其后收益的关系。
 - **158 个量价库因子的截断日证明** `u0/library_cut_days_v1/`（ALPHA_C37 对照 ③；**尚未运行**）：`scripts/u0_library_cuts.py day --day <日> --work <文件夹>`（一日一个进程），再 `collect`；四个截断日各用当日 22:00 已知的行，
   从原始日线起由原来的程序重建（15 个基础特征在 `scoring_panel.parquet`，其余在两个因子文件），与 r33 逐位比较。只说明程序不看未来，不说明 r33 的行从未被修订。

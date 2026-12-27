@@ -17,7 +17,7 @@ from quantagent.factors import fields
 from quantagent.factors import published_items as pi
 from scripts import u0_published_items as table
 from scripts.u0_published_items import until
-from scripts.u0_published_items_plain import Everyone, no_flows, same
+from scripts.u0_published_items_plain import NONE, Everyone, no_flows, same
 
 # -- a made-up market ------------------------------------------------------------------------------
 
@@ -33,7 +33,7 @@ def _world() -> dict:
     """Seventeen stocks. ``SPLIT`` gives ten for ten and pays inside a halt, ``OFTEN`` is halted again and again, ``LONG`` for four months, ``YOUNG`` is listed late in
     2015, ``WARNED`` is ST for a while, ``SMALL`` trades few shares and on some days almost none, ``HOLES`` lacks rows and has a day nobody explains, ``GONE`` is
     delisted, of ``LATE`` the share capital is known late, of ``FILED`` new shares are known four weeks after they are there, ``MOVED`` changes its industry and that is known ten
-    sessions later, ``OFTEN`` changes it on a day known for years, ``SILENT`` has no amounts for six weeks, ``SMALL`` is at its limit for some days. Dividends: ``PLAIN`` every year, two begin, two stop."""
+    sessions later, ``OFTEN`` changes it on a day known for years, ``SILENT`` has no amounts for six weeks and, like ``LATE``, a step of the factor that nobody explains, ``SMALL`` is at its limit for some days. Dividends: ``PLAIN`` every year, two begin, two stop."""
     g, size = np.random.default_rng(7), len(SESSIONS)
     common = g.normal(0.0004, 0.012, size) * np.where(g.random(size) < 0.05, 2.5, 1)
     cash = {PLAIN: {t: 0.3 for t in range(110, size, 250)}, SPLIT: {1105: 0.5}, WARNED: {600: 0.1, 1210: 0.2}, MOVED: {840: 0.4}, NAMES[12]: {900: 0.2, 1000: 0.1}, HOLES: {1120: 0.1}}
@@ -80,6 +80,7 @@ def _world() -> dict:
             stop = 1171
         if symbol == SILENT:
             f.loc[1180:1209, "amount"] = np.nan
+            f.loc[800, ["ca_cash_per_share", "ca_basis"]] = [0.9, "factor_value_equivalent"]
         if symbol == SMALL:
             f.loc[1190:1194, "is_limit_up"] = True
         panel.append(f.iloc[start:stop] if symbol != HOLES else f)
@@ -122,7 +123,7 @@ def truth(world):
     cells = {(i, j) for i in range(len(NAMES)) for j in (FIRST, len(SESSIONS) - 1)}
     cells |= {(of[s], j) for s, days in {SPLIT: (1099, 1104, 1105, 1110, 1118), LONG: (1089, 1100, 1174, 1175, 1200, 1250), YOUNG: (1050, 1100, 1180), WARNED: (1100, 1209, 1210),
                                          HOLES: (1120, 1125), GONE: (1159, 1165), LATE: (1059, 1070, 1080, 1101), MOVED: (1089, 1090, 1155, 1160), PLAIN: (1109, 1110, 1111, 1155), SMALL: (1140, 1160),
-                                         FILED: (1205, 1214, 1225), OFTEN: (1239, 1240)}.items() for j in days}
+                                         FILED: (1205, 1214, 1225), SILENT: (1049, 1050, 1299, 1300), OFTEN: (1239, 1240)}.items() for j in days}
     cells |= {(int(g.integers(len(NAMES))), int(g.integers(FIRST, len(SESSIONS)))) for _ in range(70)}
     return {cell: everyone.items(*cell) for cell in sorted(cells)}
 
@@ -152,6 +153,26 @@ def test_the_highest_close_is_also_that_of_a_halted_day(built):
     close[i, j - 249:j - 239], traded[i, j - 249:j - 239] = 1000.0, False
     p = dataclasses.replace(built[0], close=close, traded=traded)
     assert pi.of_stock(p, i, FIRST, pi.market(built[0], FIRST))["high_250"][j - FIRST] == close[i, j] / 1000.0
+
+
+def test_an_unexplained_step_of_the_factor_leaves_no_dividend_item(world):
+    """By hand, for both programs. Signal days are the sessions 1299 and 1300. PLAIN paid 0.3 a share at 610, 860 and 1110 and has such a step at 1050:
+    249 and 250 sessions before. SILENT paid nothing and has one at 800: 499 and 500 sessions before. FILED has one on the signal day itself."""
+    panel, last = world["panel"].copy(), 1299
+    for symbol, t in ((PLAIN, 1050), (FILED, 1300)):                                  # that of SILENT is there already
+        panel.loc[(panel["symbol"] == symbol) & (panel["trade_date"] == SESSIONS[t]), ["ca_basis", "ca_cash_per_share"]] = ["factor_value_equivalent", 0.9]
+    marked = {**world, "panel": panel}
+    p, out = _built(marked)
+    everyone, names = Everyone(**marked), ("dividend_yield", "dividend_start", "dividend_stop")
+    paid = 0.3 * 1.1e8 / p.market_cap[NAMES.index(PLAIN), last + 1]                    # that of 1110, on the shares of then: a hundred million and one new for ten at 400
+    expected = {(PLAIN, last): (NONE, NONE, NONE), (PLAIN, last + 1): (paid, NONE, NONE),                    # a dividend on record in both windows
+                (SILENT, last): (0.0, NONE, NONE), (SILENT, last + 1): (0.0, 0.0, 0.0), (FILED, last): (0.0, 0.0, 0.0), (FILED, last + 1): (NONE, NONE, NONE)}
+    for (symbol, t), values in expected.items():
+        i = NAMES.index(symbol)
+        plain = everyone.items(i, t)
+        for name, x in zip(names, values):
+            assert float(out[name][i, t - FIRST]) == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
+            assert plain[name] == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
 
 
 def test_the_cost_of_a_stock_that_hardly_trades_is_cut(built):
@@ -234,7 +255,10 @@ FAULTS = {
     "no cap on the cost": ("MOST_COST, MILLION = 0.25, 0.30, 30.0,", "MOST_COST, MILLION = 0.25, 0.30, 3e9,", {"beta_lcc", "beta_lcr", "beta_net"}, False),
     "the market's illiquidity over the stocks of another day": ("inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(x)", "inside = p.universe[:, j - MONTH] & np.isfinite(w) & np.isfinite(x)",
                                                                {"beta_lcc", "beta_lrc", "beta_net"}, False),
-    "a step of the factor is a dividend": ('.where(panel["ca_basis"].eq(DIVIDEND), 0.0)', "", {"dividend_yield", "dividend_start"}, False),
+    "a step that nobody explains is no dividend": ("return ~window(p.unexplained[i], k).any(axis=1)", "return np.ones(len(on_list), bool)", {"dividend_yield", "dividend_start", "dividend_stop"}, False),
+    "an unexplained step spoils the yield for two years": ("(on_list >= YEAR - 1) & explained(YEAR)", "(on_list >= YEAR - 1) & explained(2 * YEAR)", {"dividend_yield"}, False),
+    "an unexplained step spoils start and stop for one year": ("(on_list >= 2 * YEAR - 1) & explained(2 * YEAR)", "(on_list >= 2 * YEAR - 1) & explained(YEAR)",
+                                                               {"dividend_start", "dividend_stop"}, False),
     "dividends on the shares after the ex-day": ("cash * _before(total)", "cash * total", {"dividend_yield"}, False),
     "the size of the universe for that of the market": ("value[j] = now[np.isfinite(now)].sum()", "value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()", {"beta_lcc", "beta_lrc", "beta_net"}, False),
     "the median of the industry": (
@@ -258,7 +282,7 @@ FAULTS = {
     "the return of the other months together over their number": ("np.sum(spans, axis=0)[first:]", "past(ends[-1], b)", {"season_other_1", "season_other_23"}, False),
     "the short month is the newest": ("*(b + OTHER_MONTH * n for n in range(OTHER_MONTHS)), b + YEAR - MONTH]", "b, *(b + MONTH + OTHER_MONTH * n for n in range(OTHER_MONTHS))]",
                                       {"season_other_1", "season_other_23"}, False),
-    "a young stock paid nothing": ("np.where(on_list >= YEAR - 1, _sum", "np.where(on_list >= 0, _sum", {"dividend_yield"}, False),
+    "a young stock paid nothing": ("np.where((on_list >= YEAR - 1) &", "np.where((on_list >= 0) &", {"dividend_yield"}, False),
 }
 
 
