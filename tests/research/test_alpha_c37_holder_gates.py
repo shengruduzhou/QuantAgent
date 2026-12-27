@@ -20,7 +20,8 @@ def made(tmp_path_factory):
     reports = sources.holders[~late].sort_values(["symbol", "report_period"], ignore_index=True)
     before = [own[(own["report_period"] < r.report_period) & (own["available_at"] <= r.available_at)]["holders"] for _, own in reports.groupby("symbol") for r in own.itertuples()]
     ratio = [round(now / earlier.iloc[-1], 4) if len(earlier) else np.nan for now, earlier in zip(reports["holders"], before)]     # an annual report may come after that of the first quarter
-    return store, sources.__class__(sources.listed, reports.assign(ratio_to_previous=ratio))
+    young = sources.listed.where(~sources.listed.index.isin(store.symbols[[*range(12, 23), *range(60, 71)]]), pd.Timestamp("2015-12-01"))          # a quarter of all: they count after a year only
+    return store, sources.__class__(young, reports.assign(ratio_to_previous=ratio))
 
 
 @pytest.fixture

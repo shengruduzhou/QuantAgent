@@ -1288,3 +1288,19 @@ def test_the_inputs_step_stops_on_another_calibration(small, monkeypatch):
     monkeypatch.setattr(runner.Study, "chosen", SimpleNamespace(problems=("the calibration did not know these items: ['x']",)))
     with pytest.raises(ValueError, match="did not know these items"):
         study().make_inputs()
+
+
+def test_the_registered_file_says_all_of_what_takes_part(tmp_path, monkeypatch, capsys):
+    """Not the hashes: they change with the tables, and the program asks for them against the files themselves."""
+    said = json.loads((runner.REPO / "configs/alpha_c37_takes_part.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(first, "DATA", tmp_path)
+    paths = [one["file"] for part in ("tables", "gates", "proofs", "files") for one in said[part].values()] + [one["evidence"] for one in said["items"].values() if one["evidence"]]
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+    assert runner.TAKES_PART == runner.REPO / "configs/alpha_c37_takes_part.json" and runner.takes_part() == said
+    assert not said["items"]["industry_attention"]["on"] and "sessions_words" in said["items"]["industry_attention"]["evidence"] and all(said["items"][name]["on"] for name in inputs.HOLDERS)
+    (tmp_path / said["items"]["report_earlier"]["evidence"]).unlink()
+    with pytest.raises(runner.guard.Refused):
+        runner.takes_part()
+    assert "holder_items_gates.json is not under" in capsys.readouterr().out                             # nothing is calibrated before that file is made
