@@ -416,6 +416,21 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **158 个量价库因子的截断日证明** `u0/library_cut_days_v1/`（ALPHA_C37 对照 ③；**尚未运行**）：`scripts/u0_library_cuts.py day --day <日> --work <文件夹>`（一日一个进程），再 `collect`；四个截断日各用当日 22:00 已知的行，
   从原始日线起由原来的程序重建（15 个基础特征在 `scoring_panel.parquet`，其余在两个因子文件），与 r33 逐位比较。只说明程序不看未来，不说明 r33 的行从未被修订。
   股息只取 `ca_basis = corporate_action`（有分红记录且与复权因子相符）；`factor_value_equivalent` 只是因子台阶的价值，不算股息。
+- **公司特征表** `company_items_v1/r7/company_events.parquet`（`factors/company_items.py`，59 项加 `days_since_report`）：只用五个首报数（收入、归母净利润、经营现金流、总资产、归母净资产）、股本、
+  申万行业和认证面板就能算的文献特征，定义照 `configs/alpha_c37_catalogue.csv` 甲组。表里每行是一家公司已知账目变动的一个交易日；`load` 按哈希读表，再配上价格与行业。
+  - 缺任何一个所需读数或分母不为正即为空，不用旧值顶替。定义表没有写到的三处读法见 ALPHA_C37 预注册 §12（2026-12-27）：季末总资产为上季末 2 倍以上或一半以下、且该季由累计数相减得到的，
+    该季单季的利润、收入、现金流算没有读数，余额照用，多季统计量只略去这一季；最新报告按法规逾期或超过 300 天的公司，凡用到它自己财报数字的各项为空，它也不计入同行业的均值、集中度与排名。
+  - 五个首报数从 2013 年年报起才有，所以回看长的各项头几年缺失。2016–2025 年任何一年在打分宇宙里有值不到 60% 的不进 ALPHA_C37：`liability_growth_3y`、`sales_growth_rank`、`sue`、`sur`、
+    `revenue_growth_ttm`、`margin_change_ttm_ia`、`asset_turnover_change_ttm_ia`，都差在 2016 年（`liability_growth_3y` 到 2017 年、`sales_growth_rank` 到 2018 年仍不足）；其余 53 列各年的数在 `gates.json`。
+  - **2009 年年报至 2013 年三季报下载过，没有采用**（`older_v1`，ENG_FV33 A5）：38,223 份全部有文件（31 份没有正文）。抽 1,600 份由两名读者盲读，五个报告年度都不合格：读出 89.4–95.0%，读出中正确 98.8–99.3%（须 95% 与 99.5%）。
+    建表照 `check/judgement.json` 自动略去不合格的年度，这五年保持缺失，不用供应商值。没读出的多是沪市一、三季报的收入与净利润；读错的多数来自 601857.SH 的国际准则一栏。
+    再用须先改阅读程序、另行登记、另抽样本。2011 年末股本的核对也没有通过（15 份只差单位），所以 `sue`、`sur` 不用 2012 年以前的期末股本。
+  - 与 `daily_v4` 核对（C1）：两边都有值的必须相等；只有 `daily_v4` 因旧规则留空的格子可以多出，原因与个数按项目和年度写在 `checks.json` 与 `gates.json`。
+  - 首报值就是文件所印的数：公司自己印错的照留；只有我们读错单位的一处更正（`MISREAD`，300048.SZ 2014 年报经营现金流）。
+  - 比率在分母接近零时极大，使用前先取截面排名。`announcement_*` 在公告后一个交易日收盘之后才有新值；`sin` 是酒类与博彩（申万没有烟草类）。
+  - 已知的股本缺陷（`pit/share_capital` 是登记的输入，不改）：2012 年起有 42 行在公告日 10 天以前就可用，其中 39 行改变股数（000588.SZ 早约 1.5 年）；
+    2012 年以来的 6,823 个送转除权日，有 8 个股数不在除权日当天增加：7 个早 1–5 个交易日，603327.SH 2025-06-20 晚几天；002594.SZ 的 H 股部分先于 2025-06-10 入账，A 股部分 2025-07-29。影响 `share_growth_*`、`issuance_3y`、`sue`、`sur` 与各市值项。
+  - 检查：`scripts/u0_company_items.py check` → 同一目录的 `checks.json`、`proof.json`、`cut_days.parquet`；`gates` → `gates.json`。最极端的 20 个值逐个对过原文，原因在 `configs/company_items_extremes.csv`。
 - **别家公司的报告**：巨潮有 71 份文件挂在另一家名下，列在 `configs/fundamentals_other_company.csv`，改用该公司自己的下一份文件；建表时新发现的不给值（`OTHER_COMPANY`）并列入清单，核对后加进该文件。
 - **手工更正** `configs/fundamentals_corrections.csv`，读数之后套用；`value` 留空 = 去掉该读数。编号或字段不明、值 ≠ 印刷数 × 单位、重复、缺引文或说明，以及引文（不计空白）不在该文件已存正文里的，整个构建拒绝。
 - **重建检查**（`truncation`，最后一步）：在每个截断日只用当日以前的公告重做全部步骤，与发布的表逐格比较，任何差异或某表没有行即失败。
