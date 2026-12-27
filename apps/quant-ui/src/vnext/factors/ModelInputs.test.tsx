@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ModelInputs } from "../../api/types";
 import { FactorCenterPage } from "../../pages/FactorCenterPage";
+import { HybridModel } from "../dashboard/Cards";
 import { INPUTS } from "../../test/modelInputs";
 import { REGISTER } from "../../test/register";
 
@@ -25,7 +26,7 @@ function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/fac
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}><FactorCenterPage /><Address /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}>{path === "/" ? <HybridModel /> : <FactorCenterPage />}<Address /></MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -161,4 +162,12 @@ test("the linear model reads the five groups of stocks and not the states of the
 test("a study that did not run is no verdict", async () => {
   open({ status: "blocked" });
   expect(await screen.findByText("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")).toBeTruthy();
+});
+
+test("the start page says in three lines how far the model is and leads to its inputs", async () => {
+  open({ path: "/" });
+  expect(await screen.findByText("还没有用任何收益检验过")).toBeTruthy();
+  expect(screen.getByText("数据表 7 张：2 张完成，5 张还没完")).toBeTruthy();
+  expect(screen.getByText("模型程序还不在这份代码里")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /模型的输入/ }).getAttribute("href")).toBe("/factors?view=model");
 });

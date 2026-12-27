@@ -54,6 +54,11 @@ export const vnextModules: VNextModule[] = [
   { id: "help", path: "/help", label: t("帮助中心"), caption: t("使用说明"), group: "control", icon: Question, keywords: t("help keyboard guide 帮助") },
 ];
 
+/** A view of a page that is asked for by its own name; the search finds it when something is typed. */
+export const vnextViews = [
+  { id: "model-inputs", path: "/factors?view=model", label: t("混合模型的输入"), caption: t("因子实验室"), keywords: t("混合模型 混合多因子 hybrid model alpha_c37") },
+];
+
 /** For an address no page answers to: its tab says so instead of posing as the landing page. */
 const UNKNOWN_PAGE: VNextModule = { id: "unknown", path: "", label: t("没有这个页面"), caption: "", group: "control", icon: Question, keywords: "" };
 

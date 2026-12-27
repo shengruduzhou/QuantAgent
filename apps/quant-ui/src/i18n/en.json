@@ -2413,5 +2413,8 @@
  "检验没有跑成": "the test did not run",
  "还没有用任何收益检验过": "not yet tested on any return",
  "检验结论见研究问题": "see research questions for the verdict",
- "。": "."
+ "。": ".",
+ "混合模型": "Hybrid model",
+ "混合模型的输入": "Inputs of the hybrid model",
+ "混合模型 混合多因子 hybrid model alpha_c37": "hybrid model multi-factor alpha_c37"
 }
