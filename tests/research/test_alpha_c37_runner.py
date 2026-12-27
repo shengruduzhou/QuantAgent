@@ -1330,3 +1330,13 @@ def test_the_registered_file_says_all_of_what_takes_part(tmp_path, monkeypatch, 
     with pytest.raises(runner.guard.Refused):
         runner.takes_part()
     assert "holder_items_gates.json is not under" in capsys.readouterr().out                             # nothing is calibrated before that file is made
+
+
+def test_the_study_leaves_out_what_the_gates_name(small, monkeypatch):
+    study = small[0]()
+    given = []
+    monkeypatch.setattr(runner, "dropped", lambda: ["sue"])
+    monkeypatch.setattr(runner.inputs, "build", lambda folder, store, tables, sources, switches, dropped: given.append(dropped))
+    monkeypatch.setattr(type(study), "chosen", SimpleNamespace(problems=()))
+    study.make_inputs()
+    assert given == [["sue"]]
