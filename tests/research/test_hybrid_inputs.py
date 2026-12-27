@@ -362,11 +362,13 @@ def test_a_table_without_a_column_of_the_catalogue_is_refused(tmp_path, monkeypa
     company, published = ModuleType("quantagent.factors.company_items"), ModuleType("quantagent.factors.published_items")
     company.ITEMS, company.FOLDER, published.ITEMS, published.FOLDER = {"ep_ttm": 0, inputs.AGE: 0}, "c", {"beta_250": 0}, "p"
     company.load = lambda data, symbols, sessions, items: {n: np.zeros((2, 5)) for n in items}
-    published.load = lambda folder: type("Items", (), {"symbols": pd.Index(["b", "c", "a"]), "sessions": days, "values": {"beta_250": np.arange(15.0).reshape(3, 5)}})
+    published.load = lambda folder, pinned: type("Items", (), {"symbols": pd.Index(["b", "c", "a"]), "sessions": days, "values": {"beta_250": np.arange(15.0).reshape(3, 5)}})
     for name, module in (("company_items", company), ("published_items", published)):
         monkeypatch.setitem(sys.modules, f"quantagent.factors.{name}", module)
         monkeypatch.setattr(factors, name, module, raising=False)
     (tmp_path / "c").mkdir()
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p/manifest.json").write_text("{}")
     pd.DataFrame({"symbol": ["a", "a"], "available_at": [days[2], days[4]], "report_period": pd.to_datetime(["2015-12-31", "2016-03-31"])}).to_parquet(tmp_path / "c/company_events.parquet")
     wanted = {inputs.COMPANY: ["ep_ttm", inputs.AGE], inputs.PUBLISHED: ["beta_250"]}
     got = inputs.read_tables(tmp_path, wanted, symbols, days)

@@ -682,15 +682,16 @@ def _the_study_takes_them(files, monkeypatch, right) -> None:
     monkeypatch.setattr(table, "BY_HAND", right)
     table.cmd_gates(files)
     proof, gates = (table.json.loads((files.out / name).read_text()) for name in (table.PROOF, table.GATES))
-    manifest, repo, days = files.out / "manifest.json", Path(table.__file__).resolve().parents[1], table.cut_days.CUTS
+    manifest = files.out / "manifest.json"
     registered = {f"{pi.FOLDER}/manifest.json": table.hash_file(manifest)}
-    assert sources.proof(proof, files.out, list(pi.ITEMS), registered, repo, days) == files.out / table.REBUILT
-    assert sources.gates_open(gates, manifest) == [] and sources.gates_open(gates, files.out / "symbols.parquet")
+    how, names = (registered, registered, table.cut_days.CUTS, sources.BUILDERS["published"], proof["code"].get), sources.GATES["published"]
+    assert sources.proof(proof, files.out, list(pi.ITEMS), *how) == files.out / table.REBUILT
+    assert sources.gates_open(gates, manifest, names) == [] and sources.gates_open(gates, files.out / "symbols.parquet", names)
     for wrong in ({"columns": {}}, {"outputs": {f"{pi.FOLDER}/manifest.json": "0"}}, {"values": {"file": table.REBUILT, "sha256": "0"}}):
         with pytest.raises(ValueError):
-            sources.proof({**proof, **wrong}, files.out, list(pi.ITEMS), registered, repo, days)
+            sources.proof({**proof, **wrong}, files.out, list(pi.ITEMS), *how)
     waits = {**gates, "passed": False, "gates": {**gates["gates"], "P4": {"passed": None}}}
-    assert len(sources.gates_open(waits, manifest)) == 2
+    assert len(sources.gates_open(waits, manifest, names)) == 2
 
 
 def _only_files_of_one_run(files, path) -> None:

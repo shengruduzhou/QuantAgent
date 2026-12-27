@@ -238,7 +238,7 @@ def whole(made):
             return kept[name]
 
         def again():
-            return json.loads(json.dumps(trial.calibrate(w, {2019: 1000, 2020: 2000}, saved, TINY)))
+            return {**json.loads(json.dumps(trial.calibrate(w, {2019: 1000, 2020: 2000}, saved, TINY))), "left out": ["thin"]}
 
         said, items = again(), trial.items_of(w.names, w.groups)
         yield said, asked, kept, again, items, lambda **more: trial.read({**said, "planted": {"items": dict.fromkeys(model.LEARNERS, {"t": 3.0})}, **more}, items)
@@ -271,7 +271,7 @@ def test_the_study_applies_the_rules_to_the_results_itself(whole):
     with pytest.raises(ValueError, match="twenty seeds"):
         read(noise=dict(list(noisy.items())[1:]))
     told = {**said, "planted": {"items": dict.fromkeys(model.LEARNERS, {"t": 3.0})}}
-    assert trial.read(told, items[1:]).problems == () and "did not know these items: ['new']" in trial.read(told, [*items, "new"]).problems[0]
+    assert trial.read(told, items[1:]).problems == () and "did not know these items: ['new']" in trial.read(told, [*items, "new", "thin"]).problems[0]              # one with too little coverage then is no news
 
 
 def test_half_the_members_take_the_time_that_was_measured(whole, monkeypatch):

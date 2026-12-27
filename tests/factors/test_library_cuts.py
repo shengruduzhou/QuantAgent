@@ -144,11 +144,11 @@ def _the_study_takes_it(proof, folder, columns) -> None:
     """By the reader of ALPHA_C37 itself, where the repository has it."""
     sources = pytest.importorskip("quantagent.research.hybrid_sources")
     registered = {f"{cuts.PANEL}/{name}.parquet": sha for name, sha in cuts.STORED.items()}
-    repo = Path(cuts.__file__).resolve().parents[1]
-    assert sources.proof(proof, folder, columns, registered, repo, DAYS) == folder / cuts.REBUILT
-    for wrong in ({"passed": False}, {"days": [DAYS[0]]}, {"code": {**proof["code"], "scripts/u0_cut_days.py": "another"}}, {"outputs": {**proof["outputs"], "x.parquet": "0"}}):
+    how = registered, registered, DAYS, sources.BUILDERS["library"], proof["code"].get
+    assert sources.proof(proof, folder, columns, *how) == folder / cuts.REBUILT
+    for wrong in ({"passed": False}, {"days": [DAYS[0]]}, {"code": {**proof["code"], "scripts/u0_cut_days.py": "another"}}, {"outputs": dict(list(proof["outputs"].items())[1:])}):
         with pytest.raises(ValueError):
-            sources.proof({**proof, **wrong}, folder, columns, registered, repo, DAYS)
+            sources.proof({**proof, **wrong}, folder, columns, *how)
 
 
 def test_a_factor_without_any_value_proves_nothing(ready, tmp_path, monkeypatch):
