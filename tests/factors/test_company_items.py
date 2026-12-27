@@ -1,6 +1,7 @@
 """The company characteristics: against a second, plain program, against figures printed in filings, and against planted faults."""
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import functools
 import math
@@ -176,8 +177,8 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
         if end < c.per_share_from:
             return NONE
         seen = [s for s in c.shares if s[0] <= changed and s[1] <= end]
-        so_far = [c.split[i] for i, d in enumerate(c.days[:j + 1]) if d <= end]
-        return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] * math.exp(c.split[j] - (so_far[-1] if so_far else 0.0)) if seen else NONE
+        so_far = c.split[:min(bisect.bisect_right(c.days, end), j + 1)]
+        return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] * math.exp(c.split[j] - (so_far[-1] if len(so_far) else 0.0)) if seen else NONE
 
     out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "sales_q": rev(0), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
             "market_leverage": over(tl(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)), "profit_to_liabilities": over(ni(0), tl(0)),
