@@ -9,6 +9,9 @@ yesterday's close is not part of them.
 The four hourly bars of ALPHA_C38 also use open, high and low. In each, the open is that of the first minute with a
 trade, the close that of the last, high and low are over the minutes with a trade; a bar without one has volume and
 amount 0 and no price. The source keeps prices in single precision: they are rounded to the third decimal here.
+A day on which any of these opens, highs, lows or closes is more than one fen outside the daily panel's low and high
+is not used at all (``outside_range``): the source has wrong numbers there. The panel's price never replaces one.
+Wrong numbers inside the panel's range cannot be found this way, nor can minutes that fall short of it.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ BUSIEST = 24                                     # a tenth of the minutes
 HOURS = ((0, 61), (61, 121), (121, 181), (181, MINUTES))
 BAR = ("open", "high", "low", "close", "volume", "amount")
 HOURLY = tuple(f"h{number}_{name}" for number in range(1, len(HOURS) + 1) for name in BAR)
+HOURLY_PRICES = tuple(name for name in HOURLY if name.split("_")[1] in ("open", "high", "low", "close"))
+RANGE_TOL = 0.0101                               # yuan, unadjusted: one fen and what a float adds to it
 SMART_SHARE = 0.2
 STATISTICS = {
     "auction_amount": "turnover of the opening auction",
@@ -114,6 +119,12 @@ def hour_bars(bars: pd.DataFrame) -> pd.DataFrame:
         out |= {f"h{number}_{name}": np.where(some, value, np.nan) for name, value in zip(BAR, values)}
         out |= {f"h{number}_volume": volume[:, start:stop].sum(1), f"h{number}_amount": turnover[:, start:stop].sum(1)}
     return pd.DataFrame(out)[traded.any(1)].reset_index(drop=True)
+
+
+def outside_range(hours: pd.DataFrame, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+    """Which rows of hourly bars have an open, high, low or close more than one fen outside ``low`` to ``high``."""
+    prices = hours[list(HOURLY_PRICES)].to_numpy(dtype=float)
+    return (np.fmax.reduce(prices, axis=1) > high + RANGE_TOL) | (np.fmin.reduce(prices, axis=1) < low - RANGE_TOL)
 
 
 def live_bars(days: list[dict]) -> pd.DataFrame:
@@ -229,5 +240,5 @@ def compare(rows: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
         ["NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER"], "OK"), index=rows.index)
 
 
-__all__ = ["BAR", "HOURLY", "HOURS", "MINUTES", "STATISTICS", "comovement", "compare", "hour_bars", "live_bars", "place", "sessions", "statistics",
-           "stock_days"]
+__all__ = ["BAR", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "hour_bars", "live_bars",
+           "outside_range", "place", "sessions", "statistics", "stock_days"]

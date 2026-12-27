@@ -6,7 +6,9 @@ of u0_minute_bars.py, and it takes from the daily table only which stock-days th
 
 The bars, by the label of a minute: 09:30-10:30 (with the opening auction), 10:31-11:30, 13:01-14:00, 14:01-15:00. Open is
 that of the first minute with a trade, close that of the last, high and low are over the minutes with a trade; volume and
-amount are the sums. A day that was not accepted has no value.
+amount are the sums. A day that was not accepted has no value. Neither has an accepted day with an open, high, low or close
+of a bar more than one fen outside the daily panel's low and high of that day; its status is OTHER_RANGE. Recomputed are a
+random sample and every day the table has set aside.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import pandas as pd
 BARS = (("09:30", "10:30"), ("10:31", "11:30"), ("13:01", "14:00"), ("14:01", "15:00"))
 NAMES = [f"h{number}_{name}" for number in (1, 2, 3, 4) for name in ("open", "high", "low", "close", "volume", "amount")]
 TOLERANCE = 1e-6                                 # relative
+RANGE, SET_ASIDE = 0.0101, "OTHER_RANGE"         # one fen in yuan, and what a float adds to it
 SEED, PER_YEAR, OF_DELISTED, OF_REJECTED = 38, 40, 8, 4
 DRAWING = (f"{PER_YEAR} stock-days of every year at random (seed {SEED}) from those of the daily table: first {OF_DELISTED} of stocks "
            f"delisted later, then {OF_REJECTED} not accepted, then the others from all of the year's; fewer where the year has fewer")
@@ -44,6 +47,22 @@ def one_day(minutes: pd.DataFrame) -> dict:
     return out
 
 
+def outside(values: dict, low: float, high: float) -> bool:
+    """Whether a price of the day's bars, in three decimals, is more than one fen outside the panel's low and high."""
+    prices = [round(float(value), 3) for name, value in values.items() if name.split("_")[1] in ("open", "high", "low", "close") and not np.isnan(value)]
+    return any(price > high + RANGE or price < low - RANGE for price in prices)
+
+
+def panel_ranges(panels: dict, symbols: list[str]) -> pd.DataFrame:
+    """Low and high by stock and day; ``panels`` maps the first day of each panel file to its path."""
+    days, parts = sorted(panels), []
+    for first, after in zip(days, [*days[1:], None]):
+        part = pd.read_parquet(panels[first], columns=["symbol", "trade_date", "low", "high"], filters=[("symbol", "in", symbols)])
+        mine = part["trade_date"] >= pd.Timestamp(first)
+        parts.append(part[mine if after is None else mine & (part["trade_date"] < pd.Timestamp(after))])
+    return pd.concat(parts).set_index(["symbol", "trade_date"])
+
+
 def draw(days: pd.DataFrame, delisted: set[str]) -> pd.DataFrame:
     """``PER_YEAR`` random stock-days of every year (all of a year that has fewer), among them days of stocks delisted later
     and days that were not accepted, as far as the year has them."""
@@ -61,40 +80,52 @@ def draw(days: pd.DataFrame, delisted: set[str]) -> pd.DataFrame:
     return days.iloc[sorted(chosen)].reset_index(drop=True)
 
 
-def compare(raw: Path, table: Path, daily: Path, master: Path, start: str, end: str) -> dict:
-    """The sample recomputed and compared with the table's rows: relative error at most 1e-6, missing in the same places."""
+def compare(raw: Path, table: Path, daily: Path, master: Path, start: str, end: str, panels: dict) -> dict:
+    """The sample and every day set aside, recomputed and compared with the table's rows: the same status, a relative error
+    of at most 1e-6, missing in the same places."""
     days = pd.read_parquet(daily, columns=["symbol", "trade_date", "quality_status"],
                            filters=[("trade_date", ">=", pd.Timestamp(start)), ("trade_date", "<=", pd.Timestamp(end))])
     gone = pd.read_parquet(master, columns=["symbol", "delisting_date"])
     delisted = set(gone.loc[gone["delisting_date"].notna(), "symbol"])
     sample = draw(days, delisted)
-    held = pd.read_parquet(table, filters=[("symbol", "in", sorted(set(sample["symbol"])))])
-    held = held.set_index(["symbol", "trade_date"])
-    absent = differ = 0
+    aside = pd.read_parquet(table, columns=["symbol", "trade_date", "quality_status"], filters=[("quality_status", "==", SET_ASIDE)])
+    keys = ["symbol", "trade_date"]
+    beside = aside[keys].merge(sample[keys], how="left", indicator=True).query("_merge == 'left_only'")[keys].merge(days, on=keys, how="left")
+    looked = pd.concat([sample, beside], ignore_index=True)
+    symbols = sorted(set(looked["symbol"])) or [""]          # an empty list is not a filter
+    held = pd.read_parquet(table, filters=[("symbol", "in", symbols)]).set_index(keys)
+    ranges = panel_ranges(panels, symbols)
+    absent = differ = found_aside = 0
     worst, examples = 0.0, []
-    for row in sample.itertuples(index=False):
+    for row in looked.itertuples(index=False):
         if (row.symbol, row.trade_date) not in held.index:
             absent += 1
             continue
         mine = held.loc[[(row.symbol, row.trade_date)]]
-        if row.quality_status == "OK":
+        status, wanted = row.quality_status, dict.fromkeys(NAMES, np.nan)
+        if status == "OK":
             code, exchange = row.symbol.split(".")
             minutes = pd.read_parquet(raw / exchange / f"{code}.parquet", filters=[
                 ("timestamp", ">=", row.trade_date), ("timestamp", "<", row.trade_date + pd.Timedelta(days=1))])
-            wanted = one_day(minutes)
-        else:
-            wanted = dict.fromkeys(NAMES, np.nan)
+            found = one_day(minutes)
+            day = ranges.loc[(row.symbol, row.trade_date)]
+            if outside(found, day["low"], day["high"]):
+                status, found_aside = SET_ASIDE, found_aside + 1
+            else:
+                wanted = found
         a, b = mine[NAMES].iloc[0].to_numpy(dtype=float), np.array([wanted[name] for name in NAMES], dtype=float)
         both = np.isfinite(a) & np.isfinite(b)
         error = np.abs(a[both] - b[both]) / np.where(b[both] != 0, np.abs(b[both]), 1.0)
         worst = max(worst, float(error.max(initial=0.0)))
-        wrong = (np.isnan(a) != np.isnan(b))
+        wrong = ~both & ~(np.isnan(a) & np.isnan(b))             # an infinite number is wrong whatever stands against it
         wrong[both] |= error > TOLERANCE
-        if len(mine) != 1 or wrong.any():
+        if len(mine) != 1 or wrong.any() or mine["quality_status"].iloc[0] != status:
             differ += 1
-            examples.append([row.symbol, f"{row.trade_date:%Y-%m-%d}", [name for name, bad in zip(NAMES, wrong) if bad]])
+            examples.append([row.symbol, f"{row.trade_date:%Y-%m-%d}", status, [name for name, bad in zip(NAMES, wrong) if bad]])
     by_year = sample["trade_date"].dt.year.value_counts().sort_index()
-    return {"passed": len(sample) > 0 and absent == 0 and differ == 0, "stock-days": len(sample), "values": len(sample) * len(NAMES),
+    return {"passed": len(sample) > 0 and absent == 0 and differ == 0, "stock-days": len(sample), "values": len(looked) * len(NAMES),
             "seed": SEED, "drawing": DRAWING, "of stocks delisted later": int(sample["symbol"].isin(delisted).sum()),
             "not accepted": int(sample["quality_status"].ne("OK").sum()), "by year": {int(k): int(v) for k, v in by_year.items()},
-            "without a row": absent, "rows that differ": differ, "largest relative error": worst, "examples": examples[:20]}
+            "days set aside by the table": len(aside), "of them recomputed beside the sample": len(beside),
+            "set aside by this program too": found_aside, "without a row": absent, "rows that differ": differ,
+            "largest relative error": worst, "examples": examples[:20]}

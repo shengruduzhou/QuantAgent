@@ -11,12 +11,13 @@ verified by its sha256, and a session counts only where its volume and prices ar
 
     AI_quant_venv/bin/python3 scripts/u0_minute_bars.py build --start 2012-01-04 --end 2025-08-29 --out runtime/data/u0/minute_1m/v1
 
-With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 sections 2 and 3), to hourly_v1:
+With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 sections 2 and 3), to hourly_v2:
 
     build   open, high, low, close (raw), volume (shares) and amount (CNY) of each; the days that the daily table did not accept
-            have no value. Sorted by stock and day, written stock by stock
-    check   the data gates: OUT/checks.json, the rows rebuilt for the cut days as OUT/cut_<day>.parquet, and
-            OUT/hourly_manifest.json when the first three gates pass
+            have no value, nor have those with an open, high, low or close of a bar more than one fen outside the daily
+            panel's low and high (status OTHER_RANGE, listed in OUT/set_aside.csv). Sorted by stock and day, written stock by stock
+    check   the data gates: OUT/checks.json and OUT/gates.json, the rows rebuilt for the cut days as OUT/cut_<day>.parquet,
+            and OUT/hourly_manifest.json when the first three gates pass
 
 Rows of a quarantined window are not built. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
 """
@@ -25,9 +26,11 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import fcntl
 import gzip
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -49,7 +52,7 @@ from quantagent.data.ashare import minute_bars  # noqa: E402
 from quantagent.data.ashare.flow_checks import A_SHARE, MIN_DELISTED_NAMES, PERIODS  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
-from quantagent.factors.fields import MINUTES, SEASONING, panel_hashes, panel_rows  # noqa: E402
+from quantagent.factors.fields import MINUTES, PANELS, SEASONING, panel_hashes, panel_rows  # noqa: E402
 
 REPO = "neigezhu/china-a-share-1min-ohlcv"
 REVISION = "ba589a11534825044fe5a6b84838f50ba8d8d188"
@@ -65,7 +68,8 @@ MAX_FAILURES = 5                                 # in a row: the host has had en
 #: share of these rows with the panel's turnover, where that was measured
 MIN_COVERED, MIN_SAME_TURNOVER = 0.98, 0.999
 
-HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v1"
+HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v2"
+SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outside the panel's range, and the list of them
 #: the days of the cut-day proof and the sessions up to each that must not change (ALPHA_C38 section 3)
 CUT_DAYS, CUT_SESSIONS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"), 60
 STOCKS_PER_GROUP = 100                           # stocks in a row group of the hourly table
@@ -226,6 +230,13 @@ def daily_rows(data: Path, raw: Path, start: str, end: str, more: tuple[str, ...
                                                                                        ("trade_date", "<=", pd.Timestamp(end))]).to_pandas()
 
 
+def with_panel_range(daily: pd.DataFrame, data: Path, start, end) -> pd.DataFrame:
+    """The daily table's rows with the panel's low and high of the day, by which the range rule sets days aside."""
+    panel = panel_rows(data, f"{pd.Timestamp(start):%Y-%m-%d}", f"{pd.Timestamp(end):%Y-%m-%d}", ["symbol", "trade_date", "low", "high"])
+    panel = panel.assign(symbol=pd.Categorical(panel["symbol"], categories=daily["symbol"].cat.categories)).dropna(subset=["symbol"])
+    return daily.merge(panel.rename(columns={"low": "panel_low", "high": "panel_high"}), on=["symbol", "trade_date"], how="left", validate="one_to_one")
+
+
 def minutes_of(raw: Path, symbol: str, start, known: pd.Timestamp) -> pd.DataFrame:
     """One stock's minutes from the day ``start`` that were known at ``known``."""
     return pd.read_parquet(raw / symbol[-2:] / f"{symbol[:6]}.parquet", columns=HOUR_MINUTE,
@@ -238,9 +249,14 @@ def one_hourly(job: tuple[str, pd.DataFrame], raw: Path, start, known: pd.Timest
     accepted = days["quality_status"].eq("OK").to_numpy()
     if not days.loc[accepted, "trade_date"].isin(found.index).all():
         raise ValueError(f"{symbol}: an accepted day without a trade in the minutes of {raw}")
-    values = found.reindex(days["trade_date"])[list(minute_bars.HOURLY)].to_numpy(copy=True)
-    values[~accepted] = np.nan
+    if days.loc[accepted, ["panel_low", "panel_high"]].isna().any(axis=None):
+        raise ValueError(f"{symbol}: an accepted day without a low and a high in the panel")
+    found = found.reindex(days["trade_date"])[list(minute_bars.HOURLY)]
+    aside = accepted & minute_bars.outside_range(found, days["panel_low"].to_numpy(), days["panel_high"].to_numpy())
+    values = found.to_numpy(copy=True)
+    values[~accepted | aside] = np.nan           # the panel's price never takes the place of one
     rows = days[DAILY].astype(dict.fromkeys(TEXT, str)).reset_index(drop=True)
+    rows.loc[aside, "quality_status"] = SET_ASIDE
     return pd.concat([rows, pd.DataFrame(values, columns=list(minute_bars.HOURLY))], axis=1)[SCHEMA.names]
 
 
@@ -248,7 +264,7 @@ def write_hourly(raw: Path, daily: pd.DataFrame, target: Path, start, end, worke
     """The hourly rows of ``daily``'s stock-days from the minutes known at 22:00 of ``end``, sorted by stock and day."""
     jobs = sorted(((str(symbol), days.sort_values("trade_date")) for symbol, days in daily.groupby("symbol", observed=True)), key=lambda job: job[0])
     one = partial(one_hourly, raw=raw, start=start, known=pd.Timestamp(end) + pd.Timedelta(hours=22))
-    part, held = target.with_suffix(".part"), []
+    part, held = target.with_suffix(f".{os.getpid()}.part"), []
     with concurrent.futures.ProcessPoolExecutor(workers) as pool, pq.ParquetWriter(part, SCHEMA) as writer:
         for number, frame in enumerate(pool.map(one, jobs), 1):
             held.append(frame)
@@ -258,20 +274,33 @@ def write_hourly(raw: Path, daily: pd.DataFrame, target: Path, start, end, worke
     part.replace(target)
 
 
+def set_aside_days(table: Path) -> pd.DataFrame:
+    days = pq.read_table(table, columns=["symbol", "trade_date"], filters=[("quality_status", "=", SET_ASIDE)]).to_pandas()
+    return days.sort_values(["trade_date", "symbol"], ignore_index=True)
+
+
 def build_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
-    daily = daily_rows(data, raw, start, end)
-    out.mkdir(parents=True)                      # refuses a folder that exists
-    write_hourly(raw, daily, out / "hourly.parquet", start, end, workers)
-    print(f"{len(daily)} rows of {daily['symbol'].nunique()} stocks -> {out / 'hourly.parquet'}\n"
-          f"{daily['quality_status'].astype(str).value_counts().to_dict()}")
+    if out.exists():
+        raise SystemExit(f"{out} exists, and a table is never written over. If a stopped build left it (a .part file and no "
+                         f"hourly.parquet), delete {out} and start again; otherwise give another --out")
+    daily = with_panel_range(daily_rows(data, raw, start, end), data, start, end)
+    out.mkdir(parents=True)
+    table = out / "hourly.parquet"
+    write_hourly(raw, daily, table, start, end, workers)
+    set_aside_days(table).to_csv(out / ASIDE_FILE, index=False, date_format="%Y-%m-%d")
+    status = pq.read_table(table, columns=["quality_status"]).column("quality_status").to_pandas().value_counts().to_dict()
+    print(f"{len(daily)} rows of {daily['symbol'].nunique()} stocks -> {table}\n{status}")
     return 0
 
 
-def add_up(job: tuple[int, pd.DataFrame], raw: Path, table: Path, start: str, known: pd.Timestamp) -> collections.Counter:
-    """Gate 1 for the stocks of one row group, whose days are recomputed from the minutes by grouping them."""
-    group, daily = job
+def add_up(job: tuple[int, pd.DataFrame, dict], raw: Path, table: Path, start: str, known: pd.Timestamp) -> collections.Counter:
+    """Gate 1 for the stocks of one row group, whose days are recomputed from the minutes by grouping them. Each file of
+    minutes is compared with the sha256 that the raw manifest gives for it."""
+    group, daily, hashes = job
     found = collections.Counter()
     for symbol, mine in pq.ParquetFile(table).read_row_group(group).to_pandas().groupby("symbol"):
+        found["raw files hashed"] += 1
+        found["raw files that are not the raw manifest's"] += int(hash_file(raw / symbol[-2:] / f"{symbol[:6]}.parquet") != hashes.get(symbol))
         bars = minutes_of(raw, symbol, start, known).sort_values("timestamp", kind="stable")
         bars = bars.assign(day=bars["timestamp"].dt.normalize())
         total, trades = bars.groupby("day")[["volume", "turnover"]].sum(), bars[bars["volume"] > 0].groupby("day")
@@ -286,8 +315,13 @@ def add_up(job: tuple[int, pd.DataFrame], raw: Path, table: Path, start: str, kn
         mine = mine[~mine.index.duplicated()]
         both = mine.index.intersection(days.index)
         mine, days = mine.loc[both], days.loc[both]
-        found["status or provenance not the daily table's"] += int((mine[DAILY[2:]].astype(str) != days[DAILY[2:]].astype(str)).any(axis=1).sum())
-        accepted = days["quality_status"].eq("OK").to_numpy()
+        aside = (mine["quality_status"].eq(SET_ASIDE) & days["quality_status"].eq("OK")).to_numpy()
+        differs = mine[DAILY[2:]].astype(str) != days[DAILY[2:]].astype(str)
+        differs.loc[aside, "quality_status"] = False
+        found["status or provenance not the daily table's"] += int(differs.any(axis=1).sum())
+        found["days set aside"] += int(aside.sum())
+        found["values that are infinite"] += int(np.isinf(mine[list(minute_bars.HOURLY)].to_numpy()).sum())
+        accepted = mine["quality_status"].eq("OK").to_numpy()
         found["days not accepted"] += int((~accepted).sum())
         found["days not accepted with a value"] += int(mine.loc[~accepted, list(minute_bars.HOURLY)].notna().any(axis=1).sum())
         mine, days = mine[accepted], days[accepted]
@@ -311,13 +345,16 @@ def add_up(job: tuple[int, pd.DataFrame], raw: Path, table: Path, start: str, kn
 
 
 #: counts of gate 1 that say how much was looked at, or what the source holds; every other one must be zero
-COUNTED = ("rows", "accepted days", "days not accepted", "bars", "bars without a trade", "bars with open or close outside high and low")
+COUNTED = ("rows", "accepted days", "days not accepted", "days set aside", "raw files hashed", "bars", "bars without a trade",
+           "bars with open or close outside high and low")
 
 
 def sum_gate(raw: Path, table: Path, daily: pd.DataFrame, start: str, end: str, workers: int) -> dict:
     groups = [pq.ParquetFile(table).read_row_group(i, columns=["symbol"]).column("symbol").unique().to_pylist()
               for i in range(pq.ParquetFile(table).num_row_groups)]
-    jobs = [(i, daily[daily["symbol"].isin(names)]) for i, names in enumerate(groups)]
+    files = json.loads((raw / "manifest.json").read_text())["files"]
+    hashes = {f"{m[2]}.{m[1]}": entry.get("sha256") for name, entry in files.items() if (m := FILE.fullmatch(name))}
+    jobs = [(i, daily[daily["symbol"].isin(names)], {name: hashes.get(name) for name in names}) for i, names in enumerate(groups)]
     one = partial(add_up, raw=raw, table=table, start=start, known=pd.Timestamp(end) + pd.Timedelta(hours=22))
     found = collections.Counter()
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
@@ -344,7 +381,7 @@ def bit_differences(one: pd.DataFrame, other: pd.DataFrame) -> dict:
     return out
 
 
-def cut_gate(raw: Path, daily: pd.DataFrame, table: Path, out: Path, start: str, end: str, workers: int) -> dict:
+def cut_gate(raw: Path, data: Path, daily: pd.DataFrame, table: Path, out: Path, start: str, end: str, workers: int) -> dict:
     """Gate 3: the sessions up to each cut day, rebuilt from the rows known by 22:00 of that day, are those of the table."""
     sessions, result = pd.DatetimeIndex(daily["trade_date"].unique()).sort_values(), {}
     for day in CUT_DAYS:
@@ -355,7 +392,7 @@ def cut_gate(raw: Path, daily: pd.DataFrame, table: Path, out: Path, start: str,
         window = sessions[sessions <= cut][-CUT_SESSIONS:]
         known = daily[daily["trade_date"].ge(window[0]) & daily["available_at"].le(cut + pd.Timedelta(hours=22))]
         path = out / f"cut_{day}.parquet"
-        write_hourly(raw, known, path, window[0], cut, workers)
+        write_hourly(raw, with_panel_range(known, data, window[0], cut), path, window[0], cut, workers)
         rebuilt = pd.read_parquet(path)
         differ = bit_differences(rebuilt, pd.read_parquet(table, filters=[("trade_date", ">=", window[0]), ("trade_date", "<=", cut)]))
         result[day] = {"passed": not differ and len(window) == CUT_SESSIONS, "sessions": len(window), "rows": len(rebuilt),
@@ -367,13 +404,13 @@ def universe_rows(data: Path, start: str, end: str) -> pd.DataFrame:
     """The panel's rows, and which of them are in the scoring universe: the rule of ``factors.fields.build``."""
     flags = ["is_st", "is_suspended", "buy_excluded"]
     panel = panel_rows(data, start, end, ["symbol", "trade_date", "low", "high", "close", "volume", *flags, "delisting_writeoff"])
-    panel = panel[~panel["delisting_writeoff"].fillna(False).astype(bool)]
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date", "delisting_date"])
     master = master.drop_duplicates("symbol").set_index("symbol").reindex(panel["symbol"])
     days = pd.read_parquet(data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     calendar, listed = pd.DatetimeIndex(days).sort_values().unique(), pd.to_datetime(master["listing_date"]).to_numpy(dtype="datetime64[ns]")
     age = calendar.get_indexer(panel["trade_date"]) - calendar.searchsorted(listed)
     inside = panel["volume"].gt(0).to_numpy() & (age >= SEASONING) & ~np.isnat(listed)
+    inside &= ~panel["delisting_writeoff"].fillna(False).astype(bool).to_numpy()
     for name in flags:                           # unknown is not "no"
         inside &= panel[name].astype(float).eq(0).to_numpy()
     return panel[["symbol", "trade_date", "low", "high", "close", "volume"]].assign(age=age, inside=inside, later=master["delisting_date"].notna().to_numpy())
@@ -435,17 +472,26 @@ def short_of_the_panel(gaps: pd.DataFrame) -> dict:
     return out
 
 
-def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tuple[dict, dict, dict]:
-    """Gate 4, the most extreme values with what the minutes say, gate 5, the coverage of the scoring universe, and how the
-    highest and lowest prices of the minutes stand against the daily panel's."""
+def required_years(end: str) -> range:
+    """The years that gate 5 must find covered."""
+    return range(2016, pd.Timestamp(end).year + 1)
+
+
+def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tuple[dict, dict, dict, dict]:
+    """Gate 4, the most extreme values with what the minutes say; gate 5, the coverage of the scoring universe; gate 6,
+    what no row may be; and how the highest and lowest prices of the minutes stand against the daily panel's."""
     panel = universe_rows(data, start, end)
     wanted = panel[panel["inside"] & panel["trade_date"].dt.year.ge(2016)]
     years = [wanted["trade_date"].dt.year, wanted["later"]]
     total, covered = wanted.groupby(years).size(), collections.Counter()
-    gaps, outside, price, volume, whole = [], 0, None, None, collections.Counter()
+    gaps, price, volume, whole = [], None, None, collections.Counter()
+    wrong, aside = collections.Counter(), []
     held = pq.ParquetFile(table)
     for group in range(held.num_row_groups):
         rows = held.read_row_group(group).to_pandas()
+        late = (rows["available_at"] < rows["trade_date"] + pd.Timedelta(hours=15)) | (rows["available_at"] > rows["trade_date"] + pd.Timedelta(hours=22))
+        wrong["rows not available between the close and 22:00"] += int(late.sum())
+        aside.append(rows.loc[rows["quality_status"].eq(SET_ASIDE), ["symbol", "trade_date"]])
         rows = rows[rows["quality_status"].eq("OK")]
         if not len(rows):
             continue
@@ -455,7 +501,10 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
         both = rows.merge(same[same["volume"] > 0], on=["symbol", "trade_date"])
         high = np.fmax.reduce(both[[f"h{k}_high" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
         low = np.fmin.reduce(both[[f"h{k}_low" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
-        outside += int(((high > both["high"] + minute_bars.TICK) | (low < both["low"] - minute_bars.TICK)).sum())
+        prices = both[list(minute_bars.HOURLY_PRICES)].to_numpy()
+        wrong["accepted days with a price more than one fen outside the panel's range"] += int(
+            ((np.fmax.reduce(prices, axis=1) > both["high"] + minute_bars.RANGE_TOL) | (np.fmin.reduce(prices, axis=1) < both["low"] - minute_bars.RANGE_TOL)).sum())
+        wrong["accepted days without a panel row"] += len(rows) - len(both)
         gaps.append(pd.DataFrame({
             "shenzhen": both["symbol"].str.endswith(".SZ"), "year": both["trade_date"].dt.year,
             "highest": np.where(both["high"] - high > minute_bars.TICK, (both["high"] - high) / both["close"] * 1e4, np.nan),
@@ -475,44 +524,66 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
     extremes = {"price of a bar to the day's close": [look(row, int(row["column"][1]), row["column"]) for row in price],
                 "share of a bar in the day's volume, one stock a date": [look(row, int(row["bar"]), None) for row in volume],
                 "stock-days with all volume in one bar": {"count": sum(whole.values()), "dates with most": dict(whole.most_common(10))}}
-    against = {"a price outside the panel's range by more than a tick": outside,
-               "by exchange and year": short_of_the_panel(pd.concat(gaps, ignore_index=True)) if gaps else {}}
+    against = {"by exchange and year": short_of_the_panel(pd.concat(gaps, ignore_index=True)) if gaps else {}}
 
     def share(chosen) -> dict:
         number, seen = int(total[chosen].sum()), sum(covered[key] for key in total[chosen].index)
         return {"rows": number, "covered": round(seen / number, 4) if number else None}
     by_year = {int(year): share(total.index.get_level_values(0) == year) for year in sorted(total.index.get_level_values(0).unique())}
     later = {year: share((total.index.get_level_values(0) == year) & total.index.get_level_values(1).to_numpy(dtype=bool)) for year in by_year}
-    coverage = {"passed": bool(by_year) and all(one["covered"] >= MIN_UNIVERSE for one in by_year.values()), "lowest allowed": MIN_UNIVERSE,
-                "by year": by_year, "stocks delisted later, by year": later,
+    missing = [year for year in required_years(end) if year not in by_year]
+    coverage = {"passed": not missing and all(by_year[year]["covered"] >= MIN_UNIVERSE for year in required_years(end)),
+                "lowest allowed": MIN_UNIVERSE, "years without a row": missing, "by year": by_year, "stocks delisted later, by year": later,
                 "stocks delisted later": share(total.index.get_level_values(1).to_numpy(dtype=bool))}
-    return extremes, coverage, against
+    aside = pd.concat(aside, ignore_index=True).sort_values(["trade_date", "symbol"], ignore_index=True)
+    listed = pd.read_csv(table.with_name(ASIDE_FILE), parse_dates=["trade_date"])
+    pairs = [set(zip(part["symbol"], part["trade_date"])) for part in (aside, listed)]
+    wrong["set aside in the table and not in the list, or the reverse"] = len(pairs[0] ^ pairs[1]) + abs(len(listed) - len(aside))
+    what = {"passed": all(value == 0 for value in wrong.values()), **{name: int(value) for name, value in wrong.items()},
+            "days set aside": len(aside), "their dates with most": {f"{day:%Y-%m-%d}": int(n) for day, n in aside["trade_date"].value_counts().head(10).items()}}
+    return extremes, coverage, what, against
 
 
 def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
+    """One check of a table at a time; what an earlier one said is put aside before anything is read."""
+    if not ((out / "hourly.parquet").exists() and (out / ASIDE_FILE).exists()):
+        raise SystemExit(f"{out} holds no table of this program (hourly.parquet and {ASIDE_FILE}); nothing is touched")
+    with (out / "check.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another check of {out} is running") from None
+        for name in ("hourly_manifest.json", "gates.json", "checks.json"):
+            if (out / name).exists():            # a check that stops halfway leaves no verdict
+                (out / name).replace(out / f"{Path(name).stem}.superseded_{time.time_ns()}.json")
+        return run_gates(raw, data, out, start, end, workers)
+
+
+def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
     import u0_hourly_second                       # the second program: it imports nothing of this one
 
     table = out / "hourly.parquet"
     daily = daily_rows(data, raw, start, end, more=("volume", "amount"))
     gates = {"1 the bars add up to the minutes": sum_gate(raw, table, daily, start, end, workers),
-             "2 a second program": u0_hourly_second.compare(raw, table, data / MINUTES, data / "u0/security_master.parquet", start, end),
-             "3 cut days": cut_gate(raw, daily[DAILY], table, out, start, end, workers)}
+             "2 a second program": u0_hourly_second.compare(raw, table, data / MINUTES, data / "u0/security_master.parquet", start, end,
+                                                            {day: data / path for day, path in PANELS.items()}),
+             "3 cut days": cut_gate(raw, data, daily[DAILY], table, out, start, end, workers)}
     del daily
-    extremes, coverage, against = panel_gates(raw, data, table, start, end)
+    extremes, coverage, what, against = panel_gates(raw, data, table, start, end)
     gates |= {"4 extreme values": {"passed": None, "note": "listed with what the minutes say; to be read before the audits", **extremes},
-              "5 coverage of the scoring universe": coverage}
+              "5 coverage of the scoring universe": coverage,
+              "6 no accepted day leaves the panel's range, no row is late": what}
     built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
-    passed = built and coverage["passed"]
-    said = {"passed": passed, "tables": {"hourly bars": hash_file(table)}, "panels": panel_hashes(data), "gates": gates,
+    passed = all(gate["passed"] for name, gate in gates.items() if name[0] in "12356")
+    digest = hash_file(table)
+    said = {"passed": passed, "tables": {"hourly bars": digest}, "panels": panel_hashes(data), "gates": gates,
             "minutes against the daily panel": against}
     (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
+    (out / "gates.json").write_text(json.dumps({"passed": passed, "table": {"file": table.name, "sha256": digest}, "gates": gates}, indent=1, default=str))
     for name, gate in gates.items():
         print({True: "PASS", False: "FAIL", None: "READ"}[gate["passed"]], name)
-    manifest = out / "hourly_manifest.json"
-    if manifest.exists():                        # what an earlier check said no longer stands
-        manifest.replace(out / f"hourly_manifest.superseded_{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}.json")
     if built:
-        write_hourly_manifest(raw, data, table, manifest, start, end, said)
+        write_hourly_manifest(raw, data, table, out / "hourly_manifest.json", start, end, said)
     return 0 if passed else 4
 
 
@@ -524,6 +595,10 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
     gates, daily = checks["gates"], hash_file(data / MINUTES)
     second = gates["2 a second program"]
     warnings = [] if gates["5 coverage of the scoring universe"]["passed"] else ["coverage_of_the_scoring_universe_too_low"]
+    aside = gates["6 no accepted day leaves the panel's range, no row is late"]["days set aside"]
+    reason = "an open, high, low or close of an hourly bar more than one fen outside the daily panel's low and high (unadjusted); all values missing"
+    if aside:
+        warnings.append(f"days_set_aside {SET_ASIDE}: {aside} stock-days with {reason}; listed in {ASIDE_FILE}")
     for key, one in checks["minutes against the daily panel"]["by exchange and year"].items():
         high, low = one["highest"], one["lowest"]
         if high["days"] or low["days"]:
@@ -538,6 +613,8 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
                "rows_by_status": {str(k): int(v) for k, v in keys["quality_status"].value_counts().items() if v}, "raw_manifest_sha256": hash_file(raw / "manifest.json"),
                "daily_table_sha256": daily, "panels": checks["panels"],
                "second_program": {"stock_days": second["stock-days"], "seed": second["seed"], "drawing": second["drawing"]},
+               "set_aside": {"status": SET_ASIDE, "days": aside, "reason": reason, "file": ASIDE_FILE,
+                             "sha256": hash_file(table.with_name(ASIDE_FILE))},
                "cut_days": "rebuilt from the minutes known by 22:00 of the day; which stock-days were accepted is taken from the daily "
                            f"table (sha256 {daily}) and not rebuilt here",
                "gates": {name: gate["passed"] for name, gate in gates.items()}, "checks_sha256": hash_file(target.with_name("checks.json")),
