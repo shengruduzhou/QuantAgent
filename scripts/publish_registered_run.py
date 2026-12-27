@@ -68,7 +68,7 @@ def fund_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dict
     row = verdict_of(ledger, "slow_fundamentals", "FUND_C33:verdict", "estimate")
     found, judged = row["metrics"], last(ledger, "slow_fundamentals", "FUND_C33:g0")["metrics"]
     priced = last(ledger, "slow_fundamentals", "FUND_C33:attempt")["metrics"]
-    books = {name: {"nav": digest, "names": priced["names"][name], "names_sha256": priced["sha256"][name]} for name, digest in judged["nav_sha256"].items()}
+    books = {name: {"folder": str(Path(judged["folder"]) / name), "nav": digest, "names": priced["names"][name], "names_sha256": priced["sha256"][name]} for name, digest in judged["nav_sha256"].items()}
     dsr = {name.removeprefix("N="): value for name, value in found["deflated_sharpe"].items()}
     family, library = sorted(dsr, key=int)
     return Path(judged["folder"]), books, {
@@ -93,7 +93,7 @@ def alpha_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dic
     own = alpha_result.verdict(excess["low"], excess["high"], gap, all(gate["pass"] for gate in found["gates"].values()))
     if own != row["verdict"]:
         raise Refused(f"the verdict is {row['verdict']}, its own figures give {own}")
-    books = {f"{who}_0_8": {"nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
+    books = {f"{who}_0_8": {"folder": str(folder / f"{who}_0_8"), "nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
              for who in ("main", "everyone")}
     interval = [excess["low"] / 100, excess["high"] / 100]
     gates = {GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}
@@ -135,8 +135,9 @@ RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": alpha_c33}
 DESCRIBED = {"ALPHA_C33"}
 
 
-def checked(sealed: Path, book: dict[str, str]) -> tuple[dict, pd.Series]:
+def checked(book: dict[str, str]) -> tuple[dict, pd.Series]:
     """The evaluator's record and the net values of one priced book, once they are the ones that were judged."""
+    sealed = Path(book["folder"])
     if hash_file(sealed / "nav.parquet") != book["nav"] or hash_file(Path(book["names"])) != book["names_sha256"]:
         raise Refused(f"the net values or the list of {sealed.name} are not the ones that were judged")
     record = json.loads((sealed / "result.json").read_text(encoding="utf-8"))
@@ -212,7 +213,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("experiment", choices=sorted(RUNS))
     experiment, ledger = parser.parse_args(argv).experiment, TrialLedger()
-    folder, books, verdict = RUNS[experiment](ledger)
+    _, books, verdict = RUNS[experiment](ledger)
     out = ledger.path.parent.parent / "research" / experiment
     if out.exists():
         shown = json.loads((out / "verdict.json").read_text(encoding="utf-8"))["ledger"]["record_hash"]
@@ -223,7 +224,7 @@ def main(argv: list[str] | None = None) -> None:
     status = {row["id"]: row["status"] for row in json.loads(REGISTER.read_text(encoding="utf-8"))["questions"]}.get(experiment)
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
-    judged = {name: checked(folder / name, book) for name, book in books.items()}
+    judged = {name: checked(book) for name, book in books.items()}
     beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
     new = out.with_name(f".new_{experiment}")
     shutil.rmtree(new, ignore_errors=True)

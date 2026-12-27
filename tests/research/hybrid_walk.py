@@ -200,7 +200,7 @@ def tables(runner) -> None:
         np.save(own / f"{name}.npy", x)
     saved("u0/published_items_walk/manifest.json", {"extra": {"file_sha256": {path.name: first.hash_file(path) for path in sorted(own.iterdir())}, "inputs": {}}})
     written(hybrid_world.reports(symbols, days).assign(same_number_quarters_ago=pd.array([pd.NA] * len(hybrid_world.reports(symbols, days)), "Int64")), data / "u0/made_up/holders.parquet")
-    evidence = saved("u0/made_up/evidence.json", {"passed": True})["file"]
+    evidence = saved("u0/made_up/evidence.json", {"table": {"sha256": of("u0/made_up/holders.parquet")["sha256"]}, "items": {name: {"passed": True} for name in inputs.HOLDERS}})["file"]
     rows = pd.DataFrame([(symbols[k], days[2000 + 100 * k], 2.0, 1.5, "second") for k in range(12)], columns=list(runner.hybrid_after.STEP_COLUMNS))
     path, manifest = (data / one for one in runner.STEPS_DIFFER.values())
     written(rows, path)

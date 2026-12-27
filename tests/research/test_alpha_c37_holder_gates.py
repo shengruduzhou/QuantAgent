@@ -60,3 +60,13 @@ def test_each_gate_notices_its_own_fault(ask):
     patch.setattr(inputs, "holder_items", looks_ahead)
     out = run()
     assert out["value_per_holder"]["gate 7"] is False and any(out["value_per_holder"]["cells that differ on the cut days"].values()) and out["report_earlier"]["passed"]
+
+
+def test_a_report_that_came_earlier_counts_where_a_stock_has_been_listed_for_a_year(ask):
+    """Before that nobody has two annual reports, so what is missing there is no fault of the table."""
+    run, sources, store, patch = ask
+    young = sources.holders["symbol"].isin(sources.listed.index[sources.listed == "2015-12-01"])
+    whole = sources.__class__(sources.listed, sources.holders[~young | (sources.holders["report_period"] >= "2015-12-31")])
+    assert run(whole)["report_earlier"]["gate 4"] is True
+    patch.setattr(gates, "A_YEAR_LISTED", ("holders_number_change",))
+    assert run(whole)["report_earlier"]["gate 4"] is False                                # this table can tell the two readings apart

@@ -174,10 +174,21 @@ def not_named(given: Mapping[str, str]) -> list[str]:
 
 
 def shut_gates() -> list[str]:
-    """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads, and those of the notices if an item of them takes part."""
+    """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads, and those of the shareholders and of the notices for each item of them that takes part."""
     given, on = {name: path for name, (path, _) in named().items()}, [name for name in inputs.NOTICES if switches()[name]]
     found = [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"], files.GATES[name])]
+    for name in inputs.HOLDERS:
+        if switches()[name]:
+            found += [f"the gates of {name}: {why}" for why in holders_open(read_json(first.DATA / takes_part()["items"][name]["evidence"]), name)]
     return found + (files.notices_open(given["gates, notices"], given["gates, notice classes"], given["notices of 丁"], on) if on else [])
+
+
+def holders_open(said: object, name: str) -> list[str]:
+    """Why ``said``, what scripts/alpha_c37_holder_gates.py wrote, does not let this item of the numbers of shareholders take part."""
+    said = said if isinstance(said, dict) else {}
+    one, table = (said.get("items") or {}).get(name) or {}, said.get("table") or {}
+    return ([] if one.get("passed") is True else ["its evidence does not say that it has passed"]) + (
+        [] if table.get("sha256") == takes_part()["files"]["holders"]["sha256"] else ["its evidence is about another table than the holders of 丁"])
 
 
 def other_builder(which: str) -> list[str]:
@@ -514,10 +525,13 @@ class Study(earlier.Study):
                 raise guard.Refused("the study is running") from None
             if self.entries("verdict"):
                 raise guard.Refused("this round has its verdict in the ledger")
-            begun = bool(self.entries("start"))
+            begun, stopped = bool(self.entries("start")), [one["metrics"] for one in self.entries("stopped")]
+            if self.running.exists():            # who was killed could not say so, and no start will do it for him
+                stopped.append({"at": read_json(self.running)["at"], "why": NO_REASON})
             # not ``log``: an input may be missing, and that may be the reason
             self.ledger.record_trials([TrialRecord(self.family, f"{self.run_id}:verdict#1", f"scripts/{self.script}.py end", first.current_git_hash(), first.config_hash({"text": hash_file(self.doc), "code": self.code()}),
-                                                   first.WINDOW, {"grade": GRADE, "why": self.args.because, "stopped at": [one["metrics"] for one in self.entries("stopped")]}, "BLOCKED" if begun else "NOT RUN", trials=0)])
+                                                   first.WINDOW, {"grade": GRADE, "why": self.args.because, "stopped at": stopped}, "BLOCKED" if begun else "NOT RUN", trials=0)])
+            self.running.unlink(missing_ok=True)
         print("the ledger says BLOCKED; the trials count" if begun else "the ledger says NOT RUN")
 
     @contextmanager
@@ -886,7 +900,7 @@ class Study(earlier.Study):
 
         steps = hybrid_after.step_differences(*(self.as_registered(name) for name in STEPS_DIFFER))
         given = {name: judged(name) for name in ("main_0_8", f"{EVERYONE}_0_8")}
-        books = {name: published.checked(Path(book["folder"]), book) for name, book in given.items()}
+        books = {name: published.checked(book) for name, book in given.items()}
         strategy, everyone = (result.daily_log(nav, record["initial_cash"]) for record, nav in books.values())
         excess = result.difference(strategy, everyone)
         for name in ("universe", "limit_up", "amount", "market_cap", "close", "ret1", "turnover"):

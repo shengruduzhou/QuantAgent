@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -452,14 +453,14 @@ def test_what_has_nothing_to_do_with_the_result_is_started_again_as_it_is(bench)
 @pytest.fixture
 def heard():
     """No signal is ignored, though the tests themselves may run under nohup."""
-    before = {number: signal.signal(number, signal.SIG_DFL) for number in (signal.SIGTERM, signal.SIGHUP)}
+    before = {number: signal.signal(number, own) for number, own in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGHUP, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler))}
     yield
     for number, handler in before.items():
         signal.signal(number, handler)
 
 
 @pytest.mark.usefixtures("heard")
-@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGKILL"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT", "SIGKILL"])
 def test_a_run_that_is_ended_from_outside_is_in_the_ledger(bench, monkeypatch, name):
     """The signal comes in the middle of a step. Who is killed outright cannot say so, the next start does: what lay on the disk in that moment is put back."""
     bench.first_round()("pin")
@@ -474,7 +475,7 @@ def test_a_run_that_is_ended_from_outside_is_in_the_ledger(bench, monkeypatch, n
         time.sleep(5)
 
     monkeypatch.setattr(runner.guard, "sealed", ended)
-    with pytest.raises(runner.Ended):
+    with pytest.raises(KeyboardInterrupt if name == "SIGINT" else runner.Ended):
         bench("run")
     if name == "SIGKILL":
         shutil.rmtree(bench.out)
@@ -487,7 +488,7 @@ def test_a_run_that_is_ended_from_outside_is_in_the_ledger(bench, monkeypatch, n
     monkeypatch.setattr(runner.guard, "sealed", child)
     bench.calls = []
     bench("run")
-    assert [r["metrics"] for r in bench.new() if r["verdict"] == "STOPPED"] == [{"at": "gru_2020", "why": runner.NO_REASON if name == "SIGKILL" else f"Ended: ended by {name}"}]
+    assert [r["metrics"] for r in bench.new() if r["verdict"] == "STOPPED"] == [{"at": "gru_2020", "why": {"SIGKILL": runner.NO_REASON, "SIGINT": "KeyboardInterrupt: "}.get(name, f"Ended: ended by {name}")}]
     assert not (bench.out / "running.json").exists() and bench.calls[0] == "gru_2020" and bench.new()[-1]["trial_id"] == "ALPHA_C37:hybrid:verdict#1"
 
 
@@ -573,6 +574,19 @@ def test_a_control_that_failed_for_good_ends_the_round(bench):
     said = bench.new()[-1]
     assert said["verdict"] == "BLOCKED" and said["metrics"]["stopped at"] == [{"at": "year_2021", "why": "ValueError: control #: main_0 earned #"}]
     assert "no second run" in bench.refused("run") and [r["trials"] for r in bench.new()] == [0, 11, 0, 0]
+
+
+def test_who_ends_a_round_that_was_killed_says_where_it_was(bench):
+    """No start will find it: the end is the last entry."""
+    bench.first_round()("pin")
+    bench.fails = "year_2021"
+    with pytest.raises(SystemExit):
+        bench("run")
+    first.keep_json(bench.out / "running.json", {"at": "year_2022"})                     # started once more and killed outright
+    bench("end", "--because", "the machine is needed")
+    said = bench.new()[-1]
+    assert said["verdict"] == "BLOCKED" and [one["at"] for one in said["metrics"]["stopped at"]] == ["year_2021", "year_2022"] and said["metrics"]["stopped at"][1]["why"] == runner.NO_REASON
+    assert not (bench.out / "running.json").exists()
 
 
 def test_nobody_ends_a_round_that_is_running(bench):
@@ -761,7 +775,15 @@ def test_what_section_8_wants_afterwards(bench, monkeypatch):
 
     monkeypatch.setattr(runner.Study, "left_by", left_by)
     record = {"variants": {published.VARIANT: {"corporate_action_credits_applied": {"credits": 1, "bonus_shares": 10_000}}}}
-    monkeypatch.setattr(published, "checked", lambda sealed, book: ({"initial_cash": first.CASH["everyone" if "everyone" in str(sealed) else "book"], **record}, pd.read_parquet(sealed / "nav.parquet")["nav"]))
+    signature = inspect.signature(published.checked)
+
+    def checked(*asked_with):
+        """Its record without the figures, asked for as the real one is."""
+        book = signature.bind(*asked_with).arguments["book"]
+        assert {"folder", "nav", "names", "names_sha256"} == set(book)
+        return {"initial_cash": first.CASH["everyone" if "everyone" in book["folder"] else "book"], **record}, pd.read_parquet(Path(book["folder"]) / "nav.parquet")["nav"]
+
+    monkeypatch.setattr(published, "checked", checked)
     panel = pd.MultiIndex.from_product([["a", "b", "z"], DAYS], names=["symbol", "trade_date"]).to_frame(index=False).assign(close=10.0, ca_share_ratio=0.0, delisting_writeoff=False)
     panel.loc[panel["symbol"].isin(["a", "z"]) & (panel["trade_date"] == DAYS[50]), "ca_share_ratio"] = 1.0
     panel.to_parquet(bench.tmp / "panel")
@@ -1350,10 +1372,29 @@ def test_the_study_leaves_out_what_the_gates_name(small, monkeypatch):
 
 
 def test_the_notices_are_asked_for_only_when_an_item_of_them_takes_part(proofs, monkeypatch):
-    own, asked, on = runner.named(), [], {**world.ON, "inquiry": True, "investigation": False, "reduction_running": False, "company_buying": False}
+    own, asked, on = runner.named(), [], {**world.ON, **dict.fromkeys(inputs.HOLDERS, False), "inquiry": True, "investigation": False, "reduction_running": False, "company_buying": False}
     monkeypatch.setattr(runner, "named", lambda: own | {name: (Path(name), "0") for name in ("gates, notices", "gates, notice classes", "notices of 丁")})
     monkeypatch.setattr(runner.files, "notices_open", lambda verdict, classes, table, items: asked.append((str(verdict), str(classes), str(table), items)) or ["shut"])
     monkeypatch.setattr(runner, "switches", lambda: on)
     assert runner.shut_gates() == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
     on["inquiry"] = False
     assert runner.shut_gates() == [] and len(asked) == 1
+
+
+def test_an_item_of_the_shareholders_takes_part_only_with_its_own_gates(proofs, monkeypatch):
+    name, other, said = "value_per_holder", "report_earlier", {"passed": True, "table": {"sha256": "1" * 64}, "items": {item: {"passed": True} for item in inputs.HOLDERS}}
+    monkeypatch.setattr(runner, "switches", lambda: {**dict.fromkeys(inputs.GATED, False), name: True, other: True})
+    proofs.part |= {"files": {"holders": {"file": "h.parquet", "sha256": "1" * 64}}, "items": {item: {"on": item in (name, other), "evidence": "h_gates.json"} for item in inputs.HOLDERS}}
+
+    def ask(content):
+        first.keep_json(proofs.data / "h_gates.json", content)
+        return runner.shut_gates()
+
+    assert ask(said) == [] == ask({**said, "items": {**said["items"], "holders_number_change": {"passed": False}}})             # one that is off is not asked
+    failed = [f"the gates of {name}: its evidence does not say that it has passed"]
+    for passed in ({"passed": False}, {"passed": "yes"}, {}, None):
+        assert ask({**said, "items": {**said["items"], name: passed}}) == failed
+    about = "its evidence is about another table than the holders of 丁"
+    assert ask({**said, "table": {"sha256": "2" * 64}}) == [f"the gates of {item}: {about}" for item in (name, other)]
+    for unrelated in ({"passed": True, "gates": {}}, [1], {}):
+        assert len(ask(unrelated)) == 4
