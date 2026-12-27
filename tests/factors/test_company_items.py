@@ -28,7 +28,7 @@ NONE = float("nan")
 class Company:
     """What is known of one company, as dictionaries. ``market``: {day: return of the universe weighted by market value}."""
 
-    def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, membership, per_share_from=pd.Timestamp("2011-12-31")):
+    def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, recorded, membership, per_share_from=pd.Timestamp("2011-12-31")):
         self.per_share_from = per_share_from
         self.reports = [] if reports is None else [(r.report_period, r.ann_date, r.available_at) for r in reports.itertuples()]
         self.figures = {} if readings is None else {(r.report_period, f): (float(getattr(r, f)), r.available_at) for r in readings.itertuples() for f in ci.FIGURES}
@@ -36,7 +36,7 @@ class Company:
         self.shares = [] if shares is None else [(r.available_at, r.effective_date, r.notice_date, r.total_shares) for r in shares.itertuples()
                                                  if r.quality_status == "OK" and r.total_shares > 0]
         self.days, self.close, self.factor, self.turnover, self.traded, self.market = days, close, factor, turnover, traded, market
-        self.split = split
+        self.split, self.recorded = split, recorded
         self.industries = [] if membership is None else sorted((r.start_date, r.end_date, r.available_at, r.industry, r.industry_code)
                                                                        for r in membership.itertuples())
 
@@ -226,14 +226,30 @@ def shares_on(c: Company, when: pd.Timestamp) -> float:
 
 def issued(c: Company, j: int) -> dict[str, float]:
     """The three items of the shares; no report is asked."""
-    def value_on(i: int) -> float: return c.close[i] * shares_on(c, c.days[i])
+    def traded_last(i: int) -> int | None:       # the session whose close and shares make the field market_cap of session i
+        return None if math.isnan(c.close[i]) else next((k for k in range(i, -1, -1) if c.traded[k]), None)
+
+    def in_force(then: pd.Timestamp) -> float:   # N of an earlier day: of the rows known today, the one with the latest effective date up to it
+        rows = [s for s in c.shares if s[0] <= c.days[j] and s[1] <= then]
+        return max(rows, key=lambda s: (s[1], s[0], s[2]))[3] if rows else NONE
+
+    def countable(i: int) -> bool:
+        """A day with a row; or one in a halt that began and ended with a row, when a change of the factor in it is on record."""
+        if not math.isnan(c.close[i]):
+            return True
+        earlier, later = [k for k in range(i) if not math.isnan(c.close[k])], [k for k in range(i, j + 1) if not math.isnan(c.close[k])]
+        return bool(earlier) and (bool(c.recorded[later[0]]) or math.isclose(c.factor[later[0]], c.factor[earlier[-1]], rel_tol=1e-9))
+
     out = {}
-    if j >= 750 and value_on(j - 750) > 0 and value_on(j) > 0:
-        out["issuance_3y"] = math.log(value_on(j) / value_on(j - 750)) - math.log(c.close[j] * c.factor[j] / (c.close[j - 750] * c.factor[j - 750]))
+    then, now = (traded_last(j - 750) if j >= 750 else None), traded_last(j)
+    if then is not None and now is not None:
+        size, price = ([x(k) for k in (now, then)] for x in (lambda k: c.close[k] * shares_on(c, c.days[k]), lambda k: c.close[k] * c.factor[k]))
+        if min(size) > 0:
+            out["issuance_3y"] = math.log(size[0] / size[1]) - math.log(price[0] / price[1])
     for name, sessions in (("share_growth_1y", 250), ("share_growth_20", 20)):
-        if j >= sessions and not math.isnan(c.close[j - sessions]):
+        if j >= sessions and countable(j - sessions):
             given = sum(c.split[i] - c.split[i - 1] for i in range(j - sessions + 1, j + 1))               # bonus shares of the ex-days since
-            out[name] = math.log(over(shares_on(c, c.days[j]), shares_on(c, c.days[j - sessions]))) - given
+            out[name] = math.log(over(in_force(c.days[j]), in_force(c.days[j - sessions]))) - given
     if "share_growth_20" in out:
         out["share_growth_20"] = math.exp(out["share_growth_20"]) - 1
     return out
@@ -323,7 +339,8 @@ def _world(seed=5, missing=0.0):
         factor = np.cumprod(np.where(np.isin(np.arange(len(days)), cuts), 1.1, 1.0))
         panel.append(pd.DataFrame({"symbol": symbol, "trade_date": days, "close": close, "volume": volume, "adjust_factor": factor, "is_st": False,
                                    "is_suspended": volume == 0, "suspension_status": np.where(volume == 0, "SUSPENDED", "TRADING"), "delisting_writeoff": False,
-                                   "buy_excluded": False, "ca_share_ratio": np.where(np.isin(np.arange(len(days)), cuts), 0.1, 0.0)}))
+                                   "buy_excluded": False, "ca_share_ratio": np.where(np.isin(np.arange(len(days)), cuts), 0.1, 0.0),
+                                   "ca_basis": np.where(np.isin(np.arange(len(days)), cuts), "corporate_action", "")}))
         when = [pd.Timestamp("2013-06-03") if n != 5 else days[0] - pd.Timedelta(days=30), *(days[c] for c in cuts)]
         shares.append(pd.DataFrame({"symbol": symbol, "effective_date": when, "notice_date": when, "available_at": when, "quality_status": "OK",
                                     "total_shares": 1e8 * np.cumprod([1, 1.1, 1.25, 1.1]), "listed_a_shares": 5e7 * np.cumprod([1, 1.1, 1.25, 1.1])}))
@@ -369,7 +386,7 @@ def world():
     reports, readings, panel, shares, member, listed = _world()
     p = _prices(panel, shares, member, listed)
     daily, market = ci.Daily(ci.events(reports, readings, shares, _splits(panel)), p), _market(p)
-    companies = {s: Company(*(f[f["symbol"].eq(s)] for f in (reports, readings, shares)), list(p.sessions), p.close[i], p.factor[i], p.turnover[i], p.traded[i], market, p.split[i],
+    companies = {s: Company(*(f[f["symbol"].eq(s)] for f in (reports, readings, shares)), list(p.sessions), p.close[i], p.factor[i], p.turnover[i], p.traded[i], market, p.split[i], p.recorded[i],
                             member[member["symbol"].eq(s)])
                  for i, s in enumerate(p.symbols)}
     return daily, companies, (reports, readings, panel, shares, member, listed)
@@ -605,7 +622,7 @@ def commands(world, tmp_path, monkeypatch):
     monkeypatch.setattr(script, "inputs", lambda data: {"an/input": "1"})
     monkeypatch.setattr(ci, "read_prices", lambda data, last=None: daily.prices if last is None else _on(world, last))
     monkeypatch.setattr(script, "same_as_daily", lambda *a: {"passed": True})
-    monkeypatch.setattr(script, "against_the_plain_program", lambda *a: {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []})
+    monkeypatch.setattr(script, "against_the_plain_program", lambda *a: {"passed": True, "pairs": 400, "kinds": dict.fromkeys("abcde", {"pairs": 50}), "seed": 1, "items": {}, "disagreements": []})
     monkeypatch.setattr(script, "DAYS", ("2018-06-08", "2019-05-06"))
     whole = script.truncated
     monkeypatch.setattr(script, "truncated", lambda *a: whole(*a, cuts=("2018-06-08", "2019-05-06")))
@@ -715,7 +732,7 @@ def test_the_gates_need_every_part():
     def cell(symbol: str, value: float) -> dict:
         return {"symbol": symbol, "trade_date": "2017-03-01", "value": value}
 
-    checks = {"table_sha256": "t", "C1": {"passed": True}, "C2": {"passed": True, "cuts": {"2016-08-31": {}}}, "C3": {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []},
+    checks = {"table_sha256": "t", "C1": {"passed": True}, "C2": {"passed": True, "cuts": {"2016-08-31": {}}}, "C3": {"passed": True, "pairs": 400, "kinds": dict.fromkeys("abcde", {"pairs": 50}), "seed": 1, "items": {}, "disagreements": []},
               "C4": {name: {"by_year": {str(y): 0.9 for y in range(2012, 2026)}} for name in names},
               "C5": {name: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [cell(f"{n:06d}.SZ", -10.0 - n), {**cell("000099.SZ", 1e9), "trade_date": "2015-03-02"}, cell("000001.SZ", 5.0)]}
                      for n, name in enumerate(names)}}
@@ -731,7 +748,8 @@ def test_the_gates_need_every_part():
     assert none["passed"] and none["left_out"] == ["2009", "2010", "2011", "2012", "2013"]
     low = {**checks, "C4": {**checks["C4"], "sue": {"by_year": {**checks["C4"]["sue"]["by_year"], "2016": 0.59}}}}
     assert script.gates(low, proof, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
-    for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, proof, judged, read), (checks, proof | {"passed": False}, judged, read), (checks, proof, judged | {"status": "READ AGAIN"}, read),
+    for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, proof, judged, read), (checks | {"C3": checks["C3"] | {"kinds": {**checks["C3"]["kinds"], "e": {"pairs": 49}}}}, proof, judged, read),
+                  (checks, proof | {"passed": False}, judged, read), (checks, proof, judged | {"status": "READ AGAIN"}, read),
                   (checks, proof, judged, read.iloc[1:]), (checks, proof, judged, read.assign(cause=" ")), (checks, proof, judged, read.assign(value="3")),
                   (checks, proof, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, proof, judged, read)):
         assert not script.gates(*wrong)["passed"]
@@ -943,7 +961,7 @@ def test_an_industry_by_hand():
     names = [f"00000{k}.SZ" for k in range(n)]
     one = np.ones((n, 1))
     industry = np.array([0, 0, 0, 0, 0, 0, -1])[:, None]
-    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one * 10, one, one, one * 10, one > 0, np.array([1, 1, 1, 1, 1, 0, 1], bool)[:, None], one * 0, industry, np.array([1, 0, 0, 0, 0, 0, -1])[:, None])
+    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one * 10, one, one, one * 10, one > 0, np.array([1, 1, 1, 1, 1, 0, 1], bool)[:, None], one * 0, industry, np.array([1, 0, 0, 0, 0, 0, -1])[:, None], one > 0, None)
     table = pd.DataFrame(np.nan, index=range(n), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
         ann_date=day - pd.Timedelta(days=30), report_available_at=day, equity=[10.0, 20, 30, 40, 100, 500, 7], revenue_ttm=[10.0, 20, 30, 40, 100, 500, 7],
         revenue_q=[10.0, 10, 10, 10, 10, 90, 7])
@@ -959,7 +977,7 @@ def test_an_industry_by_hand():
 def test_the_growth_ranks_by_hand():
     """Three stocks of the universe with three growths each, two of them equal; one without, one outside the universe."""
     names, day, one = [f"00000{k}.SZ" for k in range(5)], pd.Timestamp("2019-09-30"), np.ones((5, 1))
-    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one, one, one, one, one > 0, np.array([1, 1, 1, 1, 0], bool)[:, None], one * 0, one.astype(int), one.astype(int))
+    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one, one, one, one, one > 0, np.array([1, 1, 1, 1, 0], bool)[:, None], one * 0, one.astype(int), one.astype(int), one > 0, None)
     table = pd.DataFrame(np.nan, index=range(5), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
         ann_date=day - pd.Timedelta(days=30), report_available_at=day, sales_growth_1=[0.1, 0.2, 0.3, NONE, 9], sales_growth_2=[0.5, 0.1, 0.1, NONE, 9],
         sales_growth_3=[-0.2, 0.4, 0.0, NONE, 9])
@@ -1152,6 +1170,69 @@ def test_the_loader_refuses_what_was_not_checked(stored):
         ci.load(data, symbols, sessions, sha256=sha)
 
 
+# -- the shares at the start of a window, by hand ------------------------------------------------
+# Rows of the share table (in effect, known, shares) and of the panel; the days between are quiet. The first four are those of the data audit.
+
+def _one_stock(day: str, starts: dict[int, str], known: list[tuple[str, str, float]], factor: list[tuple[int, float]], bonus=(), quiet=(), without=(), recorded=()):
+    """Both programs on one stock whose day j - n is ``starts[n]``: the days from the last start on are real ones in number only. ``factor``, ``bonus``,
+    ``quiet`` (no trade), ``without`` (no row) and ``recorded`` are given in sessions before the day."""
+    longest = max(starts)
+    dates = {0: pd.Timestamp(day), **{n: pd.Timestamp(d) for n, d in starts.items()}}
+    sessions = []
+    for older, newer in zip(sorted(dates, reverse=True), sorted(dates, reverse=True)[1:]):                # evenly spread between the days that matter
+        sessions += list(pd.date_range(dates[older], dates[newer], periods=older - newer + 1).normalize()[:-1])
+    sessions = pd.DatetimeIndex([*pd.bdate_range(end=dates[longest] - pd.Timedelta(days=1), periods=5), *sessions, dates[0]])
+    n, at = len(sessions), lambda ago: len(sessions) - 1 - ago
+    assert sessions.is_unique
+    close, factors, traded, split, row = np.full((1, n), 10.0), np.ones((1, n)), np.ones((1, n), bool), np.zeros((1, n)), np.zeros((1, n), bool)
+    for ago, x in factor:
+        factors[0, max(at(ago), 0):] = x
+    for ago, x in bonus:
+        split[0, at(ago):] += math.log(1 + x)
+    for ago in recorded:
+        row[0, at(ago)] = True
+    for first, last in quiet:
+        traded[0, at(first):at(last) + 1] = False
+    for first, last in without:
+        for x in (close, factors):
+            x[0, max(at(first), 0):at(last) + 1] = NONE
+        traded[0, max(at(first), 0):at(last) + 1] = False
+    shares = pd.DataFrame(known, columns=["effective_date", "available_at", "total_shares"]).assign(symbol="000001.SZ", quality_status="OK", notice_date=lambda x: x["available_at"])
+    shares = shares.astype({"effective_date": "datetime64[ns]", "available_at": "datetime64[ns]"})
+    table = pd.DataFrame(np.nan, index=[0], columns=ci.COLUMNS).assign(symbol="000001.SZ", report_period=pd.Timestamp("2014-12-31"), **dict.fromkeys(("available_at", "ann_date", "report_available_at"), sessions[0]))
+    names = pd.Index(["000001.SZ"])
+    p = ci.Prices(names, sessions, close, factors, close, ci.shares_asof(shares, sessions, names, "total_shares").T, traded, traded, split, *[np.zeros((1, n), int)] * 2, row, shares)
+    second = issued(Company(None, None, shares, list(sessions), close[0], factors[0], close[0], traded[0], {}, split[0], row[0], None), n - 1)
+    return {name: (float(ci.Daily(table, p).item(name)[0, -1]), second.get(name, NONE)) for name in ("share_growth_1y", "share_growth_20", "issuance_3y")}
+
+
+@pytest.mark.parametrize("name, given, value", [
+    ("share_growth_20", dict(day="2017-02-22", starts={20: "2017-01-18"}, factor=[(99, 3.413642)],                                       # 002352.SZ, was 16.92
+                             known=[("2016-06-30", "2016-08-19", 233492300), ("2017-01-18", "2017-01-20", 4183678000)]), 0),
+    ("share_growth_20", dict(day="2023-09-22", starts={20: "2023-08-25"}, factor=[(99, 4.185887)],                                       # 300140.SZ, was 5.1
+                             known=[("2022-12-31", "2023-04-28", 427251000), ("2023-06-30", "2023-08-30", 2606198000)]), 0),
+    ("share_growth_1y", dict(day="2016-12-20", starts={250: "2015-12-11"}, factor=[(999, 2.049454)],                                     # 002517.SZ, was 1.40
+                             known=[("2015-06-30", "2015-08-20", 176799996), ("2015-12-01", "2015-12-16", 676799996), ("2016-11-03", "2016-11-03", 717505878)]), math.log(717505878 / 676799996)),
+    ("issuance_3y", dict(day="2022-02-21", starts={750: "2019-01-15"}, factor=[(999, 1.707928), (250, 1.746677), (100, 1.773695)],       # 002755.SZ: known three days later
+                         known=[("2018-05-31", "2018-05-31", 172278000), ("2019-01-09", "2019-01-18", 928160351)]), math.log(928160351 / 172278000 * 1.707928 / 1.773695)),
+    # an older quarter told late, inside the window, does not take the place of the newer count; a count told after the day says nothing
+    ("share_growth_1y", dict(day="2017-01-20", starts={250: "2016-01-12"}, factor=[(999, 1.0)],
+                             known=[("2015-11-02", "2015-11-02", 130), ("2015-09-30", "2016-02-20", 100), ("2016-06-30", "2016-08-20", 143), ("2016-01-05", "2017-01-21", 143)]), math.log(1.1)),
+    # halted at the start: the field is that of the last trade, before the shares and the factor changed
+    ("issuance_3y", dict(day="2022-02-21", starts={750: "2019-01-15"}, factor=[(999, 1.0), (752, 2.0)], quiet=[(753, 740)],
+                         known=[("2018-05-31", "2018-05-31", 100), ("2019-01-14", "2019-01-14", 300)]), math.log(3 / 2)),
+    # the start in the halt between the two panels, the ratio of a bonus at its end taken off; then no row before it, no row at all, another factor and a record of it
+    ("share_growth_1y", dict(day="2017-01-20", starts={250: "2016-01-12"}, factor=[(999, 1.0), (240, 1.5)], bonus=[(240, 0.5)], recorded=[240], without=[(252, 241)],
+                             known=[("2015-06-30", "2015-08-20", 100), ("2016-02-01", "2016-02-01", 165)]), math.log(1.1)),
+    ("share_growth_1y", dict(day="2017-01-20", starts={250: "2016-01-12"}, factor=[(999, 1.0)], without=[(252, 241)], known=[("2015-06-30", "2015-08-20", 100), ("2016-06-30", "2016-08-20", 110)]), math.log(1.1)),
+    ("share_growth_1y", dict(day="2017-01-20", starts={250: "2016-01-12"}, factor=[(999, 1.0), (240, 1.5)], without=[(252, 241)], known=[("2015-06-30", "2015-08-20", 100)]), NONE),
+    ("share_growth_1y", dict(day="2017-01-20", starts={250: "2016-01-12"}, factor=[(999, 1.0)], without=[(255, 241)], known=[("2015-06-30", "2015-08-20", 100)]), NONE),
+    ("issuance_3y", dict(day="2019-01-20", starts={750: "2016-01-12"}, factor=[(999, 1.0)], without=[(752, 741)], known=[("2015-06-30", "2015-08-20", 100)]), NONE)])
+def test_the_shares_at_the_start_of_a_window(name, given, value):
+    first, second = _one_stock(**given)[name]
+    assert first == pytest.approx(value, abs=1e-7, rel=1e-6, nan_ok=True) and second == pytest.approx(value, abs=1e-12, rel=1e-9, nan_ok=True)
+
+
 # -- three companies by hand, on 2023-06-15 ------------------------------------------------------
 # Printed in the first filing of each period: end, day of the filing, session from which it counts, revenue, profit, cash flow (since January),
 # assets, equity. Then close, adjustment factor and shares on the day and 20, 250 and 750 sessions before; the shares at the twelve quarter ends and
@@ -1261,12 +1342,12 @@ def test_three_companies_by_hand(symbol, unit, filings, size, ends, bonus, aroun
     for when, ratio in zip(splits["trade_date"], splits["ca_share_ratio"]):
         given[0, sessions.get_loc(when):] += math.log(1 + ratio)
     outside = np.full((2, n), -1)
-    p = ci.Prices(pd.Index([symbol, "other"]), sessions, close, factor, turns, shares, traded, np.array([[False], [True]]).repeat(n, 1), given, outside, outside)
     quarters = [pd.Timestamp("2023-03-31") - pd.offsets.QuarterEnd(k) for k in range(12)]
     known = pd.DataFrame([(d, c) for d, c in zip(quarters, ends)] + [(sessions[j - ago], x[2]) for ago, x in zip((0, 20, 250, 750), size)],
                          columns=["effective_date", "total_shares"]).assign(symbol=symbol, quality_status="OK", available_at=lambda x: x["effective_date"], notice_date=day)
+    p = ci.Prices(pd.Index([symbol, "other"]), sessions, close, factor, turns, shares, traded, np.array([[False], [True]]).repeat(n, 1), given, outside, outside, outside == 0, known)
     daily = ci.Daily(ci.events(f[["symbol", "report_period", "ann_date", "available_at"]], f, known, splits), p)
-    company = Company(f, f, known, list(sessions), close[0], factor[0], turns[0], traded[0], dict(zip(sessions[zero - 2:zero + 2], market)), given[0], None)
+    company = Company(f, f, known, list(sessions), close[0], factor[0], turns[0], traded[0], dict(zip(sessions[zero - 2:zero + 2], market)), given[0], np.zeros(n, bool), None)
     second = plain(company, day)
     for name, value in expected.items():
         assert float(daily.item(name)[0, j]) == pytest.approx(value, rel=1e-6, abs=1e-12, nan_ok=True), name

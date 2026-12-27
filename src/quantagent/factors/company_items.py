@@ -20,6 +20,14 @@ the statistics over many quarters leave out that quarter alone, and total assets
 what uses the figures of the company itself is missing when its newest report is overdue by law or ended more than 300 days ago, and such a
 company does not count in the means, concentrations and ranks of the others (``OF_OTHERS`` do not use its figures);
 a year after the end of its quarter an announcement says nothing any more.
+
+The three items of the shares, by the entry of the same section that followed the data audit: ``share_growth_1y`` and ``share_growth_20`` take
+the shares at the start of the window from the rows known on the day itself, the one that took effect last by then, so that a change told late
+is no issue; a start on a day without a row counts when the stock had one before and has one after it (halted where the two panels meet), unless
+its factor changed meanwhile and no record says why; before the first row it is missing. ``issuance_3y`` takes the market value of both days
+as the field ``market_cap`` has it: of the last session with a trade, with the shares known on that session.
+Known and left: ``sue`` and ``sur`` take the shares of a quarter's end as known when the accounts changed, not on the day itself; the turnover
+of an announcement takes the listed shares as known on each of its days, and does not change with what is told afterwards.
 """
 from __future__ import annotations
 
@@ -296,14 +304,20 @@ class Prices:
     split: np.ndarray                            # sum of ln(1 + bonus and converted shares per share) of the ex-days so far
     industry: np.ndarray                         # as ``fields.Fields.industry``
     sin: np.ndarray                              # 1 or 0 by the six-digit Shenwan class of the day, -1 when unknown
+    recorded: np.ndarray                         # the panel has a dividend or bonus shares of the day, which explain a change of the factor
+    counts: pd.DataFrame                         # the usable rows of the share table: symbol, effective_date, available_at, notice_date, total_shares
 
     def until(self, day: pd.Timestamp) -> Prices:
         n = int(self.sessions.searchsorted(day, side="right"))
-        grids = ("close", "factor", "turnover", "total_shares", "traded", "universe", "split", "industry", "sin")
-        return Prices(self.symbols, self.sessions[:n], *(getattr(self, f)[:, :n] for f in grids))
+        grids = ("close", "factor", "turnover", "total_shares", "traded", "universe", "split", "industry", "sin", "recorded")
+        return Prices(self.symbols, self.sessions[:n], *(getattr(self, f)[:, :n] for f in grids), self.counts[self.counts["available_at"] <= day + DECISION])
 
 
-_PANEL = ["symbol", "trade_date", "close", "volume", "adjust_factor", "is_st", "is_suspended", "suspension_status", "delisting_writeoff", "buy_excluded", "ca_share_ratio"]
+_PANEL = ["symbol", "trade_date", "close", "volume", "adjust_factor", "is_st", "is_suspended", "suspension_status", "delisting_writeoff", "buy_excluded", "ca_share_ratio", "ca_basis"]
+
+
+RECORDED = "corporate_action"
+COUNTED = ["symbol", "effective_date", "available_at", "notice_date", "total_shares"]
 
 
 def industries(membership: pd.DataFrame, sessions: pd.DatetimeIndex, symbols: pd.Index) -> tuple[np.ndarray, np.ndarray]:
@@ -334,7 +348,7 @@ def prices(parts: Iterable[pd.DataFrame], shares: pd.DataFrame, membership: pd.D
         pieces.append((symbols, sessions, {
             "close": grid(part["close"], np.nan), "factor": grid(part["adjust_factor"], np.nan), "turnover": grid(np.where(measured, volume, np.nan), np.nan),
             "traded": grid(traded, False, bool), "universe": grid(traded & may, False, bool),
-            "split": np.log1p(grid(part["ca_share_ratio"].fillna(0), 0.0))}))
+            "split": np.log1p(grid(part["ca_share_ratio"].fillna(0), 0.0)), "recorded": grid(part["ca_basis"].eq(RECORDED), False, bool)}))
     symbols = pd.Index(np.sort(pd.unique(np.concatenate([p[0] for p in pieces]))))
     sessions = pd.DatetimeIndex(np.concatenate([p[1] for p in pieces]))
     if not sessions.is_monotonic_increasing or sessions.has_duplicates:
@@ -348,15 +362,28 @@ def prices(parts: Iterable[pd.DataFrame], shares: pd.DataFrame, membership: pd.D
             start += len(days)
         return out
 
-    v = {name: joined(name) for name in ("close", "factor", "turnover", "traded", "universe", "split")}
+    v = {name: joined(name) for name in ("close", "factor", "turnover", "traded", "universe", "split", "recorded")}
     np.cumsum(v["split"], axis=1, out=v["split"])
     with np.errstate(divide="ignore", invalid="ignore"):
         v["turnover"] /= shares_asof(shares, sessions, symbols, "listed_a_shares").T
     since = listed.reindex(symbols)
     age = calendar.get_indexer(sessions) - calendar.searchsorted(since.to_numpy(dtype="datetime64[ns]"))[:, None]
     v["universe"] &= (age >= SEASONING) & since.notna().to_numpy()[:, None]
-    return Prices(symbols, sessions, total_shares=shares_asof(shares, sessions, symbols, "total_shares").T,
+    usable = shares.loc[shares["quality_status"].eq("OK") & (shares["total_shares"] > 0), COUNTED]
+    return Prices(symbols, sessions, counts=usable, total_shares=shares_asof(shares, sessions, symbols, "total_shares").T,
                   **dict(zip(("industry", "sin"), industries(membership, sessions, symbols))), **v)
+
+
+def shares_before(p: Prices, sessions: int) -> np.ndarray:
+    """The shares so many sessions before each day, by the rows known on the day itself: the one that took effect last by then. Rows are laid over
+    each other in the order in which they took effect, each from the first day on which it is known and its effect is that long ago."""
+    c = p.counts
+    c = c[c["symbol"].isin(p.symbols)].sort_values(["effective_date", "available_at", "notice_date"], kind="stable")
+    since = np.maximum(p.sessions.searchsorted(c["available_at"]), p.sessions.searchsorted(c["effective_date"]) + sessions)
+    out = np.full(p.close.shape, np.nan)
+    for i, j, count in zip(p.symbols.get_indexer(c["symbol"]), since, c["total_shares"].to_numpy(dtype=float)):
+        out[i, j:] = count
+    return out
 
 
 class Daily:
@@ -386,10 +413,13 @@ class Daily:
         return np.where(self.at >= 0, x[self.at], np.nan) if len(x) else np.full(self.shape, np.nan)
 
     def _issuance(self) -> np.ndarray:
-        """The price drops out of the two logarithms: what remains is the growth of the shares beyond that of the adjustment factor."""
+        """The price drops out of the two logarithms: what remains is the growth of the shares beyond that of the adjustment factor. Both are of the
+        last session with a trade, as the market value is; without a row on the day itself there is none."""
         p, out = self.prices, np.full(self.shape, np.nan)
+        last = np.maximum.accumulate(np.where(p.traded, np.arange(self.shape[1], dtype=np.int32), -1), axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            size = np.log(np.where(p.close > 0, p.total_shares / p.factor, np.nan))
+            size = np.take_along_axis(np.log(np.where(p.close > 0, p.total_shares / p.factor, np.nan)), np.maximum(last, 0), axis=1)
+        size[(last < 0) | np.isnan(p.close)] = np.nan
         out[:, THREE_YEARS:] = size[:, THREE_YEARS:] - size[:, :-THREE_YEARS]
         return out
 
@@ -398,7 +428,19 @@ class Daily:
         p, out = self.prices, np.full(self.shape, np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
             size = np.log(np.where(p.close > 0, p.total_shares, np.nan)) - p.split
-        out[:, sessions:] = size[:, sessions:] - size[:, :-sessions]
+            before = np.log(shares_before(self.prices, sessions)[:, sessions:]) - p.split[:, :-sessions]
+        out[:, sessions:] = np.where(((p.close > 0) | self.between_rows())[:, :-sessions], size[:, sessions:] - before, np.nan)
+        return out
+
+    def between_rows(self) -> np.ndarray:
+        """Days without a row between two rows of a stock: it was halted where the two panels meet. Not when its factor is another after them and the
+        panel has no record of the day that says why: then nobody knows whether bonus shares were given."""
+        p = self.prices
+        there = np.isfinite(p.close)
+        out = np.zeros(self.shape, bool)
+        for i, j in zip(*np.nonzero(there[:, 1:] & ~there[:, :-1] & np.logical_or.accumulate(there, axis=1)[:, :-1])):
+            last = int(np.flatnonzero(there[i, :j + 1])[-1])                             # the row before the days, and j + 1 the one after them
+            out[i, last + 1:j + 1] = p.recorded[i, j + 1] or abs(p.factor[i, j + 1] / p.factor[i, last] - 1) <= 1e-9
         return out
 
     def _of_industry(self, x: np.ndarray, statistic: str) -> np.ndarray:
@@ -531,7 +573,7 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar)
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r7"   # under runtime/data
+FOLDER = "u0/fundamentals/company_items_v1/r8"   # under runtime/data
 SHA256 = "96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 

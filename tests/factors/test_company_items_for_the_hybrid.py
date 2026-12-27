@@ -40,7 +40,7 @@ def test_the_hybrid_model_accepts_both_result_files(tmp_path):
         hybrid.proof(said({name: digest}, {}), tmp_path, columns, {name: digest}, registered, days, hybrid.BUILDERS["company"], (code | {"scripts/u0_company_items.py": "0"}).get)
 
     judged = {"status": "JUDGED", "shares_at_the_end_of_2011": {}, "years": {str(y): {"passed": True} for y in range(2009, 2014)}}
-    checks = {"table_sha256": digest, "C1": {"passed": True}, "C2": {"passed": True, "cuts": dict.fromkeys(days)}, "C3": {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []},
+    checks = {"table_sha256": digest, "C1": {"passed": True}, "C2": {"passed": True, "cuts": dict.fromkeys(days)}, "C3": {"passed": True, "pairs": 400, "kinds": dict.fromkeys("abcde", {"pairs": 50}), "seed": 1, "items": {}, "disagreements": []},
               "C4": {n: {"by_year": {str(y): 0.9 for y in script.YEARS}} for n in ci.ITEMS},
               "C5": {n: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [{"symbol": f"{k:06d}.SZ", "trade_date": "2017-03-01", "value": 9.0 + k}]} for k, n in enumerate(ci.ITEMS)}}
     read = script.most_extreme(checks["C5"]).assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
