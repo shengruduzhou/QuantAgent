@@ -1218,6 +1218,11 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
         runner.main(command)
     assert "gates of the company" in capfd.readouterr().out and not (tmp_path / "out").exists()
     shut.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "not_named", lambda given: [f"company items is another file than was named: {given['company items'][:12]}"])
+        with pytest.raises(runner.guard.Refused):
+            runner.main(command)
+    assert "another file than was named" in capfd.readouterr().out and not (tmp_path / "out").exists()
     runner.main(command)
     said = first.read_json(tmp_path / "said.json")
     assert calls == [1, 1] and set(said["inputs"]) == {"company items"} and set(said["code"]) == {*runner.LEARNED_BY, runner.OF_THIS_FILE} and len(said["drawn"]) == 10
@@ -1247,6 +1252,17 @@ def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, c
     (tmp_path / "items").write_text("y")                                                 # a corrected input: everything once more
     runner.main(command)
     assert calls == [1] * 4
+
+
+@pytest.mark.parametrize("what", ["def _calibrate(", "def takes_part(", "def named(", "def features(", "def dropped(", "def tables(", "def sources(", "def switches(", "def wanted_items("])
+def test_a_calibration_knows_the_functions_of_this_file_that_shape_it(tmp_path, monkeypatch, what):
+    text, before, copy = Path(runner.__file__).read_text(encoding="utf-8"), runner.digest_of(runner.OF_THIS_FILE), tmp_path / "copy.py"
+    monkeypatch.setattr(runner, "__file__", str(copy))
+    at = text.index("\n    ", text.index(f"\n{what}"))
+    copy.write_text(text[:at] + "\n    pass" + text[at:])
+    assert runner.digest_of(runner.OF_THIS_FILE) != before
+    copy.write_text(text.replace("DISK_GB = 20", "DISK_GB = 21").replace("def limits(self) -> dict:", "def limits(self) -> dict:\n        pass"))
+    assert runner.digest_of(runner.OF_THIS_FILE) == before
 
 
 def test_what_was_not_known_then_stops_the_day(small, monkeypatch):
