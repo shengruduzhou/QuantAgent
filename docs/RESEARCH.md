@@ -71,7 +71,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
   DSR 与年内回撤两道闸门未过，不得冻结为候选；资金流、事件与分钟线没有证明有用。全部数字与不能据此声称的在 EXPERIMENT_LEDGER。
   Runner：`scripts/alpha_c33.py {check | run} --out DIR`；§1–§10 与 §11 的输入改变后拒绝运行，程序更正后须 `--because 原因`，至多两次；有了裁决就没有第二次。
   演练：加 `--rehearsal SEED --ledger FILE`（人造标签、随机名单，不进真实台账）。
-- [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：**草案，未登记**，写于第一轮的裁决之前；裁决为“有效”或“无法判定”时才运行，设计由裁决决定。
+- [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：设计写于第一轮的裁决之前，2026-12-27 登记（`794c2647`），同日裁决**有效**：净超额 +10.27 pp/年，95% [4.10, 16.42]；
+  未过的还是 DSR 与年内回撤两道闸门，不得冻结为候选；三个财报项没有证明有用；与第一轮的每日超额相关 0.94，不是独立的证实。
   Runner：`scripts/alpha_c34.py {pin | check | run} --out DIR`。
 - [ALPHA_C37](research/preregistrations/ALPHA_C37_preregistration.md)（混合多因子模型：公开文献的指标、公司财报、资金与持有人、自己的因子）：**草案，未登记**，设计写于第一轮的裁决之前；无论前几轮的裁决如何都运行。还没有程序。它取代 ALPHA_C36。
 - [ALPHA_C38](research/preregistrations/ALPHA_C38_preregistration.md)（从日线与小时线的序列里直接学出来的短周期因子，与 ALPHA_C37 各占一半；这一族的最后一轮）：**草案，未登记**，写于第一轮裁决之前；前几轮的裁决如何都运行。
