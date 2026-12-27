@@ -37,6 +37,10 @@ RESTS = "u0/fundamentals/rests_20261226b/figures.parquet"
 #: the readings of the older reports, their broken figures and the verdict on every report year, with the sha256 they were judged with
 OLDER = {f"u0/fundamentals/older_v1/{name}": "" for name in ("readings.parquet", "rests.parquet", "check/judgement.json")}
 OLDER_END = pd.Timestamp("2013-09-30")
+#: point 7 of revision A5: when the share counts of the end of 2011 fail their check, ``sue`` and ``sur`` begin with those of the next quarter
+WITHOUT_2011 = np.datetime64("2012-03-31")
+#: the day by which a row of each input was public
+PUBLIC = {"reports": "ann_date", "readings": "ann_date", "shares": "available_at", "splits": "trade_date"}
 #: (announcement, figure, as read, as printed): the reader took yuan for ten thousand yuan. The filing says "经营活动产生的现金流量净额 5,879,111.86"
 #: under "（元）" and "587.91万元" in its text (300048.SZ, annual report of 2014). Found by C5; ``daily_v4`` does not use this figure
 MISREAD = (("1200746265", "operating_cash_flow", 58791118600.0, 5879111.86),)
@@ -76,8 +80,12 @@ def older_readings(readings: pd.DataFrame, rests: pd.DataFrame, judgement: dict)
     return with_rests(readings, rests)[lambda f: f["report_period"].dt.year.isin(passed)]
 
 
-def accounts(data: Path) -> dict[str, pd.DataFrame]:
-    """What ``ci.events`` takes: the first publications and the figures read in them, as in ``daily_v4`` and before them the older ones, the shares and the ex-days."""
+def per_share_from(judgement: dict) -> np.datetime64:
+    return ci.SPLITS_KNOWN if judgement["shares_at_the_end_of_2011"]["passed"] is True else WITHOUT_2011
+
+
+def accounts(data: Path) -> dict:
+    """What ``ci.events`` takes: the first publications and the figures read in them, as in ``daily_v4`` and before them the older ones, the shares, the ex-days, and since when a share count may be used."""
     last = [("available_at", "<=", LAST_DAY)]
     keys = ["symbol", "report_period", "ann_date", "available_at"]
     reports, readings = (pd.concat([pd.read_parquet(data / p, columns=columns, filters=last) for p in paths], ignore_index=True)
@@ -88,23 +96,25 @@ def accounts(data: Path) -> dict[str, pd.DataFrame]:
         if readings.loc[at, figure].tolist() != [read]:
             raise SystemExit(f"{announcement} no longer reads {read}")
         readings.loc[at, figure] = printed
-    older = older_readings(*(pd.read_parquet(data / p) for p in list(OLDER)[:2]), json.loads((data / list(OLDER)[2]).read_text(encoding="utf-8")))
+    judgement = json.loads((data / list(OLDER)[2]).read_text(encoding="utf-8"))
+    older = older_readings(*(pd.read_parquet(data / p) for p in list(OLDER)[:2]), judgement)
     readings = pd.concat([older[readings.columns], readings], ignore_index=True)
     shares = pd.read_parquet(data / ci.READ_AGAIN[0], columns=["symbol", "effective_date", "available_at", "notice_date", "total_shares", "listed_a_shares", "quality_status"])
-    return {"reports": reports, "readings": readings, "shares": shares, "splits": ci.read_splits(data)}
+    return {"reports": reports, "readings": readings, "shares": shares, "splits": ci.read_splits(data), "per_share_from": per_share_from(judgement)}
 
 
 def cmd_build(args) -> None:
     before, code = inputs(args.data), code_state()
     if args.out.exists():
         raise SystemExit(f"refusing to write into {args.out}")
-    table = ci.events(**accounts(args.data))
+    frames = accounts(args.data)
+    table = ci.events(**frames)
     if before != inputs(args.data):
         raise SystemExit("an input changed during the build; nothing was written")
     save(table, args.out / "company_events.parquet", vendor="derived", pit_violations=int((table["report_available_at"] > table["available_at"]).sum()
                                                                                          + (table["ann_date"] >= table["available_at"]).sum()),
          warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered",), raw=tuple(args.data / p for p in before),
-         extra={**code, "inputs_sha256": before, "units": ci.UNITS, "misread_corrected": MISREAD, "items": {k: vars(v) for k, v in ci.ITEMS.items()}})
+         extra={**code, "inputs_sha256": before, "per_share_from": str(frames["per_share_from"]), "units": ci.UNITS, "misread_corrected": MISREAD, "items": {k: vars(v) for k, v in ci.ITEMS.items()}})
 
 
 def same_as_daily(daily: ci.Daily, data: Path) -> dict:
@@ -126,14 +136,14 @@ def same_as_daily(daily: ci.Daily, data: Path) -> dict:
     return {"passed": good, "items": out}
 
 
-def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], prices_on: Callable[[pd.Timestamp], ci.Prices], cuts: tuple[str, ...] = (*EARLIER_CUTS, *DAYS)) -> tuple[dict, pd.DataFrame]:
+def truncated(daily: ci.Daily, frames: dict, prices_on: Callable[[pd.Timestamp], ci.Prices], cuts: tuple[str, ...] = (*EARLIER_CUTS, *DAYS)) -> tuple[dict, pd.DataFrame]:
     """C2: built again from what was known at 22:00 of a day, every value up to it is the same, bit for bit; a stock that had no row by then has none
     in the table either. ``prices_on`` gives the prices of that evening. With it the values of ``DAYS`` themselves."""
     out, days, p = {}, [], daily.prices
     planned = {cut: len(p.symbols) * int((p.sessions <= pd.Timestamp(cut)).sum()) for cut in cuts}
     for cut in cuts:
         day = pd.Timestamp(cut)
-        then = ci.Daily(ci.events(**{k: f[f[of] <= day + DECISION] for (k, f), of in zip(frames.items(), ("ann_date", "ann_date", "available_at", "trade_date"))}), prices_on(day))
+        then = ci.Daily(ci.events(**{k: f[f[PUBLIC[k]] <= day + DECISION] if k in PUBLIC else f for k, f in frames.items()}), prices_on(day))
         q = then.prices
         rows, n = p.symbols.get_indexer(q.symbols), len(q.sessions)
         if (rows < 0).any() or not q.sessions.equals(p.sessions[:n]) or q.sessions[-1] != day:
@@ -148,7 +158,7 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], prices_on: Calla
             kept[name] = x[:, -1]
         if cut in DAYS:
             days.append(pd.DataFrame({"symbol": q.symbols, "trade_date": day, **kept}))
-        out[cut] = {"sessions": n, "stocks": len(rows), "planned_cells_of_each_item": planned[cut], "cells_compared": cells, "differences": unequal, "filled": filled}
+        out[cut] = {"sessions": n, "stocks": len(rows), "planned_cells_of_each_item": planned[cut], "cells_compared": cells, "differences": unequal, "filled": filled, "filled_on_the_day": {name: int(np.isfinite(x).sum()) for name, x in kept.items()}}
     good = bool(out) and all(not c["differences"] and set(c["cells_compared"].values()) == {c["planned_cells_of_each_item"]} for c in out.values()) and filled_somewhere(out.values())
     return {"passed": good, "cuts": out}, pd.concat(days, ignore_index=True) if days else pd.DataFrame()
 
@@ -177,12 +187,12 @@ def write_proof(folder: Path, found: dict, inputs: dict[str, str], outputs: dict
     cells = {name: sum(c["cells_compared"].get(name, 0) for c in cuts) for name in ci.ITEMS}
     planned = sum(c["planned_cells_of_each_item"] for c in cuts)
     passed = bool(outputs) and planned > 0 and set(cells.values()) == {planned} and not any(c["differences"] for c in cuts) and filled_somewhere(cuts)
-    write_json(folder / "proof.json", {"passed": passed, "days": list(DAYS), "columns": {name: {"cells": n} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
+    write_json(folder / "proof.json", {"passed": passed, "days": list(DAYS), "columns": {name: {"cells": n, "filled_on_the_day": {day: c["filled_on_the_day"][name] for day, c in zip(DAYS, cuts)}} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
                                        "code": code, "values": {"file": REBUILT, "sha256": hash_file(folder / REBUILT)}})
     return passed
 
 
-def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame) -> dict:
+def against_the_plain_program(daily: ci.Daily, frames: dict, membership: pd.DataFrame) -> dict:
     """C3: 400 random (company, day) pairs of the universe from 2015 on, every item, by the program in tests/factors/test_company_items.py."""
     from tests.factors.test_company_items import Company, industry_on, plain, with_growth_rank, with_industry, yearly_growth
 
@@ -198,7 +208,7 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
     def company(i: int) -> Company:
         if i not in companies:
             symbol = p.symbols[i]
-            companies[i] = Company(*(f.get(symbol) for f in of[:3]), sessions, p.close[i], p.factor[i], p.turnover[i], p.traded[i], returns, p.split[i], of[3].get(symbol))
+            companies[i] = Company(*(f.get(symbol) for f in of[:3]), sessions, p.close[i], p.factor[i], p.turnover[i], p.traded[i], returns, p.split[i], of[3].get(symbol), pd.Timestamp(frames.get("per_share_from", ci.SPLITS_KNOWN)))
         return companies[i]
 
     for i, j in zip(row, column):
@@ -315,6 +325,7 @@ def gates(checks: dict, proof: dict, judgement: dict, read: pd.DataFrame) -> dic
         and known["cause"].fillna("").str.strip().ne("").all()
     coverage = {name: {str(y): x["by_year"].get(str(y), x["by_year"].get(y, 0.0)) for y in YEARS} for name, x in checks["C4"].items()}
     below = {name: {y: share for y, share in x.items() if share < LEAST_COVERED} for name, x in coverage.items()}
+    empty = {name: days for name, x in proof["columns"].items() if (days := [day for day, n in x["filled_on_the_day"].items() if not n])}
     years = {y: {k: v.get(k) for k in ("passed", "figures", "read", "errors", "right")} for y, v in judgement["years"].items()}
     found = {
         "second program on random stock-days": {"passed": checks["C3"]["passed"] and checks["C3"]["pairs"] == PAIRS, "pairs": checks["C3"]["pairs"], "seed": checks["C3"]["seed"], "tolerance": TOLERANCE,
@@ -325,7 +336,8 @@ def gates(checks: dict, proof: dict, judgement: dict, read: pd.DataFrame) -> dic
         "older reports by year": {"passed": judgement["status"] in ("JUDGED", "NOT FINISHED") and set(years) == set(map(str, range(2009, 2014))), "status": judgement["status"], "years": years, "left_out": [y for y, v in years.items() if not v["passed"]],
                                   "shares_at_the_end_of_2011": judgement["shares_at_the_end_of_2011"]},
         "same as daily_v4": checks["C1"],
-        "cut days": {"passed": proof["passed"] and checks["C2"]["passed"], "days": list(checks["C2"]["cuts"])}}
+        "cut days": {"passed": proof["passed"] and checks["C2"]["passed"] and set(proof["columns"]) == set(ci.ITEMS) and not any(name in empty and not below[name] for name in below),
+                     "days": list(checks["C2"]["cuts"]), "without_a_value_on_a_day": empty}}
     return {"passed": all(g["passed"] for g in found.values()), "table": {"file": "company_events.parquet", "sha256": checks["table_sha256"]}, "gates": found}
 
 
@@ -335,7 +347,8 @@ def cmd_gates(args) -> None:
         raise SystemExit(f"refusing to overwrite {out}")
     checks, proof = (json.loads((args.out / name).read_text(encoding="utf-8")) for name in ("checks.json", "proof.json"))
     judged = args.data / list(OLDER)[2]
-    if checks["table_sha256"] != hash_file(table) or checks["inputs_sha256"] != inputs(args.data):
+    name = f"{ci.FOLDER}/company_events.parquet"
+    if not checks["table_sha256"] == proof["outputs"].get(name) == hash_file(table) or not checks["inputs_sha256"] == proof["inputs"] == inputs(args.data):
         raise SystemExit("the checks are those of another table")
     result = gates(checks, proof, json.loads(judged.read_text(encoding="utf-8")), pd.read_csv(EXTREMES_READ, dtype=str, keep_default_na=False))
     result |= {**code_state(), "checks_sha256": hash_file(args.out / "checks.json"), "proof_sha256": hash_file(args.out / "proof.json"), "judgement_sha256": hash_file(judged)}

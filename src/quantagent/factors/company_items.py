@@ -156,13 +156,14 @@ def _spread(x: np.ndarray, least: int) -> np.ndarray:
     return np.where((count >= least) & (out > 0), out, np.nan)
 
 
-def events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
+def events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame, per_share_from: np.datetime64 = SPLITS_KNOWN) -> pd.DataFrame:
     """One row per (symbol, session on which its known accounts changed), sorted, with ``COLUMNS``.
 
     ``reports``   every first publication: symbol, report_period, ann_date, available_at
     ``readings``  the figures of ``FIGURES`` read in these documents, year to date, keyed alike
     ``shares``    the share-capital table; what it says of the end of a quarter is taken as known on the session of the row
     ``splits``    ex-days: symbol, trade_date, ca_share_ratio (bonus and converted shares per share)
+    ``per_share_from``  the end of the first quarter whose share count may be used in ``sue`` and ``sur``; not before ``SPLITS_KNOWN``
     ``available_at`` is the session of the change, ``report_available_at`` that from which the newest report was known.
     """
     for frame in (reports, readings):
@@ -170,16 +171,18 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, 
             raise ValueError("a report must count from a session after the day it was published")
         if frame.duplicated(["symbol", "report_period"]).any():
             raise ValueError("one row per company and period")
+    if per_share_from < SPLITS_KNOWN:
+        raise ValueError("the bonus shares before are not known")
     names = np.sort(reports["symbol"].unique())
     parts = []
     for some in np.array_split(names, max(len(names) // 500, 1)):                      # some companies at a time: the readings of all lags are large
-        parts.append(_events(*(f[f["symbol"].isin(some)] for f in (reports, readings, shares, splits))))
+        parts.append(_events(*(f[f["symbol"].isin(some)] for f in (reports, readings, shares, splits)), per_share_from))
     return pd.concat(parts, ignore_index=True)
 
 
-def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, period: np.ndarray, day: np.ndarray) -> np.ndarray:
+def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, period: np.ndarray, day: np.ndarray, since: np.datetime64 = SPLITS_KNOWN) -> np.ndarray:
     """Shares at the end of a quarter as known on ``day``, over the product of (1 + bonus shares) up to that end: comparable between the quarters of a company.
-    Missing for a quarter that ended before ``SPLITS_KNOWN``."""
+    Missing for a quarter that ended before ``since``."""
     order = {s: n for n, s in enumerate(np.unique(np.concatenate([symbol, shares["symbol"], splits["symbol"]]).astype(str)))}
 
     def key(of: pd.Series, when: np.ndarray) -> np.ndarray:
@@ -196,10 +199,10 @@ def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, 
     splits = splits.sort_values(["symbol", "trade_date"])
     given = np.concatenate([[0.0], np.cumsum(np.log1p(splits["ca_share_ratio"].to_numpy(dtype=float)))])
     before = np.searchsorted(key(splits["symbol"], splits["trade_date"]), np.stack([wanted, wanted // 10 ** 6 * 10 ** 6 - 10 ** 5]), side="right")
-    return np.where(period >= SPLITS_KNOWN, count / np.exp(given[before[0]] - given[before[1]]), np.nan)
+    return np.where(period >= since, count / np.exp(given[before[0]] - given[before[1]]), np.nan)
 
 
-def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
+def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame, per_share_from: np.datetime64) -> pd.DataFrame:
     reports, readings = reports.sort_values(["symbol", "available_at", "report_period"], ignore_index=True), readings.reset_index(drop=True)
     out = reports[["symbol", "available_at", "report_period"]].copy()
     out["report_period"] = out.groupby("symbol", sort=False)["report_period"].cummax()
@@ -221,7 +224,7 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
     ta, eq, book = _positive(ytd["total_assets"]), _positive(ytd["equity_parent"]), ytd["equity_parent"]
 
     ends = np.column_stack([(out["report_period"].dt.to_period("Q") - k).dt.end_time.dt.normalize().to_numpy() for k in range(12)])
-    per_share = np.column_stack([_shares_then(shares, splits, out["symbol"], ends[:, k], day) for k in range(12)])
+    per_share = np.column_stack([_shares_then(shares, splits, out["symbol"], ends[:, k], day, per_share_from) for k in range(12)])
 
     with np.errstate(divide="ignore", invalid="ignore"):
         step = ta[:, :-1] / ta[:, 1:]

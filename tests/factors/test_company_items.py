@@ -26,7 +26,8 @@ NONE = float("nan")
 class Company:
     """What is known of one company, as dictionaries. ``market``: {day: return of the universe weighted by market value}."""
 
-    def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, membership):
+    def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, membership, per_share_from=pd.Timestamp("2011-12-31")):
+        self.per_share_from = per_share_from
         self.reports = [] if reports is None else [(r.report_period, r.ann_date, r.available_at) for r in reports.itertuples()]
         self.figures = {} if readings is None else {(r.report_period, f): (float(getattr(r, f)), r.available_at) for r in readings.itertuples() for f in ci.FIGURES}
         self.by_month = {(period.year, period.month, f): x for (period, f), x in self.figures.items()}
@@ -171,7 +172,7 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
     def shares_of(k: int) -> float:
         """At the end of quarter k, as known on ``changed``, times the bonus shares of the ex-days between that end and today."""
         end = back(newest, k)
-        if end < pd.Timestamp("2011-12-31"):
+        if end < c.per_share_from:
             return NONE
         seen = [s for s in c.shares if s[0] <= changed and s[1] <= end]
         so_far = [c.split[i] for i, d in enumerate(c.days[:j + 1]) if d <= end]
@@ -423,7 +424,11 @@ def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
     cells = sum(10 * int((daily.prices.sessions <= day).sum()) for day in script.DAYS)
     assert found["passed"] and found["cuts"]["2018-06-08"]["filled"]["issuance_3y"] == 0 < found["cuts"]["2019-05-06"]["filled"]["issuance_3y"]      # one day with values is enough
     out = proof(found)
-    assert out["passed"] and out["days"] == list(script.DAYS) and out["columns"] == {name: {"cells": cells} for name in ci.ITEMS}
+    assert out["passed"] and out["days"] == list(script.DAYS) and all(x["cells"] == cells for x in out["columns"].values()) and list(out["columns"]) == list(ci.ITEMS)
+    assert out["columns"]["bp"]["filled_on_the_day"] == {day: int(np.isfinite(rebuilt.loc[rebuilt["trade_date"].eq(day), "bp"]).sum()) for day in script.DAYS}
+    assert out["columns"]["issuance_3y"]["filled_on_the_day"]["2018-06-08"] == 0 < out["columns"]["issuance_3y"]["filled_on_the_day"]["2019-05-06"]
+    script.write_proof(tmp_path, found, {"a": "1"}, {}, {"c": "3"})
+    assert not ci.json.loads((tmp_path / "proof.json").read_text())["passed"]                              # it says of no stored file that it was compared
     assert out["values"] == {"file": script.REBUILT, "sha256": ci.hash_file(tmp_path / script.REBUILT)}
     found["cuts"]["2018-06-08"]["filled"]["bp"] = 0
     for spoil in (lambda c: c["filled"].update(bp=0), lambda c: c["cells_compared"].update(bp=cells - 1), lambda c: c["cells_compared"].pop("bp"), lambda c: c["differences"].update(bp=1)):
@@ -477,6 +482,122 @@ def test_what_was_known_of_the_industries_on_every_day():
         np.testing.assert_array_equal(named(ci.members_known(f, day, sessions), sessions[:n + 1]), whole[:n + 1], err_msg=str(day))
 
 
+def test_share_counts_that_failed_their_check_are_not_used(world):
+    """The world is of later years: the quarter that ends on 2017-03-31 stands for the one that ends on 2011-12-31."""
+    daily, companies, (reports, readings, panel, shares, *_) = world
+    first = pd.Timestamp("2017-06-30")
+    found = ci.Daily(ci.events(reports, readings, shares, _splits(panel), np.datetime64(first)), daily.prices)
+    changed = {name for name in ci.ITEMS if not np.array_equal(found.item(name), daily.item(name), equal_nan=True)}
+    assert changed == {"sue", "sur"}
+    c, i = companies["000001.SZ"], daily.prices.symbols.get_loc("000001.SZ")
+    later = Company.__new__(Company)
+    later.__dict__.update(c.__dict__, per_share_from=first)
+    days = daily.prices.sessions[520::60]
+    for name in ("sue", "sur"):
+        said = [plain(later, day)[name] for day in days]
+        assert all(_same(float(found.item(name)[i, daily.prices.sessions.get_loc(day)]), x) for day, x in zip(days, said))
+        assert any(math.isnan(x) for x in said) and any(not math.isnan(x) and not _same(x, plain(c, day)[name]) for day, x in zip(days, said))
+    with pytest.raises(ValueError, match="bonus shares before"):
+        ci.events(reports, readings, shares, _splits(panel), np.datetime64("2011-09-30"))
+    # and the verdict decides
+    assert script.per_share_from({"shares_at_the_end_of_2011": {"passed": True}}) == np.datetime64("2011-12-31")
+    for failed in ({"shares_at_the_end_of_2011": {"passed": False}}, check.not_finished({})):
+        assert script.per_share_from(failed) == np.datetime64("2012-03-31")
+
+
+def test_a_report_is_too_old_after_three_hundred_days(world, monkeypatch):
+    """The law wants a newer one before that; here it wants none."""
+    daily, *_ = world
+    monkeypatch.setattr(ci, "last_due", lambda days: pd.Series(0, index=days.index))
+    table = daily.table[daily.table["symbol"].eq("000001.SZ") & daily.table["report_period"].le("2018-06-30")]
+    x = ci.Daily(table, daily.prices).item("bp")[daily.prices.symbols.get_loc("000001.SZ")]
+    last = pd.Timestamp("2018-06-30") + pd.Timedelta(days=300)
+    until = daily.prices.sessions.searchsorted(last, side="right")
+    assert np.isfinite(x[until - 5:until]).all() and np.isnan(x[until:]).all()
+
+
+@pytest.fixture
+def commands(world, tmp_path, monkeypatch):
+    """The commands on the made-up companies; the daily table and the filings behind it are not there."""
+    daily, _, (reports, readings, panel, shares, member, _) = world
+    frames = {"reports": reports, "readings": readings, "shares": shares, "splits": _splits(panel), "per_share_from": ci.SPLITS_KNOWN}
+    monkeypatch.setattr(script, "accounts", lambda data: frames)
+    monkeypatch.setattr(script, "code_state", lambda: {"commit": "c"})
+    monkeypatch.setattr(script, "code_files", lambda: {"scripts/u0_company_items.py": ci.hash_file(Path(script.__file__))})
+    monkeypatch.setattr(script, "inputs", lambda data: {"an/input": "1"})
+    monkeypatch.setattr(ci, "read_prices", lambda data, last=None: daily.prices if last is None else _on(world, last))
+    monkeypatch.setattr(script, "same_as_daily", lambda *a: {"passed": True})
+    monkeypatch.setattr(script, "against_the_plain_program", lambda *a: {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []})
+    monkeypatch.setattr(script, "DAYS", ("2018-06-08", "2019-05-06"))
+    whole = script.truncated
+    monkeypatch.setattr(script, "truncated", lambda *a: whole(*a, cuts=("2018-06-08", "2019-05-06")))
+    (tmp_path / ci.READ_AGAIN[1]).parent.mkdir(parents=True)
+    member.to_parquet(tmp_path / ci.READ_AGAIN[1])
+    (tmp_path / "an").mkdir()
+    (tmp_path / "an/input").write_text("x")
+    return script.argparse.Namespace(data=tmp_path, out=tmp_path / ci.FOLDER)
+
+
+def test_the_commands_write_once_and_about_one_table(commands, monkeypatch):
+    args = commands
+    script.cmd_build(args)
+    table = args.out / "company_events.parquet"
+    before = ci.hash_file(table)
+    with pytest.raises(SystemExit, match="refusing to write into"):
+        script.cmd_build(args)
+    assert ci.hash_file(table) == before
+    asked = iter([{"an/input": "1"}, {"an/input": "2"}])
+    with monkeypatch.context() as m, pytest.raises(SystemExit, match="changed during the checks"):
+        m.setattr(script, "inputs", lambda data: next(asked))
+        script.cmd_check(args)
+    assert not (args.out / "checks.json").exists() and not (args.out / "proof.json").exists()
+    (args.out / script.REBUILT).unlink()
+    script.cmd_check(args)
+    proof = ci.json.loads((args.out / "proof.json").read_text())
+    assert proof["outputs"] == {f"{ci.FOLDER}/company_events.parquet": before} and proof["inputs"] == {"an/input": "1"}
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        script.cmd_check(args)
+    judged = args.data / list(script.OLDER)[2]
+    judged.parent.mkdir(parents=True)
+    judged.write_text(ci.json.dumps(check.not_finished({}), default=str))
+    monkeypatch.setattr(script, "EXTREMES_READ", args.data / "extremes.csv")
+    pd.DataFrame(columns=["item", "symbol", "trade_date", "value", "right", "cause"]).to_csv(script.EXTREMES_READ, index=False)
+    for name, change in (("proof.json", lambda x: x["outputs"].update({f"{ci.FOLDER}/company_events.parquet": "0"})), ("proof.json", lambda x: x.update(outputs={})),
+                         ("proof.json", lambda x: x["inputs"].update({"an/input": "2"})), ("checks.json", lambda x: x.update(table_sha256="0")), ("checks.json", lambda x: x.update(inputs_sha256={}))):
+        right = (args.out / name).read_text()
+        wrong = ci.json.loads(right)
+        change(wrong)
+        (args.out / name).write_text(ci.json.dumps(wrong))
+        with pytest.raises(SystemExit, match="those of another table"):
+            script.cmd_gates(args)
+        (args.out / name).write_text(right)
+    whole = table.read_bytes()
+    pd.read_parquet(table).iloc[1:].to_parquet(table)
+    with pytest.raises(SystemExit, match="those of another table"):
+        script.cmd_gates(args)
+    table.write_bytes(whole)
+    script.cmd_gates(args)
+    assert ci.json.loads((args.out / "gates.json").read_text())["table"] == {"file": "company_events.parquet", "sha256": before}
+
+
+def test_other_older_readings_than_the_judged_ones_are_refused(tmp_path, monkeypatch):
+    for name in (*script.REPORTS, *script.READINGS, script.RESTS, *ci.READ_AGAIN, *script.OLDER):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(name)
+    known = {n: ci.hash_file(tmp_path / n) for n in (*script.REPORTS, *script.READINGS, script.RESTS, *ci.READ_AGAIN)}
+    manifest = tmp_path / f"{script.DAILY}.manifest.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(ci.json.dumps({"extra": {"inputs_sha256": known}}))
+    monkeypatch.setattr(script, "DAILY_MANIFEST", ci.hash_file(manifest))
+    monkeypatch.setattr(script, "OLDER", {n: ci.hash_file(tmp_path / n) for n in script.OLDER})
+    assert script.inputs(tmp_path) == known | script.OLDER
+    for name in script.OLDER:
+        (tmp_path / name).write_text("another")
+        with pytest.raises(SystemExit, match="not the older readings that were judged"):
+            script.inputs(tmp_path)
+        (tmp_path / name).write_text(name)
+
+
 def test_the_gates_need_every_part():
     names = list(ci.ITEMS)
 
@@ -491,17 +612,23 @@ def test_the_gates_need_every_part():
     extremes = script.most_extreme(checks["C5"])
     assert extremes["symbol"].tolist() == [f"{n:06d}.SZ" for n in range(len(names) - 1, len(names) - 21, -1)] and extremes["times"][0] == (10 + len(names) - 1) / 2
     read = extremes.assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
-    good = script.gates(checks, {"passed": True}, judged, read)
+    proof = {"passed": True, "columns": {name: {"cells": 9, "filled_on_the_day": {day: 5 for day in script.DAYS}} for name in names}}
+    good = script.gates(checks, proof, judged, read)
     assert good["passed"] and good["gates"]["older reports by year"]["left_out"] == ["2010"] and good["gates"]["coverage of the scoring universe by year"]["drop_out"] == {}
     nothing = check.not_finished({"status": "READ AGAIN"})                                                 # the present readings alone are a table too
-    none = script.gates(checks, {"passed": True}, ci.json.loads(ci.json.dumps(nothing)), read)["gates"]["older reports by year"]
+    none = script.gates(checks, proof, ci.json.loads(ci.json.dumps(nothing)), read)["gates"]["older reports by year"]
     assert none["passed"] and none["left_out"] == ["2009", "2010", "2011", "2012", "2013"]
     low = {**checks, "C4": {**checks["C4"], "sue": {"by_year": {**checks["C4"]["sue"]["by_year"], "2016": 0.59}}}}
-    assert script.gates(low, {"passed": True}, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
-    for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, {"passed": True}, judged, read), (checks, {"passed": False}, judged, read), (checks, {"passed": True}, judged | {"status": "READ AGAIN"}, read),
-                  (checks, {"passed": True}, judged, read.iloc[1:]), (checks, {"passed": True}, judged, read.assign(cause=" ")), (checks, {"passed": True}, judged, read.assign(value="3")),
-                  (checks, {"passed": True}, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, {"passed": True}, judged, read)):
+    assert script.gates(low, proof, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
+    for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, proof, judged, read), (checks, proof | {"passed": False}, judged, read), (checks, proof, judged | {"status": "READ AGAIN"}, read),
+                  (checks, proof, judged, read.iloc[1:]), (checks, proof, judged, read.assign(cause=" ")), (checks, proof, judged, read.assign(value="3")),
+                  (checks, proof, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, proof, judged, read)):
         assert not script.gates(*wrong)["passed"]
+    # an item that takes part must have a value on each of the four days, one that drops out need not
+    lacking = {**proof, "columns": {**proof["columns"], "sue": {"cells": 9, "filled_on_the_day": {**proof["columns"]["sue"]["filled_on_the_day"], "2019-04-26": 0}}}}
+    found = script.gates(checks, lacking, judged, read)
+    assert not found["passed"] and found["gates"]["cut days"]["without_a_value_on_a_day"] == {"sue": ["2019-04-26"]} and script.gates(low, lacking, judged, read)["passed"]
+    assert not script.gates(checks, proof | {"columns": {k: v for k, v in proof["columns"].items() if k != "sue"}}, judged, read)["passed"]
 
 
 def test_the_hybrid_model_accepts_both_result_files(tmp_path):
@@ -512,7 +639,7 @@ def test_the_hybrid_model_accepts_both_result_files(tmp_path):
     pd.DataFrame({"symbol": ["000002.SZ"]}).to_parquet(other)
     symbols, days = pd.Index(["000001.SZ", "600000.SH"]), ["2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"]
     pd.concat([pd.DataFrame({"symbol": symbols, "trade_date": pd.Timestamp(day), **{name: np.float32([n, np.nan]) for n, name in enumerate(ci.ITEMS)}}) for day in days]).to_parquet(tmp_path / script.REBUILT, index=False)
-    cut = {"planned_cells_of_each_item": 7, "cells_compared": dict.fromkeys(ci.ITEMS, 7), "differences": {}, "filled": dict.fromkeys(ci.ITEMS, 3)}
+    cut = {"planned_cells_of_each_item": 7, "cells_compared": dict.fromkeys(ci.ITEMS, 7), "differences": {}, "filled": dict.fromkeys(ci.ITEMS, 3), "filled_on_the_day": dict.fromkeys(ci.ITEMS, 1)}
     name, digest = f"{ci.FOLDER}/company_events.parquet", ci.hash_file(table)
     code, registered = script.code_files(), {name: digest, script.RESTS: "r", "another/file": "x"}
     assert {"scripts/u0_company_items.py", "src/quantagent/factors/company_items.py"} <= set(code)
@@ -535,10 +662,10 @@ def test_the_hybrid_model_accepts_both_result_files(tmp_path):
               "C4": {n: {"by_year": {str(y): 0.9 for y in script.YEARS}} for n in ci.ITEMS},
               "C5": {n: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [{"symbol": f"{k:06d}.SZ", "trade_date": "2017-03-01", "value": 9.0 + k}]} for k, n in enumerate(ci.ITEMS)}}
     read = script.most_extreme(checks["C5"]).assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
-    script.write_json(tmp_path / "gates.json", script.gates(checks, {"passed": True}, judged, read))
+    script.write_json(tmp_path / "gates.json", script.gates(checks, ci.json.loads((tmp_path / "proof.json").read_text()) | {"passed": True}, judged, read))
     gates = ci.json.loads((tmp_path / "gates.json").read_text())
     assert hybrid.gates_open(gates, table) == [] and len(gates["gates"]) == 6 and hybrid.gates_open(gates, other)
-    assert hybrid.gates_open(ci.json.loads(ci.json.dumps(script.gates(checks, {"passed": False}, judged, read), default=str)), table)
+    assert hybrid.gates_open(ci.json.loads(ci.json.dumps(script.gates(checks, {"passed": False, "columns": {}}, judged, read), default=str)), table)
 
 
 def test_the_universe_and_its_return_are_those_of_the_fields(world):
