@@ -56,7 +56,11 @@ test("the groups show their columns and the state of their tables, unknown as un
   const groups = await screen.findByRole("table", { name: "六组信息" });
   const row = (name: RegExp): string => within(groups).getByRole("row", { name }).textContent ?? "";
   expect(row(/公司财报/)).toContain("59");
-  expect(row(/公司财报/)).toContain("已建成，检查通过");
+  expect(row(/公司财报/)).toContain("已建成，最后的核对还没做完");
+  expect(row(/公司财报/)).toContain("数据到 2025-08-29");
+  expect(row(/公司财报/)).toContain("2009 到 2013 年的公告还在补充中。");
+  expect(row(/市场状态/)).toContain("覆盖太少、不进模型的列：换手率均值");
+  expect(row(/市场状态/)).toContain("没通过核对、不用的财报年份：2010");
   expect(row(/日内成交/)).toContain("未知");
   expect(row(/日内成交/)).toContain("检查查的是另一版文件，不算数");
   expect(row(/资金、持有人、公告/)).toContain("还有检查没做");
@@ -67,18 +71,20 @@ test("the groups show their columns and the state of their tables, unknown as un
 
 test("filters narrow the list and the count follows them", async () => {
   open();
-  expect(named(await items())).toHaveLength(5);
+  expect(named(await items())).toHaveLength(6);
   const count = (): string => screen.getByRole("status", { name: "筛选结果" }).textContent ?? "";
-  expect(count()).toBe("显示 5 项：进模型 3 项（5 列），并入另一项 1 项，不进模型 1 项。");
+  expect(count()).toBe("显示 6 项：进模型 3 项（5 列），并入另一项 2 项，不进模型 1 项。");
   press("按进不进模型筛选", /不单独用/);
-  expect(count()).toBe("显示 2 项：进模型 0 项（0 列），并入另一项 1 项，不进模型 1 项。");
+  expect(count()).toBe("显示 3 项：进模型 0 项（0 列），并入另一项 2 项，不进模型 1 项。");
   expect((await items()).textContent).toContain("按我们的口径算出来和「公司市值」完全一样，只留一列。");
   press("按进不进模型筛选", /进和不进/);
   press("按目录筛选", /第二份目录/);
-  expect(named(await items())).toEqual(["市值", "现金持有"]);
+  expect(named(await items())).toEqual(["市值", "现金持有", "换手率均值"]);
+  // A line that has the name of the one that stands for it is named by list and number.
+  expect((await items()).textContent).toContain("和第一份目录的 B.1.1.2（同名）相同，只留一列。");
   press("按目录筛选", /全部目录/);
   fireEvent.change(screen.getByRole("searchbox", { name: "查找指标" }), { target: { value: "alpha002" } });
-  expect(named(await items())).toEqual(["Alpha101"]);
+  expect(named(await items())).toEqual(["Alpha101这一套里用了 2 个，各算一列在单因子读数里看"]);
   expect(within(await items()).getByRole("link", { name: "alpha002" }).getAttribute("href")).toBe("/factors?factor=alpha002");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "没有这个" } });
   expect(screen.getByText("没有匹配的项。")).toBeTruthy();
@@ -105,4 +111,33 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 test("the total of the columns is said once every group is counted", async () => {
   open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, C: { columns: 0, tables: [] } } } });
   expect(await screen.findByText("进模型的一共 5 列：3 列来自两份公开目录，2 列是我们自己的。")).toBeTruthy();
+});
+
+test("a search word finds what is not named so, and says when the model reads nothing of it", async () => {
+  open();
+  await items();
+  const search = (value: string): void => { fireEvent.change(screen.getByRole("searchbox"), { target: { value } }); };
+  search("小市值");
+  expect(named(await items())).toEqual(["公司市值size"]);
+  // A short Latin word is not found inside a longer one.
+  search("PE");
+  expect(named(await items())).toEqual(["公司市值size"]);
+  search("北向");
+  expect(screen.getByText("北向资金模型不读。")).toBeTruthy();
+});
+
+test("the audited formula ends where its notes begin, and its signs are said", async () => {
+  open();
+  const row = within(await items()).getByRole("row", { name: /公司市值/ });
+  expect(row.querySelector(".atlas-command code")?.textContent).toBe("size = ln(raw close x total shares)");
+  expect(row.textContent).toContain("市值：当天不复权收盘价乘总股本");
+  expect(within(row).getByText("更多说明（审计过的英文原文）")).toBeTruthy();
+});
+
+test("the progress line says in one sentence how far the work is and leads to the line of the register", async () => {
+  open();
+  const line = (await screen.findByText("进度：")).closest("p")!;
+  await screen.findByText("准备中");
+  expect(line.textContent).toContain("数据表 7 张：2 张完成，5 张还没完；模型程序还不在这份代码里；还没有用任何收益检验过。");
+  expect(within(line).getByRole("link").getAttribute("href")).toBe("/runs?question=ALPHA_C37#ALPHA_C37");
 });

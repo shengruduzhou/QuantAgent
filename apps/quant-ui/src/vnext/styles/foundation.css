@@ -512,3 +512,4 @@
 .vnext-shell .model-table + .model-table { margin-top: var(--vnx-space-3); }
 .vnext-shell .model-links { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); margin: var(--vnx-space-2) 0; }
 .vnext-shell .data-table details a.ops-link + a.ops-link { margin-left: var(--vnx-space-3); }
+.vnext-shell .model-sign { display: inline-block; margin-right: var(--vnx-space-3); }

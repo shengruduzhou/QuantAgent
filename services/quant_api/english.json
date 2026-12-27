@@ -1695,6 +1695,7 @@
  "丁": "D",
  "戊": "E",
  "己": "F",
+ "前馈网络": "Feed-forward network",
  "这个文件的内容不合格式，整张不用": "The contents of this file are not in the expected form; none of it is used",
-  "读不到这个文件": "This file cannot be read"
+ "读不到这个文件": "This file cannot be read"
 }

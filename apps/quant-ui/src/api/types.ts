@@ -880,11 +880,33 @@ export interface InputItem {
   sameKind: "equal" | "close" | "monotone" | null;
   /** Names that the factor lab explains one by one. */
   factors: string[];
+  /** Words a reader may search for, in both languages, and the other items of the same kind. */
+  words: string;
+  related: string[];
+  /** The Chinese name in the catalogue, where it lists more quantities than the column is. */
+  fileName: string;
+  /** What a column that is a mean is a mean of, in the words of the code. */
+  daily: string;
 }
-export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "building" | "absent";
+export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "awaitingGates" | "building" | "absent";
+export interface InputTable {
+  id: string;
+  path: string;
+  state: TableState;
+  /** The last day the table holds, as its manifest says. */
+  through: string | null;
+  /** Columns that its gates take out, and years of reports they leave out. */
+  dropped: string[];
+  leftOutYears: string[];
+}
 export interface ModelInputs {
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
-  groups: Record<string, { columns: number | null; tables: Array<{ id: string; path: string; state: TableState }> }>;
+  groups: Record<string, { columns: number | null; tables: InputTable[] }>;
+  /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
+  progress: { ready: number; open: number; program: boolean; settings: boolean };
+  /** Words for things that are in neither list, and what to answer. */
+  absent: Array<{ words: string; zh: string; en: string }>;
+  blindFrom: string | null;
   sources: { catalogue: string; own: string; library: string };
 }
