@@ -506,6 +506,29 @@ def test_what_the_table_of_alpha_c34_lacks_has_a_reason(world, tmp_path):
         script.old_rule(theirs[["symbol", "trade_date"]].iloc[[900, 5]].reset_index(drop=True), reports, readings)
 
 
+def test_what_is_a_reason_for_a_value_more(world):
+    """The newest report on 2019-09-30 is that of 2019-06-30, on 2019-05-31 that of 2019-03-31."""
+    reports, own = world[2][0], world[2][1][lambda f: f["symbol"].eq("000001.SZ")]
+    keys = pd.DataFrame({"symbol": "000001.SZ", "trade_date": pd.to_datetime(["2019-05-31", "2019-09-30"])})
+
+    def reasons(times: dict) -> dict:
+        found = script.old_rule(keys, reports, own.assign(total_assets=own["total_assets"] * own["report_period"].map(lambda d: times.get(str(d.date()), 1.0))))
+        return {(reason, name): x.tolist() for reason, items in found.items() for name, x in items.items() if x.any()}
+
+    def all_of(reason: str, *days: list) -> dict: return {(reason, name): x for name, x in zip(("ep_q", "roe_q", "roa_change_4q"), days) if any(x)}
+    assert reasons({}) == {}
+    assert reasons({"2019-03-31": 3.0, "2019-06-30": 3.0}) == all_of("asset_jump", [True, False], [True, False], [True, False])
+    assert reasons({"2019-06-30": 3.0}) == {}                                                             # the difference of two companies: not here either
+    assert reasons({"2018-03-31": 3.0, "2018-06-30": 3.0, "2018-09-30": 3.0, "2018-12-31": 3.0}) == all_of("asset_jump", [False] * 2, [False] * 2, [True, False]) | {
+        ("asset_jump", name): [True, False] for name in ("ep_q", "roe_q")}                                 # and back in the first quarter of 2019
+    # not read: of the newest quarter all three may stand here, of the one before only those that do not divide by it
+    assert reasons({"2019-06-30": NONE}) == all_of("assets_not_known", [False, True], [False, True], [False, True])
+    assert reasons({"2019-03-31": NONE}) == all_of("assets_not_known", [True, True], [True, True], [True, False])
+    assert reasons({"2018-06-30": NONE}) == all_of("assets_not_known", [False] * 2, [False] * 2, [False, True])
+    assert reasons({"2018-03-31": NONE}) == all_of("assets_not_known", [False] * 2, [False] * 2, [True, False])
+    assert reasons({"2017-12-31": NONE}) == {}
+
+
 def test_what_the_checks_describe(world):
     daily, _, (_, readings, *_) = world
     coverage, shape = script.described(daily, readings)
