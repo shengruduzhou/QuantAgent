@@ -875,9 +875,6 @@ export interface InputItem {
   formula: string;
   change: string;
   reason: string;
-  /** The column that stands for this item. */
-  sameAs: string | null;
-  sameKind: "equal" | "close" | "monotone" | null;
   /** Names that the factor lab explains one by one. */
   factors: string[];
   /** Words a reader may search for, in both languages, and the other items of the same kind. */
@@ -888,7 +885,7 @@ export interface InputItem {
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }
-export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "awaitingGates" | "building" | "absent";
+export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
 export interface InputTable {
   id: string;
   path: string;

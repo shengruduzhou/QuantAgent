@@ -45,8 +45,8 @@ test("the model's inputs are read in English, with the definitions' own words an
   show(<ModelInputsView />, { "/factors/model-inputs": INPUTS, "/register": REGISTER });
   const list = await screen.findByRole("table", { name: "Every item" });
   expect(list.textContent).toContain("Firm size");
-  expect(list.textContent).toContain("On our definitions it comes out the same as “Firm size”; one column is kept.");
+  expect(list.textContent).toContain("It is the same column as list 1 B.1.1.1.");
   expect(list.textContent).toContain("We do not hold the data: cash.");
-  expect(screen.getByRole("status", { name: "Result of the filters" }).textContent).toBe("Showing 5 items: 3 go in (5 columns), 1 merged into another, 1 left out.");
+  expect(screen.getByRole("status", { name: "Result of the filters" }).textContent).toBe("Showing 7 items: 3 go in (5 columns), 2 merged into another, 2 left out.");
   expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 });

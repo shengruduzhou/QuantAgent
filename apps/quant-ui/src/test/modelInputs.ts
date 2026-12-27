@@ -4,16 +4,17 @@ const table = (id: string, path: string, state: TableState, more: Partial<InputT
 
 const item = (change: Partial<InputItem> & { id: string }): InputItem => ({
   list: "HQZ", number: "B.1.1.1", group: "B", verdict: "in", columns: [], titleZh: "", titleEn: "", textZh: "", textEn: "",
-  formula: "", change: "", reason: "", sameAs: null, sameKind: null, factors: [], words: "", related: [], fileName: "", daily: "", ...change,
+  formula: "", change: "", reason: "", factors: [], words: "", related: [], fileName: "", daily: "", ...change,
 });
 
 export const INPUTS: ModelInputs = {
   items: [
     item({ id: "HQZ:B.1.1.1", columns: ["size"], titleZh: "公司市值", titleEn: "Firm size", textZh: "公司的总市值。", textEn: "The total market value.", formula: "size = ln(raw close x total shares) || ME = raw close x total shares", words: "市值 小市值 size PE", related: ["LWZ:46", "HQZ:B.1.1.2"] }),
     item({ id: "HQZ:B.1.1.2", number: "B.1.1.2", columns: ["turn_20", "turn_120"], titleZh: "换手率均值", titleEn: "Share turnover", textZh: "每天换手多少。", textEn: "Daily turnover." }),
-    item({ id: "LWZ:46", list: "LWZ", number: "46", group: "", verdict: "same", titleZh: "市值", titleEn: "Size", sameAs: "size", sameKind: "equal", reason: "equals B.1.1.1" }),
+    item({ id: "LWZ:46", list: "LWZ", number: "46", group: "", verdict: "same", titleZh: "市值", titleEn: "Size", textZh: "和第一份目录 B.1.1.1 是同一列。", textEn: "It is the same column as list 1 B.1.1.1.", reason: "equals B.1.1.1" }),
     item({ id: "LWZ:8", list: "LWZ", number: "8", group: "", verdict: "out", titleZh: "现金持有", titleEn: "Cash holdings", textZh: "我们没有这项数据：货币资金。", textEn: "We do not hold the data: cash.", reason: "missing: cash and cash equivalents" }),
-    item({ id: "LWZ:3", list: "LWZ", number: "3", group: "", verdict: "same", titleZh: "换手率均值", titleEn: "Share turnover", sameAs: "turn_20", sameKind: "equal", reason: "equals B.1.1.2" }),
+    item({ id: "LWZ:3", list: "LWZ", number: "3", group: "", verdict: "same", titleZh: "换手率均值", titleEn: "Share turnover", textZh: "和第一份目录 B.1.1.2 是同一列。", textEn: "It is the same column as list 1 B.1.1.2.", reason: "equals B.1.1.2" }),
+    item({ id: "GHZ:ep", list: "GHZ", number: "ep", group: "", verdict: "out", titleZh: "长期增长", titleEn: "Long growth", textZh: "没有分析师数据。", textEn: "No analyst data.", reason: "missing" }),
     item({ id: "own:Alpha101", list: "own", number: "", group: "E", columns: ["alpha001", "alpha002"], titleZh: "Alpha101", titleEn: "Alpha101", factors: ["alpha001", "alpha002"] }),
   ],
   groups: {

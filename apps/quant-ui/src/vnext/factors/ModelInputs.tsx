@@ -13,7 +13,7 @@ import { DataTable } from "../workbench/DataTable";
 import { SegmentedTabs, TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
 import { Command, Path } from "../workbench/parts";
-import { gap, language, t, tx } from "../../i18n";
+import { language, t, tx } from "../../i18n";
 
 const DESIGN = "docs/research/preregistrations/ALPHA_C37_preregistration.md";
 
@@ -44,7 +44,11 @@ const STATES: Record<TableState, { label: string; tone: Tone }> = {
   built: { label: t("已建成，没有单独的检查结论"), tone: "neutral" },
   unchecked: { label: t("已建成，还有检查没做"), tone: "warning" },
   failed: { label: t("检查没有通过"), tone: "danger" },
-  otherVersion: { label: t("检查查的是另一版文件，不算数"), tone: "warning" },
+  otherVersion: { label: t("文件、说明和核对结果不是同一版，不算数"), tone: "warning" },
+  unreadable: { label: t("核对结果文件读不懂，不算数"), tone: "warning" },
+  noticesPass: { label: t("已建成，核对结论 PASS"), tone: "success" },
+  blocked: { label: t("核对结论 BLOCKED，还不能用"), tone: "warning" },
+  noticesFail: { label: t("核对结论 FAIL"), tone: "danger" },
   awaitingGates: { label: t("已建成，最后的核对还没做完"), tone: "warning" },
   building: { label: t("正在建"), tone: "warning" },
   absent: { label: t("尚未建成"), tone: "neutral" },
@@ -55,17 +59,6 @@ const LISTS: Record<InputList, { label: string; source: string; links: Array<[st
   LWZ: { label: t("第二份目录"), source: t("Green、Hand、Zhang 目录；中国数据上的定义取自 Leippold、Wang、Zhou 2022 附录 C"), links: [["Leippold, Wang, Zhou 2022", "https://ideas.repec.org/a/eee/jfinec/v145y2022i2p64-82.html"]] },
   GHZ: { label: t("第二份目录"), source: t("Green、Hand、Zhang 目录里上面那篇没有收的项；公式取自公开程序"), links: [[t("名称表（arXiv 2509.04812）"), "https://arxiv.org/pdf/2509.04812"], [t("公开程序"), "https://feng-cityuhk.github.io/EquityCharacteristicsSAS"]] },
   own: { label: t("我们自己的"), source: t("本项目定义"), links: [] },
-};
-const SAME: Record<NonNullable<InputItem["sameKind"]>, (name: string) => string> = {
-  equal: (name) => t("按我们的口径算出来和「{0}」完全一样，只留一列。", name),
-  close: (name) => t("和「{0}」是同一个量（窗口相差不到一个月或做法略有不同），用那一项的定义。", name),
-  monotone: (name) => t("只是「{0}」的另一种写法（排名次序相同），只留一列。", name),
-};
-/** Where the two lines have one name, the other is named by its list and number: "the same as itself" says nothing. */
-const NAMESAKE: Record<NonNullable<InputItem["sameKind"]>, (list: string, number: string) => string> = {
-  equal: (list, number) => t("和{0}的 {1}（同名）相同，只留一列。", list, number),
-  close: (list, number) => t("和{0}的 {1}（同名）是同一个量（做法略有不同），用那一项的定义。", list, number),
-  monotone: (list, number) => t("和{0}的 {1}（同名）排名次序相同，只留一列。", list, number),
 };
 /** The letters that the audited formulas are written in. A line is shown where its sign occurs. */
 const SIGNS: Array<[RegExp, string, string]> = [
@@ -100,12 +93,17 @@ const matches = (sought: string): ((words: string) => boolean) => {
   return (words) => alone.test(words);
 };
 
-/** The one-minute answer: how many columns go in, and from where. Left out while a table that names columns is missing. */
+/** The one-minute answer: how many columns the design takes in, and from where. Left out while a table that names columns is missing. */
 function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   if (LETTERS.some((group) => data.groups[group]?.columns == null)) return null;
   const listed = columnsOf(data.items.filter(({ list }) => list !== "own"));
   const all = columnsOf(data.items);
-  return <p><strong>{t("进模型的一共 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", all, listed, all - listed)}</strong></p>;
+  return (
+    <>
+      <p><strong>{t("按设计，进模型的是 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。这是数据核对之前的数。", all, listed, all - listed)}</strong></p>
+      <p>{t("某一列从 2016 年起只要有一年覆盖不到 60%，就退出；新闻联播那一列只在它的数据核对通过时进。另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
+    </>
+  );
 }
 
 function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
@@ -120,7 +118,7 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
       <div className="atlas-surface-body">
         {data ? (
           <p className="model-progress">
-            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress), register.isPending ? t("正在读取。") : testedLine(status)].join(language === "en" ? "; " : "；")}{language === "en" ? "." : "。"}{" "}
+            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress), register.isPending ? t("读研究登记中") : testedLine(status)].join(t("；"))}{t("。")}{" "}
             <Link className="ops-link" to={MODEL_QUESTION}>{t("在研究问题里看这一项")}</Link>
           </p>
         ) : null}
@@ -131,7 +129,9 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
           {status ? <span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span>
             : <span className="atlas-chip" data-tone="neutral">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</span>}
         </p>
-        <p><strong>{status && !BEFORE_A_RESULT.has(status) ? t("结论见研究问题。本页只列输入，不放任何业绩数字。") : status ? t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。") : t("读不到状态，不能说它检验过没有。本页只列输入，不放任何业绩数字。")}</strong></p>
+        <p><strong>{!status ? t("读不到状态，不能说它检验过没有。本页只列输入，不放任何业绩数字。")
+          : status === "blocked" ? t("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")
+            : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。") : t("结论见研究问题。本页只列输入，不放任何业绩数字。")}</strong></p>
         <details><summary>{t("设计全文在哪个文件")}</summary><small><Path>{DESIGN}</Path></small></details>
       </div>
     </section>
@@ -147,9 +147,9 @@ function Tables({ tables, named }: { tables: InputTable[]; named: (column: strin
           {TABLES[id]}
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
-          {dropped.length ? <small>{t("覆盖太少、不进模型的列：{0}", dropped.map(named).join(language === "en" ? ", " : "、"))}</small> : null}
-          {leftOutYears.length ? <small>{t("没通过核对、不用的财报年份：{0}", leftOutYears.join(language === "en" ? ", " : "、"))}</small> : null}
-          <details><summary>{t("文件位置")}</summary><small><Path>{path}</Path></small></details>
+          {dropped.length ? <small>{t("覆盖太少、不进模型的列：{0}", dropped.map(named).join(t("、")))}</small> : null}
+          {leftOutYears.length ? <small>{t("没通过核对、不用的财报年份：{0}", leftOutYears.join(t("、")))}</small> : null}
+          <details><summary aria-label={t("{0}：{1}", TABLES[id] ?? id, t("文件位置"))}>{t("文件位置")}</summary><small><Path>{path}</Path></small></details>
         </div>
       ))}
     </>
@@ -214,11 +214,12 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
   const related = [...new Set(item.related.map((id) => known.get(id)).filter((one): one is InputItem => !!one).map(title))].filter((name) => name !== title(item));
   const more = rest.length || item.change || reason || item.fileName;
   const links = LISTS[item.list].links;
+  const fold = item.factors.length ? t("逐个看这 {0} 个", item.factors.length) : formula ? t("公式和出处") : t("出处和原话");
   return (
     <>
       {formula || item.change || reason || item.daily || item.factors.length || links.length || item.fileName ? (
         <details>
-          <summary>{item.factors.length ? t("逐个看这 {0} 个", item.factors.length) : formula ? t("公式和出处") : t("出处和原话")}</summary>
+          <summary aria-label={t("{0}：{1}", title(item), fold)}>{fold}</summary>
           {item.factors.length ? <p className="model-links">{item.factors.map((name) => <Link key={name} className="ops-link" to={`/factors?factor=${name}`}>{name}</Link>)}</p> : null}
           {item.factors.length ? <small>{t("链接里的说明和读数是另一份数据上的旧读数，和模型重算的数值不一定相同。")}</small> : null}
           {item.daily ? <small lang="en">{t("当天的定义（程序里的原文）")} {item.daily}</small> : null}
@@ -227,7 +228,7 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
           {links.length ? <small>{LISTS[item.list].source}{" "}{links.map(([label, href]) => <a key={href} className="ops-link" href={href} target="_blank" rel="noreferrer">{label}</a>)}</small> : null}
           {more ? (
             <details>
-              <summary>{t("更多说明（审计过的英文原文）")}</summary>
+              <summary aria-label={t("{0}：{1}", title(item), t("更多说明（审计过的英文原文）"))}>{t("更多说明（审计过的英文原文）")}</summary>
               {item.fileName ? <small>{t("目录里的原名：{0}", item.fileName)}</small> : null}
               {rest.map((part) => <small key={part} lang="en">{part}</small>)}
               {item.change ? <small lang="en">{t("和原文的差别（定义表原文）")} {item.change}</small> : null}
@@ -236,24 +237,19 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
           ) : null}
         </details>
       ) : null}
-      {related.length ? <details><summary>{t("同类的 {0} 项", related.length)}</summary><small>{related.join(language === "en" ? "; " : "、")}</small></details> : null}
+      {related.length ? <details><summary aria-label={t("{0}：{1}", title(item), t("同类的 {0} 项", related.length))}>{t("同类的 {0} 项", related.length)}</summary><small>{related.join(t("、"))}</small></details> : null}
     </>
   );
 }
 
-function Meaning({ item, taken, known }: { item: InputItem; taken: Map<string, InputItem>; known: Map<string, InputItem> }): JSX.Element {
-  const other = item.sameAs ? taken.get(item.sameAs) : undefined;
-  const said = !item.sameKind ? text(item)
-    : other && title(other) === title(item) ? NAMESAKE[item.sameKind](LISTS[other.list].label, other.number)
-      : SAME[item.sameKind](other ? title(other) : item.sameAs ?? "");
-  return <>{said || (item.verdict === "out" ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}<Detail item={item} known={known} /></>;
+function Meaning({ item, known }: { item: InputItem; known: Map<string, InputItem> }): JSX.Element {
+  return <>{text(item) || (item.reason ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}<Detail item={item} known={known} /></>;
 }
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {
   const [needle, setNeedle] = useState("");
   const [verdict, setVerdict] = useState<"all" | "in" | "not">("all");
   const [list, setList] = useState<ListFilter | "all">("all");
-  const taken = new Map(items.filter((item) => item.verdict === "in").flatMap((item) => item.columns.map((column) => [column, item] as const)));
   const known = new Map(items.map((item) => [item.id, item] as const));
   const sought = needle.trim().toLowerCase();
   const hit = matches(sought);
@@ -283,7 +279,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
           label={t("逐项清单")} rows={shown} rowKey={({ id }) => id} height="page"
           columns={[
             { header: t("指标"), cell: (item) => <>{title(item)}{item.factors.length ? <><small>{t("这一套里用了 {0} 个，各算一列", item.factors.length)}</small><small><Link className="ops-link" to="/factors">{t("在单因子读数里看")}</Link></small></> : item.columns.length ? <small><Path>{item.columns.join(" ")}</Path></small> : null}</> },
-            { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} taken={taken} known={known} /> },
+            { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} known={known} /> },
             { header: t("出处"), cell: (item) => <>{LISTS[item.list].label}{item.number ? <small>{item.number}</small> : null}</> },
             { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={VERDICTS[item.verdict].tone}>{VERDICTS[item.verdict].label}</span>{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
           ]}

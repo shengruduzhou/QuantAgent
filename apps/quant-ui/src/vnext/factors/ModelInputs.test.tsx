@@ -62,7 +62,7 @@ test("the groups show their columns and the state of their tables, unknown as un
   expect(row(/市场状态/)).toContain("覆盖太少、不进模型的列：换手率均值");
   expect(row(/市场状态/)).toContain("没通过核对、不用的财报年份：2010");
   expect(row(/日内成交/)).toContain("未知");
-  expect(row(/日内成交/)).toContain("检查查的是另一版文件，不算数");
+  expect(row(/日内成交/)).toContain("文件、说明和核对结果不是同一版，不算数");
   expect(row(/资金、持有人、公告/)).toContain("还有检查没做");
   expect(row(/资金、持有人、公告/)).toContain("正在建");
   expect(row(/公开研究里/)).toContain("尚未建成");
@@ -71,17 +71,16 @@ test("the groups show their columns and the state of their tables, unknown as un
 
 test("filters narrow the list and the count follows them", async () => {
   open();
-  expect(named(await items())).toHaveLength(6);
+  expect(named(await items())).toHaveLength(7);
   const count = (): string => screen.getByRole("status", { name: "筛选结果" }).textContent ?? "";
-  expect(count()).toBe("显示 6 项：进模型 3 项（5 列），并入另一项 2 项，不进模型 1 项。");
+  expect(count()).toBe("显示 7 项：进模型 3 项（5 列），并入另一项 2 项，不进模型 2 项。");
   press("按进不进模型筛选", /不单独用/);
-  expect(count()).toBe("显示 3 项：进模型 0 项（0 列），并入另一项 2 项，不进模型 1 项。");
-  expect((await items()).textContent).toContain("按我们的口径算出来和「公司市值」完全一样，只留一列。");
+  expect(count()).toBe("显示 4 项：进模型 0 项（0 列），并入另一项 2 项，不进模型 2 项。");
+  expect((await items()).textContent).toContain("和第一份目录 B.1.1.1 是同一列。");
   press("按进不进模型筛选", /进和不进/);
   press("按目录筛选", /第二份目录/);
-  expect(named(await items())).toEqual(["市值", "现金持有", "换手率均值"]);
-  // A line that has the name of the one that stands for it is named by list and number.
-  expect((await items()).textContent).toContain("和第一份目录的 B.1.1.2（同名）相同，只留一列。");
+  // The second list is two sources: both are shown under it.
+  expect(named(await items())).toEqual(["市值", "现金持有", "换手率均值", "长期增长"]);
   press("按目录筛选", /全部目录/);
   fireEvent.change(screen.getByRole("searchbox", { name: "查找指标" }), { target: { value: "alpha002" } });
   expect(named(await items())).toEqual(["Alpha101这一套里用了 2 个，各算一列在单因子读数里看"]);
@@ -110,7 +109,7 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 
 test("the total of the columns is said once every group is counted", async () => {
   open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, C: { columns: 0, tables: [] } } } });
-  expect(await screen.findByText("进模型的一共 5 列：3 列来自两份公开目录，2 列是我们自己的。")).toBeTruthy();
+  expect(await screen.findByText("按设计，进模型的是 5 列：3 列来自两份公开目录，2 列是我们自己的。这是数据核对之前的数。")).toBeTruthy();
 });
 
 test("a search word finds what is not named so, and says when the model reads nothing of it", async () => {
@@ -140,4 +139,26 @@ test("the progress line says in one sentence how far the work is and leads to th
   await screen.findByText("准备中");
   expect(line.textContent).toContain("数据表 7 张：2 张完成，5 张还没完；模型程序还不在这份代码里；还没有用任何收益检验过。");
   expect(within(line).getByRole("link").getAttribute("href")).toBe("/runs?question=ALPHA_C37#ALPHA_C37");
+});
+
+test("the sentence itself is searched, and every paper link keeps to itself", async () => {
+  open();
+  await items();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "每天换手多少" } });
+  expect(named(await items())).toEqual(["换手率均值turn_20 turn_120"]);
+  const links = within(await items()).getAllByRole("link").filter((link) => link.getAttribute("href")!.startsWith("http"));
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) expect([link.getAttribute("target"), link.getAttribute("rel")]).toEqual(["_blank", "noreferrer"]);
+});
+
+test("the linear model reads the five groups of stocks and not the states of the market", async () => {
+  open();
+  const learners = await screen.findByRole("table", { name: "四种学习方法" });
+  expect(within(learners).getByRole("row", { name: /岭回归/ }).textContent).toContain("A 到 E 组");
+  expect(within(learners).getByRole("row", { name: /LightGBM/ }).textContent).toContain("A 到 F 组");
+});
+
+test("a study that did not run is no verdict", async () => {
+  open({ status: "blocked" });
+  expect(await screen.findByText("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")).toBeTruthy();
 });
