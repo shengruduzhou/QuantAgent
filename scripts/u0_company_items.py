@@ -1,6 +1,6 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/r7/company_events.parquet, from exactly the inputs of ``daily_v4`` and, of the reports
+  build   <data>/u0/fundamentals/company_items_v1/r8/company_events.parquet, from exactly the inputs of ``daily_v4`` and, of the reports
           of 2009-12-31 to 2013-09-30, the readings of the years that passed their check (``u0_older_reports.py judge``)
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it; proof.json for control 3 of ALPHA_C37
   gates   gates.json, from these and the causes of the twenty most extreme values in ``EXTREMES_READ``, each looked up in the filings
@@ -56,7 +56,7 @@ LEAST_COVERED, YEARS = 0.60, tuple(range(2016, 2026))                           
 EXTREMES_READ = Path(__file__).resolve().parents[1] / "configs/company_items_extremes.csv"
 FIRST_SCORED = np.datetime64("2016-01-01")       # the first day of the study that asks for a value
 QUANTILES, EXTREMES = (0.001, 0.01, 0.5, 0.99, 0.999), 20
-PAIRS, SEED, TOLERANCE = 400, 33, 1e-6           # of the value; 1e-12 near zero, where a sum of logarithms leaves its rounding
+PAIRS, OF_A_KIND, SEED, TOLERANCE = 400, 50, 33, 1e-6           # of the value; 1e-12 near zero, where a sum of logarithms leaves its rounding
 
 
 def inputs(data: Path) -> dict[str, str]:
@@ -226,14 +226,19 @@ def write_proof(folder: Path, found: dict, inputs: dict[str, str], outputs: dict
 
 
 def against_the_plain_program(daily: ci.Daily, frames: dict, membership: pd.DataFrame) -> dict:
-    """C3: 400 random (company, day) pairs of the universe from 2015 on, every item, by the program in tests/factors/test_company_items.py."""
+    """C3: 400 random (company, day) pairs of the universe from 2015 on, and 50 of each of ``share_starts``; every item, by the program in
+    tests/factors/test_company_items.py."""
     from tests.factors.test_company_items import Company, industry_on, plain, with_growth_rank, with_industry, yearly_growth
 
     p, rng = daily.prices, np.random.default_rng(SEED)
     late = p.sessions.searchsorted(pd.Timestamp("2015-01-01"))
     row, column = np.nonzero(p.universe[:, late:])
     pick = rng.choice(len(row), PAIRS, replace=False)
-    row, column = row[pick], column[pick] + late
+    row, column, kinds = row[pick], column[pick] + late, {}
+    for kind, there in share_starts(p):
+        i, j = np.nonzero(there)
+        pick = rng.choice(len(i), min(OF_A_KIND, len(i)), replace=False)
+        row, column, kinds[kind] = np.append(row, i[pick]), np.append(column, j[pick]), {"stock_days": len(i), "pairs": len(pick)}
     ours = {name: daily.item(name)[row, column] for name in (*ci.ITEMS, *ci.STEPS)}
     companies, theirs, returns, sessions = {}, [], _universe_returns(p), list(p.sessions)
     of = [dict(tuple(f.groupby("symbol"))) for f in (*(frames[k] for k in ("reports", "readings", "shares")), membership)]
@@ -241,7 +246,7 @@ def against_the_plain_program(daily: ci.Daily, frames: dict, membership: pd.Data
     def company(i: int) -> Company:
         if i not in companies:
             symbol = p.symbols[i]
-            companies[i] = Company(*(f.get(symbol) for f in of[:3]), sessions, p.close[i], p.factor[i], p.turnover[i], p.traded[i], returns, p.split[i], of[3].get(symbol), pd.Timestamp(frames.get("per_share_from", ci.SPLITS_KNOWN)))
+            companies[i] = Company(*(f.get(symbol) for f in of[:3]), sessions, p.close[i], p.factor[i], p.turnover[i], p.traded[i], returns, p.split[i], p.recorded[i], of[3].get(symbol), pd.Timestamp(frames.get("per_share_from", ci.SPLITS_KNOWN)))
         return companies[i]
 
     for i, j in zip(row, column):
@@ -258,7 +263,25 @@ def against_the_plain_program(daily: ci.Daily, frames: dict, membership: pd.Data
         bad = ~(near | np.isnan(a) & np.isnan(b))
         out[name] = {"both": int((np.isfinite(a) & np.isfinite(b)).sum()), "disagree": int(bad.sum()), "largest": float(np.nanmax(gap, initial=0))}
         worst += [[name, p.symbols[row[k]], str(p.sessions[column[k]].date()), a[k], b[k]] for k in np.nonzero(bad)[0][:5]]
-    return {"passed": all(x["disagree"] == 0 and x["both"] > 0 for x in out.values()), "pairs": len(row), "seed": SEED, "items": out, "disagreements": worst}
+    return {"passed": all(x["disagree"] == 0 and x["both"] > 0 for x in out.values()), "pairs": PAIRS, "kinds": kinds, "seed": SEED, "items": out, "disagreements": worst}
+
+
+def share_starts(p: ci.Prices) -> Iterable[tuple[str, np.ndarray]]:
+    """The stock-days of the study whose share items begin on a day that is easily read wrongly, one kind at a time."""
+    n = len(p.sessions)
+    there, scored = np.isfinite(p.close), p.universe & (p.sessions >= FIRST_SCORED)
+    last = np.maximum.accumulate(np.where(p.traded, np.arange(n), -1), axis=1)
+    halted = there & ~p.traded & (last >= 0) & (np.take_along_axis(p.total_shares, np.maximum(last, 0), axis=1) != p.total_shares)
+
+    def start(on: np.ndarray, sessions: int) -> np.ndarray:
+        return scored & np.concatenate([np.zeros((len(on), sessions), bool), on[:, :-sessions]], axis=1)
+
+    for name, sessions in (("share_growth_1y", 250), ("share_growth_20", 20)):
+        then = np.concatenate([np.full((len(there), sessions), np.nan), p.total_shares[:, :-sessions]], axis=1)
+        now = ci.shares_before(p, sessions)
+        yield f"{name}: a change in effect at the start and told inside the window", start(there, sessions) & np.isfinite(now) & (now != then)
+        yield f"{name}: a start between the two panels", start(~there & np.logical_or.accumulate(there, axis=1), sessions)
+    yield "issuance_3y: a start in a halt in which the shares changed", start(halted, 750)
 
 
 def _universe_returns(p: ci.Prices) -> dict:
@@ -361,7 +384,8 @@ def gates(checks: dict, proof: dict, judgement: dict, read: pd.DataFrame) -> dic
     empty = {name: days for name, x in proof["columns"].items() if (days := [day for day, n in x["filled_on_the_day"].items() if not n])}
     years = {y: {k: v.get(k) for k in ("passed", "figures", "read", "errors", "right")} for y, v in judgement["years"].items()}
     found = {
-        "second program on random stock-days": {"passed": checks["C3"]["passed"] and checks["C3"]["pairs"] == PAIRS, "pairs": checks["C3"]["pairs"], "seed": checks["C3"]["seed"], "tolerance": TOLERANCE,
+        "second program on random stock-days": {"passed": checks["C3"]["passed"] and checks["C3"]["pairs"] == PAIRS and len(checks["C3"]["kinds"]) == 5
+                                                and all(k["pairs"] >= OF_A_KIND for k in checks["C3"]["kinds"].values()), "pairs": checks["C3"]["pairs"], "kinds": checks["C3"]["kinds"], "seed": checks["C3"]["seed"], "tolerance": TOLERANCE,
                                                 "items": checks["C3"]["items"], "disagreements": checks["C3"]["disagreements"]},
         "twenty most extreme values read": {"passed": bool(looked_up) and len(wanted) == EXTREMES, "values": known[[*keys, "value", "times", "right", "cause"]].astype({"times": float}).to_dict("records")},
         "coverage of the scoring universe by year": {"passed": len(coverage) == len(ci.ITEMS) and all(any(x.values()) for x in coverage.values()), "least": LEAST_COVERED, "by_year": coverage,

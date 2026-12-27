@@ -1,16 +1,16 @@
 {
  "tables": {
-  "company items": {"file": "u0/fundamentals/company_items_v1/r7/company_events.parquet", "sha256": "96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c"},
-  "company manifest": {"file": "u0/fundamentals/company_items_v1/r7/company_events.manifest.json", "sha256": "226738dca7a9954888a6631dd15d48a224cb907c6c851ccf0e2a3f4b16b10945"},
+  "company items": {"file": "u0/fundamentals/company_items_v1/r8/company_events.parquet", "sha256": "96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c"},
+  "company manifest": {"file": "u0/fundamentals/company_items_v1/r8/company_events.manifest.json", "sha256": "f7fdf711a9d45f233a126e71f7fa661cb158b9c0831aa17b9e342a43f09d81d0"},
   "published items": {"file": "u0/published_items_v2/manifest.json", "sha256": "96d98685f5e5bdb19cbd2acb9c30e2e2650bab94994c309305986a79a1d73086"}
  },
  "gates": {
-  "company": {"file": "u0/fundamentals/company_items_v1/r7/gates.json", "sha256": "4870c32b3b080dbd74fe8dec97446e0590eb5ff65725aeb17d1b617c4feebf3f"},
+  "company": {"file": "u0/fundamentals/company_items_v1/r8/gates.json", "sha256": "8c57a329490b8a8e0fc094384a7c5bfc6b4153e2076e0eadc3daede321d8f48d"},
   "published": {"file": "u0/published_items_v2/gates.json", "sha256": "1f8cedc889de43313517bd259e76ca2c35aad3119187663ad8d3db5a7287cdd4"}
  },
  "proofs": {
   "library": {"file": "u0/library_cut_days_v1/proof.json", "commit": "cb6cda6668ab1d3024b98023846c909958a9cd90"},
-  "company": {"file": "u0/fundamentals/company_items_v1/r7/proof.json", "commit": "1a62600e595bcf5a0c5aede9194b028a76bd3a26"},
+  "company": {"file": "u0/fundamentals/company_items_v1/r8/proof.json", "commit": "f00db9f6f6ff3c666f6a6414153ff4d4e33f7df4"},
   "published": {"file": "u0/published_items_v2/proof.json", "commit": "27f881f857dbb0c361e1b91d9139ecc15831f425"}
  },
  "files": {
