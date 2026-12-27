@@ -749,6 +749,7 @@ def test_the_gates_need_every_part():
     low = {**checks, "C4": {**checks["C4"], "sue": {"by_year": {**checks["C4"]["sue"]["by_year"], "2016": 0.59}}}}
     assert script.gates(low, proof, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
     for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, proof, judged, read), (checks | {"C3": checks["C3"] | {"kinds": {**checks["C3"]["kinds"], "e": {"pairs": 49}}}}, proof, judged, read),
+                  (checks | {"C3": checks["C3"] | {"kinds": dict.fromkeys("abcd", {"pairs": 50})}}, proof, judged, read),
                   (checks, proof | {"passed": False}, judged, read), (checks, proof, judged | {"status": "READ AGAIN"}, read),
                   (checks, proof, judged, read.iloc[1:]), (checks, proof, judged, read.assign(cause=" ")), (checks, proof, judged, read.assign(value="3")),
                   (checks, proof, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, proof, judged, read)):
@@ -1240,6 +1241,8 @@ def test_a_share_row_that_cannot_be_used_counts_nowhere(world):
     assert (found.counts["total_shares"] != 7e8).all()
     np.testing.assert_array_equal(ci.shares_before(found, 20), ci.shares_before(daily.prices, 20))
     np.testing.assert_array_equal(found.total_shares, daily.prices.total_shares)
+    np.testing.assert_array_equal(found.recorded, np.diff(found.split, prepend=0.0, axis=1) > 1e-9)        # the made-up panel has bonus shares and no other record
+    assert found.recorded.any()
 
 
 # -- three companies by hand, on 2023-06-15 ------------------------------------------------------
