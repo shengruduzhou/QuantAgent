@@ -37,7 +37,7 @@ def market(monkeypatch):
 def test_a_difference_above_half_a_percent_is_listed_and_one_below_is_not(market):
     rows, compared = steps.listed(*market)
     assert rows.columns.tolist() == steps.COLUMNS and NAMES[BELOW] not in set(rows["symbol"])
-    assert compared == {"pairs": 4 * 119 - 1, "our steps": 3, "pairs with a trade of ours between that the second source lacks": 1}
+    assert compared == {"pairs": 4 * 119 - 1, "our steps": 3, "pairs with a trade of ours between that the second source lacks": 1, "our steps in no pair": []}
     above, listed, paid, later = (rows.iloc[k] for k in range(4))
     assert (above["symbol"], above["trade_date"], above["third_supports"], above["in_errata"], above["is_st"], above["in_universe"]) == (NAMES[ABOVE], SESSIONS[50], "second", True, True, True)
     assert above["step_ours"] == pytest.approx(1.1066) and above["step_second"] == pytest.approx(1.1)
@@ -121,3 +121,81 @@ def test_every_item_that_sees_the_factor_is_known():
     assert set(steps.SEES) <= set(steps.pi.ITEMS)
     without = {"turn", "vturn", "cvturn", "dtv", "vdtv", "cvdtv", "lm", "hl_spread", "abturn", "size", "size_ia", "age", "price", "turn_60_now", "dividend_yield", "dividend_start", "dividend_stop"}
     assert {name for name in steps.pi.ITEMS if name not in steps.SEES and name not in without} == {f"{x}_{k}" for x in ("turn", "vturn", "cvturn", "dtv", "vdtv", "cvdtv", "lm") for k in (20, 120, 250)}
+
+
+def test_a_step_that_no_pair_holds_is_named(market):
+    p, ours, second, *_ = market
+    second[ABOVE, :50] = np.nan                  # the second source begins on the day of our step: there is nothing before it to compare with
+    p.traded[LISTED, 58:62] = False              # this one falls on 62 and is compared
+    assert steps.differences(ours, second, p.traded)[1]["our steps in no pair"] == [(ABOVE, 50)]
+    with pytest.raises(SystemExit, match="between the same two|no trade before"):                                                    # an erratum that cannot be compared
+        steps.listed(*market)
+    rows, compared = steps.listed(*market[:5], market[5][market[5]["symbol"] != NAMES[ABOVE]])
+    assert compared["our steps in no pair"] == [[NAMES[ABOVE], str(SESSIONS[50].date())]] and NAMES[ABOVE] not in set(rows["symbol"])
+
+
+def test_a_stock_that_the_second_source_does_not_have_stops_the_run(market):
+    second = market[2]
+    second[BELOW] = np.nan
+    with pytest.raises(SystemExit, match=rf"nothing of \['{NAMES[BELOW]}'\]"):
+        steps.listed(*market)
+
+
+def test_the_hash_of_the_second_source_holds_every_file_that_is_read(tmp_path, monkeypatch):
+    for name in ("calendars/day.txt", "features/sz000001/close.day.bin", "features/sz000001/factor.day.bin", "features/sz000001/open.day.bin"):
+        (tmp_path / steps.SECOND / steps.BUNDLE / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / steps.SECOND / steps.BUNDLE / name).write_bytes(b"1")
+    folder = tmp_path / steps.SECOND / steps.BUNDLE
+    monkeypatch.setattr(steps, "INPUTS", {})
+    monkeypatch.setattr(steps, "BUNDLE_SHA256", steps.bundle(folder))
+    good = steps.pinned(tmp_path)
+    assert list(good.values()) == [steps.BUNDLE_SHA256]
+    (folder / "features/sz000001/open.day.bin").write_bytes(b"2")                          # this one is not read
+    assert steps.pinned(tmp_path) == good
+    for name in ("calendars/day.txt", "features/sz000001/close.day.bin", "features/sz000001/factor.day.bin"):
+        (folder / name).write_bytes(b"2")
+        with pytest.raises(SystemExit, match="have together"):
+            steps.pinned(tmp_path)
+        (folder / name).write_bytes(b"1")
+
+
+@pytest.mark.parametrize("which, says", [("an input", "not the pinned"), ("the list", "not that of its manifest"), ("its inputs", "from other inputs")])
+def test_the_counts_belong_to_the_pinned_inputs(tmp_path, monkeypatch, which, says):
+    def pinned(data):
+        if which == "an input":
+            raise SystemExit("not the pinned inputs: ['x']")
+        return dict(steps.INPUTS)
+    monkeypatch.setattr(steps, "pinned", pinned)
+    monkeypatch.setattr(steps, "code_state", dict)
+    (tmp_path / steps.STEPS).write_bytes(b"list")
+    made = {"file_sha256": "0" if which == "the list" else steps.hash_file(tmp_path / steps.STEPS), "inputs": {**steps.INPUTS, **({steps.ERRATA: "0"} if which == "its inputs" else {})}}
+    (tmp_path / steps.MANIFEST).write_text(steps.json.dumps({"extra": made}))
+    with pytest.raises(SystemExit, match=says):
+        steps.cmd_count(types.SimpleNamespace(out=tmp_path, data=tmp_path))
+    assert not (tmp_path / steps.COUNTS).exists()
+
+
+def test_a_listed_day_in_a_halt_counts_on_the_next_trade(market):
+    p, *_ = market
+    p.traded[ABOVE, 48:55] = False               # the listed day is 50, and its step shows in the return of 55
+    rows = pd.DataFrame({"symbol": [NAMES[ABOVE]], "trade_date": [SESSIONS[50]]})
+    day = [(NAMES[ABOVE], str(SESSIONS[50].date()))]
+    found = {t: steps.behind({"iv_20": [{"symbol": NAMES[ABOVE], "day": str(SESSIONS[t].date())}]}, rows, p)["iv_20"] for t in (54, 55, 74, 75)}
+    assert found == {54: [], 55: day, 74: day, 75: []}
+    p.traded[ABOVE, 48:] = False                 # it never traded again
+    assert steps.behind({"iv_20": [{"symbol": NAMES[ABOVE], "day": str(SESSIONS[60].date())}]}, rows, p)["iv_20"] == []
+
+
+def test_the_extremes_without_causes_do_not_end_well(market, tmp_path, monkeypatch):
+    p, *_ = market
+    (tmp_path / steps.pi.FOLDER).mkdir(parents=True)
+    (tmp_path / steps.pi.FOLDER / steps.table.CHECKS).write_text(steps.json.dumps({"P4": {"iv_20": {"extremes": [{"symbol": NAMES[ABOVE], "day": str(SESSIONS[55].date())}]}}}))
+    pd.DataFrame({"symbol": [NAMES[ABOVE]], "trade_date": [SESSIONS[50]]}).to_parquet(tmp_path / steps.STEPS)
+    monkeypatch.setattr(steps.pi, "trading", lambda: p)
+    monkeypatch.setattr(steps.table, "read", lambda data: {})
+    args = types.SimpleNamespace(data=tmp_path, out=tmp_path, causes=None)
+    with pytest.raises(SystemExit, match="nothing was checked"):
+        steps.cmd_extremes(args)
+    args.causes = tmp_path / "causes.json"
+    args.causes.write_text(steps.json.dumps({"items": {"iv_20": {"cause": f"已知缺陷（1）: {NAMES[ABOVE]}, {SESSIONS[50].date()}"}}}))
+    steps.cmd_extremes(args)

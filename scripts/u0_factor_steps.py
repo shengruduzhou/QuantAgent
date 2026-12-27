@@ -3,7 +3,8 @@
 
   build                      <u0>/factor_step_differences_v1/steps.parquet and its manifest.json
   count                      counts.json beside it: in how many label windows and own histories of the scored stock-days the listed days lie
-  extremes --causes <file>   whether the causes that ``u0_published_items.py gates`` gets name every listed day behind an extreme value
+  extremes --causes <file>   whether the causes that ``u0_published_items.py gates`` gets name every listed day behind an extreme value; without the file it
+                             prints those days and ends as a failure, because nothing was checked
 
 A row says that the sources differ, not that the panel is wrong. Nothing here reads a label or a return after a signal day: ``count`` looks at dates only.
 It is no part of the table of published items, whose proof names other files, and changes nothing there.
@@ -38,6 +39,8 @@ SECOND = "u0/second_source"
 BUNDLE, THIRD, COVERED = "unpacked/inv/qlib_bin", "raw/cry/adj_factor.parquet", "raw/cry/valuation.parquet"
 ERRATA = f"{SECOND}/factor_errata.csv"
 INPUTS = {**table.INPUTS, ERRATA: "018bdca8f0c02ac6183a50ca7d28079eff1ea939bc806855647c604149f57dff", **{f"{SECOND}/raw/{name}": ss.FILES[name].sha256 for name in ("inv/qlib_bin.tar.gz", "cry/adj_factor.parquet", "cry/valuation.parquet")}}
+#: every file of the unpacked second source that is read: sha256 of the lines "path sha256"
+BUNDLE_FILES, BUNDLE_SHA256 = ("calendars/day.txt", "features/*/close.day.bin", "features/*/factor.day.bin"), "a23c636f9511ad8b776fab63a6ffb6ba815861bbed04795f76a3fe0c1bda6bf0"
 LARGER_THAN, EQUAL = 0.005, 0.003                # a difference; the third source has the step of one of the two
 COLUMNS = ["symbol", "trade_date", "step_ours", "step_second", "step_third", "third_supports", "in_errata", "unrecorded_payment", "is_st", "in_universe"]
 RULE = (f"Every two neighbouring days with a trade and a factor in both sources, 2012-01-04 to 2025-08-29, are compared: step = factor / factor of the day before. Listed: "
@@ -54,14 +57,18 @@ def differences(ours: np.ndarray, second: np.ndarray, traded: np.ndarray, more: 
 
     All arrays: stocks x sessions, factors. ``from`` and ``to`` are neighbours among the days with a trade and a factor in both sources, and ``day`` is ``to``. One of the days ``more``
     that lies between the two, in a halt or where the second source has no bar, takes the steps of the pair, and the pair is listed under that day alone.
+
+    A step of ours before the first or after the last of a stock's days in both sources is in no pair: ``compared`` names it as ``stock, day``.
     """
-    out, compared = [], {"pairs": 0, "our steps": 0, "pairs with a trade of ours between that the second source lacks": 0}
+    out, compared = [], {"pairs": 0, "our steps": 0, "pairs with a trade of ours between that the second source lacks": 0, "our steps in no pair": []}
     for i in range(len(ours)):
         own = np.flatnonzero(traded[i] & np.isfinite(ours[i]))
         both, day_of = own[np.isfinite(second[i, own])], {}
         a, b = (x[i, both[1:]] / x[i, both[:-1]] for x in (ours, second))
         compared["pairs"] += len(a)
         compared["our steps"] += int((np.abs(a - 1) > 1e-6).sum())
+        moved = own[1:][np.abs(ours[i, own[1:]] / ours[i, own[:-1]] - 1) > 1e-6]
+        compared["our steps in no pair"] += [(i, int(day)) for day in moved if not len(both) or not both[0] < day <= both[-1]]
         compared["pairs with a trade of ours between that the second source lacks"] += int((np.diff(np.searchsorted(own, both)) > 1).sum())
         for day in sorted((more or {}).get(i, ())):
             pair = int(np.searchsorted(both, day)) - 1
@@ -103,7 +110,10 @@ def listed(p: pi.Trading, ours: np.ndarray, second: np.ndarray, st: np.ndarray, 
         if min(i, j) < 0:
             raise SystemExit(f"{symbol} {day.date()} is not in the panels")
         more.setdefault(int(i), set()).add(int(j))
+    if lacking := [p.symbols[i] for i in np.flatnonzero((p.traded & np.isfinite(ours)).any(axis=1) & ~np.isfinite(second).any(axis=1))]:
+        raise SystemExit(f"the second source has nothing of {lacking}: nothing of these stocks would be compared")
     found, compared = differences(ours, second, p.traded, more)
+    compared["our steps in no pair"] = [[p.symbols[i], str(p.sessions[j].date())] for i, j in compared["our steps in no pair"]]
     rows = []
     for i, j, before, after, a, b in found:
         key, c = (p.symbols[i], p.sessions[j]), third(p.symbols[i], p.sessions[before], p.sessions[after])
@@ -133,9 +143,14 @@ def pinned(data: Path) -> dict[str, str]:
     found = {name: hash_file(data / name) for name in INPUTS}
     if other := [name for name in INPUTS if found[name] != INPUTS[name]]:
         raise SystemExit(f"not the pinned inputs: {other}")
-    files = sorted([*(data / SECOND / BUNDLE / "features").glob("*/factor.day.bin"), data / SECOND / BUNDLE / "calendars/day.txt"])
-    whole = hashlib.sha256("".join(f"{f.relative_to(data / SECOND / BUNDLE)} {hash_file(f)}\n" for f in files).encode()).hexdigest()
-    return {**found, f"{SECOND}/{BUNDLE}: the calendar and every factor.day.bin, sha256 of the lines 'path sha256'": whole}
+    if (whole := bundle(data / SECOND / BUNDLE)) != BUNDLE_SHA256:
+        raise SystemExit(f"{SECOND}/{BUNDLE}: its files have together sha256 {whole}, not {BUNDLE_SHA256}")
+    return {**found, f"{SECOND}/{BUNDLE}: {', '.join(BUNDLE_FILES)}, sha256 of the lines 'path sha256'": whole}
+
+
+def bundle(folder: Path) -> str:
+    files = sorted(f for pattern in BUNDLE_FILES for f in folder.glob(pattern))
+    return hashlib.sha256("".join(f"{f.relative_to(folder)} {hash_file(f)}\n" for f in files).encode()).hexdigest()
 
 
 def on_grid(p: pi.Trading, rows: pd.DataFrame, name: str) -> np.ndarray:
@@ -220,16 +235,21 @@ def cmd_count(args: argparse.Namespace) -> None:
 
     if (target := args.out / COUNTS).exists():
         raise SystemExit(f"refusing to overwrite: {target} is there")
-    code, sha = code_state(), hash_file(args.out / STEPS)
-    if sha != json.loads((args.out / MANIFEST).read_text(encoding="utf-8"))["extra"]["file_sha256"]:
+    code, sha, made = code_state(), hash_file(args.out / STEPS), json.loads((args.out / MANIFEST).read_text(encoding="utf-8"))["extra"]
+    if sha != made["file_sha256"]:
         raise SystemExit("the list is not that of its manifest")
+    inputs = pinned(args.data)
+    if {name: made["inputs"].get(name) for name in INPUTS} != INPUTS:
+        raise SystemExit("the list was made from other inputs")
     rows = pd.read_parquet(args.out / STEPS)
     p, panel = panels(args.data)
     first = table.first_of(p.sessions)
     has_row = on_grid(p, panel.assign(there=panel["gap_classification"].isin([GAP_TRADED, GAP_NO_TRADE]).astype(float)), "there") == 1
     found = touched(rows[rows["third_supports"] != "ours"], p, has_row, table.scored(p, panel, first, eligible), first)
     share = found["rows"][f"more than {LARGER_THAN:.1%}"]["label of 60 sessions"]["share"]
-    write_json(target, {"list": {"file": STEPS, "sha256": sha}, "which": "the listed days on which the third source does not support ours, no third source included", **found,
+    if pinned(args.data) != inputs:
+        raise SystemExit("an input changed during the run")
+    write_json(target, {"list": {"file": STEPS, "sha256": sha}, "inputs": inputs, "which": "the listed days on which the third source does not support ours, no third source included", **found,
                         "limit for the label of 60 sessions": {"share": share, "at_most": LIMIT_60, "within": share <= LIMIT_60}, **code})
     print(target, hash_file(target), json.dumps(found, indent=1), share, share <= LIMIT_60)
 
@@ -240,7 +260,7 @@ _YEAR_LONG = (250, 0)
 #: the sessions before the signal day t whose step an item sees: a > d >= b counted back from t. Items that see no factor are not here.
 SEES: dict[str, tuple[tuple[int, int], ...]] = {
     **{f"ami_{k}": ((k, 0),) for k in (20, 120, 250)}, **dict.fromkeys(("iv_20", "tv_20", "isc_20", "ts_20", "cs_20", "beta_dm_20", "max5_20", "max1_20", "r_20_0"), ((20, 0),)),
-    **dict.fromkeys(("iv_250", "beta_250", "beta_down_250", "high_250"), (_YEAR_LONG,)), **dict.fromkeys(("iv_w3", "beta_w3", "price_delay"), ((750, 0),)), "beta_fp": ((752, 0),),
+    **dict.fromkeys(("iv_250", "beta_250", "beta_down_250", "high_250"), (_YEAR_LONG,)), **dict.fromkeys(("iv_w3", "beta_w3", "price_delay"), ((750, 0),)), "beta_fp": ((750, 0),),
     **dict.fromkeys(("beta_ret", "beta_lrc", "beta_m36", "beta_tail"), ((740, 0),)), **dict.fromkeys(("beta_lcc", "beta_lcr", "beta_net"), ((780, 0),)),
     **{name: (ends,) for name, ends in pi.PAST.items()}, "momentum_change": ((260, 20),), "season_other_1": ((230, 0),), "season_23": ((500, 480), (750, 730)),
     "season_other_23": ((480, 250), (730, 500)), "industry_250_20": ((250, 20),), "industry_120": ((120, 0),), "industry_leaders_20": ((20, 0),)}
@@ -248,18 +268,21 @@ OF_PEERS = {name for name in pi.ITEMS if name.startswith("industry_")}
 
 
 def behind(extremes: Mapping[str, list[dict]], rows: pd.DataFrame, p: pi.Trading) -> dict[str, list[tuple[str, str]]]:
-    """For every item the listed days that lie in the window of one of its extreme values; for an industry's mean those of all its stocks in the universe that day."""
-    of: dict[int, list[int]] = {}
+    """For every item the listed days that lie in the window of one of its extreme values; for an industry's mean those of all its stocks in the universe that day.
+    A listed day in a halt counts on the stock's next trade, where its step is in the prices; it keeps its own name."""
+    of: dict[int, list[tuple[int, str]]] = {}
     for symbol, day in zip(rows["symbol"], rows["trade_date"]):
         if day <= p.sessions[-1]:
-            of.setdefault(p.symbols.get_loc(symbol), []).append(p.sessions.get_loc(day))
+            i, d = p.symbols.get_loc(symbol), p.sessions.get_loc(day)
+            if len(trades := np.flatnonzero(p.traded[i, d:])):
+                of.setdefault(i, []).append((d + int(trades[0]), str(day.date())))
     out = {}
     for item, cells in extremes.items():
         found = set()
         for cell in cells:
             i, t = p.symbols.get_loc(cell["symbol"]), p.sessions.get_loc(pd.Timestamp(cell["day"]))
             for k in np.flatnonzero((p.industry[:, t] == p.industry[i, t]) & p.universe[:, t]) if item in OF_PEERS else (i,):
-                found |= {(p.symbols[k], str(p.sessions[d].date())) for d in of.get(int(k), ()) if any(a > t - d >= b for a, b in SEES.get(item, ()))}
+                found |= {(p.symbols[k], day) for d, day in of.get(int(k), ()) if any(a > t - d >= b for a, b in SEES.get(item, ()))}
         out[item] = sorted(found)
     return out
 
@@ -274,7 +297,7 @@ def cmd_extremes(args: argparse.Namespace) -> None:
     needed = behind({name: x["extremes"] for name, x in json.loads(checks.read_text(encoding="utf-8"))["P4"].items()}, pd.read_parquet(args.out / STEPS), pi.trading(**table.read(args.data)))
     print(json.dumps({"checks_sha256": hash_file(checks), "list_sha256": hash_file(args.out / STEPS), "behind": {k: v for k, v in needed.items() if v}}, indent=1))
     if args.causes is None:
-        return
+        raise SystemExit("nothing was checked: --causes is missing")
     causes = json.loads(args.causes.read_text(encoding="utf-8"))["items"]
     if missing := not_named(needed, causes):
         raise SystemExit(f"not named among the causes: {missing}")
