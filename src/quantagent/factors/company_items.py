@@ -532,7 +532,7 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
 
 
 FOLDER = "u0/fundamentals/company_items_v1/r7"   # under runtime/data
-SHA256 = "74f01f2225a9722cf171a36ed9bc1a9c203f4e5968ef880ecfae15ce0a16e0fd"                         # of company_events.parquet
+SHA256 = "96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 
