@@ -91,7 +91,7 @@ def small(tmp_path, monkeypatch):
     db = older.filing_store.open_store(tmp_path / older.STORE)
     for n, a in enumerate(f["announcementId"], 1):
         if n != 3:
-            db.execute("INSERT INTO filings (announcement_id, sha256, bytes, pages, text_z, parsed, retrieved_at) VALUES (?, ?, 1, 1, ?, '{}', 'now')",
+            db.execute("INSERT INTO filings (announcement_id, sha256, bytes, pages, text_z, parsed, retrieved_at) VALUES (?, ?, 1, 1, ?, '{}', '2099-01-01T08:06:00+09:00')",
                        (a, "a" * 64, zlib.compress(_text(n, "见附注" if n == 5 else "").encode())))
     db.commit()
     db.close()
@@ -150,7 +150,17 @@ def test_the_check_from_the_draw_to_the_verdict(small, monkeypatch, capsys):
     older.cmd_cross(args)
     cross = json.loads((small / older.FOLDER / "cross.json").read_text())
     assert cross["unread_largest_groups"] == [["no row with the name", "revenue", "annual", "SZ", 1]] and cross["read_share"]["revenue"] == {"2011": round(21 / 22, 5)}
+    before = older.filing_store.open_store(small / "other/_raw/filings.sqlite")
+    before.execute("INSERT INTO filings (announcement_id) VALUES ('60000001'), ('60000008')")               # the first is one of those the reader was made with
+    before.commit()
+    with pytest.raises(SystemExit, match="read before.*60000008"):
+        older.cmd_draw(args)
+    before.execute("DELETE FROM filings WHERE announcement_id = '60000008'")
+    before.commit()
+    before.close()
     older.cmd_draw(args)
+    said = json.loads(older.SAMPLE.with_suffix(".json").read_text())
+    assert said["other_stores_with_a_text_of_the_population"] == {"other/_raw/filings.sqlite": 0} and said["not_stored"] in ([], ["60000003"])
     with pytest.raises(SystemExit, match="drawn once"):
         older.cmd_draw(args)
     with pytest.raises(SystemExit, match="not the committed one"):
@@ -273,3 +283,13 @@ def test_a_second_sheet_for_a_third_reader_does_not_replace_the_first(small):
     assert (one.name, two.name) == ("third_sheet.csv", "third_sheet_2.csv") and len(pd.read_csv(one)) == 2
     with pytest.raises(SystemExit, match="third_sheet_2.csv is there already"):
         older.write_sheet(small, "third_sheet", key.tail(1), {"b": "y"})
+
+
+def test_a_reader_changed_after_the_first_older_text_draws_nothing(small):
+    db = older.filing_store.open_store(small / older.STORE)
+    db.execute("UPDATE filings SET retrieved_at = '2020-01-01T00:00:00+00:00' WHERE announcement_id = '60000009'")
+    db.commit()
+    db.close()
+    older.cmd_read(argparse.Namespace(root=small, missing=1))
+    with pytest.raises(SystemExit, match="the first text of 2020-01-01"):
+        older.cmd_draw(argparse.Namespace(root=small, missing=1))

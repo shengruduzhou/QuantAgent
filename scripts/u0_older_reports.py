@@ -216,6 +216,23 @@ def seen_before(root: Path, f: pd.DataFrame) -> set[str]:
     return developed | set(pd.read_parquet(audit / "sample.parquet")["announcementId"].astype(str)) | set(f.sample(TRIAL, random_state=1)["announcementId"])
 
 
+def never_used(root: Path, f: pd.DataFrame, reader_commit: str) -> dict:
+    """That nobody made the reader with a document of the population: no other store of ours has the text of one, and the reader is older than this store."""
+    others = [p for p in sorted(root.glob("**/filings*.sqlite")) if not p.samefile(root / STORE)]
+    listed, seen, found = set(f["announcementId"]), seen_before(root, f), {}
+    for path in others:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        found[str(path.relative_to(root))] = sorted(({str(a) for (a,) in db.execute("SELECT announcement_id FROM filings")} & listed) - seen)
+        db.close()
+    db = sqlite3.connect(f"file:{root / STORE}?mode=ro", uri=True)
+    first, = db.execute("SELECT min(retrieved_at) FROM filings").fetchone()
+    db.close()
+    changed = subprocess.run(["git", "log", "-1", "--format=%cI", reader_commit], cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
+    if any(found.values()) or pd.Timestamp(changed) >= pd.Timestamp(first):
+        raise SystemExit(f"documents of the list were read before: {found}; the reader is of {changed}, the first text of {first}")
+    return {"other_stores_with_a_text_of_the_population": {name: len(x) for name, x in found.items()}, "reader_last_changed": changed, "first_older_text": first}
+
+
 def drawn(root: Path) -> tuple[pd.DataFrame, np.random.Generator]:
     """The sample, and the generator as the draw leaves it."""
     f, rng = fixed_list(root), np.random.default_rng(check.SEED)
@@ -230,6 +247,7 @@ def cmd_draw(args) -> None:
         raise SystemExit(f"{len(lacking)} documents are not stored; run fetch again, or say --missing {len(lacking)}")
     if SAMPLE.exists():
         raise SystemExit("the sample is drawn once")
+    code |= never_used(args.root, fixed_list(args.root), code["reader_commit"])
     sample, _ = drawn(args.root)
     sample.to_csv(SAMPLE, index=False)
     about = json.dumps({"documents": len(sample), "sha256": build.hash_file(SAMPLE), "not_stored": sorted(lacking & set(sample["announcementId"])), **code}, indent=1)
