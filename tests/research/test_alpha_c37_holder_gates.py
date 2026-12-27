@@ -56,7 +56,7 @@ def test_each_gate_notices_its_own_fault(ask):
 
     patch.setattr(inputs, "holder_items", shifted)
     out = run()
-    assert out["report_earlier"]["gate 8"] is False and out["report_earlier"]["gate 7"] is True and out["value_per_holder"]["passed"]
+    assert out["report_earlier"]["gate 8"] is False and not out["report_earlier"]["passed"] and out["report_earlier"]["gate 7"] is True and out["value_per_holder"]["passed"]
     patch.setattr(inputs, "holder_items", looks_ahead)
     out = run()
     assert out["value_per_holder"]["gate 7"] is False and any(out["value_per_holder"]["cells that differ on the cut days"].values()) and out["report_earlier"]["passed"]
