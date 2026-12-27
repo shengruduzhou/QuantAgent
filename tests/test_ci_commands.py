@@ -92,6 +92,23 @@ def test_workflow_command_passes_in_a_fresh_checkout(step, checkout, tmp_path):
         assert f"${{{{ runner.temp }}}}/{name}" in _uploaded("ci.yml") + _uploaded("dependency-drift.yml")
 
 
+@pytest.mark.parametrize("job", ["test", "torch-contract"])
+def test_a_failing_test_is_named_in_the_annotations(job, checkout, tmp_path):
+    """They can be read without an account, the log cannot."""
+    steps = yaml.safe_load(_uploaded("ci.yml"))["jobs"][job]["steps"]
+    broken = checkout / "tests" / "test_broken.py"
+    broken.write_text("def test_that_fails():\n    assert False\n")
+    try:
+        result = _run(next(step for step in steps if "/pytest.log" in step.get("run", "")), checkout, tmp_path, "tests/test_broken.py")
+    finally:
+        broken.unlink()
+    assert result.returncode != 0
+    annotate = next(step for step in steps if step["name"] == "Annotate failing tests")
+    said = subprocess.run(["bash", "-c", annotate["run"]], env={**os.environ, "RUNNER_TEMP": str(tmp_path / "runner")},
+                          capture_output=True, text=True, check=True).stdout
+    assert annotate["if"] == "failure()" and said.startswith("::error title=pytest::FAILED tests/test_broken.py::test_that_fails")
+
+
 def test_the_job_with_pytorch_finds_every_file_that_needs_it():
     """The other jobs skip these files. One that asks for torch in another way would be skipped everywhere."""
     listed = subprocess.run(["git", "ls-files", "tests"], cwd=REPO, capture_output=True, text=True, check=False)

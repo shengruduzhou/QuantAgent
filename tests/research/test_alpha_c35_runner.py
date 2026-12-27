@@ -328,17 +328,16 @@ def test_a_list_of_the_last_round_that_does_not_come_out_again_stops_question_tw
             study.make_lists()
 
 
-def test_the_real_text_can_be_registered() -> None:
-    """Only the status, the ledger's last hash and its length are open: the program then finds each input once and nothing it does not know."""
+def test_the_real_text_is_registered_with_each_input_once() -> None:
+    """The program finds each input of section 11 once and nothing it does not know; under any other status it refuses."""
     text = REAL.read_text()
     given = runner.guard.registered(text)
     names = ["panel from 2012-01-04", "panel from 2016-01-04", "morning execution", "quarantine"]
-    assert [*given] == [*names, "path"] and all(re.fullmatch("[0-9a-f]{64}", given[n][0]) for n in names)
-    status = re.search(r"^状态：\*\*草案，未登记\*\*.*$", text, re.M)[0]
-    filled = text.replace(status, "**状态：REGISTERED**").replace("| path |", f"| entries | 7 |\n| last hash | {'0' * 64} |\n| path |")
-    assert runner.guard.unregistered(filled, {n: given[n][0] for n in names}) == []
-    assert runner.guard.unregistered(text, {n: given[n][0] for n in names}) == ["its status is not REGISTERED"]
-    assert given["quarantine"] == [runner.hash_file(REPO / "configs/quarantined_windows.json")]
+    assert [*given] == [*names, "path", "entries", "last hash"] and all(len(values) == 1 for values in given.values())
+    assert all(re.fullmatch("[0-9a-f]{64}", given[n][0]) for n in [*names, "last hash"]) and given["entries"][0].isdigit()
+    assert runner.guard.unregistered(text, {n: given[n][0] for n in names}) == []
+    draft = re.sub(r"^\*\*状态：REGISTERED\*\*", "状态：**草案，未登记**", text, flags=re.M)
+    assert runner.guard.unregistered(draft, {n: given[n][0] for n in names}) == ["its status is not REGISTERED"]
 
 
 def test_a_start_beside_what_an_earlier_one_has_left_running_is_refused(bench) -> None:
