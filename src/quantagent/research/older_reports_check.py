@@ -190,19 +190,25 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
         return isinstance(fact, Printed) and alike(ours(row), fact)
 
     def settled(rows: Mapping, both: tuple[Mapping, Mapping], last: Mapping, facts: Mapping) -> tuple[list[str], list[int]]:
-        """(controls in which the program erred, how many each reader answered wrongly). The vendor has the program's figure and it was read in the same
-        text: that two readers find it not printed is an error of theirs. The program erred when another figure is settled, or when nobody has its own."""
+        """(controls in which the program erred, how many the first, the second and the third reader answered wrongly). The vendor has the program's figure and it was read in the same
+        text: that two readers find it not printed is an error of theirs. The program erred when another figure is settled, or when nobody has its own.
+        Then a reader is wrong who has neither the settled figure nor the program's; of three different answers nobody knows which is right."""
         def erred(i: str, row: Mapping) -> bool:
             if facts[i] == NOBODY:
                 return not any(right(row, x[i]) for x in (*both, last))
             return facts[i] is not None and not right(row, facts[i])
 
         bad = [i for i, row in rows.items() if erred(i, row)]
-        return bad, [sum(not right(row, x[i]) for i, row in rows.items() if i not in bad) for x in both]
+
+        def missed(i: str, row: Mapping, x) -> bool:
+            return not right(row, x) and (i not in bad or facts[i] != NOBODY and not alike(x, facts[i]))
+
+        return bad, [sum(missed(i, row, x[i]) for i, row in rows.items() if i in x) for x in (*both, last)]
 
     checked = {i: r for i, r in known.items() if r["control"]}
     program, wrong = settled(checked, readers, third, true)
-    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong, "void_sheet": "sheet", "void_readers": [n > WRONG_ALLOWED for n in wrong],
+    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong[:2], "third_reader_answered_wrongly": wrong[2], "void_sheet": "sheet",
+           "void_readers": [n > WRONG_ALLOWED for n in wrong[:2]],
            "errors_of_the_program_in_controls": [{"row_id": i, "announcementId": known[i]["announcementId"], "field": known[i]["field"]} for i in program]}
     if any(out["void_readers"]):
         return out | {"status": "READ AGAIN"}
@@ -216,7 +222,8 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
             raise ValueError(f"a third reader has to read {len(asked)} rows of the further controls")
         facts = {i: truth(i, *both, last, asked) for i in rows}
         found_too, bad = settled(rows, both, last, facts)
-        out |= {"more_controls": len(rows), "more_answered_wrongly": bad, "void_sheet": "more_sheet", "void_readers": [n > MORE_WRONG_ALLOWED for n in bad]}
+        out |= {"more_controls": len(rows), "more_answered_wrongly": bad[:2], "third_reader_answered_more_wrongly": bad[2], "void_sheet": "more_sheet",
+                "void_readers": [n > MORE_WRONG_ALLOWED for n in bad[:2]]}
         if any(out["void_readers"]):
             return out | {"status": "READ AGAIN"}
         known, true, program = known | rows, true | facts, program + found_too

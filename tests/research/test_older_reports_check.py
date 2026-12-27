@@ -280,3 +280,31 @@ def test_half_of_the_share_counts_must_be_legible():
 def test_the_question_names_the_other_labels():
     assert "所有者权益（或股东权益）" in check.RULES and "不含少数股东权益" in check.RULES and "资产总额" in check.RULES
     assert "全文都没有印营业收入" in check.NAMES["revenue"]
+
+
+@pytest.mark.parametrize("place", [0, 1])
+@pytest.mark.parametrize("answer, wrong", [(None, 0), (("22.00", "元"), 1), (("none", ""), 1)])
+def test_the_reader_who_stands_alone_when_the_program_erred(place, answer, wrong):
+    """The other one and the third agree on another figure: no fault of his own when he has the program's, one when he has neither."""
+    found, key, more, readings, own = _controls()
+    i, x = key["row_id"][own[0]], _shares(found)
+    agreed, alone = _read(key, readings, {own[0]: ("11.00", "元")}), _read(key, readings, {own[0]: answer} if answer else {})
+    out = check.judge(found, key, (alone, agreed) if place == 0 else (agreed, alone), {i: agreed[i]}, x)
+    assert out["status"] == "400 MORE CONTROLS" and [e["row_id"] for e in out["errors_of_the_program_in_controls"]] == [i]
+    assert out["controls_answered_wrongly"] == ([wrong, 0] if place == 0 else [0, wrong]) and out["third_reader_answered_wrongly"] == 0
+
+
+def test_the_errors_of_the_third_reader_are_counted_but_do_not_void_him(monkeypatch):
+    found, key, more, readings, own = _controls()
+    x, good = _shares(found), _read(key, readings)
+    bad = _read(key, readings, {n: ("11.00", "元") for n in own[:4]})
+    third = _read(key, readings, {n: ("33.00", "元") for n in own[:4]})
+    monkeypatch.setattr(check, "WRONG_ALLOWED", 4)
+    out = check.judge(found, key, (good, bad), {i: third[i] for i in check.disputed(key, good, bad)}, x)
+    assert out["status"] == "JUDGED" and out["controls_answered_wrongly"] == [0, 4] and out["third_reader_answered_wrongly"] == 4 and len(out["void_readers"]) == 2
+    # agreeing with the third, the program errs; two that stand alone in the further controls count there
+    both = _read(key, readings, {own[0]: ("1.00", "元")})
+    one, two = _read(more, readings, {0: ("50.00", "元"), 1: ("70.00", "元")}), _read(more, readings, {0: ("60.00", "元")})
+    last = _read(more, readings, {0: ("60.00", "元"), 1: ("90.00", "元")})
+    out = check.judge(found, key, (both, both), {}, x, (more, (one, two), {i: last[i] for i in check.disputed(more, one, two)}))
+    assert out["more_answered_wrongly"] == [2, 0] and out["third_reader_answered_more_wrongly"] == 1 and out["error_rate_of_equal_figures"] == 2 / 600
