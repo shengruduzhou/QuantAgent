@@ -209,3 +209,74 @@ def test_answers_to_another_sheet_are_refused():
     key, more = check.to_read(found, "a" * 64, rng)
     with pytest.raises(ValueError, match="not those of this sheet"):
         check.answers(check.for_readers(key), check.for_readers(more))
+
+
+def _controls():
+    found, rng, readings = _figures()
+    key, more = check.to_read(found, "a" * 64, rng)
+    return found, key, more, readings, [n for n, r in enumerate(key.itertuples()) if r.control]
+
+
+def test_two_readers_who_do_not_find_a_control_are_both_wrong():
+    """The program read it in the same text and the vendor has it: five in the text of a year do not make an error of the program."""
+    found, key, _, readings, own = _controls()
+    none = {n: ("none", "") for n in own[:5]}
+    four, five, good = _read(key, readings, dict(list(none.items())[:4])), _read(key, readings, none), _read(key, readings)
+    out = check.judge(found, key, (four, four), {}, _shares(found))
+    assert out["status"] == "JUDGED" and out["controls_answered_wrongly"] == [4, 4] and out["error_rate_of_equal_figures"] == 0 and out["wrong"] == [] and out["not_printed"] == 0
+    assert check.judge(found, key, (five, five), {}, _shares(found))["status"] == "READ AGAIN"
+    # the third finds it neither: one reader has the program's figure, and it still is none of the program's errors
+    i = key["row_id"][own[0]]
+    out = check.judge(found, key, (_read(key, readings, {own[0]: ("none", "")}), good), {i: None}, _shares(found))
+    assert out["status"] == "JUDGED" and out["controls_answered_wrongly"] == [1, 0] and out["wrong"] == []
+
+
+def test_three_answers_to_a_control():
+    found, key, more, readings, own = _controls()
+    i, x = key["row_id"][own[0]], _shares(found)
+    good, one, two, three = _read(key, readings), *(_read(key, readings, {own[0]: (f"{n}.00", "元")}) for n in (11, 22, 33))
+    for readers, last, wrong in (((good, one), two, [0, 1]), ((one, two), good, [1, 1])):       # one of the three has the program's figure
+        out = check.judge(found, key, readers, {i: last[i]}, x)
+        assert out["status"] == "JUDGED" and out["controls_answered_wrongly"] == wrong and out["wrong"] == [] and out["error_rate_of_equal_figures"] == 0
+    out = check.judge(found, key, (one, two), {i: three[i]}, x)                                 # nobody has it
+    assert out["status"] == "400 MORE CONTROLS" and out["controls_answered_wrongly"] == [0, 0]
+    all_right = _read(more, readings)
+    out = check.judge(found, key, (one, two), {i: three[i]}, x, (more, (all_right, all_right), {}))
+    assert out["error_rate_of_equal_figures"] == 1 / 600 and len(out["wrong"]) == 1
+    assert out["errors_of_the_program_in_all_controls"] == {f: int(f == key["field"][own[0]]) for f in FIELDS}
+
+
+def test_the_further_controls_allow_eight_errors_and_count_in_the_rate():
+    found, key, more, readings, own = _controls()
+    x, both = _shares(found), _read(key, readings, {own[0]: ("1.00", "元")})
+    good = _read(more, readings)
+    for wrong, status in ((8, "JUDGED"), (9, "READ AGAIN")):
+        bad = _read(more, readings, {n: ("1.00", "元") for n in range(wrong)})
+        out = check.judge(found, key, (both, both), {}, x, (more, (good, bad), {i: good[i] for i in check.disputed(more, good, bad)}))
+        assert out["status"] == status and out["void_sheet"] == "more_sheet" and out["more_answered_wrongly"] == [0, wrong]
+    also = _read(more, readings, {0: ("7.00", "元"), 1: ("none", "")})
+    out = check.judge(found, key, (both, both), {}, x, (more, (also, also), {}))
+    assert out["error_rate_of_equal_figures"] == 2 / 600 and len(out["wrong"]) == 2 and out["more_answered_wrongly"] == [1, 1]
+    assert sum(out["errors_of_the_program_in_all_controls"].values()) == 2
+
+
+def test_a_figure_without_a_text_that_the_vendor_does_not_confirm_is_no_equal_one():
+    found, key, _, readings, _ = _controls()
+    reader = _read(key, readings)
+    there = found.index[~found["announcementId"].isin(key["announcementId"])][:3]
+    with pytest.raises(ValueError, match="neither the vendor's figure nor on the sheet"):
+        check.judge(found.assign(equal=found["equal"] & ~found.index.isin(there)), key, (reader, reader), {}, _shares(found))
+
+
+def test_half_of_the_share_counts_must_be_legible():
+    found, key, _, readings, _ = _controls()
+    own = [n for n, r in enumerate(key.itertuples()) if r.field == check.SHARES]
+    for lacking, passed in ((50, True), (51, False)):
+        reader = _read(key, readings, {n: ("none", "") for n in own[:lacking]})
+        out = check.judge(found, key, (reader, reader), {}, _shares(found))["shares_at_the_end_of_2011"]
+        assert out["passed"] is passed and (out["documents"], out["read_by_the_readers"]) == (100, 100 - lacking)
+
+
+def test_the_question_names_the_other_labels():
+    assert "所有者权益（或股东权益）" in check.RULES and "不含少数股东权益" in check.RULES and "资产总额" in check.RULES
+    assert "全文都没有印营业收入" in check.NAMES["revenue"]

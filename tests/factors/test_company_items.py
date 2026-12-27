@@ -16,6 +16,7 @@ from quantagent.factors import company_items as ci
 from scripts import u0_company_items as script
 from quantagent.factors import fields
 from quantagent.factors.company_fields import LAST_DAY
+from quantagent.research import older_reports_check as check
 
 NONE = float("nan")
 
@@ -460,12 +461,15 @@ def test_the_gates_need_every_part():
               "C4": {name: {"by_year": {str(y): 0.9 for y in range(2012, 2026)}} for name in names},
               "C5": {name: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [cell(f"{n:06d}.SZ", -10.0 - n), {**cell("000099.SZ", 1e9), "trade_date": "2015-03-02"}, cell("000001.SZ", 5.0)]}
                      for n, name in enumerate(names)}}
-    judged = {"status": "JUDGED", "shares_at_the_end_of_2011": {}, "years": {y: {"passed": y != "2010", "figures": 1, "read": 1, "errors": 0, "right": 1} for y in ("2009", "2010")}}
+    judged = {"status": "JUDGED", "shares_at_the_end_of_2011": {}, "years": {y: {"passed": y != "2010", "figures": 1, "read": 1, "errors": 0, "right": 1} for y in map(str, range(2009, 2014))}}
     extremes = script.most_extreme(checks["C5"])
     assert extremes["symbol"].tolist() == [f"{n:06d}.SZ" for n in range(len(names) - 1, len(names) - 21, -1)] and extremes["times"][0] == (10 + len(names) - 1) / 2
     read = extremes.assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
     good = script.gates(checks, {"passed": True}, judged, read)
     assert good["passed"] and good["gates"]["older reports by year"]["left_out"] == ["2010"] and good["gates"]["coverage of the scoring universe by year"]["drop_out"] == {}
+    nothing = check.not_finished({"status": "READ AGAIN"})                                                 # the present readings alone are a table too
+    none = script.gates(checks, {"passed": True}, ci.json.loads(ci.json.dumps(nothing)), read)["gates"]["older reports by year"]
+    assert none["passed"] and none["left_out"] == ["2009", "2010", "2011", "2012", "2013"]
     low = {**checks, "C4": {**checks["C4"], "sue": {"by_year": {**checks["C4"]["sue"]["by_year"], "2016": 0.59}}}}
     assert script.gates(low, {"passed": True}, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
     for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, {"passed": True}, judged, read), (checks, {"passed": False}, judged, read), (checks, {"passed": True}, judged | {"status": "READ AGAIN"}, read),

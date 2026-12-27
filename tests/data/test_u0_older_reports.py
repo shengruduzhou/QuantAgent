@@ -156,6 +156,12 @@ def test_the_check_from_the_draw_to_the_verdict(small, monkeypatch, capsys):
     with pytest.raises(SystemExit, match="not the committed one"):
         older.cmd_sheet(args)
     monkeypatch.setattr(older, "SAMPLE_SHA256", older.build.hash_file(older.SAMPLE))
+    made = small / older.FOLDER / "rests.manifest.json"
+    right = made.read_text()
+    made.write_text(right.replace('"filing_values.py": "', '"filing_values.py": "0'))
+    with pytest.raises(SystemExit, match="rests and the draw are not of the same reader"):
+        older.cmd_sheet(args)
+    made.write_text(right)
     older.cmd_sheet(args)
     folder = small / older.FOLDER / "check"
     seen = older.seen_before(small, older.fixed_list(small))
@@ -233,3 +239,37 @@ def test_the_readings_against_each_other():
     reasons = {(why, field): n for why, field, _, _, n in out["unread_largest_groups"]}
     assert reasons[("no text in the document", "revenue")] == 1 and reasons[("columns not certain", "revenue")] == 1 and reasons[("one figure or none in the row", "equity_parent")] == 1
     assert reasons[("no row with the name", "revenue")] == 1
+
+
+def test_the_reader_of_a_place_is_replaced_twice_at_most(small, monkeypatch, capsys):
+    args = argparse.Namespace(root=small, missing=1, answers=None, third=None, more=None)
+    older.cmd_read(args)
+    older.cmd_draw(args)
+    monkeypatch.setattr(older, "SAMPLE_SHA256", older.build.hash_file(older.SAMPLE))
+    monkeypatch.setattr(older.check, "WRONG_ALLOWED", 0)
+    older.cmd_sheet(args)
+    folder = small / older.FOLDER / "check"
+    key, sheet = pd.read_parquet(folder / "key/key.parquet"), folder / "for_readers/sheet.csv"
+    row, good = key.loc[key["control"], "row_id"].iloc[0], _filled(sheet, small / "good.csv")
+    for n in range(3):
+        assert not (folder / "judgement.json").exists()
+        args.answers, args.third = [good, _filled(sheet, small / f"bad{n}.csv", {row: str(55 + n)})], None
+        if n == 0:
+            with pytest.raises(SystemExit, match="differ in 1 rows"):
+                older.cmd_judge(args)
+        args.third = _filled(folder / "for_readers/third_sheet.csv", small / "third.csv")
+        older.cmd_judge(args)
+        if n == 0:
+            with pytest.raises(SystemExit, match="are void"):
+                older.cmd_judge(args)
+    found = json.loads((folder / "judgement.json").read_text())
+    assert found["status"] == "NOT FINISHED" and not any(y["passed"] for y in found["years"].values()) and [v["place"] for v in found["void_answers"]] == [2, 2, 2]
+
+
+def test_a_second_sheet_for_a_third_reader_does_not_replace_the_first(small):
+    key = pd.DataFrame({"row_id": ["r1", "r2"], "announcementId": ["a", "b"], "name": ["revenue", "total_assets"]})
+    one = older.write_sheet(small, "third_sheet", key, {"a": "x", "b": "y"})
+    two = older.write_sheet(small, "third_sheet", key.tail(1), {"a": "x", "b": "y"})
+    assert (one.name, two.name) == ("third_sheet.csv", "third_sheet_2.csv") and len(pd.read_csv(one)) == 2
+    with pytest.raises(SystemExit, match="third_sheet_2.csv is there already"):
+        older.write_sheet(small, "third_sheet", key.tail(1), {"b": "y"})

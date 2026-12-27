@@ -19,12 +19,14 @@ from quantagent.data.ashare.filing_values import FIELDS, UNITS
 
 SEED = 20261227
 LISTED, DELISTED, LARGEST = 60, 20, 20           # of every report year and type
-CONTROLS, MORE, WRONG_ALLOWED = 200, 400, 4
+CONTROLS, MORE, WRONG_ALLOWED, MORE_WRONG_ALLOWED = 200, 400, 4, 8
+REPLACED = 2                                     # how often the reader of one place may be replaced, over both sheets
 READ, RIGHT, ITEM_RIGHT = 0.95, 0.995, 0.985
 SHARES_KNOWN, SHARES_WRONG = 0.95, 1
+YEARS = (2009, 2010, 2011, 2012, 2013)
 SHARES = "shares"
 #: the question to the reader; revenue is asked for under the name the program read it by, as the vendor has both
-NAMES = {"revenue": "营业收入（年初至报告期末；文件主要会计数据表里只印营业总收入的，写营业总收入）", "total_revenue": "营业总收入（年初至报告期末）",
+NAMES = {"revenue": "营业收入（年初至报告期末；全文都没有印营业收入、只印营业总收入的，写营业总收入，并在 note 里写明）", "total_revenue": "营业总收入（年初至报告期末）",
          "net_profit_parent": "归属于上市公司股东（母公司）的净利润（年初至报告期末）", "operating_cash_flow": "经营活动产生的现金流量净额（年初至报告期末）",
          "total_assets": "总资产（报告期末）", "equity_parent": "归属于上市公司股东（母公司）的所有者权益（报告期末）", SHARES: "总股本，即股份总数（2011年12月31日）"}
 QUESTION = ["row_id", "file", "item"]
@@ -36,7 +38,9 @@ unit     所印数字的单位：元、千元、万元、百万元、亿元（�
 page     页码
 note     空着，或写明不寻常之处：同一个数印了几个不同的值、文字不清、单位没有印出
 取合并报表、本报告期一栏；流量取年初至报告期末的累计数，不取第三季度单季；同时印有调整前、调整后的，本期数只有一个，不取上年的。
-主要会计数据表里有这个数的，照那张表抄，不抄正文里四舍五入的数。不要计算，不要推断，不要查别的来源，不要看别人的答案。
+主要会计数据表里有这个数的，照那张表抄，不抄正文里四舍五入的数。名称不同而指同一个数的，算印出：总资产即资产总额、资产总计；归属于上市公司股东（母公司）的所有者权益，包括主要会计数据表里的“所有者权益（或股东权益）”“股东权益”“净资产”，
+文件另印少数股东权益的，取不含少数股东权益的数。
+不要计算，不要推断，不要查别的来源，不要看别人的答案。
 """
 
 
@@ -185,14 +189,20 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
     def right(row: Mapping, fact) -> bool:
         return isinstance(fact, Printed) and alike(ours(row), fact)
 
-    def against(rows: Mapping, facts: Mapping) -> list[str]:
-        """Controls in which two readers agree on another answer than the program and the vendor: no error of the readers, one of the program."""
-        return [i for i, row in rows.items() if facts[i] != NOBODY and not right(row, facts[i])]
+    def settled(rows: Mapping, both: tuple[Mapping, Mapping], last: Mapping, facts: Mapping) -> tuple[list[str], list[int]]:
+        """(controls in which the program erred, how many each reader answered wrongly). The vendor has the program's figure and it was read in the same
+        text: that two readers find it not printed is an error of theirs. The program erred when another figure is settled, or when nobody has its own."""
+        def erred(i: str, row: Mapping) -> bool:
+            if facts[i] == NOBODY:
+                return not any(right(row, x[i]) for x in (*both, last))
+            return facts[i] is not None and not right(row, facts[i])
+
+        bad = [i for i, row in rows.items() if erred(i, row)]
+        return bad, [sum(not right(row, x[i]) for i, row in rows.items() if i not in bad) for x in both]
 
     checked = {i: r for i, r in known.items() if r["control"]}
-    program = against(checked, true)
-    wrong = [sum(not right(r, x[i]) and i not in program for i, r in checked.items()) for x in readers]
-    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong, "void_readers": [n > WRONG_ALLOWED for n in wrong],
+    program, wrong = settled(checked, readers, third, true)
+    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong, "void_sheet": "sheet", "void_readers": [n > WRONG_ALLOWED for n in wrong],
            "errors_of_the_program_in_controls": [{"row_id": i, "announcementId": known[i]["announcementId"], "field": known[i]["field"]} for i in program]}
     if any(out["void_readers"]):
         return out | {"status": "READ AGAIN"}
@@ -205,23 +215,24 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
         if set(last) != set(asked):
             raise ValueError(f"a third reader has to read {len(asked)} rows of the further controls")
         facts = {i: truth(i, *both, last, asked) for i in rows}
-        found_too = against(rows, facts)
-        bad = [sum(not right(r, x[i]) and i not in found_too for i, r in rows.items()) for x in both]
-        out |= {"more_controls": len(rows), "more_answered_wrongly": bad, "more_errors_of_the_program": len(found_too)}
-        if any(n > WRONG_ALLOWED * MORE // CONTROLS for n in bad):
+        found_too, bad = settled(rows, both, last, facts)
+        out |= {"more_controls": len(rows), "more_answered_wrongly": bad, "void_sheet": "more_sheet", "void_readers": [n > MORE_WRONG_ALLOWED for n in bad]}
+        if any(out["void_readers"]):
             return out | {"status": "READ AGAIN"}
-        known, true = known | rows, true | facts
-        rate = sum(not right(r, true[i]) for i, r in known.items() if r["control"]) / (len(checked) + len(rows))
-    out["error_rate_of_equal_figures"] = rate
+        known, true, program = known | rows, true | facts, program + found_too
+        rate = len(program) / (len(checked) + len(rows))
+    out |= {"error_rate_of_equal_figures": rate, "errors_of_the_program_in_all_controls": {f: sum(known[i]["field"] == f for i in program) for f in FIELDS}}
 
     by_place = {(r["announcementId"], r["field"]): i for i, r in known.items()}
     state = []
     for r in found.itertuples():
         i, there = by_place.get((r.announcementId, r.field)), np.isfinite(r.ours)
         if there and i is None:
+            if not r.equal:
+                raise ValueError(f"{r.announcementId} {r.field} is neither the vendor's figure nor on the sheet")
             state.append("equal")
         elif there:
-            state.append("right" if right(known[i], true[i]) else "wrong")
+            state.append("wrong" if (i in program if known[i]["control"] else not right(known[i], true[i])) else "right")
         else:                                    # it counts as unread unless it is certain that the document does not print it
             state.append("not printed" if i is not None and true[i] is None and r.whole else "unread")
     judged = found.assign(state=state)
@@ -251,10 +262,16 @@ def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mappin
     table = {a: shares_then.get(a, float("nan")) for a in legible}
     apart = [a for a, x in legible.items() if np.isfinite(table[a]) and not alike(Printed(table[a], 1.0), x)]
     there = int(sum(np.isfinite(v) for v in table.values()))
-    share_check = {"documents": int((found["year"].eq(2011) & found["report_type"].eq("annual")).sum() / len(FIELDS)), "read_by_the_readers": len(legible), "table_has_a_number": there,
-                   "differ": apart, "passed": bool(legible) and there / len(legible) >= SHARES_KNOWN and len(apart) <= SHARES_WRONG}
+    documents = int((found["year"].eq(2011) & found["report_type"].eq("annual")).sum() / len(FIELDS))
+    share_check = {"documents": documents, "read_by_the_readers": len(legible), "table_has_a_number": there,
+                   "differ": apart, "passed": bool(legible) and 2 * len(legible) >= documents and there / len(legible) >= SHARES_KNOWN and len(apart) <= SHARES_WRONG}
     return out | {"status": "JUDGED", "years": years, "shares_at_the_end_of_2011": share_check, "not_printed": int(len(state) - len(judged)),
                   "wrong": judged.loc[judged["state"].eq("wrong"), ["announcementId", "symbol", "report_period", "field"]].astype(str).to_dict("records")}
 
 
-__all__ = ["SEED", "RULES", "answers", "controls", "disputed", "draw", "figures", "for_readers", "judge", "population", "printed", "to_read"]
+def not_finished(result: dict) -> dict:
+    """The verdict when a reader's place was filled a third time in vain: no report year passes."""
+    return result | {"status": "NOT FINISHED", "years": {y: {"passed": False} for y in YEARS}, "shares_at_the_end_of_2011": {"passed": False}}
+
+
+__all__ = ["SEED", "RULES", "answers", "controls", "disputed", "draw", "figures", "for_readers", "judge", "not_finished", "population", "printed", "to_read"]

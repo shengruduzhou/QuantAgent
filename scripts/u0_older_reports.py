@@ -37,7 +37,7 @@ STORE, FOLDER = "_raw/filings_older.sqlite", "older_v1"
 #: the list, fixed on 2026-12-27 before its texts were asked for: 35,641 first publications and 2,582 corrected versions of every company
 #: with A shares in Shanghai or Shenzhen at the time. All of it is read; it neither grows nor shrinks
 LISTED = 38_223, "83a3de7a233a49086f2fcc3ea3f6e0c45c536da04b2f2d5beea722fd723c88fb"
-SAMPLE, SAMPLE_SHA256 = build.CONFIGS / "fundamentals_older_sample.csv", ""      # set and committed with the draw, before any comparison
+SAMPLE, SAMPLE_SHA256 = build.CONFIGS / "fundamentals_older_sample.csv", ""      # set and committed with the draw, before any comparison; the .json beside it says by which reader
 #: what reads a document; the draw writes down its commit
 READER = ("filing_values", "broken_figures", "filing_store", "disclosures")
 TRIAL = 50                                       # documents read on 2026-12-27 before the rules of the check were written: ``fetch --trial 50``
@@ -105,7 +105,7 @@ def missing(root: Path, f: pd.DataFrame) -> set[str]:
 def reader() -> dict:
     """sha256 of the files that read a document, and the commit that changed one of them last."""
     folder = Path(disclosures.__file__).parent
-    paths = [folder / f"{name}.py" for name in READER]
+    paths = [*(folder / f"{name}.py" for name in READER), Path(build.__file__)]
     commit = subprocess.run(["git", "log", "-1", "--format=%H", "--", *map(str, paths)], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
     return {"reader_commit": commit, "reader_sha256": {p.name: build.hash_file(p) for p in paths}}
 
@@ -232,7 +232,9 @@ def cmd_draw(args) -> None:
         raise SystemExit("the sample is drawn once")
     sample, _ = drawn(args.root)
     sample.to_csv(SAMPLE, index=False)
-    print(json.dumps({"documents": len(sample), "sha256": build.hash_file(SAMPLE), "not_stored": len(lacking & set(sample["announcementId"])), **code}, indent=1))
+    about = json.dumps({"documents": len(sample), "sha256": build.hash_file(SAMPLE), "not_stored": sorted(lacking & set(sample["announcementId"])), **code}, indent=1)
+    SAMPLE.with_suffix(".json").write_text(about + "\n", encoding="utf-8")
+    print(about)
     print(sample.groupby(["year", "report_type", "chosen", "delisted"]).size().unstack([2, 3], fill_value=0))
 
 
@@ -248,6 +250,10 @@ def cmd_sheet(args) -> None:
         raise SystemExit(f"refusing to write into {out}")
     if build.hash_file(SAMPLE) != SAMPLE_SHA256:
         raise SystemExit("the sample is not the committed one")
+    reader_then = json.loads(SAMPLE.with_suffix(".json").read_text(encoding="utf-8"))["reader_sha256"]
+    for name in ("readings", "rests"):
+        if json.loads((folder / f"{name}.manifest.json").read_text(encoding="utf-8"))["extra"]["reader_sha256"] != reader_then or code["reader_sha256"] != reader_then:
+            raise SystemExit(f"{name} and the draw are not of the same reader")
     sample, rng = drawn(args.root)
     if sample.to_csv(index=False) != SAMPLE.read_text(encoding="utf-8"):
         raise SystemExit("the draw does not give the sample again")
@@ -273,11 +279,14 @@ def cmd_sheet(args) -> None:
 
 
 def write_sheet(out: Path, name: str, key: pd.DataFrame, texts: dict[str, str]) -> Path:
-    path = out / f"for_readers/{name}.csv"
-    if path.exists():
-        raise SystemExit(f"{path} is there already: give its answers")
+    rows, path, n = check.for_readers(key).reset_index(drop=True), out / f"for_readers/{name}.csv", 1
+    while path.exists():                         # another one after a reader was replaced
+        if pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig").equals(rows):
+            raise SystemExit(f"{path} is there already: give its answers")
+        n += 1
+        path = out / f"for_readers/{name}_{n}.csv"
     (path.parent / "texts").mkdir(parents=True, exist_ok=True)
-    check.for_readers(key).to_csv(path, index=False, encoding="utf-8-sig")
+    rows.to_csv(path, index=False, encoding="utf-8-sig")
     for a in key["announcementId"].unique():
         (path.parent / "texts" / f"{a}.txt").write_text(texts[a], encoding="utf-8")
     return path
@@ -294,6 +303,9 @@ def cmd_judge(args) -> None:
     digests = {str(p): build.hash_file(p) for p in files}
     if len(args.answers) != 2 or len(set(digests.values())) != len(files):
         raise SystemExit("two readers, and a file of its own for every reading")
+    voids = json.loads((out / "void.json").read_text(encoding="utf-8")) if (out / "void.json").exists() else []
+    if used := {v["sha256"] for v in voids} & set(digests.values()):
+        raise SystemExit(f"the answers {sorted(used)} are void")
     found, key, more = map(pd.read_parquet, paths.values())
 
     def given(path: Path, of: pd.DataFrame) -> dict:
@@ -302,8 +314,8 @@ def cmd_judge(args) -> None:
     def third_reader(of: pd.DataFrame, one: dict, two: dict, path: Path | None, name: str) -> dict:
         ask = of[of["row_id"].isin(check.disputed(of, one, two))]
         if len(ask) and path is None:
-            write_sheet(out, name, ask, filing_store.stored_texts(args.root / STORE, ask["announcementId"]))
-            raise SystemExit(f"the two readers differ in {len(ask)} rows: for_readers/{name}.csv is for a third")
+            written = write_sheet(out, name, ask, filing_store.stored_texts(args.root / STORE, ask["announcementId"]))
+            raise SystemExit(f"the two readers differ in {len(ask)} rows: {written} is for a third")
         return given(path, ask) if len(ask) else {}
 
     readers = tuple(given(p, key) for p in args.answers)
@@ -320,11 +332,17 @@ def cmd_judge(args) -> None:
     print(json.dumps(result, ensure_ascii=False, indent=1))
     if result["status"] == "400 MORE CONTROLS":
         write_sheet(out, "more_sheet", more, filing_store.stored_texts(args.root / STORE, more["announcementId"]))
-    if result["status"] == "JUDGED":
+    if result["status"] == "READ AGAIN":
+        of = args.answers if result["void_sheet"] == "sheet" else args.more
+        voids += [{"place": n + 1, "sheet": result["void_sheet"], "sha256": digests[str(of[n])]} for n, void in enumerate(result["void_readers"]) if void]
+        (out / "void.json").write_text(json.dumps(voids, indent=1), encoding="utf-8")
+        if max(sum(v["place"] == n for v in voids) for n in (1, 2)) > check.REPLACED:
+            result = check.not_finished(result)
+    if result["status"] in ("JUDGED", "NOT FINISHED"):
         target = out / "judgement.json"
         if target.exists():
             raise SystemExit(f"refusing to overwrite {target}")
-        target.write_text(json.dumps({**code, **about, "answers_sha256": digests, **result}, ensure_ascii=False, indent=1), encoding="utf-8")
+        target.write_text(json.dumps({**code, **about, "answers_sha256": digests, "void_answers": voids, **result}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def main() -> None:

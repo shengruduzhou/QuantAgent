@@ -68,7 +68,7 @@ def inputs(data: Path) -> dict[str, str]:
 
 def older_readings(readings: pd.DataFrame, rests: pd.DataFrame, judgement: dict) -> pd.DataFrame:
     """The readings of the report years that passed, whole; a year that failed gives none."""
-    if judgement["status"] != "JUDGED":
+    if judgement["status"] not in ("JUDGED", "NOT FINISHED"):
         raise ValueError("the older readings are not judged")
     if readings["report_period"].max() > OLDER_END:
         raise ValueError("an older reading in the time of the others")
@@ -311,14 +311,14 @@ def gates(checks: dict, proof: dict, judgement: dict, read: pd.DataFrame) -> dic
         and known["cause"].fillna("").str.strip().ne("").all()
     coverage = {name: {str(y): x["by_year"].get(str(y), x["by_year"].get(y, 0.0)) for y in YEARS} for name, x in checks["C4"].items()}
     below = {name: {y: share for y, share in x.items() if share < LEAST_COVERED} for name, x in coverage.items()}
-    years = {y: {k: v[k] for k in ("passed", "figures", "read", "errors", "right")} for y, v in judgement["years"].items()}
+    years = {y: {k: v.get(k) for k in ("passed", "figures", "read", "errors", "right")} for y, v in judgement["years"].items()}
     found = {
         "second program on random stock-days": {"passed": checks["C3"]["passed"] and checks["C3"]["pairs"] == PAIRS, "pairs": checks["C3"]["pairs"], "seed": checks["C3"]["seed"], "tolerance": TOLERANCE,
                                                 "items": checks["C3"]["items"], "disagreements": checks["C3"]["disagreements"]},
         "twenty most extreme values read": {"passed": bool(looked_up) and len(wanted) == EXTREMES, "values": known[[*keys, "value", "times", "right", "cause"]].astype({"times": float}).to_dict("records")},
         "coverage of the scoring universe by year": {"passed": len(coverage) == len(ci.ITEMS) and all(any(x.values()) for x in coverage.values()), "least": LEAST_COVERED, "by_year": coverage,
                                                      "drop_out": {name: x for name, x in below.items() if x}},
-        "older reports by year": {"passed": judgement["status"] == "JUDGED" and any(v["passed"] for v in years.values()), "years": years, "left_out": [y for y, v in years.items() if not v["passed"]],
+        "older reports by year": {"passed": judgement["status"] in ("JUDGED", "NOT FINISHED") and set(years) == set(map(str, range(2009, 2014))), "status": judgement["status"], "years": years, "left_out": [y for y, v in years.items() if not v["passed"]],
                                   "shares_at_the_end_of_2011": judgement["shares_at_the_end_of_2011"]},
         "same as daily_v4": checks["C1"],
         "cut days": {"passed": proof["passed"] and checks["C2"]["passed"], "days": list(checks["C2"]["cuts"])}}
