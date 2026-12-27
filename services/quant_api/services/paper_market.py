@@ -1,7 +1,7 @@
 """What the paper account may know of the market, all of it read and nothing invented.
 
 An order fills, a holding is valued and a session refuses by the raw bars of the local daily panel and nothing else.
-The closing snapshots are not accepted as prices yet (ENG_EOD4). Here they say whether the exchange moved a stock's
+The closing snapshots are not accepted as prices yet (ENG_EOD5). Here they say whether the exchange moved a stock's
 previous close, that is, whether it went ex, and they give the estimate of an order its last close until the panel has it."""
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ from quantagent.data.ashare.session_gaps import (
 from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
+from services.quant_api.adapters.closing_snapshots import SNAPSHOTS, published_days, read_published
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
+from services.quant_api.services.market_day import INDUSTRY, PANEL, _last_bars
 from services.quant_api.services.schedule import snapshot_due
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -362,16 +363,17 @@ class PaperMarket:
 
     def announced(self, symbol: str, session: str) -> tuple[tuple[float, float] | None, datetime | None]:
         """Cash and new shares per share announced for that ex-date (``rights_ratio`` is the 转增 column: free shares),
-        as the dividend page of this stock had it when it was last read, and when that was."""
+        as the dividend page of this stock had it when it was last read, and when that was; read at the same moment, the
+        folder named later counts."""
         record, read = None, None
         with self._lock:
-            for manifest in (self.root / "data/u0").glob("*/corporate_actions_manifest.json"):
+            for manifest in sorted((self.root / "data/u0").glob("*/corporate_actions_manifest.json")):
                 try:
                     pages = self._table(manifest.with_name("corporate_actions_ledger.csv"))
                     times = pd.to_datetime(pages.loc[pages["symbol"].eq(symbol) & pages["retry_class"].isin(["OK", "EMPTY"]), "recorded_at"])
                     said = json.loads(manifest.read_text(encoding="utf-8"))
                     times = times[times <= pd.Timestamp(said["generated"])]  # a run that goes on has not written its table
-                    if times.empty or (read is not None and times.max() <= read):
+                    if times.empty or (read is not None and times.max() < read):
                         continue
                     rows = self._table(manifest.with_name("corporate_actions.parquet")) if said["rows"] else pages[:0].assign(ex_date=None)
                 except (OSError, ValueError, KeyError, TypeError):

@@ -350,10 +350,15 @@
       "id": "ALPHA_C35",
       "kind": "edge",
       "question": "因子研究：信号出来的第二天上午就成交，而不是等到收盘，能不能多赚？",
-      "status": "running",
-      "result": "正在运行第一个问题：第一轮的同一份名单，改在信号次日上午 10:00 到 11:00 成交，比次日收盘成交多赚多少。时段、数据的合格标准，以及每种结论之后跑不跑第二个问题，都在第一轮出结果之前写定；时段只按成交量和买卖价差选。",
+      "status": "failed",
+      "result": "没有。第一轮的同一份名单，改在信号次日上午 10:00 到 11:00 成交，2019 年 1 月到 2025 年 8 月扣除成本后每年比次日收盘成交少 0.82 个百分点，登记的区间是 −1.53 到 −0.28。所以成交仍放在收盘。差别不大，证据也不强：按天计算的较宽区间含零。第二个问题（按上午的行情重新训练一个模型）没有运行：这样的结果下不运行，在第一轮出结果之前就写定了。",
       "registration": "docs/research/preregistrations/ALPHA_C35_preregistration.md",
-      "expected": "2026-12-27"
+      "limits": [
+        "只比较了 10:00 到 11:00 这一个时段，不能说收盘就是最好的成交时间",
+        "不能说名单本身在上午更差：把差别分成名单与对照两部分，各自的区间都含零",
+        "两种时间成交都跑赢对照，但年份和名单与第一轮相同，不是新的证明",
+        "约 2022 年 5 月以后单独看，看不出两种时间有没有差别"
+      ]
     },
     {
       "id": "ALPHA_C36",
@@ -498,12 +503,12 @@
       "registration": "docs/research/preregistrations/ENG_PANEL33_preregistration.md"
     },
     {
-      "id": "ENG_EOD4",
+      "id": "ENG_EOD5",
       "kind": "engineering",
       "question": "收盘快照能不能在行情中断时顶上？",
       "status": "running",
-      "result": "要连续 20 个交易日逐只对账通过。",
-      "registration": "docs/research/preregistrations/ENG_EOD4_preregistration.md"
+      "result": "要从 2026-12-28 起连续 20 个交易日逐只对账通过。",
+      "registration": "docs/research/preregistrations/ENG_EOD5_preregistration.md"
     }
   ]
 }

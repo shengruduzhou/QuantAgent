@@ -36,7 +36,7 @@ REASON_INVALID_RUN = "这次运行已被标为作废"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
 
 #: How a registration measures "more a year", where that is not the difference of the two compounded yearly returns.
-_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", "ALPHA_C33": "每日对数收益之差的平均，乘以 252"}
+_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", **dict.fromkeys(("ALPHA_C33", "ALPHA_C34"), "每日对数收益之差的平均，乘以 252")}
 
 #: A registered criterion in plain words, what it measures (or a sentence with {0} for the value), and the key of each
 #: measured value (with what it was measured on, if there are several) where
@@ -50,7 +50,7 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "upper_end_at_least_3": ("每年多赚的 90% 区间上限不低于 3 个百分点", "区间上限", (("pp", ""),)),
     "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95", "DSR",
                              (("family", "同类试验"), ("library", "全部试验"))),
-    # ALPHA_C33, section 7 of its registration
+    # the rounds of the factor study: ALPHA_C33, section 7 of its registration
     "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
     "growth_10_above": ("年化收益至少比对照高 10 个百分点", "与对照相差 {0} 个百分点", (("value", ""),)),
     "dsr": ("相对对照的 Sharpe，扣除“试得越多越容易碰上好成绩”之后，仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),

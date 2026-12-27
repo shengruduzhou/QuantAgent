@@ -2,7 +2,7 @@
 """Whole-market end-of-day snapshot: raw payload, bars, dated evidence, manifest.
 
   capture    take tonight's quotes (~15 requests), validate, publish one session;
-  reconcile  compare a published session with TickFlow bars (rule ENG_EOD4) and
+  reconcile  compare a published session with TickFlow bars (rule ENG_EOD5) and
              append the result to the ledger;
   status     published sessions and the acceptance state derived from the ledger.
 
@@ -18,7 +18,7 @@ Layout under ``runtime/data/u0/eod_snapshots/``:
 
 A published session is immutable: rerunning verifies its hashes and makes no
 request. The vendor's answers are stored before anything is judged, because a
-session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD4 is
+session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD5 is
 ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
@@ -49,7 +49,7 @@ from quantagent.config.paths import quant_paths  # noqa: E402
 
 U0 = quant_paths().data_root / "u0"
 
-from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
+from quantagent.data.ashare import cninfo_halts, eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions, trading_day_cutoff  # noqa: E402
 from quantagent.data.ashare.contracts import QUALITY_SUSPECT  # noqa: E402
 from quantagent.data.ashare.env import redact  # noqa: E402
@@ -221,6 +221,59 @@ def halt_register(session: pd.Timestamp) -> dict[str, frozenset[str]]:
             for exchange, day in last_read.items() if pd.Timestamp(day) >= session}
 
 
+def shanghai_register() -> tuple[list[tuple], pd.Timestamp | None]:
+    """(``(symbol, first, last)`` halts of A shares in the SSE register, the day it was read to)."""
+    folder = U0 / "pit/suspension_exchange"
+    if not (folder / "suspension_manifest.json").exists():
+        return [], None
+    held = json.loads((folder / "suspension_manifest.json").read_text()).get("last_read", {}).get("SSE")
+    table = pd.read_parquet(folder / "suspension_intervals.parquet")
+    table = table[table["source"].eq(exchange_halts.SOURCE["SSE"])]
+    spans = [(r.symbol, pd.Timestamp(r.effective_start), pd.Timestamp(r.effective_end)) for r in table.itertuples()
+             if cninfo_halts.a_share(r.symbol, "SSE")]
+    return spans, None if held is None else pd.Timestamp(held)
+
+
+def traded_in_both(captures: dict, bars: pd.DataFrame | None) -> dict[pd.Timestamp, set[str]]:
+    """Per captured day, the names that traded in the published capture and in TickFlow's bars."""
+    if bars is None:
+        return {}
+    shown = bars[bars["volume"].gt(0)]
+    days = shown.groupby(pd.to_datetime(shown["trade_date"]))["symbol"].agg(set)
+    return {day: names & days.get(day, set()) for day, names in captures.items()}
+
+
+def register_for(session: pd.Timestamp, gone: set[str], recorded: dict | None = None,
+                 bars: pd.DataFrame | None = None) -> tuple[dict[str, set[str]], dict | None]:
+    """(names halted per exchange, delisted ones removed; which register each came from).
+
+    The second is None before ``cninfo_halts.FIRST_SESSION``: such a session takes the
+    exchange registers alone. ``recorded`` is what an entry of the ledger says it used, so
+    that it is measured from the same readings; report 1798, read later with another set,
+    takes over, and the entry no longer comes out again. ``bars`` is TickFlow's window of the
+    comparison: without it no halt is ended by trading.
+    """
+    register = {suffix: set(names) - gone for suffix, names in halt_register(session).items()}
+    if session < cninfo_halts.FIRST_SESSION:
+        return register, None
+    used = {suffix: {"source": exchange_halts.SOURCE[exchange], "sha256": eod_reconcile.register_sha256(register[suffix])}
+            for exchange, suffix in exchange_halts.SUFFIX.items() if suffix in register}
+    before = (recorded or {}).get("SZ", {})
+    if "SZ" not in register or before.get("source") == cninfo_halts.SOURCE:
+        delisted = delisting_dates()
+        try:
+            names, provenance = cninfo_halts.shenzhen(
+                cninfo_halts.Store(U0 / "pit/halts_cninfo"), session, open_sessions(),
+                traded=traded_in_both(cninfo_halts.captures_in(_root() / "published"), bars), delisted=delisted,
+                until=before.get("read_until"), quiet=cninfo_halts.shanghai_quiet(*shanghai_register(), delisted))
+        except (cninfo_halts.NotRead, cninfo_halts.UnknownShape) as why:
+            print(f"cninfo's halts cannot stand in for {session.date()}: {why}", file=sys.stderr)
+        else:
+            if "SZ" not in register or {s for s in register["SZ"] if not eod_reconcile.is_b_share(s)} == names:
+                register["SZ"], used["SZ"] = set(names), provenance
+    return register, used
+
+
 def status_evidence(session: pd.Timestamp, previous: pd.DataFrame | None) -> eod.StatusEvidence:
     halted = [] if previous is None else previous.loc[
         previous["trading_status"].isin([eod.HALTED, eod.TRADED_THEN_HALTED]), "symbol"]
@@ -271,7 +324,7 @@ def publish(snapshot: eod.Snapshot, session: pd.Timestamp, raw: Path, universe: 
            "raw_capture": str(raw.relative_to(U0) if raw.is_relative_to(U0) else raw),
            "raw_manifest_sha256": _sha(raw / "manifest.json"), "files": files,
            "universe": universe, "validation": snapshot.report,
-           "panel_use": "FORBIDDEN until ENG_EOD4 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
+           "panel_use": "FORBIDDEN until ENG_EOD5 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
     os.rename(tmp, folder)          # fails if the session already exists: immutable
     return folder
 
@@ -407,7 +460,7 @@ def acceptance_state() -> dict:
 
 
 def passing_sessions(sessions) -> dict[pd.Timestamp, dict]:
-    """Those of ``sessions`` that passed ENG_EOD4 themselves and still do when measured again."""
+    """Those of ``sessions`` that passed ENG_EOD5 themselves and still do when measured again."""
     entries, damaged = _ledger()
     return {} if damaged else eod_reconcile.passing_sessions(entries, _hashes(), measure_again, sessions)
 
@@ -463,8 +516,8 @@ def _staged(staging: Path) -> tuple[pd.DataFrame, pd.Series]:
     return bars, times.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
 
 
-def measure(session: pd.Timestamp, staging: Path) -> dict:
-    """ENG_EOD4 for one published session, from the files as they are now."""
+def measure(session: pd.Timestamp, staging: Path, recorded: dict | None = None) -> dict:
+    """ENG_EOD5 for one published session, from the files as they are now."""
     start, end = staging_window(staging)
     if not start < session <= end:
         # Names without a bar would look absent from TickFlow, and a failure is permanent.
@@ -476,19 +529,21 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
     seen, tables = live_before(session)
+    register, used = register_for(session, gone, recorded, bars)
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
         missing=missing_live(session), live_before=seen, delisted=gone,
-        register={suffix: names - gone for suffix, names in halt_register(session).items()})
+        register=register)
     # The tables searched are named, so one that disappears later is noticed when this is measured again.
     return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name,
-            "earlier_tables": tables, "snapshot_sha256": published_hash(session)}
+            "earlier_tables": tables, "snapshot_sha256": published_hash(session),
+            **({} if used is None else {"register_source": used})}
 
 
 def measure_again(entry: dict) -> dict | None:
     try:
-        return measure(pd.Timestamp(entry["session"]), Path(entry["bars"]))
-    except (SystemExit, OSError, ValueError, KeyError) as exc:
+        return measure(pd.Timestamp(entry["session"]), Path(entry["bars"]), entry.get("register_source"))
+    except (SystemExit, OSError, ValueError, KeyError, cninfo_halts.NotRead, cninfo_halts.UnknownShape) as exc:
         print(f"{entry['session']} cannot be measured again: {exc}", file=sys.stderr)
         return None
 

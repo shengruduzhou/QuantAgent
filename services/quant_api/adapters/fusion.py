@@ -129,7 +129,7 @@ class FusionAdapter:
             self._summary(directory, self._files(directory))
             for directory in self.root.iterdir() if self._is_search(directory)
         ]
-        return sorted(rows, key=lambda row: str(row["generatedAt"] or ""), reverse=True)
+        return sorted(rows, key=lambda row: (str(row["generatedAt"] or ""), row["id"]), reverse=True)
 
     def detail(self, run_id: str) -> dict[str, Any]:
         directory = self._directory(run_id)
