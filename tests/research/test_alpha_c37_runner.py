@@ -47,7 +47,7 @@ class Bench:
         self.tmp, self.out, self.first, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "first", tmp_path / "ledger.jsonl", capfd
         self.real, self.extra, self.fails, self.calls, self.unlike, self.problems, self.shut, self.unproven, self.other_price, self.lines, self.twice = False, 20.0, "", [], [], [], [], [], 0, "", {}
         for module, name, value in ((first, "LEDGER", self.path), (first, "CHECKS", {}), (runner, "DOC", tmp_path / "text.md"), (earlier, "FIRST", self.first), (runner, "PINS", tmp_path / "pins_of_the_study.json"),
-                                    (earlier, "STORE", tmp_path / "store.json"), (runner, "CALIBRATION", tmp_path / "calibration.json"), (runner, "features", lambda proofs=True: {"company items": tmp_path / "items"}),
+                                    (earlier, "STORE", tmp_path / "store.json"), (runner, "CALIBRATION", tmp_path / "calibration.json"), (runner, "features", lambda proofs=True: {"company items": tmp_path / "items", "takes part": tmp_path / "part"}),
                                     (runner, "shut_gates", lambda: self.shut), (runner, "TWICE", tmp_path / "twice.json"), (runner, "machine", lambda device: {"device": device, "card": "a card" if device == "cuda" else None, "versions": {"numpy": "1"}}),
                                     (runner.second, "valued", lambda store, phase: DAYS), (runner.guard, "sealed", self.child),
                                     (runner.result, "DRAWS", 2_000), (first, "current_git_hash", lambda: "abc"), (third, "still_running", lambda out: [])):
@@ -58,7 +58,7 @@ class Bench:
         monkeypatch.setattr(runner.Study, "wanted_items", lambda study: ["an item"])
         monkeypatch.setattr(runner.calibration, "read", lambda said, items: SimpleNamespace(problems=self.problems + ([] if items == ["an item"] else ["asked about other items"])))
         monkeypatch.setattr(first.Study, "inputs", lambda study: {"labels": tmp_path / "labels", "quarantine": tmp_path / "windows"})
-        for name in ("items", "labels", "windows"):
+        for name in ("items", "labels", "windows", "part"):
             (tmp_path / name).write_text(name)
         self.calibrated()
         run = first.subprocess.run
@@ -67,7 +67,7 @@ class Bench:
 
     def calibrated(self, **more):
         """What ``calibrate`` leaves, made with the files that are there now."""
-        said = {"inputs": {"company items": first.hash_file(self.tmp / "items"), "gone since": "7"}, "code": CODE, "made on": {**runner.machine("cuda"), "store": {"close.npy": PRICES}}}
+        said = {"inputs": {"company items": first.hash_file(self.tmp / "items"), "gone since": "7", "takes part": "written before the proofs were"}, "code": CODE, "made on": {**runner.machine("cuda"), "store": {"close.npy": PRICES}}}
         first.keep_json(self.tmp / "calibration.json", {**said, **more})
 
     def two_runs(self, inputs):
@@ -105,7 +105,7 @@ class Bench:
         return self
 
     def write(self, status="REGISTERED", rule="as it is"):
-        rows = {"first round": runner.PINS, "calibration": runner.CALIBRATION, "company items": self.tmp / "items", "labels": self.tmp / "labels", "quarantine": self.tmp / "windows"}
+        rows = {"first round": runner.PINS, "calibration": runner.CALIBRATION, "company items": self.tmp / "items", "takes part": self.tmp / "part", "labels": self.tmp / "labels", "quarantine": self.tmp / "windows"}
         self.two_runs({name: first.hash_file(p) for name, p in rows.items() if name != "first round"} | {"first round": "that of the rehearsal"})
         rows["control 4"] = runner.TWICE
         last = TrialLedger(self.path).read()[0]["record_hash"]
