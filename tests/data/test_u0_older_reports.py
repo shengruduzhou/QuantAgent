@@ -186,6 +186,8 @@ def test_the_check_from_the_draw_to_the_verdict(small, monkeypatch, capsys):
     args.answers = [_filled(sheet, small / "a.csv"), _filled(sheet, small / "b.csv", {share: "1"})]
     with pytest.raises(SystemExit, match="differ in 1 rows"):
         older.cmd_judge(args)
+    third = pd.read_csv(folder / "for_readers/third_sheet.csv", dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    assert list(third) == ["row_id", "file", "item", "printed", "unit", "page", "note"] and third["row_id"].tolist() == [share] and third[["printed", "unit", "page", "note"]].eq("").all().all()
     args.third = _filled(folder / "for_readers/third_sheet.csv", small / "c.csv")
     capsys.readouterr()
     older.cmd_judge(args)
