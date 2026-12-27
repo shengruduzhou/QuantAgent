@@ -11,6 +11,7 @@ import { GlobalCommandBar } from "./GlobalCommandBar";
 import { ModuleRail } from "./ModuleRail";
 import { useAnchor } from "./useAnchor";
 import { useDialog } from "./useDialog";
+import { usePrint } from "./usePrint";
 import { OperationsDock } from "./OperationsDock";
 import { SecondPane } from "./SecondPane";
 import { WorkspaceRoutes } from "./WorkspaceRoutes";
@@ -40,6 +41,7 @@ export function InstitutionalShell(): JSX.Element {
   const rail = useDialog<HTMLDivElement>(phone && drawer, () => setDrawer(false));
   const pane = useRef<HTMLElement>(null);
   useAnchor(pane);
+  usePrint();
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
   const pageName = workspace.activeTab?.title;
