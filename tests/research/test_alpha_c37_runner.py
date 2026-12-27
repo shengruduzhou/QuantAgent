@@ -1340,3 +1340,13 @@ def test_the_study_leaves_out_what_the_gates_name(small, monkeypatch):
     monkeypatch.setattr(type(study), "chosen", SimpleNamespace(problems=()))
     study.make_inputs()
     assert given == [["sue"]]
+
+
+def test_the_notices_are_asked_for_only_when_an_item_of_them_takes_part(proofs, monkeypatch):
+    own, asked, on = runner.named(), [], {**world.ON, "inquiry": True, "investigation": False, "reduction_running": False, "company_buying": False}
+    monkeypatch.setattr(runner, "named", lambda: own | {name: (Path(name), "0") for name in ("gates, notices", "gates, notice classes", "notices of 丁")})
+    monkeypatch.setattr(runner.files, "notices_open", lambda verdict, classes, table, items: asked.append((str(verdict), str(classes), str(table), items)) or ["shut"])
+    monkeypatch.setattr(runner, "switches", lambda: on)
+    assert runner.shut_gates() == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
+    on["inquiry"] = False
+    assert runner.shut_gates() == [] and len(asked) == 1
