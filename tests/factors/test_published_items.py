@@ -891,7 +891,7 @@ def test_the_files_are_named_as_they_lie_under_the_data(files, tmp_path, monkeyp
 
 #: The manifest of the second table. It stands here and in docs/DATA.md: the proof names the builder's files, so none of them may change any more. The first table,
 #: published_items_v1 (152bc0e6...), was built by other programs.
-BUILT = "not built yet"
+BUILT = "96d98685f5e5bdb19cbd2acb9c30e2e2650bab94994c309305986a79a1d73086"
 
 
 @pytest.fixture(scope="module")
