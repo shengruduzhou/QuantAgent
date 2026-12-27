@@ -3,7 +3,8 @@
     python tests/research/hybrid_walk.py DIR [--commit COMMIT]
 
 DIR/repo becomes a clone of this repository at COMMIT with one commit on top. That commit changes the folder of the data, how many formulas the first round draws (its own number for a
-rehearsal), how many epochs a GRU has at most and how many books are priced side by side, and nothing else. DIR/runtime holds the made-up tables. Every price, report and factor is drawn here; only the dates of the
+rehearsal), how many epochs a GRU has at most, how many books are priced side by side, and how
+strong the planted signals of the calibration are (600 stocks and 550 inputs cannot show the weak ones), and nothing else. DIR/runtime holds the made-up tables. Every price, report and factor is drawn here; only the dates of the
 trading calendar and the levels of indexes and futures, which ``after`` sets the made-up books against, are the real ones. The result files of the builders (gates, proofs) are stand-ins.
 
 At the end the sha256 of every score is printed and written to DIR/scores.json: two commits whose scores have the same ones give the same bits on made-up data, which is what
@@ -31,7 +32,8 @@ STOCKS, SEED, EPOCHS = 600, 11, 8
 YOUNG = 40                                       # stocks that are listed during the study
 #: file, what stands there, what the commit of the walk puts there
 CHANGES = (("scripts/alpha_c33.py", 'DATA = Path("/home/shanhefu/QuantAgent/runtime/data")', 'DATA = Path("{runtime}/data")'), ("scripts/fund_c33.py", 'RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")', 'RUNTIME = Path("{runtime}")'),
-           ("scripts/alpha_c33.py", "self.size = steps.Size() if self.real else REHEARSAL", "self.size = REHEARSAL"), ("scripts/alpha_c33.py", "MODELS, (4, 2) ", "MODELS, (2, 1) "), ("src/quantagent/research/hybrid_nets.py", "    epochs: int = 200\n", "    epochs: int = {epochs}\n"))
+           ("scripts/alpha_c33.py", "self.size = steps.Size() if self.real else REHEARSAL", "self.size = REHEARSAL"), ("scripts/alpha_c33.py", "MODELS, (4, 2) ", "MODELS, (2, 1) "), ("src/quantagent/research/hybrid_nets.py", "    epochs: int = 200\n", "    epochs: int = {epochs}\n"),
+           ("src/quantagent/research/hybrid_calibration.py", "LEVELS = (0.03, 0.06)", "LEVELS = (0.1, 0.2)"))
 TEXTS = {name: f"docs/research/preregistrations/{name.upper()}_preregistration.md" for name in ("alpha_c33", "alpha_c37")}
 
 

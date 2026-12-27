@@ -8,6 +8,7 @@ import pytest
 
 from quantagent.factors import company_items as ci
 from scripts import u0_company_items as script
+from tests.factors import test_company_items as small
 
 KEYS = ["symbol", "report_period", "ann_date", "available_at"]
 
@@ -59,3 +60,29 @@ def test_the_older_reports_count_only_as_judged(data, monkeypatch):
     judged(2010, status="OPEN")
     with pytest.raises(ValueError, match="not judged"):
         script.accounts(folder)
+
+
+def test_the_additional_stock_days_are_drawn_from_their_own_kind_and_compared(monkeypatch):
+    """The second program must see a value that is wrong only on the stock-days of one kind; random ones hardly ever fall there."""
+    reports, readings, panel, shares, member, listed = small._world()
+    daily = ci.Daily(ci.events(reports, readings, shares, small._splits(panel)), small._prices(panel, shares, member, listed))
+    p, frames = daily.prices, {"reports": reports, "readings": readings, "shares": shares}
+    kinds = {"one": np.zeros(p.universe.shape, bool), "two": np.zeros(p.universe.shape, bool)}
+    row, column = np.nonzero(p.universe & (p.sessions >= "2019-01-01"))
+    at = np.random.default_rng(5).choice(len(row), 9, replace=False)
+    kinds["one"][row[at[:3]], column[at[:3]]] = kinds["two"][row[at[3:]], column[at[3:]]] = True
+    monkeypatch.setattr(script, "share_starts", lambda prices: iter(kinds.items()))
+    monkeypatch.setattr(script, "PAIRS", 5)
+    monkeypatch.setattr(script, "OF_A_KIND", 4)
+    fine = script.against_the_plain_program(daily, frames, member)
+    assert fine["disagreements"] == [] and fine["kinds"] == {"one": {"stock_days": 3, "pairs": 3}, "two": {"stock_days": 6, "pairs": 4}}
+
+    class Wrong:
+        prices = p
+
+        @staticmethod
+        def item(name: str) -> np.ndarray:
+            return np.where(kinds["one"] | kinds["two"], -7.0, daily.item(name)) if name == "share_growth_20" else daily.item(name)
+
+    found = script.against_the_plain_program(Wrong, frames, member)
+    assert not found["passed"] and found["items"]["share_growth_20"]["disagree"] == 7 and found["items"]["bp"]["disagree"] == 0
