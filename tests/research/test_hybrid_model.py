@@ -100,6 +100,23 @@ def test_the_score_is_the_plain_mean_of_four_ranks(made, whole):
     assert np.corrcoef(out["main"][there], signal[there])[0, 1] > 0.1
 
 
+def test_each_learner_in_the_blend_is_itself(made, whole):
+    """The four outputs, made here one by one, have the ranks that stand under their names."""
+    store, own, _, _ = made
+    year = _year(store, own)
+    there = torch.tensor(np.asarray(store["universe"][:, year.test_days]))
+    rows, raw = model.rows_of(year.target, year.days, year.exits, BLOCKS), model.gru_on(store, whole[1], year.test_days, "cpu", TINY)
+    alone = {"ridge": model.line(model.ridge(year.train[year.columns(model.MODELS["main"], False)], year.target), year.test[year.columns(model.MODELS["main"], False)]), "trees": model.forest(year.train, year.target, year.test),
+             "small": nets.score_small(model.small_net(year.train, rows, SMALL), year.test), "gru": raw}
+    assert tuple(alone) == model.LEARNERS
+    ranks, _ = model.mean_rank(alone, there)
+    for name, x in ranks.items():
+        assert np.array_equal(whole[0][f"main_{name}"], x.numpy()), name
+    assert len({x.numpy().tobytes() for x in ranks.values()}) == 4
+    for name in ("no_company", "no_published", "no_flows", "no_own"):                    # their GRU is the main model's, with their own three others
+        assert not np.allclose(whole[0][name], whole[0]["main"])
+
+
 def test_a_missing_output_is_refused():
     x, there = torch.zeros(3, 2), torch.tensor([[True, True], [True, False], [True, True]])
     x[1, 1] = torch.nan

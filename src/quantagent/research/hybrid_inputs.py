@@ -22,6 +22,7 @@ import torch
 
 from quantagent.data.ashare.minute_bars import STATISTICS
 from quantagent.data.ashare.slow_characteristics import quarter_number
+from quantagent.data.manifest import hash_file
 from quantagent.factors.company_fields import last_due
 from quantagent.factors.fields import STATES, UNITS
 from quantagent.factors.formula import PRICE
@@ -404,7 +405,8 @@ def read_tables(data: Path, wanted: Mapping[str, Sequence[str]], symbols: pd.Ind
     events = pd.read_parquet(Path(data) / company_items.FOLDER / "company_events.parquet", columns=["symbol", "available_at", "report_period"]).dropna()
     events = events[events["available_at"] <= sessions[-1]]                # with cut sessions nothing later is looked at
     first = events.sort_values("available_at", kind="stable").drop_duplicates(["symbol", "report_period"])
-    items = published_items.load(Path(data) / published_items.FOLDER)
+    folder = Path(data) / published_items.FOLDER
+    items = published_items.load(folder, hash_file(folder / "manifest.json"))                # the registration names the manifest by its sha256, and that every file of the table
     row, column = items.symbols.get_indexer(symbols), items.sessions.get_indexer(sessions)
     if (row < 0).any() or (column < 0).any():
         raise ValueError(f"the table of {PUBLISHED} lacks stocks or sessions of the study")

@@ -351,7 +351,7 @@ class Chosen:
 
 
 def read(said: Mapping, items: Sequence[str]) -> Chosen:
-    """``items``: the real items of the study. One that only left the round since then changes nothing; a new one needs a new calibration."""
+    """``items``: the real items of the study. One that only left the round since then changes nothing; a new one needs a new calibration. ``left out`` had too little coverage then, and has in the study."""
     small = settings_of(choose(said["grid"]))
     own = next(one for one in said["grid"] if settings_of(one["settings"]) == small)
     rows = {int(year): n for year, n in said["rows of the study"].items()}
@@ -359,7 +359,7 @@ def read(said: Mapping, items: Sequence[str]) -> Chosen:
     runs = {int(seed): one for seed, one in said["noise"].items()}
     noise_ = judge_noise({seed: runs[seed] for seed in NOISE if seed in runs}, {seed: runs[seed] for seed in AGAIN if seed in runs})
     halved, problems = blocks(cost), []
-    if new := sorted(set(items) - set(said["items"])):
+    if new := sorted(set(items) - set(said["items"]) - set(said["left out"])):
         problems.append(f"the calibration did not know these items: {new}")
     if noise_["holds"] is not True:
         problems.append(f"control 2: a learner finds something in pure noise: {[item for item, one in noise_['items'].items() if one['holds'] is not True]}")

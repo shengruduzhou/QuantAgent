@@ -126,13 +126,13 @@ def test_strange_tables_are_refused(made, tmp_path):
 @pytest.fixture
 def proven(tmp_path):
     """A result file about two factors on two days."""
-    (tmp_path / "builder.py").write_text("x = 1")
     pd.DataFrame({"symbol": NAMES, "trade_date": DAYS[3], "a": 1.0, "b": 2.0}).to_parquet(tmp_path / "values.parquet")
     said = {"passed": True, "days": ["2020-01-06", "2020-01-07"], "columns": {"a": {"cells": 9}, "b": {"cells": 9}}, "inputs": {"panel": "1", "raw": "7"}, "outputs": {"factors": "2"},
-            "code": {"builder.py": hash_file(tmp_path / "builder.py")}, "values": {"file": "values.parquet", "sha256": hash_file(tmp_path / "values.parquet")}}
+            "code": {"builder.py": "5", "src/other.py": "6"}, "values": {"file": "values.parquet", "sha256": hash_file(tmp_path / "values.parquet")}}
 
-    def ask(of=("a", "b"), registered=None, **more):
-        return files.proof({**json.loads(json.dumps(said)), **more}, tmp_path, of, registered or {"panel": "1", "factors": "2"}, tmp_path, ["2020-01-07", "2020-01-06"])
+    def ask(of=("a", "b"), registered=None, reads=None, **more):
+        return files.proof({**json.loads(json.dumps(said)), **more}, tmp_path, of, {"factors": "2"} if reads is None else reads, registered or {"panel": "1", "factors": "2"}, ["2020-01-07", "2020-01-06"], "builder.py",
+                           {"builder.py": "5", "src/other.py": "6", "/builder.py": "5", "../builder.py": "5"}.get)
 
     return tmp_path, ask
 
@@ -141,13 +141,16 @@ def test_a_proof_must_be_about_the_files_of_the_study(proven):
     folder, ask = proven
     assert ask() == folder / "values.parquet"
     for why, more in (("has not passed", {"passed": "PASS"}), ("its days are", {"days": ["2020-01-06"]}), (r"no cell was compared of \['c'\]", {"columns": {"a": {"cells": 1}, "b": {"cells": 1}, "c": {"cells": 0}}}),
-                      ("does not name its inputs", {"inputs": {}}), (r"registered ones: \['panel'\]", {"inputs": {"panel": "3"}}), (r"compared with: \['other'\]", {"outputs": {"other": "2"}}),
-                      ("the builder is not that", {"code": {"builder.py": "5"}}), ("the builder is not that", {"code": {"gone.py": "5"}}), ("table of values", {"values": {"file": "values.parquet", "sha256": "5"}}),
-                      ("table of values", {"values": {"file": "none", "sha256": "5"}})):
+                      ("names no input", {"inputs": {}}), (r"registered ones: \['panel'\]", {"inputs": {"panel": "3"}}), (r"the study reads: \['factors'\]", {"outputs": {"other": "2"}}), (r"the study reads: \['factors'\]", {"outputs": {}}),
+                      ("does not hold its own program", {"code": {"src/other.py": "6"}}), (r"it names: \['builder.py'\]", {"code": {"builder.py": "7"}}), (r"it names: \['gone.py'\]", {"code": {"builder.py": "5", "gone.py": "5"}}),
+                      (r"it names: \['/builder.py'\]", {"code": {"builder.py": "5", "/builder.py": "5"}}), (r"it names: \['../builder.py'\]", {"code": {"builder.py": "5", "../builder.py": "5"}}),
+                      ("table of values", {"values": {"file": "values.parquet", "sha256": "5"}}), ("table of values", {"values": {"file": "none", "sha256": "5"}})):
         with pytest.raises(ValueError, match=why):
             ask(("a", "b", "c") if "'c'" in why else ("a", "b"), **more)
     with pytest.raises(ValueError, match=r"registered ones: \['factors'\]"):
         ask(registered={"panel": "1", "factors": "9"})
+    with pytest.raises(ValueError, match="the study reads: none"):
+        ask(reads={})
 
 
 def test_the_library_is_ranked_from_the_values_of_the_builders(tmp_path):
@@ -186,9 +189,13 @@ def test_the_library_is_ranked_from_the_values_of_the_builders(tmp_path):
 def test_the_gates_of_a_table_are_about_this_file(tmp_path):
     table = tmp_path / "manifest.json"
     table.write_text("x")
-    good = {"passed": True, "table": {"file": "manifest.json", "sha256": hash_file(table)}, "gates": {"two programs": {"passed": True}, "extremes": {"passed": True}}}
-    assert files.gates_open(good, table) == []
-    for more, why in (({"passed": "yes"}, "it has not passed"), ({"gates": {}}, "names no gate"), ({"gates": {"extremes": {"passed": False}}}, "extremes"), ({"gates": {"extremes": {}}}, "extremes"),
+    good = {"passed": True, "table": {"file": "manifest.json", "sha256": hash_file(table)}, "gates": {"P0": {"passed": True}, "P1": {"passed": True}}}
+    names = ("P1", "P0")
+    assert files.gates_open(good, table, names) == []
+    for more, why in (({"passed": "yes"}, "it has not passed"), ({"gates": {}}, "lacks the gates ['P0', 'P1']"), ({"gates": {"P0": {"passed": True}}}, "lacks the gates ['P1']"), ({"gates": {**good["gates"], "P9": {"passed": True}}}, "has ['P9'] besides"),
+                      ({"gates": {**good["gates"], "P1": {"passed": None}}}, "not passed: ['P1']"), ({"gates": {**good["gates"], "P1": {}}}, "not passed: ['P1']"),
                       ({"table": {**good["table"], "sha256": "0"}}, "another table"), ({"table": {**good["table"], "file": "other.json"}}, "another table"), ({"table": None}, "another table")):
-        wrong = files.gates_open({**good, **more}, table)
+        wrong = files.gates_open({**good, **more}, table, names)
         assert len(wrong) == 1 and why in wrong[0]
+    assert "does not know yet" in files.gates_open(good, table, ())[0]
+    assert files.GATES["published"] == ("P0", "P1", "P2", "P3", "P4", "P5", "P6") and set(files.BUILDERS) == {"library", "company", "published"}

@@ -266,6 +266,24 @@ def test_the_gru_is_fitted_from_its_own_rows_alone():
     assert all(torch.equal(state[name], again[name]) for name in state)
 
 
+def test_the_gru_stops_on_the_rows_of_its_block():
+    """The error that decides the best epoch is that of the block's rows: with other targets there it is another, with the parameters of the same epochs."""
+    f = _bars()
+    one = nets.GruSettings(layers=1, hidden=4, batch=32, epochs=1)
+    (state, story), y, rows = _fit(f, settings=one)
+    other = y.clone()
+    other[rows[1]] += 3
+    (again, moved), _, _ = _fit(f, other, settings=one)
+    assert all(torch.equal(state[name], again[name]) for name in state) and moved["error"] > story["error"] + 50        # nothing is fitted on them
+    stock, day = _signals()
+    own = nets.Scaling(state["middle"], state["spread"])
+    net = nets._Gru(one).eval()
+    net.load_state_dict({name: p for name, p in state.items() if name not in ("middle", "spread")})
+    with torch.no_grad():
+        out = net(own(nets.Bars(f, "cpu").windows(stock[rows[1]], day[rows[1]])))
+    assert story["error"] == pytest.approx(float((out - y[rows[1]] * nets.SCALE).double().square().mean()), rel=1e-6)
+
+
 def test_scores_of_the_gru_day_by_day():
     f = _bars()
     (state, _), _, _ = _fit(f)
