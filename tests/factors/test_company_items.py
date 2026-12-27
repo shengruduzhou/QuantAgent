@@ -528,6 +528,7 @@ def test_what_is_a_reason_for_a_value_more(world):
     assert reasons({"2018-06-30": NONE}) == all_of("assets_not_known", [False] * 2, [False] * 2, [False, True])
     assert reasons({"2018-03-31": NONE}) == all_of("assets_not_known", [False] * 2, [False] * 2, [True, False])
     assert reasons({"2017-12-31": NONE}) == {}
+    assert reasons({"2017-12-31": NONE, "2018-03-31": NONE}) == {}
 
 
 def test_what_the_checks_describe(world):
