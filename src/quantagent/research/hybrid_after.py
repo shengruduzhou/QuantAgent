@@ -35,8 +35,9 @@ A_YEAR = result.SESSIONS * 100
 
 
 def periods(days: Sequence[int], sessions: int) -> list[tuple[int, int, int]]:
-    """Signal day, session of the purchase, last session held."""
-    return [(int(t), int(t) + 1, min(int(later) + 1, sessions - 1)) for t, later in zip(days, [*days[1:], sessions]) if t + 1 < sessions - 1]
+    """Signal day, session of the purchase, last session held, which is that of the next purchase. The evaluator values a book up to its last purchase, so the last list has no period."""
+    bought = [int(t) + 1 for t in days if t + 1 < sessions]
+    return [(one - 1, one, later) for one, later in zip(bought, bought[1:])]
 
 
 def worth(close: np.ndarray, at: np.ndarray, bought: int, last: int) -> np.ndarray:

@@ -32,8 +32,8 @@ def market():
 
 
 def test_a_list_is_bought_a_session_later_and_kept_until_the_next_purchase():
-    assert after.periods([10, 15, 20], 40) == [(10, 11, 16), (15, 16, 21), (20, 21, 39)]
-    assert after.periods([10, 15, 38], 40) == [(10, 11, 16), (15, 16, 39)]                # the last one is bought at the last close: it earns nothing
+    assert after.periods([10, 15, 20], 40) == [(10, 11, 16), (15, 16, 21)]              # the evaluator's last value is that of the last purchase, 21
+    assert after.periods([10, 15, 38], 40) == [(10, 11, 16), (15, 16, 39)] and after.periods([10, 15, 39], 40) == [(10, 11, 16)]      # nobody can buy after the last session
 
 
 def test_what_a_yuan_became_by_hand():
@@ -49,7 +49,7 @@ def test_the_returns_of_a_style_by_hand(market):
     values["value"][:10] = np.nan                                                        # ten without a value: fifths of fifty
     market.x["universe"][55:] = False
     got = after.style_returns(market, days, values)
-    assert got.index.equals(DAYS[22:]) and list(got) == ["small size", "value"]
+    assert got.index.equals(DAYS[22:687]) and list(got) == ["small size", "value"]
     close = market["close"]
 
     def fifth(at, day):                          # held since the close of session 26, seen on session 29
@@ -104,13 +104,13 @@ def test_the_thirds_add_up_and_name_the_right_one(market):
         for t, bought, last in after.periods(list(book), len(DAYS)):
             one, all_ = (after.worth(close, at, bought, last).mean(0) for at in (book[t], np.arange(60)))
             parts.append(pd.Series(one[1:] / one[:-1] - all_[1:] / all_[:-1] - cost, DAYS[bought + 1:last + 1]))
-        return pd.concat(parts).reindex(DAYS).fillna(0.0)
+        return pd.concat(parts).reindex(DAYS[:687]).fillna(0.0)
 
     excess = excess_of(small_only, 1e-4)
     got = after.by_size(market, small_only, excess)
     parts = {name: one["estimate"] for name, one in got["parts, pp a year"].items()}
     assert all(abs(parts[f"chosen among the {name} third"]) < 1e-9 for name in after.SIZES) and parts["weights of the three thirds"] > 8
-    assert parts["costs and all else"] == pytest.approx(-1e-4 * 678 / 700 * 25_200) and sum(parts.values()) == pytest.approx(excess.mean() * 25_200)
+    assert parts["costs and all else"] == pytest.approx(-1e-4 * 665 / 687 * 25_200) and sum(parts.values()) == pytest.approx(excess.mean() * 25_200)
     assert got["mean share of the book"] == pytest.approx({"small": 1, "middle": 0, "large": 0})
 
     ends = {t: close[:, min(t + 6, len(DAYS) - 1)] / close[:, t + 1] for t in small_only}
@@ -289,3 +289,12 @@ def test_no_number_when_a_book_held_the_stock_without_an_entry_in_the_panel(simu
         said = after.with_correction("EFFECTIVE", metrics, main, everyone)
         assert said["correction of the net excess, pp a year"] is None and who in said["the conclusion must say"] and "no correction may be quoted" in said["the conclusion must say"]
     assert _on(rows, without, panel)["held, and the formula does not apply"] == []
+
+
+def test_a_list_is_held_on_the_days_on_which_the_evaluator_values_the_book(simulate):
+    """Its last value is that of the last purchase, so neither the styles nor the thirds may say anything about the sessions after it."""
+    signals = [0, 5, 10, 150]
+    nav = simulate({LONG[t]: {OURS_RIGHT: 0.3, OF_R0: 0.3} for t in signals}, _panel()).nav
+    held = after.periods(signals, len(LONG))
+    days = [day for _, bought, last in held for day in LONG[bought + 1:last + 1]]
+    assert pd.DatetimeIndex([LONG[held[0][1]], *days]).equals(pd.DatetimeIndex(nav.index))
