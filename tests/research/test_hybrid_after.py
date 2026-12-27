@@ -216,6 +216,10 @@ def test_the_shares_are_those_of_the_evaluator(simulate):
     assert np.array_equal(shares.to_numpy(), (at_close.reindex(keys, fill_value=0) - fills.reindex(keys, fill_value=0)).to_numpy()) and len(fills) >= 8 and (shares > 0).sum() > 300
     audit = book.corporate_action_audit
     assert bonus == audit.loc[audit["basis"] != "delisting_writeoff", "bonus_shares"].sum() > 0
+    refused = pd.concat([book.order_audit, pd.DataFrame({"symbol": [STEP], "trade_date": [LONG[10]], "side": [None], "filled_quantity": [0]})])
+    assert after.shares_brought(refused, panel, asked)[0].equals(shares)                  # an order that was never filled says nothing
+    later = panel.assign(ca_share_ratio=panel["ca_share_ratio"].mask(panel["trade_date"] == LONG[200], 1.0))
+    assert after.on_steps(_list(), book.nav, book.order_audit, later, bonus) == after.on_steps(_list(), book.nav, book.order_audit, panel, bonus)     # after the last day of the book
     with pytest.raises(ValueError, match="evaluator wrote down"):
         after.on_steps(_list(), book.nav, book.order_audit, panel, bonus + 1)
     with pytest.raises(ValueError, match="more than it had"):
