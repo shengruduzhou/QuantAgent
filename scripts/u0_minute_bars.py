@@ -17,7 +17,12 @@ With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 
             have no value, nor have those with an open, high, low or close of a bar more than one fen outside the daily
             panel's low and high (status OTHER_RANGE, listed in OUT/set_aside.csv). Sorted by stock and day, written stock by stock
     check   the data gates: OUT/checks.json and OUT/gates.json, the rows rebuilt for the cut days as OUT/cut_<day>.parquet,
-            and OUT/hourly_manifest.json when the first three gates pass
+            the extreme values as OUT/extremes.json, and OUT/hourly_manifest.json when the first three gates pass. Gate 4 is
+            left unread (null) and gates.json says false
+    gates   when somebody has read the extreme values: gate 4 and the verdict of all gates into OUT/gates.json. --causes is
+            {"table_sha256": of the table, "extremes_sha256": of extremes.json, "values": [{"list": "price" or "share",
+            "symbol", "trade_date", "cause": why the value is that far out, "explained": false when no cause was found}]},
+            one for every value of the two lists. One value that is not explained fails gate 4. A check is read once
 
 Rows of a quarantined window are not built. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
 """
@@ -26,6 +31,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import contextlib
 import fcntl
 import gzip
 import hashlib
@@ -70,6 +76,9 @@ MIN_COVERED, MIN_SAME_TURNOVER = 0.98, 0.999
 
 HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v2"
 SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outside the panel's range, and the list of them
+#: the two lists of gate 4 that somebody reads, the file that holds them, and the count of bars the source contradicts itself in
+LISTS = {"price": "price of a bar to the day's close", "share": "share of a bar in the day's volume, one stock a date"}
+LIST_FILE, GATE_FOUR, OWN_RANGE = "extremes.json", "4 extreme values", "bars with open or close outside high and low"
 #: the days of the cut-day proof and the sessions up to each that must not change (ALPHA_C38 section 3)
 CUT_DAYS, CUT_SESSIONS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"), 60
 STOCKS_PER_GROUP = 100                           # stocks in a row group of the hourly table
@@ -340,13 +349,16 @@ def add_up(job: tuple[int, pd.DataFrame, dict], raw: Path, table: Path, start: s
         found["bars without a trade"] += int((v == 0).sum())
         found["bars whose prices are there without a trade, or missing with one"] += int(((np.stack([o, h, low, c]) > 0) != (v > 0)).any(0).sum())
         found["bars without volume and with amount"] += int(((v == 0) & (a != 0)).sum())
-        found["bars with open or close outside high and low"] += int(((np.fmin(o, c) < low) | (np.fmax(o, c) > h)).sum())
+        own = (np.fmin(o, c) < low) | (np.fmax(o, c) > h)
+        found[OWN_RANGE] += int(own.sum())
+        for year, number in zip(*np.unique(mine.index.year.to_numpy()[np.nonzero(own)[0]], return_counts=True)):
+            found[OWN_RANGE, int(year)] += int(number)
     return found
 
 
 #: counts of gate 1 that say how much was looked at, or what the source holds; every other one must be zero
 COUNTED = ("rows", "accepted days", "days not accepted", "days set aside", "raw files hashed", "bars", "bars without a trade",
-           "bars with open or close outside high and low")
+           OWN_RANGE)
 
 
 def sum_gate(raw: Path, table: Path, daily: pd.DataFrame, start: str, end: str, workers: int) -> dict:
@@ -363,8 +375,10 @@ def sum_gate(raw: Path, table: Path, daily: pd.DataFrame, start: str, end: str, 
     held = [name for names in groups for name in names]
     found["stocks in two row groups"] = len(held) - len(set(held))
     found["days of the daily table without a row"] += int((~daily["symbol"].isin(held)).sum())
-    out = {name: int(found[name]) for name in found}
-    return {"passed": out.get("accepted days", 0) > 0 and all(value == 0 for name, value in out.items() if name not in COUNTED), **out}
+    out = {name: int(found[name]) for name in found if isinstance(name, str)}
+    years = {str(name[1]): int(found[name]) for name in sorted(found.keys() - out.keys(), key=str)}
+    return {"passed": out.get("accepted days", 0) > 0 and all(value == 0 for name, value in out.items() if name not in COUNTED), **out,
+            f"{OWN_RANGE}, by year": years}
 
 
 def bit_differences(one: pd.DataFrame, other: pd.DataFrame) -> dict:
@@ -544,19 +558,61 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
     return extremes, coverage, what, against
 
 
-def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
-    """One check of a table at a time; what an earlier one said is put aside before anything is read."""
-    if not ((out / "hourly.parquet").exists() and (out / ASIDE_FILE).exists()):
-        raise SystemExit(f"{out} holds no table of this program (hourly.parquet and {ASIDE_FILE}); nothing is touched")
+@contextlib.contextmanager
+def locked(out: Path):
+    """One check or reading of a table at a time."""
     with (out / "check.lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit(f"another check of {out} is running") from None
-        for name in ("hourly_manifest.json", "gates.json", "checks.json"):
+        yield
+
+
+def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
+    """What an earlier check said is put aside before anything is read."""
+    if not ((out / "hourly.parquet").exists() and (out / ASIDE_FILE).exists()):
+        raise SystemExit(f"{out} holds no table of this program (hourly.parquet and {ASIDE_FILE}); nothing is touched")
+    with locked(out):
+        for name in ("hourly_manifest.json", "gates.json", "checks.json", LIST_FILE):
             if (out / name).exists():            # a check that stops halfway leaves no verdict
                 (out / name).replace(out / f"{Path(name).stem}.superseded_{time.time_ns()}.json")
         return run_gates(raw, data, out, start, end, workers)
+
+
+def sign_gates(out: Path, causes: Path) -> int:
+    """Gate 4, from one written cause for each extreme value of the lists of the last check, and the verdict of all gates."""
+    if not ((out / "gates.json").exists() and (out / LIST_FILE).exists()):
+        raise SystemExit(f"{out} holds no check of this program (gates.json and {LIST_FILE}); nothing is touched")
+    with locked(out):
+        said = json.loads((out / "gates.json").read_text())
+        four = said["gates"][GATE_FOUR]
+        if four["passed"] is not None:
+            raise SystemExit(f"gate 4 of {out} has been read; a new reading needs a new check")
+        table, listed = hash_file(out / said["table"]["file"]), hash_file(out / LIST_FILE)
+        if table != said["table"]["sha256"] or listed != four["list"]["sha256"]:
+            raise SystemExit(f"the table or the list of {out} is not the one that gates.json names")
+        read = json.loads(causes.read_text(encoding="utf-8"))
+        if read.get("table_sha256") != table or read.get("extremes_sha256") != listed:
+            raise SystemExit("the causes were written for another table or another list of extreme values")
+        lists = json.loads((out / LIST_FILE).read_text())
+        wanted = collections.Counter((kind, row["symbol"], row["trade_date"]) for kind, name in LISTS.items() for row in lists[name])
+        given = collections.Counter((x.get("list"), x.get("symbol"), x.get("trade_date")) for x in read["values"])
+        if wanted != given:
+            raise SystemExit(f"one cause for each value: missing {sorted(wanted - given)[:5]}, not in the lists {sorted(given - wanted, key=str)[:5]}")
+        if unread := [(x["list"], x["symbol"], x["trade_date"]) for x in read["values"]
+                      if not str(x.get("cause") or "").strip() or not isinstance(x.get("explained"), bool)]:
+            raise SystemExit(f"a cause and explained true or false are wanted for {unread[:5]}")
+        unexplained = [x for x in read["values"] if not x["explained"]]
+        said["gates"][GATE_FOUR] = {**{name: value for name, value in four.items() if name != "note"}, "passed": bool(wanted) and not unexplained,
+                                    "values_read": sum(given.values()), "unexplained": unexplained, "causes": read["values"],
+                                    "causes_sha256": hash_file(causes)}
+        said["passed"] = all(gate["passed"] is True for gate in said["gates"].values())
+        part = out / f"gates.{os.getpid()}.part"
+        part.write_text(json.dumps(said, indent=1))
+        part.replace(out / "gates.json")
+    print("gates.json", "passed" if said["passed"] else "FAILED", {name[0]: gate["passed"] for name, gate in said["gates"].items()})
+    return 0 if said["passed"] else 4
 
 
 def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
@@ -570,7 +626,10 @@ def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: i
              "3 cut days": cut_gate(raw, data, daily[DAILY], table, out, start, end, workers)}
     del daily
     extremes, coverage, what, against = panel_gates(raw, data, table, start, end)
-    gates |= {"4 extreme values": {"passed": None, "note": "listed with what the minutes say; to be read before the audits", **extremes},
+    listed = out / LIST_FILE
+    listed.write_text(json.dumps({name: extremes[name] for name in LISTS.values()}, indent=1, default=str))
+    gates |= {GATE_FOUR: {"passed": None, "note": "listed with what the minutes say; the command gates takes what a reader found",
+                          "list": {"file": listed.name, "sha256": hash_file(listed)}, **extremes},
               "5 coverage of the scoring universe": coverage,
               "6 no accepted day leaves the panel's range, no row is late": what}
     built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
@@ -579,7 +638,7 @@ def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: i
     said = {"passed": passed, "tables": {"hourly bars": digest}, "panels": panel_hashes(data), "gates": gates,
             "minutes against the daily panel": against}
     (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
-    (out / "gates.json").write_text(json.dumps({"passed": passed, "table": {"file": table.name, "sha256": digest}, "gates": gates}, indent=1, default=str))
+    (out / "gates.json").write_text(json.dumps({"passed": False, "table": {"file": table.name, "sha256": digest}, "gates": gates}, indent=1, default=str))
     for name, gate in gates.items():
         print({True: "PASS", False: "FAIL", None: "READ"}[gate["passed"]], name)
     if built:
@@ -599,6 +658,10 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
     reason = "an open, high, low or close of an hourly bar more than one fen outside the daily panel's low and high (unadjusted); all values missing"
     if aside:
         warnings.append(f"days_set_aside {SET_ASIDE}: {aside} stock-days with {reason}; listed in {ASIDE_FILE}")
+    one = gates["1 the bars add up to the minutes"]
+    own = {"bars": one.get(OWN_RANGE, 0), "by_year": one[f"{OWN_RANGE}, by year"]}
+    if own["bars"]:
+        warnings.append(f"{OWN_RANGE.replace(' ', '_')}: {own['bars']} accepted bars, by year {own['by_year']}; the minute file holds them so")
     for key, one in checks["minutes against the daily panel"]["by exchange and year"].items():
         high, low = one["highest"], one["lowest"]
         if high["days"] or low["days"]:
@@ -613,6 +676,7 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
                "rows_by_status": {str(k): int(v) for k, v in keys["quality_status"].value_counts().items() if v}, "raw_manifest_sha256": hash_file(raw / "manifest.json"),
                "daily_table_sha256": daily, "panels": checks["panels"],
                "second_program": {"stock_days": second["stock-days"], "seed": second["seed"], "drawing": second["drawing"]},
+               "bars_outside_own_high_and_low": own,
                "set_aside": {"status": SET_ASIDE, "days": aside, "reason": reason, "file": ASIDE_FILE,
                              "sha256": hash_file(table.with_name(ASIDE_FILE))},
                "cut_days": "rebuilt from the minutes known by 22:00 of the day; which stock-days were accepted is taken from the daily "
@@ -666,7 +730,7 @@ def capture(data: Path, out: Path, client: HttpClient) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["fetch", "build", "check", "capture"])
+    parser.add_argument("command", choices=["fetch", "build", "check", "gates", "capture"])
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, help="default: v1, or hourly_v1 with --hourly")
@@ -674,12 +738,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start", default="2012-01-04")
     parser.add_argument("--end", default="2025-08-29")
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--causes", type=Path, help="gates: why the extreme values are what they are, see above")
     parser.add_argument("--allow-network", action="store_true")
     options = parser.parse_args(argv)
     options.out = options.out or (HOURLY_OUT if options.hourly else OUT)
+    if options.command == "gates" and (not options.hourly or options.causes is None):
+        parser.error("gates goes with --hourly and needs --causes")
     if options.hourly:
+        if options.command == "gates":
+            return sign_gates(options.out, options.causes)
         if options.command not in ("build", "check"):
-            parser.error("--hourly goes with build and check")
+            parser.error("--hourly goes with build, check and gates")
         hourly = build_hourly if options.command == "build" else check_hourly
         return hourly(options.raw, options.data, options.out, options.start, options.end, options.workers)
     if options.command == "build":

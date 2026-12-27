@@ -238,7 +238,8 @@ def test_the_table_and_its_gates(script, tmp_path, monkeypatch) -> None:
     assert six["passed"] and six["days set aside"] == 0 and one["days set aside"] == 0 and one["raw files hashed"] == 3
     assert two["days set aside by the table"] == 0 and (out / "set_aside.csv").read_text() == "symbol,trade_date\n"
     gates = json.loads((out / "gates.json").read_text())
-    assert gates == {"passed": True, "table": {"file": "hourly.parquet", "sha256": script.hash_file(out / "hourly.parquet")}, "gates": said["gates"]}
+    assert gates == {"passed": False, "table": {"file": "hourly.parquet", "sha256": script.hash_file(out / "hourly.parquet")}, "gates": said["gates"]}
+    assert gates["gates"]["4 extreme values"]["passed"] is None and said["passed"]
     assert [name[0] for name in gates["gates"]] == list("123456") and all("passed" in gate for gate in gates["gates"].values())
     assert all(one[side]["days"] == 0 and one[side]["median bp"] is None for one in against["by exchange and year"].values() for side in ("highest", "lowest"))
     assert manifest["warnings"] == [] and manifest["extra"]["second_program"] == {"stock_days": 18, "seed": 38, "drawing": two["drawing"]}
@@ -501,7 +502,7 @@ def _gate_one(out) -> dict:
     """The counts of gate 1 that are not zero and should be."""
     gate = next(iter(_checks(out)["gates"].values()))
     counted = ("passed", "rows", "accepted days", "days not accepted", "days set aside", "raw files hashed", "bars", "bars without a trade",
-               "bars with open or close outside high and low")
+               "bars with open or close outside high and low", "bars with open or close outside high and low, by year")
     return {name: value for name, value in gate.items() if name not in counted and value}
 
 
@@ -703,7 +704,7 @@ def test_a_check_that_stops_halfway_leaves_no_verdict(script, tmp_path, monkeypa
     with pytest.raises(FileNotFoundError):
         script.main(["check", *options])
     assert not any((out / name).exists() for name in ("hourly_manifest.json", "gates.json", "checks.json"))
-    assert {p.name.split(".")[0] for p in out.glob("*.superseded_*.json")} == {"hourly_manifest", "gates", "checks"}
+    assert {p.name.split(".")[0] for p in out.glob("*.superseded_*.json")} == {"hourly_manifest", "gates", "checks", "extremes"}
 
 
 def test_two_checks_of_one_table_do_not_run_at_once(script, tmp_path, monkeypatch) -> None:
@@ -715,6 +716,124 @@ def test_two_checks_of_one_table_do_not_run_at_once(script, tmp_path, monkeypatc
         with pytest.raises(SystemExit, match="another check"):
             script.main(["check", *options])
     assert (out / "gates.json").read_bytes() == before and script.main(["check", *options]) == 0
+
+
+def _read(script, out, path, change=None, **top):
+    """A causes file with a cause for every value of the lists, and what ``change`` does to it."""
+    lists = json.loads((out / "extremes.json").read_text())
+    values = [{"list": kind, "symbol": row["symbol"], "trade_date": row["trade_date"], "cause": "made up", "explained": True}
+              for kind, name in script.LISTS.items() for row in lists[name]]
+    if change:
+        change(values)
+    path.write_text(json.dumps({"table_sha256": script.hash_file(out / "hourly.parquet"),
+                                "extremes_sha256": script.hash_file(out / "extremes.json"), "values": values, **top}))
+    return path
+
+
+def _checked(script, tmp_path, monkeypatch, **store):
+    options, out = _store(script, tmp_path, monkeypatch, **store)
+    assert script.main(["build", *options]) == 0 and script.main(["check", *options]) == 0
+    return options, out
+
+
+def _gates(out) -> dict:
+    return json.loads((out / "gates.json").read_text())
+
+
+def test_every_gate_is_true_only_after_the_extreme_values_were_read(script, tmp_path, monkeypatch) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    before = _gates(out)
+    assert before["passed"] is False and before["gates"]["4 extreme values"]["passed"] is None
+    causes = _read(script, out, tmp_path / "causes.json")
+    number = len(json.loads(causes.read_text())["values"])
+    assert number and script.main(["gates", *options, "--causes", str(causes)]) == 0
+    after = _gates(out)
+    four = after["gates"]["4 extreme values"]
+    assert after["passed"] is True and [gate["passed"] for gate in after["gates"].values()] == [True] * 6 and after["table"] == before["table"]
+    assert four["values_read"] == number and four["unexplained"] == [] and four["causes_sha256"] == script.hash_file(causes)
+    with pytest.raises(SystemExit, match="has been read"):
+        script.main(["gates", *options, "--causes", str(causes)])
+    assert script.main(["check", *options]) == 0 and _gates(out)["passed"] is False      # a new check, not yet read
+
+
+def test_one_value_without_an_explanation_fails_gate_four(script, tmp_path, monkeypatch) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    causes = _read(script, out, tmp_path / "causes.json", change=lambda values: values[-1].update(cause="nothing found", explained=False))
+    assert script.main(["gates", *options, "--causes", str(causes)]) == 4
+    said = _gates(out)
+    assert said["passed"] is False and said["gates"]["4 extreme values"]["passed"] is False
+    assert len(said["gates"]["4 extreme values"]["unexplained"]) == 1
+
+
+def _no_entry(values):
+    values.pop()
+
+
+def _empty_cause(values):
+    values[0]["cause"] = "  "
+
+
+def _no_verdict(values):
+    values[0]["explained"] = "yes"
+
+
+def _one_twice(values):
+    values.append(values[0])
+
+
+def _another_stock(values):
+    values[0]["symbol"] = "600519.SH"
+
+
+@pytest.mark.parametrize(("change", "top", "said"), [
+    (_no_entry, {}, "missing"), (_empty_cause, {}, "are wanted"), (_no_verdict, {}, "are wanted"), (_one_twice, {}, "not in the lists"),
+    (_another_stock, {}, "missing"), (None, {"table_sha256": "0" * 64}, "another table"), (None, {"extremes_sha256": "0" * 64}, "another table")],
+    ids=["a value without an entry", "an empty cause", "explained is not a truth value", "a value twice", "a value of no list",
+         "causes of another table", "causes of another list"])
+def test_causes_that_do_not_fit_are_refused(script, tmp_path, monkeypatch, change, top, said) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    before = (out / "gates.json").read_bytes()
+    causes = _read(script, out, tmp_path / "causes.json", change=change, **top)
+    with pytest.raises(SystemExit, match=said):
+        script.main(["gates", *options, "--causes", str(causes)])
+    assert (out / "gates.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["hourly.parquet", "extremes.json"])
+def test_a_table_or_list_changed_after_the_check_is_not_signed(script, tmp_path, monkeypatch, name) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    if name.endswith("parquet"):
+        pd.read_parquet(out / name).iloc[1:].to_parquet(out / name, index=False)
+    else:
+        lists = json.loads((out / name).read_text())
+        (out / name).write_text(json.dumps({key: rows[:1] for key, rows in lists.items()}))
+    causes = _read(script, out, tmp_path / "causes.json")                                # written for what is there now
+    with pytest.raises(SystemExit, match="not the one that gates.json names"):
+        script.main(["gates", *options, "--causes", str(causes)])
+
+
+def test_a_failed_gate_stays_failed_when_the_values_are_read(script, tmp_path, monkeypatch) -> None:
+    options, out = _store(script, tmp_path, monkeypatch)
+    monkeypatch.setattr(script, "MIN_UNIVERSE", 1.01)
+    assert script.main(["build", *options]) == 0 and script.main(["check", *options]) == 4
+    assert script.main(["gates", *options, "--causes", str(_read(script, out, tmp_path / "causes.json"))]) == 4
+    said = _gates(out)
+    assert said["passed"] is False and said["gates"]["4 extreme values"]["passed"] is True
+
+
+def test_bars_that_leave_their_own_high_and_low_are_counted_by_year(script, tmp_path, monkeypatch) -> None:
+    def close_below_low(bars, name, day):
+        if (name, day) in (("600000.SH", "2016-08-30"), ("000001.SZ", "2024-04-29")):
+            hour = bars.iloc[:61]
+            bars.loc[60, "close"] = round(hour.loc[hour["volume"] > 0, "low"].min() - 0.01, 2)   # within a fen of the day's low
+        return bars
+    options, out = _checked(script, tmp_path, monkeypatch, edit=close_below_low)
+    one = _checks(out)["gates"]["1 the bars add up to the minutes"]
+    assert one["passed"] and one["bars with open or close outside high and low"] == 2
+    assert one["bars with open or close outside high and low, by year"] == {"2016": 1, "2024": 1}
+    manifest = json.loads((out / "hourly_manifest.json").read_text())
+    assert manifest["extra"]["bars_outside_own_high_and_low"] == {"bars": 2, "by_year": {"2016": 1, "2024": 1}}
+    assert any(w.startswith("bars_with_open_or_close_outside_high_and_low: 2 ") for w in manifest["warnings"])
 
 
 def test_hourly_bars_of_a_quarantined_range_are_not_built(script, tmp_path) -> None:
