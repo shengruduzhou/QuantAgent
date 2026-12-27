@@ -18,11 +18,13 @@ With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 
             panel's low and high (status OTHER_RANGE, listed in OUT/set_aside.csv). Sorted by stock and day, written stock by stock
     check   the data gates: OUT/checks.json and OUT/gates.json, the rows rebuilt for the cut days as OUT/cut_<day>.parquet,
             the extreme values as OUT/extremes.json, and OUT/hourly_manifest.json when the first three gates pass. Gate 4 is
-            left unread (null) and gates.json says false
+            left unread (null): gates.json and checks.json say not passed, and the manifest's quality_status is unknown (failed
+            when another gate failed)
     gates   when somebody has read the extreme values: gate 4 and the verdict of all gates into OUT/gates.json. --causes is
             {"table_sha256": of the table, "extremes_sha256": of extremes.json, "values": [{"list": "price" or "share",
             "symbol", "trade_date", "cause": why the value is that far out, "explained": false when no cause was found}]},
-            one for every value of the two lists. One value that is not explained fails gate 4. A check is read once
+            one for every value of the two lists. One value that is not explained fails gate 4. A check is read once. The same
+            verdict is then put into checks.json and the manifest; gates.json is the file that decides
 
 Rows of a quarantined window are not built. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
 """
@@ -79,6 +81,7 @@ SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outsi
 #: the two lists of gate 4 that somebody reads, the file that holds them, and the count of bars the source contradicts itself in
 LISTS = {"price": "price of a bar to the day's close", "share": "share of a bar in the day's volume, one stock a date"}
 LIST_FILE, GATE_FOUR, OWN_RANGE = "extremes.json", "4 extreme values", "bars with open or close outside high and low"
+UNREAD, UNEXPLAINED = "gate_4_extreme_values_not_read", "gate_4_extreme_values_not_explained"
 #: the days of the cut-day proof and the sessions up to each that must not change (ALPHA_C38 section 3)
 CUT_DAYS, CUT_SESSIONS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"), 60
 STOCKS_PER_GROUP = 100                           # stocks in a row group of the hourly table
@@ -580,6 +583,29 @@ def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers
         return run_gates(raw, data, out, start, end, workers)
 
 
+def put(path: Path, text: str) -> None:
+    """The file is either the old one or the new one, never a part."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(path)
+
+
+def repeat_verdict(out: Path, said: dict) -> None:
+    """The verdict of the reading in checks.json and, when the first three gates passed, in the manifest."""
+    checks = json.loads((out / "checks.json").read_text())
+    checks["gates"][GATE_FOUR], checks["passed"] = said["gates"][GATE_FOUR], said["passed"]
+    put(out / "checks.json", json.dumps(checks, indent=1))
+    path = out / "hourly_manifest.json"
+    if not path.exists():
+        return
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    four = said["gates"][GATE_FOUR]["passed"]
+    manifest["warnings"] = [w for w in manifest["warnings"] if w != UNREAD] + ([] if four else [UNEXPLAINED])
+    manifest["quality_status"] = manifest["extra"]["quality_status_once_read"] if said["passed"] else "failed"
+    manifest["extra"]["gates"][GATE_FOUR], manifest["extra"]["checks_sha256"] = four, hash_file(out / "checks.json")
+    put(path, json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
+
+
 def sign_gates(out: Path, causes: Path) -> int:
     """Gate 4, from one written cause for each extreme value of the lists of the last check, and the verdict of all gates."""
     if not ((out / "gates.json").exists() and (out / LIST_FILE).exists()):
@@ -608,9 +634,8 @@ def sign_gates(out: Path, causes: Path) -> int:
                                     "values_read": sum(given.values()), "unexplained": unexplained, "causes": read["values"],
                                     "causes_sha256": hash_file(causes)}
         said["passed"] = all(gate["passed"] is True for gate in said["gates"].values())
-        part = out / f"gates.{os.getpid()}.part"
-        part.write_text(json.dumps(said, indent=1))
-        part.replace(out / "gates.json")
+        put(out / "gates.json", json.dumps(said, indent=1))      # first: the others never say more than the file that decides
+        repeat_verdict(out, said)
     print("gates.json", "passed" if said["passed"] else "FAILED", {name[0]: gate["passed"] for name, gate in said["gates"].items()})
     return 0 if said["passed"] else 4
 
@@ -619,6 +644,7 @@ def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: i
     import u0_hourly_second                       # the second program: it imports nothing of this one
 
     table = out / "hourly.parquet"
+    digest = hash_file(table)                     # of the table that the gates read, taken before the first of them
     daily = daily_rows(data, raw, start, end, more=("volume", "amount"))
     gates = {"1 the bars add up to the minutes": sum_gate(raw, table, daily, start, end, workers),
              "2 a second program": u0_hourly_second.compare(raw, table, data / MINUTES, data / "u0/security_master.parquet", start, end,
@@ -626,6 +652,8 @@ def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: i
              "3 cut days": cut_gate(raw, data, daily[DAILY], table, out, start, end, workers)}
     del daily
     extremes, coverage, what, against = panel_gates(raw, data, table, start, end)
+    if hash_file(table) != digest:
+        raise SystemExit(f"{table} changed while the gates ran: no verdict is written")
     listed = out / LIST_FILE
     listed.write_text(json.dumps({name: extremes[name] for name in LISTS.values()}, indent=1, default=str))
     gates |= {GATE_FOUR: {"passed": None, "note": "listed with what the minutes say; the command gates takes what a reader found",
@@ -634,9 +662,8 @@ def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: i
               "6 no accepted day leaves the panel's range, no row is late": what}
     built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
     passed = all(gate["passed"] for name, gate in gates.items() if name[0] in "12356")
-    digest = hash_file(table)
-    said = {"passed": passed, "tables": {"hourly bars": digest}, "panels": panel_hashes(data), "gates": gates,
-            "minutes against the daily panel": against}
+    said = {"passed": False, "all gates but the one that is read": passed, "tables": {"hourly bars": digest}, "panels": panel_hashes(data),
+            "gates": gates, "minutes against the daily panel": against}
     (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
     (out / "gates.json").write_text(json.dumps({"passed": False, "table": {"file": table.name, "sha256": digest}, "gates": gates}, indent=1, default=str))
     for name, gate in gates.items():
@@ -684,8 +711,9 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
                "gates": {name: gate["passed"] for name, gate in gates.items()}, "checks_sha256": hash_file(target.with_name("checks.json")),
                "cut_sha256": {day: gates["3 cut days"][day]["sha256"] for day in CUT_DAYS}})
     manifest.column_count = len(SCHEMA.names)    # the frame above holds the keys only
-    if not checks["passed"]:
-        manifest.quality_status = "failed"
+    manifest.extra["quality_status_once_read"] = manifest.quality_status
+    manifest.quality_status = "unknown" if checks["all gates but the one that is read"] else "failed"
+    manifest.warnings = (*manifest.warnings, UNREAD)
     manifest.write(target)
 
 
@@ -733,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["fetch", "build", "check", "gates", "capture"])
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument("--data", type=Path, default=DATA)
-    parser.add_argument("--out", type=Path, help="default: v1, or hourly_v1 with --hourly")
+    parser.add_argument("--out", type=Path, help=f"default: v1, or {HOURLY_OUT.name} with --hourly")
     parser.add_argument("--hourly", action="store_true", help="the hourly bars instead of the daily statistics (build, check)")
     parser.add_argument("--start", default="2012-01-04")
     parser.add_argument("--end", default="2025-08-29")

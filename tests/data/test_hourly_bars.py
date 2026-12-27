@@ -107,11 +107,16 @@ def test_a_missing_label_shortens_its_bar_and_a_day_without_a_trade_is_no_row() 
 
 
 @pytest.mark.parametrize("column", M.HOURLY_PRICES)
-def test_a_price_two_fen_outside_the_panel_is_outside_and_one_fen_is_not(column) -> None:
+def test_a_price_more_than_a_fen_outside_the_panel_is_outside_and_one_fen_is_not(script, column) -> None:
     low, high = np.array([9.5]), np.array([10.5])
-    for value, out in ((10.51, False), (10.52, True), (9.49, False), (9.48, True), (np.inf, True), (-np.inf, True)):
+    # one fen is 0.0101 with what a float adds: 1.1 fen is already too far
+    for value, out in ((10.51, False), (10.511, True), (10.52, True), (9.49, False), (9.489, True), (9.48, True), (np.inf, True), (-np.inf, True)):
         hours = pd.DataFrame(10.0, index=[0], columns=list(M.HOURLY)).assign(**{column: value})
         assert M.outside_range(hours, low, high).tolist() == [out], (column, value)
+    import u0_hourly_second
+
+    for value, out in ((10.51, False), (10.511, True), (9.49, False), (9.489, True)):
+        assert u0_hourly_second.outside({column: value}, 9.5, 10.5) == out, (column, value)
     empty = pd.DataFrame(np.nan, index=[0], columns=list(M.HOURLY))
     assert not M.outside_range(empty, low, high).any() and len(M.HOURLY_PRICES) == 16
 
@@ -239,14 +244,15 @@ def test_the_table_and_its_gates(script, tmp_path, monkeypatch) -> None:
     assert two["days set aside by the table"] == 0 and (out / "set_aside.csv").read_text() == "symbol,trade_date\n"
     gates = json.loads((out / "gates.json").read_text())
     assert gates == {"passed": False, "table": {"file": "hourly.parquet", "sha256": script.hash_file(out / "hourly.parquet")}, "gates": said["gates"]}
-    assert gates["gates"]["4 extreme values"]["passed"] is None and said["passed"]
+    assert gates["gates"]["4 extreme values"]["passed"] is None and not said["passed"] and said["all gates but the one that is read"]
     assert [name[0] for name in gates["gates"]] == list("123456") and all("passed" in gate for gate in gates["gates"].values())
     assert all(one[side]["days"] == 0 and one[side]["median bp"] is None for one in against["by exchange and year"].values() for side in ("highest", "lowest"))
-    assert manifest["warnings"] == [] and manifest["extra"]["second_program"] == {"stock_days": 18, "seed": 38, "drawing": two["drawing"]}
+    assert manifest["warnings"] == ["gate_4_extreme_values_not_read"] and manifest["extra"]["second_program"] == {"stock_days": 18, "seed": 38, "drawing": two["drawing"]}
     assert two["drawing"].startswith("40 stock-days of every year") and manifest["extra"]["daily_table_sha256"] in manifest["extra"]["cut_days"]
     assert five["by year"]["2016"] == {"rows": 12, "covered": 0.9167} and five["by year"]["2024"] == {"rows": 6, "covered": 1.0}   # the rejected day
     assert five["stocks delisted later"] == {"rows": 6, "covered": 1.0}
-    assert manifest["row_count"] == 18 and manifest["quality_status"] == "passed" and manifest["column_count"] == 31 and manifest["pit_violation_count"] == 0
+    assert manifest["row_count"] == 18 and manifest["column_count"] == 31 and manifest["pit_violation_count"] == 0
+    assert manifest["quality_status"] == "unknown" and manifest["extra"]["quality_status_once_read"] == "passed"
     assert manifest["extra"]["file_sha256"] == script.hash_file(out / "hourly.parquet") == said["tables"]["hourly bars"]
     assert manifest["extra"]["gates"]["3 cut days"] is True and manifest["start_date"] == "2016-01-04" and manifest["extra"]["license"] == "x"
     with pytest.raises(SystemExit, match="never written over"):
@@ -277,8 +283,8 @@ def test_where_the_minutes_fall_short_of_the_panel_is_counted_and_fails_nothing(
     assert rows.loc[("600000.SH", pd.Timestamp("2016-08-29")), [f"h{k}_high" for k in (1, 2, 3, 4)]].max() == pytest.approx(
         _minutes("2016-08-29", 0, base=20)["high"].max())                             # nothing is filled from the panel
     manifest = json.loads((out / "hourly_manifest.json").read_text())
-    assert [w.split(",")[0] for w in manifest["warnings"]] == [f"minute_prices_short_of_the_daily_panel {key}" for key in ("SH 2016", "SZ 2024")]
-    assert "highest on 25.00% (1 days" in manifest["warnings"][0] and manifest["quality_status"] == "warning"
+    assert [w.split(",")[0] for w in manifest["warnings"][:-1]] == [f"minute_prices_short_of_the_daily_panel {key}" for key in ("SH 2016", "SZ 2024")]
+    assert "highest on 25.00% (1 days" in manifest["warnings"][0] and manifest["extra"]["quality_status_once_read"] == "warning"
 
 
 def test_the_order_of_files_and_rows_does_not_matter(script, tmp_path, monkeypatch) -> None:
@@ -396,7 +402,8 @@ def test_a_later_failure_takes_the_manifest_away(script, tmp_path, monkeypatch) 
     monkeypatch.setattr(script, "MIN_UNIVERSE", 1.01)
     assert script.main(["check", *options]) == 4 and _failed(out) == {"5"}
     manifest = json.loads((out / "hourly_manifest.json").read_text())
-    assert manifest["quality_status"] == "failed" and manifest["warnings"] == ["coverage_of_the_scoring_universe_too_low"]
+    assert manifest["quality_status"] == "failed"
+    assert manifest["warnings"] == ["coverage_of_the_scoring_universe_too_low", "gate_4_extreme_values_not_read"]
     monkeypatch.setattr(script, "CUT_DAYS", ("2016-08-31", "2025-01-02"))        # a day outside the range is not passed
     assert script.main(["check", *options]) == 4 and "3" in _failed(out) and not (out / "hourly_manifest.json").exists()
     assert len(list(out.glob("hourly_manifest.superseded_*.json"))) >= 1
@@ -496,6 +503,8 @@ def test_a_list_of_days_set_aside_that_is_not_the_tables_fails(script, tmp_path,
     (out / "set_aside.csv").write_text("symbol,trade_date\n600000.SH,2016-08-29\n")
     assert script.main(["check", *options]) == 4 and _failed(out) == {"6"}
     assert _checks(out)["gates"]["6 no accepted day leaves the panel's range, no row is late"]["set aside in the table and not in the list, or the reverse"] == 2
+    manifest = json.loads((out / "hourly_manifest.json").read_text())           # no other gate and no PIT count says so
+    assert manifest["quality_status"] == "failed" and manifest["pit_violation_count"] == 0
 
 
 def _gate_one(out) -> dict:
@@ -834,6 +843,72 @@ def test_bars_that_leave_their_own_high_and_low_are_counted_by_year(script, tmp_
     manifest = json.loads((out / "hourly_manifest.json").read_text())
     assert manifest["extra"]["bars_outside_own_high_and_low"] == {"bars": 2, "by_year": {"2016": 1, "2024": 1}}
     assert any(w.startswith("bars_with_open_or_close_outside_high_and_low: 2 ") for w in manifest["warnings"])
+
+
+def test_a_file_of_minutes_for_which_the_raw_manifest_has_no_sha256_fails_gate_one(script, tmp_path, monkeypatch) -> None:
+    options, out = _store(script, tmp_path, monkeypatch)
+    raw = tmp_path / "raw/manifest.json"
+    said = json.loads(raw.read_text())
+    del said["files"]["data/stock_1m/SH/600000.parquet"]["sha256"]
+    raw.write_text(json.dumps(said))
+    path = tmp_path / "data/u0/minute_1m/v1/intraday_manifest.json"
+    daily = json.loads(path.read_text())
+    daily["extra"]["raw_manifest_sha256"] = script.hash_file(raw)
+    path.write_text(json.dumps(daily))
+    assert script.main(["build", *options]) == 0 and script.main(["check", *options]) == 4
+    assert _gate_one(out) == {"raw files that are not the raw manifest's": 1}
+
+
+def test_a_table_that_changes_while_the_gates_run_gets_no_verdict(script, tmp_path, monkeypatch) -> None:
+    options, out = _store(script, tmp_path, monkeypatch)
+    assert script.main(["build", *options]) == 0
+    right = script.panel_gates
+
+    def and_the_table_is_written_again(raw, data, table, start, end):
+        found = right(raw, data, table, start, end)
+        pd.read_parquet(table).to_parquet(table, index=False, compression="gzip")
+        return found
+    monkeypatch.setattr(script, "panel_gates", and_the_table_is_written_again)
+    with pytest.raises(SystemExit, match="changed while the gates ran"):
+        script.main(["check", *options])
+    assert not any((out / name).exists() for name in ("hourly_manifest.json", "gates.json", "checks.json", "extremes.json"))
+
+
+def test_the_second_program_reads_no_panel_row_after_the_last_day(script, tmp_path) -> None:
+    """The panel files go on into the quarantined window."""
+    import u0_hourly_second
+
+    days = pd.to_datetime(["2015-12-31", "2016-01-04", "2025-08-29", "2025-09-01"])
+    panel = pd.DataFrame({"symbol": "600000.SH", "trade_date": days, "low": 1.0, "high": 2.0})
+    for name in ("old", "new"):
+        panel.to_parquet(tmp_path / name, index=False)
+    ranges = u0_hourly_second.panel_ranges({"2012-01-04": tmp_path / "old", "2016-01-04": tmp_path / "new"}, ["600000.SH"], "2025-08-29")
+    assert sorted(day for _, day in ranges.index) == list(days[:3])
+
+
+def _verdicts(out) -> tuple:
+    manifest = json.loads((out / "hourly_manifest.json").read_text())
+    return _gates(out)["passed"], _checks(out)["passed"], manifest["quality_status"], manifest
+
+
+def test_no_file_looks_passed_before_the_values_are_read_and_all_say_the_same_after(script, tmp_path, monkeypatch) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    gates, checks, status, manifest = _verdicts(out)
+    assert (gates, checks, status) == (False, False, "unknown") and manifest["extra"]["gates"]["4 extreme values"] is None
+    assert script.main(["gates", *options, "--causes", str(_read(script, out, tmp_path / "causes.json"))]) == 0
+    gates, checks, status, manifest = _verdicts(out)
+    assert (gates, checks, status, manifest["warnings"]) == (True, True, "passed", [])
+    assert manifest["extra"]["gates"]["4 extreme values"] is True and manifest["extra"]["checks_sha256"] == script.hash_file(out / "checks.json")
+    assert _checks(out)["gates"]["4 extreme values"] == _gates(out)["gates"]["4 extreme values"]
+
+
+def test_a_value_that_is_not_explained_leaves_all_three_not_passed(script, tmp_path, monkeypatch) -> None:
+    options, out = _checked(script, tmp_path, monkeypatch)
+    causes = _read(script, out, tmp_path / "causes.json", change=lambda values: values[0].update(explained=False))
+    assert script.main(["gates", *options, "--causes", str(causes)]) == 4
+    gates, checks, status, manifest = _verdicts(out)
+    assert (gates, checks, status) == (False, False, "failed")
+    assert manifest["warnings"] == ["gate_4_extreme_values_not_explained"] and manifest["extra"]["gates"]["4 extreme values"] is False
 
 
 def test_hourly_bars_of_a_quarantined_range_are_not_built(script, tmp_path) -> None:

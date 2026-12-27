@@ -53,11 +53,13 @@ def outside(values: dict, low: float, high: float) -> bool:
     return any(price > high + RANGE or price < low - RANGE for price in prices)
 
 
-def panel_ranges(panels: dict, symbols: list[str]) -> pd.DataFrame:
-    """Low and high by stock and day; ``panels`` maps the first day of each panel file to its path."""
+def panel_ranges(panels: dict, symbols: list[str], end: str) -> pd.DataFrame:
+    """Low and high by stock and day up to ``end``; ``panels`` maps the first day of each panel file to its path. The files
+    go on into the quarantined window, whose rows are not read."""
     days, parts = sorted(panels), []
     for first, after in zip(days, [*days[1:], None]):
-        part = pd.read_parquet(panels[first], columns=["symbol", "trade_date", "low", "high"], filters=[("symbol", "in", symbols)])
+        part = pd.read_parquet(panels[first], columns=["symbol", "trade_date", "low", "high"],
+                               filters=[("symbol", "in", symbols), ("trade_date", "<=", pd.Timestamp(end))])
         mine = part["trade_date"] >= pd.Timestamp(first)
         parts.append(part[mine if after is None else mine & (part["trade_date"] < pd.Timestamp(after))])
     return pd.concat(parts).set_index(["symbol", "trade_date"])
@@ -94,7 +96,7 @@ def compare(raw: Path, table: Path, daily: Path, master: Path, start: str, end: 
     looked = pd.concat([sample, beside], ignore_index=True)
     symbols = sorted(set(looked["symbol"])) or [""]          # an empty list is not a filter
     held = pd.read_parquet(table, filters=[("symbol", "in", symbols)]).set_index(keys)
-    ranges = panel_ranges(panels, symbols)
+    ranges = panel_ranges(panels, symbols, end)
     absent = differ = found_aside = 0
     worst, examples = 0.0, []
     for row in looked.itertuples(index=False):
