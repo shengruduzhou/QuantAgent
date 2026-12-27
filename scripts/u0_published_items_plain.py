@@ -21,12 +21,15 @@ NONE = float("nan")
 class Stock:
     """One stock's rows as lists over all sessions, nan where nothing is known."""
 
-    def __init__(self, rows: pd.DataFrame, shares: pd.DataFrame | None, members: pd.DataFrame | None, listed, place: dict, calendar: dict):
+    def __init__(self, rows: pd.DataFrame, shares: pd.DataFrame | None, members: pd.DataFrame | None, listed, place: dict, calendar: dict, records: pd.DataFrame | None):
         size = len(place)
         (self.close, self.high, self.low, self.raw, self.ret, self.volume, self.turnover, self.amount, self.cap, self.age,
          self.listed, self.tradable) = (np.full(size, NONE) for _ in range(12))
         self.traded, self.universe, self.dividend = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool), {}
-        self.unknown_payment = []                # sessions on which the factor moved and the dividend records do not say why
+        #: sessions of which nobody knows whether they paid, or which paid without the panel saying so, each with the reason
+        self.unknown_payment = {}
+        cash_records = [] if records is None or pd.isna(listed) else sorted((day, paid) for day, paid in zip(records["ex_date"], records["cash_dividend_per_share"]) if paid > 0 and day >= listed)
+        row_before = factor_before = None
         self.industries = [] if members is None else sorted(zip(*(members[c] for c in ("start_date", "end_date", "available_at", "industry"))), key=lambda r: r[0])
         total, tradable = (self._shares(shares, c) for c in ("total_shares", "listed_a_shares"))
         opened = None if pd.isna(listed) else min((n for d, n in calendar.items() if d >= listed), default=None)
@@ -52,8 +55,22 @@ class Stock:
                 self.ret[j] = last_close / self.close[j - 1] - 1
             if basis == "corporate_action" and cash > 0:
                 self.dividend[j] = cash * shares_before
-            if basis == "factor_value_equivalent":
-                self.unknown_payment.append(j)
+            since_row_before = [paid for ex_day, paid in cash_records if ex_day <= day and (row_before is None or ex_day > row_before)]
+            if basis == "corporate_action":
+                if abs(sum(since_row_before) - cash) > 1e-9:
+                    raise ValueError(f"the panel and the dividend table have another cash on {day}: the text does not know this case")
+            elif basis == "factor_value_equivalent":
+                self.unknown_payment[j] = "marked"
+            elif row_before is None:
+                if day > listed:                 # listed before: neither this day nor one before it was seen
+                    self.unknown_payment[j] = "first row"
+                elif since_row_before:
+                    self.unknown_payment[j] = "record only"
+            elif abs(factor / factor_before - 1) > 1e-9:
+                self.unknown_payment[j] = "moved"
+            elif since_row_before:
+                self.unknown_payment[j] = "record only"
+            row_before, factor_before = day, factor
             if opened is not None:
                 if day >= listed:
                     self.age[j] = (day - listed).days
@@ -146,11 +163,11 @@ def illiquidity(s: Stock, j: int) -> float:
 class Everyone:
     """What is made of all stocks together, a day at a time."""
 
-    def __init__(self, panel, shares, membership, listed, calendar):
+    def __init__(self, panel, shares, membership, listed, calendar, dividends):
         self.sessions = sorted(panel["trade_date"].unique())
         place, days = {d: n for n, d in enumerate(self.sessions)}, {d: n for n, d in enumerate(calendar)}
-        by = [dict(tuple(f.groupby("symbol"))) for f in (shares, membership)]
-        self.stocks = [Stock(rows, by[0].get(symbol), by[1].get(symbol), listed.get(symbol, pd.NaT), place, days) for symbol, rows in panel.groupby("symbol", sort=True)]
+        by = [dict(tuple(f.groupby("symbol"))) for f in (shares, membership, dividends)]
+        self.stocks = [Stock(rows, by[0].get(symbol), by[1].get(symbol), listed.get(symbol, pd.NaT), place, days, by[2].get(symbol)) for symbol, rows in panel.groupby("symbol", sort=True)]
         size = len(self.sessions)
         self.returns, weights = [[] for _ in range(size)], [[] for _ in range(size)]
         weighted = [[] for _ in range(size)]
@@ -319,7 +336,8 @@ def _months(out: dict[str, float], s: Stock, j: int, market: Everyone) -> None:
 
 
 def _dividends(out: dict[str, float], s: Stock, j: int) -> None:
-    """On a day of ``unknown_payment`` nobody knows whether cash was paid: such a day in (t-250, t] leaves no yield, one in (t-500, t] no start and no stop."""
+    """A day of ``unknown_payment`` in (t-250, t] leaves no yield, one in (t-500, t] no start and no stop; so does a first row of a stock listed before it
+    that lies after the window's first day, since the days before that row were not seen either."""
     if s.listed[j] >= 249 and not any(j - 250 < d <= j for d in s.unknown_payment):    # it was on the list on the first of the 250 sessions
         out["dividend_yield"] = fsum(cash for d, cash in s.dividend.items() if j - 250 < d <= j) / s.cap[j]
     if s.listed[j] >= 499 and not any(j - 500 < d <= j for d in s.unknown_payment):
@@ -342,7 +360,7 @@ def _others(out: dict[str, float], s: Stock, j: int, stocks: list[Stock], indust
     peers = [x for x, name in zip(stocks, industries) if mine is not None and name == mine and x.universe[j]]
     sizes = [log(x.cap[j]) for x in peers if not isnan(x.cap[j])]
     out["size_ia"] = log(s.cap[j]) - mean(sizes) if len(sizes) >= 5 else NONE
-    year = [x.close[j - 20] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250]) and trades(x, j - 249, j - 20) >= 172.5]
+    year = [x.close[j - 20] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250] + x.close[j - 20]) and trades(x, j - 249, j - 20) >= 172.5]
     out["industry_250_20"] = mean(year) if len(year) >= 5 else NONE
     for name, k in (("industry_120", 120), ("industry_leaders_20", 20)):
         found = [(x.cap[j - k], x.close[j] / x.close[j - k] - 1) for x in peers if j >= k and not isnan(x.cap[j - k] + x.close[j - k]) and trades(x, j - k + 1, j) >= 0.75 * k]

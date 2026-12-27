@@ -3,8 +3,9 @@
   build   one float32 array for each item, stocks x sessions from 2016-01-04 to 2025-08-29, into <data>/u0/published_items_v1/;
           refused when the names are not those of the item-by-item table (--catalogue)
   check   P0 to P3, the figures of P4, and P6 to checks.json beside them; when P0, P1 and P2 pass, the manifest without which nothing can be loaded; proof.json last
-  gates   when somebody has read the extremes: P0 to P6 to gates.json, which a study reads beside the hash of the table. --causes is a json file
-          {"checks_sha256": of the checks.json that was read, "items": {name: {"cause": why its values are that far out, "fault": whether one of them is wrong}}}
+  gates   P0 to P6 to gates.json, which a study reads beside the hash of the table. It passes when somebody has read the extremes: --causes is a json file
+          {"checks_sha256": of the checks.json that was read, "items": {name: {"cause": why its values are that far out, "fault": whether one of them is wrong}}};
+          without it P4 is null and gates.json waits: it may be written again
 
 P0 the inputs are those of ``fields.build`` · P1 the plain program of u0_published_items_plain.py on random stock-days · P2 the same from
 files cut on four days, whose values are kept in cut_days.parquet: control 3 of ALPHA_C37 ranks and scores those · P3 coverage in the universe that is scored ·
@@ -39,6 +40,13 @@ INPUTS = {fields.PANELS["2012-01-04"]: "183026a2c512155fe1422b2102179bb49c9a39ec
           fields.PANELS["2016-01-04"]: "ce4510b18b517e993a6e2644756dd0db965ad1f6b0cc1e20d24bb9cf2fa80b30",
           SHARES: "457564722f3f1b5a5b99444eaf604188ab9fc4238b37f5d14e59fbbd4d22f0a3", INDUSTRIES: "8073d05d742393d37a31ce3984e820c41a116aaf4f3cd2e9b6e4cc8beb83b3c9",
           CALENDAR: "eea3e0ef0a541a62d13d997eae28273b94b7f2a0a4e669b94fb843cc32942050", MASTER: "d0bd61a7b4d2f7beda9314cbbd48929c4c32749f794402bcefd8672e96253f12"}
+#: the dividend table that both panels were built with; the newer ones from the same source are others
+DIVIDENDS = "u0/pit/corporate_actions.parquet"
+INPUTS[DIVIDENDS] = "4ddf92bb6b408cf5fcabf796808b2e306d2d9f050a9485f48c65c8b79c5b0c02"
+#: the days without a mark that ALPHA_C37 section 12 (A, B) knows to exist. No rule reads them: what is found is held against them, and another one stops the run
+NO_MARK = {"moved": {("000033.SZ", "2017-05-24"), ("000553.SZ", "2016-10-17"), ("002018.SZ", "2016-04-15"), ("002652.SZ", "2016-04-21"), ("300331.SZ", "2016-05-31"), ("600120.SH", "2016-06-30")},
+           "record only": {("600710.SH", "2017-06-09"), ("689009.SH", "2024-05-24"), ("689009.SH", "2025-06-13")}}
+REASONS = {pi.MARKED: "marked", pi.MOVED: "moved", pi.NOT_ENTERED: "record only", pi.NOT_SEEN: "first row"}
 PAIRS, SEED, WORKERS = 400, 37, 8
 QUANTILES, EXTREMES, LEAST_COVERAGE, ALIKE, EVERY = (0.001, 0.01, 0.5, 0.99, 0.999), 20, 0.6, 0.99, 5
 UNCHECKED, STOCKS, SESSIONS, CHECKS, MANIFEST, GATES = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "checks.json", "manifest.json", "gates.json"
@@ -82,13 +90,13 @@ def known_memberships(rows: pd.DataFrame, calendar: pd.DatetimeIndex, day: pd.Ti
 
 
 def until(world: dict, day: pd.Timestamp) -> dict:
-    """What was known at 22:00 of a day, by ``available_at`` where a source has it."""
+    """What was known at 22:00 of a day, by ``available_at`` where a source has it; a dividend by its ex-day, which comes after its notice."""
     panel = world["panel"][world["panel"]["trade_date"] <= day]
     if "available_at" in panel:
         panel = panel[panel["available_at"] <= day + fields.DECISION].drop(columns="available_at")
     return dict(panel=panel, shares=world["shares"][world["shares"]["available_at"] <= day + fields.DECISION],
                 membership=known_memberships(world["membership"], world["calendar"], day), listed=world["listed"].where(world["listed"] <= day),
-                calendar=world["calendar"][world["calendar"] <= day])
+                calendar=world["calendar"][world["calendar"] <= day], dividends=world["dividends"][world["dividends"]["ex_date"] <= day])
 
 
 def read(data: Path, last: str = LAST_DAY, columns: list[str] = pi.COLUMNS) -> dict:
@@ -99,7 +107,8 @@ def read(data: Path, last: str = LAST_DAY, columns: list[str] = pi.COLUMNS) -> d
     master = pd.read_parquet(data / MASTER, columns=["symbol", "listing_date"]).drop_duplicates("symbol")
     days = pd.read_parquet(data / CALENDAR, columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     world = dict(panel=fields.panel_rows(data, HISTORY, last, [*columns, "available_at"]), shares=pd.read_parquet(data / SHARES), membership=pd.read_parquet(data / INDUSTRIES),
-                 listed=pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar=pd.DatetimeIndex(days).sort_values().unique())
+                 listed=pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar=pd.DatetimeIndex(days).sort_values().unique(),
+                 dividends=pd.read_parquet(data / DIVIDENDS, columns=["symbol", "ex_date", "cash_dividend_per_share"]))
     return until(world, pd.Timestamp(last))
 
 
@@ -116,6 +125,7 @@ def cmd_build(args: argparse.Namespace) -> None:
     loaded, before, code, catalogue, started = code_files(), pinned(args.data), code_state(), hash_file(args.catalogue), perf_counter()
     with aside(args.out) as unfinished:
         p = pi.trading(**read(args.data))
+        only_what_is_registered(unknown_payments(p))
         first = first_of(p.sessions)
 
         def make(name: str, shape: tuple[int, int]) -> np.ndarray:
@@ -139,11 +149,27 @@ def cmd_build(args: argparse.Namespace) -> None:
     print(f"{args.out}: {len(p.symbols)} stocks x {len(p.sessions) - first} sessions x {len(hashes) - 2} items", usage(started))
 
 
+def unknown_payments(p: pi.Trading) -> dict[str, list]:
+    """By reason, the stocks and days of which it is not known whether they paid cash; of the days up to a first row only that row."""
+    out = {}
+    for code, reason in REASONS.items():
+        there = p.not_known == code
+        row, column = np.nonzero(there & ~np.pad(there[:, 1:], ((0, 0), (0, 1))) if code == pi.NOT_SEEN else there)
+        out[reason] = [[p.symbols[i], str(p.sessions[j].date())] for i, j in zip(row, column)]
+    return out
+
+
+def only_what_is_registered(found: dict[str, list]) -> None:
+    for reason, days in NO_MARK.items():
+        if other := {tuple(x) for x in found[reason]} ^ days:
+            raise SystemExit(f"stop and ask: ALPHA_C37 section 12 has other days that are '{reason}' than the panels: {sorted(other)}")
+
+
 # -- the gates ------------------------------------------------------------------------------------------
 
 def same_inputs(p: pi.Trading, world: dict, at_once: int = 600) -> dict:
     """P0: prices, shares, universe and industries are those of ``fields.build``, for every stock."""
-    different, cells = {}, 0
+    different, cells, world = {}, 0, {name: x for name, x in world.items() if name != "dividends"}
     for start in range(0, len(p.symbols), at_once):
         some = p.symbols[start:start + at_once]
         panel = world["panel"][world["panel"]["symbol"].isin(some)]
@@ -164,8 +190,8 @@ def same_inputs(p: pi.Trading, world: dict, at_once: int = 600) -> dict:
     return {"passed": cells > 0 and not any(different.values()), "traded_cells": cells, "different_cells": different}
 
 
-def against_the_plain_program(items: pi.Items, world: dict, universe: np.ndarray, pairs: int = PAIRS) -> dict:
-    """P1. ``universe`` is on the sessions of the table."""
+def against_the_plain_program(items: pi.Items, world: dict, universe: np.ndarray, unknown: dict[str, list], pairs: int = PAIRS) -> dict:
+    """P1. ``universe`` is on the sessions of the table. Of ``unknown_payments`` every one must be found by both programs."""
     everyone, rng = Everyone(**world), np.random.default_rng(SEED)
     first = len(everyone.sessions) - len(items.sessions)
     row, column = np.nonzero(universe)
@@ -181,7 +207,14 @@ def against_the_plain_program(items: pi.Items, world: dict, universe: np.ndarray
             if not same(name, ours, x):
                 said["disagree"] += 1
                 worst.append([name, items.symbols[i], str(items.sessions[j].date()), ours, x])
-    return {"passed": all(x["both"] and not x["disagree"] for x in out.values()), "pairs": len(pick), "seed": SEED, "items": out, "disagreements": worst[:200]}
+    again: dict[str, list] = {reason: [] for reason in REASONS.values()}
+    for symbol, stock in zip(items.symbols, everyone.stocks):
+        for j, reason in stock.unknown_payment.items():
+            again[reason].append([symbol, str(everyone.sessions[j].date())])
+    late = [x for x in unknown["first row"] if x[1] != str(everyone.sessions[0].date())]            # the panels begin with the others
+    return {"passed": all(x["both"] and not x["disagree"] for x in out.values()) and again == unknown, "pairs": len(pick), "seed": SEED, "items": out, "disagreements": worst[:200],
+            "unknown_payments": {"both_programs_agree": again == unknown, "marked": len(unknown["marked"]), "moved": unknown["moved"], "record_only": unknown["record only"],
+                                 "stocks_first_seen_after_their_listing": len(late), "first_rows": late}}
 
 
 def differing(whole: np.ndarray, again: np.ndarray, rows: np.ndarray) -> tuple[int, int]:
@@ -318,13 +351,15 @@ def cmd_check(args: argparse.Namespace) -> None:
         if not (p.symbols.equals(items.symbols) and p.sessions[first:].equals(items.sessions)):
             raise SystemExit("the table has another grid than its inputs")
         planned = dict.fromkeys(pi.ITEMS, len(p.symbols) * sum(int((p.sessions[first:] <= pd.Timestamp(cut)).sum()) for cut in cut_days.CUTS))
+        unknown = unknown_payments(p)
+        only_what_is_registered(unknown)
         said("P0", same_inputs(p, world))
         universe, small = p.universe[:, first:].copy(), scored(p, world["panel"], first, eligible)
         result["P3"], result["P4"] = described(items, p, first, small)
         result["P6"], result["cost_cap"] = alike(items, small), cap_binds(p, first)
         result["cells"] = {"study_universe": int(universe.sum()), "scored": int(small.sum())}
         del p                                    # each large thing goes before the next one comes: the last cut needs the room
-        said("P1", against_the_plain_program(items, world, universe, args.pairs))
+        said("P1", against_the_plain_program(items, world, universe, unknown, args.pairs))
         del world
         said("P2", from_truncated_files(items, lambda day: read(args.data, day), args.cuts, args.workers, unfinished))
         result["below_least_coverage"] = [name for name, x in result["P3"].items() if not x["enough"]]
@@ -332,13 +367,16 @@ def cmd_check(args: argparse.Namespace) -> None:
         result["code_sha256"] = unchanged(before, lambda: pinned(args.data), loaded)
         result["runtime"], result["limit"] = usage(started), LIMIT
         write_json(unfinished / CHECKS, result)
-        proven = write_proof(unfinished, all(gates.values()), {name: sum(x["cells_compared"].get(name, 0) for x in cuts.values()) for name in result["P2"]["columns"]}, planned, list(cuts),
-                             before, {f"{where}/{name}": sha for name, sha in result["table_sha256"].items() if name.endswith(".npy")}, result["code_sha256"])
-        if proven:
+        cells = {name: sum(x["cells_compared"].get(name, 0) for x in cuts.values()) for name in result["P2"]["columns"]}
+        good, stored = all(gates.values()) and cut_days.complete(cells, planned, list(cuts)), args.out / UNCHECKED
+        if good:
             about["extra"]["gates"], about["quality_status"], about["pit_violation_count"] = {**gates, "checks_sha256": hash_file(unfinished / CHECKS)}, "passed", 0
             about["warnings"] = [*about["warnings"], *(f"coverage_below_{LEAST_COVERAGE}_in_some_year:{name}" for name in result["below_least_coverage"])]
             write_json(unfinished / MANIFEST, about)
-            print(MANIFEST, hash_file(unfinished / MANIFEST))
+            stored = unfinished / MANIFEST
+            print(MANIFEST, hash_file(stored))
+        # a study registers the table by its manifest, which holds the sha256 of every array
+        proven = write_proof(unfinished, good, cells, planned, list(cuts), before, {f"{where}/{stored.name}": hash_file(stored)}, result["code_sha256"])
         for name in results:                     # a check that was stopped here left no proof, so its other files count for nothing
             (args.out / name).unlink(missing_ok=True)
             if (unfinished / name).exists():
@@ -360,38 +398,63 @@ def by_hand(items: pi.Items) -> dict:
     return {"passed": figures > 0 and not wrong, "stock_days": len(BY_HAND), "figures": figures, "wrong": wrong}
 
 
+def causes_of(said: dict, checks_sha256: str) -> dict:
+    """P4: somebody has read the extremes of every item, named their cause, and found no value that is wrong."""
+    if said["checks_sha256"] != checks_sha256:
+        raise SystemExit("the causes belong to other extremes than those of checks.json")
+    if lost := sorted(set(said["items"]) ^ set(pi.ITEMS)) or [name for name, x in said["items"].items() if not x["cause"].strip() or not isinstance(x["fault"], bool)]:
+        raise SystemExit(f"no cause for the extremes of {lost}")
+    faults = [name for name, x in said["items"].items() if x["fault"]]
+    return {"passed": not faults, "faults": faults, "causes": {name: x["cause"] for name, x in said["items"].items()}}
+
+
+def not_of_one_run(args: argparse.Namespace, name: str, checks: dict, proof: dict) -> list[str]:
+    """What in the folder does not come from the check of the table that its manifest ``name`` describes."""
+    extra = json.loads((args.out / name).read_text(encoding="utf-8"))["extra"]
+    rebuilt, about, cuts = hash_file(args.out / REBUILT), checks["P2"]["rebuilt_values"], checks["P2"]["cuts"]
+    cells = {item: {"cells": sum(x["cells_compared"].get(item, 0) for x in cuts.values())} for item in pi.ITEMS}
+    agree = {
+        f"the table of {CHECKS}": extra["file_sha256"] == checks["table_sha256"],
+        f"{CHECKS}, by the manifest": name == UNCHECKED or extra["gates"].get("checks_sha256") == hash_file(args.out / CHECKS),
+        f"the days of {CHECKS}": tuple(cuts) == cut_days.CUTS, f"the days of {PROOF}": tuple(proof.get("days", ())) == cut_days.CUTS,
+        f"the stock-days of P1 in {CHECKS}": checks["P1"]["pairs"] == args.pairs,
+        f"the cells of {PROOF}": proof.get("columns") == cells,
+        f"the inputs and the code of {PROOF}": proof.get("inputs") == checks["inputs"] == extra["inputs"] and proof.get("code") == checks["code_sha256"],
+        f"the table of {PROOF}": proof.get("outputs") == {f"{name_under(args.data, args.out)}/{name}": hash_file(args.out / name)},
+        REBUILT: about == {**about, "file": REBUILT, "sha256": rebuilt} and proof.get("values") == {"file": REBUILT, "sha256": rebuilt}}
+    return [what for what, good in agree.items() if not good]
+
+
 def cmd_gates(args: argparse.Namespace) -> None:
     """P0, P1, P2, P4 and P5 can fail the table. An item with too little coverage drops out of a study (P3), and P6 only names what is alike."""
-    where, target = name_under(args.data, args.out), args.out / GATES
-    if target.exists():
+    target = args.out / GATES
+    if target.exists() and json.loads(target.read_text(encoding="utf-8"))["gates"]["P4"]["passed"] is not None:
         raise SystemExit(f"refusing to overwrite: {target} is there")
-    code_state()
-    checks, proof, causes = (json.loads(path.read_text(encoding="utf-8")) for path in (args.out / CHECKS, args.out / PROOF, args.causes))
-    if causes["checks_sha256"] != hash_file(args.out / CHECKS):
-        raise SystemExit("the causes belong to other extremes than those of checks.json")
-    if other := set(causes["items"]) ^ set(pi.ITEMS):
-        raise SystemExit(f"no cause for the extremes of {sorted(other)}")
-    if unread := [name for name, x in causes["items"].items() if not x["cause"].strip() or not isinstance(x["fault"], bool)]:
-        raise SystemExit(f"no cause for the extremes of {unread}")
+    state = code_state()
+    checks, proof = (json.loads((args.out / name).read_text(encoding="utf-8")) for name in (CHECKS, PROOF))
+    extremes = {"values": sum(len(x["extremes"]) for x in checks["P4"].values()), "checks_sha256": hash_file(args.out / CHECKS)}
+    if args.causes is None:
+        read = {"passed": None, "waits": "for somebody who reads the extremes and names their causes", **extremes}
+    else:
+        read = {**causes_of(json.loads(args.causes.read_text(encoding="utf-8")), extremes["checks_sha256"]), **extremes}
     name = MANIFEST if (args.out / MANIFEST).exists() else UNCHECKED
     items = pi.load(args.out, hash_file(args.out / name), name)
-    if json.loads((args.out / name).read_text(encoding="utf-8"))["extra"]["file_sha256"] != checks["table_sha256"]:
-        raise SystemExit("the checks belong to another table")
-    faults = [item for item, x in causes["items"].items() if x["fault"]]
+    if other := not_of_one_run(args, name, checks, proof):
+        raise SystemExit(f"the files do not belong together: {'; '.join(other)}")
     gates = {
         "P0": checks["P0"],
         "P1": {"passed": checks["P1"]["passed"], "stock_days": checks["P1"]["pairs"], "seed": checks["P1"]["seed"], "values_compared": sum(x["both"] for x in checks["P1"]["items"].values()),
-               "disagree": sum(x["disagree"] for x in checks["P1"]["items"].values())},
+               "disagree": sum(x["disagree"] for x in checks["P1"]["items"].values()), "unknown_payments": checks["P1"]["unknown_payments"]},
         "P2": {"passed": checks["P2"]["passed"] and proof["passed"], "proof_sha256": hash_file(args.out / PROOF),
                "days": {day: {"sessions": x["sessions"], "stocks": x["stocks"], "cells_compared": sum(x["cells_compared"].values()), "different_cells": sum(x["different_cells"].values())}
                         for day, x in checks["P2"]["cuts"].items()}},
         "P3": {"passed": True, "least_coverage_of_each_year": LEAST_COVERAGE, "universe": "the stocks that are scored", "drop_out": checks["below_least_coverage"],
                "by_year": {item: x["by_year"] for item, x in checks["P3"].items()}},
-        "P4": {"passed": not faults, "values_read": sum(len(x["extremes"]) for x in checks["P4"].values()), "faults": faults, "causes": {item: x["cause"] for item, x in causes["items"].items()}},
+        "P4": read,
         "P5": by_hand(items),
         "P6": {"passed": True, "threshold": checks["P6"]["threshold"], "alike": checks["P6"]["pairs"]}}
     passed = name == MANIFEST and all(gate["passed"] for gate in gates.values())
-    write_json(target, {"passed": passed, "table": {"file": f"{where}/{name}", "sha256": hash_file(args.out / name)}, "gates": gates})
+    write_json(target, {"passed": passed, "table": {"file": name, "sha256": hash_file(args.out / name)}, "gates": gates, "checked_at_commit": checks["commit"], **state})
     print(GATES, hash_file(target), "passed" if passed else "FAILED", {gate: x["passed"] for gate, x in gates.items()})
     if not passed:
         raise SystemExit(3)
@@ -410,8 +473,6 @@ def main() -> None:
     args.out = args.out or args.data / pi.FOLDER
     if args.command == "build" and args.catalogue is None:
         parser.error("build needs --catalogue")
-    if args.command == "gates" and args.causes is None:
-        parser.error("gates needs --causes")
     {"build": cmd_build, "check": cmd_check, "gates": cmd_gates}[args.command](args)
 
 

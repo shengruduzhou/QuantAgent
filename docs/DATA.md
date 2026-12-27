@@ -383,10 +383,12 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
 - **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，71 项；**程序已写成，表尚未建**）：`scripts/u0_published_items.py build --catalogue <对照表> | check | gates --causes <极端值的原因>`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
-  定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历与主表（sha256 固定）。
+  定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历、主表与 r33 所用的分红送转记录表 `u0/pit/corporate_actions.parquet`（sha256 固定）。
   市值一律是最近一个有成交日的收盘价 × 当日总股本：停牌日的 `size` 不随停牌期间的股本或除权变动（停牌股票不在股票池内）。股息只认分红记录能解释因子变动的除权日。
   执行面板标为 `factor_value_equivalent` 的日子（没有记录，或记录不能解释因子的变动；2014 年以来 203 次，其中 106 次没有记录）不知道有没有现金分红：最近 250 个交易日内有这样的日子时 `dividend_yield` 缺失，500 个交易日内有时 `dividend_start`、`dividend_stop` 缺失（ALPHA_C37 §12）。
-  `check` 通过后才写 `manifest.json`，最后写 `proof.json`；`gates` 在二十个极端值逐个看过原因之后写 `gates.json`（P0–P6）。覆盖按打分宇宙算。研究只经 `published_items.load` 读取。没有计算过任何一项与其后收益的关系。
+  另有三种面板没有标记的日子同样处理：（甲）复权因子与该股票上一行不同，6 次；（乙）记录表有现金分红而面板没有记入，算在除权日或其后的第一行，3 次；（丙）早已上市的股票在面板第一行及以前。
+  两套程序各自找出这些日子，必须相同；（甲）（乙）与登记的 9 次不同即停止，先问。不用记录表补算金额，不改面板。
+  `check` 通过后才写 `manifest.json`，最后写 `proof.json`；`gates` 写 `gates.json`（P0–P6）：清单、检查结果、证明与重建值必须出自同一次运行；没有 `--causes` 时 P4 为 null，二十个极端值逐个看过原因之后再写才通过。覆盖按打分宇宙算。研究只经 `published_items.load` 读取。没有计算过任何一项与其后收益的关系。
 - **158 个量价库因子的截断日证明** `u0/library_cut_days_v1/`（ALPHA_C37 对照 ③；**尚未运行**）：`scripts/u0_library_cuts.py day --day <日> --work <文件夹>`（一日一个进程），再 `collect`；四个截断日各用当日 22:00 已知的行，
   从原始日线起由原来的程序重建（15 个基础特征在 `scoring_panel.parquet`，其余在两个因子文件），与 r33 逐位比较。只说明程序不看未来，不说明 r33 的行从未被修订。
   股息只取 `ca_basis = corporate_action`（有分红记录且与复权因子相符）；`factor_value_equivalent` 只是因子台阶的价值，不算股息。

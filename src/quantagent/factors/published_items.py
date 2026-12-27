@@ -46,8 +46,13 @@ PEERS, LEADERS = 5, (3, 10)                      # stocks that an industry must 
 COLUMNS = ["symbol", "trade_date", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st", "is_suspended", "suspension_status",
            "delisting_writeoff", "buy_excluded", "ca_cash_per_share", "ca_basis"]
 #: what the panel says of a day on which the adjustment factor moved: a dividend record explains the step, and its cash is that of the record; or none
-#: does (there is no record, or one that does not fit), and whether cash was paid is not known (ALPHA_C37 section 12)
+#: does (there is no record, or one that does not fit)
 DIVIDEND, UNEXPLAINED = "corporate_action", "factor_value_equivalent"
+#: Why it is not known, or not entered, whether a day paid cash (ALPHA_C37 section 12): the panel marks a step as unexplained; the factor is another than on
+#: the stock's row before and the panel says nothing; the dividend table has cash and the panel says nothing; the day is not after the first row of a stock
+#: that was listed before it (a first row cannot be marked)
+MARKED, MOVED, NOT_ENTERED, NOT_SEEN = 1, 2, 3, 4
+A_STEP = 1e-9                                    # that the panel's builder takes for one
 
 
 @dataclass(frozen=True)
@@ -134,13 +139,13 @@ ITEMS: dict[str, Item] = {
     "season_23": Item("mean of r(500>480) and r(750>730)", "return", "Heston & Sadka 2008; HQZ B.1.3.12", "shortened: HQZ take years two to five"),
     "season_other_23": Item("mean of the returns of 22 spans: 11 cut the same way from sessions 480 to 250 ago and 11 from 730 to 500 ago", "return", "Heston & Sadka 2008; HQZ B.1.3.12",
                             "shortened: HQZ take years two to five"),
-    # dividends, by the ex-day; missing when the stock was not listed on every session looked at, or when the factor moved on one of them and no dividend
-    # record explains it, whatever else is on record: nobody knows then whether it paid
+    # dividends, by the ex-day; missing when the stock was not listed on every session looked at, or when it is not known of one of them whether it paid
+    # cash (MARKED to NOT_SEEN above), whatever else is on record
     "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, each times the total shares of the session before it / (raw close x total shares); "
-                           "missing with an unexplained step of the adjustment factor in those sessions", "per year",
+                           "missing when it is not known of one of those sessions whether it paid", "per year",
                            "Litzenberger & Ramaswamy 1982; LWZ 28", "LWZ: over the market value at the end of the year"),
-    "dividend_start": Item("1 with a dividend in the last 250 sessions and none in the 250 before, else 0; missing with an unexplained step in the 500", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 25", "LWZ: calendar years"),
-    "dividend_stop": Item("1 with no dividend in the last 250 sessions and one in the 250 before, else 0; missing with an unexplained step in the 500", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 26", "LWZ: calendar years"),
+    "dividend_start": Item("1 with a dividend in the last 250 sessions and none in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 25", "LWZ: calendar years"),
+    "dividend_stop": Item("1 with no dividend in the last 250 sessions and one in the 250 before, else 0; missing when it is not known of one of the 500 whether it paid", "0 or 1", "Michaely, Thaler & Womack 1995; LWZ 26", "LWZ: calendar years"),
 }
 PAST = {"r_80_20": (80, 20), "r_140_20": (140, 20), "r_200_20": (200, 20), "r_250_20": (250, 20), "r_20_0": (20, 0), "r_750_250": (750, 250), "season_1": (250, 230)}
 
@@ -163,14 +168,35 @@ class Trading:
     age: np.ndarray                              # calendar days since listing
     listed: np.ndarray                           # sessions since listing
     dividends: np.ndarray                        # CNY for all shares, on the ex-day; zero without a record
-    unexplained: np.ndarray                      # the adjustment factor moved and no dividend record explains it
+    not_known: np.ndarray                        # why it is not known whether the day paid cash: MARKED to NOT_SEEN, or 0
     traded: np.ndarray
     universe: np.ndarray
     industry: np.ndarray
 
 
-def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, listed: pd.Series, calendar: pd.DatetimeIndex) -> Trading:
-    """The arguments of ``fields.build`` without its flows; every rule is the one there, and the checks compare the two."""
+def _not_known(panel: pd.DataFrame, dividends: pd.DataFrame, sessions: pd.DatetimeIndex, since: np.ndarray, symbols: pd.Index, grid: _Grid, cells: np.ndarray) -> np.ndarray:
+    """``Trading.not_known``. A record of the dividend table belongs to the stock's first row on or after its ex-day; one from before the listing to none."""
+    factor, cash = (grid.put(cells, panel[name].astype(float)) for name in ("adjust_factor", "ca_cash_per_share"))
+    marked, entered = (grid.put(cells, panel["ca_basis"].eq(basis).astype(float)) == 1 for basis in (UNEXPLAINED, DIVIDEND))
+    paid, there = np.zeros(factor.shape), np.isfinite(factor)
+    row = symbols.get_indexer(dividends["symbol"])
+    own = (row >= 0) & (dividends["cash_dividend_per_share"] > 0).to_numpy() & (dividends["ex_date"].to_numpy(dtype="datetime64[ns]") >= since[row])
+    for i, records in dividends[own].groupby(row[own]):
+        days = np.flatnonzero(there[i])
+        place = sessions[days].searchsorted(records["ex_date"])
+        np.add.at(paid[i], days[place[place < len(days)]], records["cash_dividend_per_share"].to_numpy()[place < len(days)])
+    if (entered & (np.abs(paid - cash) > A_STEP)).any():
+        raise ValueError("the panel enters another dividend than the table has: ALPHA_C37 section 12 does not say what that means")
+    with np.errstate(invalid="ignore"):
+        moved = there & (np.abs(factor / _before(_carry(factor)) - 1) > A_STEP)
+    first = np.where(there.any(axis=1), there.argmax(axis=1), -1)
+    before = np.arange(len(sessions)) <= np.where(since < sessions.to_numpy()[first], first, -1)[:, None]
+    return np.select([before, marked, moved & ~entered, (paid > 0) & ~entered], [NOT_SEEN, MARKED, MOVED, NOT_ENTERED], 0).astype(np.int8)
+
+
+def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, listed: pd.Series, calendar: pd.DatetimeIndex, dividends: pd.DataFrame) -> Trading:
+    """The arguments of ``fields.build`` without its flows, and the dividend table that the panels were built with; every other rule is the one there, and
+    the checks compare the two."""
     panel = panel[~panel["delisting_writeoff"].fillna(False).astype(bool)]
     if panel["buy_excluded"].isna().any():
         raise ValueError("a row of the panel does not say whether its stock may be bought")
@@ -195,8 +221,9 @@ def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame,
         return Trading(symbols, sessions, close=close, high=np.where(traded, put("high") * factor, close), low=np.where(traded, put("low") * factor, close),
                        raw_close=raw, ret1=close / _before(close) - 1, volume=volume, tradable=tradable, turnover=volume / tradable,
                        amount=put("amount"), market_cap=np.where(there, _carry(np.where(traded, value, np.nan)), np.nan), age=np.where(age >= 0, age, np.nan),
-                       listed=on_list, dividends=np.where(cash > 0, cash * _before(total), 0.0), unexplained=grid.put(cells, panel["ca_basis"].eq(UNEXPLAINED).astype(float)) == 1, traded=traded, universe=traded & ~marked & (on_list >= SEASONING),
-                       industry=industry_codes(membership, sessions, symbols)[0].T.copy())
+                       listed=on_list, dividends=np.where(cash > 0, cash * _before(total), 0.0), traded=traded, universe=traded & ~marked & (on_list >= SEASONING),
+                       industry=industry_codes(membership, sessions, symbols)[0].T.copy(),
+                       not_known=_not_known(panel, dividends, sessions, since.to_numpy(dtype="datetime64[ns]"), symbols, grid, cells))
 
 
 # -- windows: one row for each session, one column for each day of its window ------------------
@@ -442,11 +469,11 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     last, before = (paid - _shift(paid, YEAR))[first:] > 0, (_shift(paid, YEAR) - _shift(paid, 2 * YEAR))[first:] > 0
     on_list = p.listed[i, first:]
 
-    def explained(k: int) -> np.ndarray:
-        return ~window(p.unexplained[i], k).any(axis=1)
+    def every_day_known(k: int) -> np.ndarray:
+        return ~window(p.not_known[i] > 0, k).any(axis=1)
 
-    out["dividend_yield"] = np.where((on_list >= YEAR - 1) & explained(YEAR), _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
-    out["dividend_start"], out["dividend_stop"] = (np.where((on_list >= 2 * YEAR - 1) & explained(2 * YEAR) & np.isfinite(_shift(paid, 2 * YEAR)[first:]), x, np.nan) for x in (last & ~before, before & ~last))
+    out["dividend_yield"] = np.where((on_list >= YEAR - 1) & every_day_known(YEAR), _sum(window(p.dividends[i], YEAR)) / p.market_cap[i, first:], np.nan)
+    out["dividend_start"], out["dividend_stop"] = (np.where((on_list >= 2 * YEAR - 1) & every_day_known(2 * YEAR) & np.isfinite(_shift(paid, 2 * YEAR)[first:]), x, np.nan) for x in (last & ~before, before & ~last))
 
     # past returns
     def past(a: int, b: int) -> np.ndarray:

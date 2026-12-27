@@ -26,14 +26,17 @@ SESSIONS = CALENDAR[CALENDAR >= "2012-01-04"]
 FIRST = int(SESSIONS.searchsorted(pd.Timestamp("2016-01-04")))
 NAMES = [f"{n:06d}.SZ" for n in range(1, 10)] + [f"{n}.SH" for n in range(600010, 600018)]
 PLAIN, SPLIT, OFTEN, LONG, YOUNG, WARNED, SMALL, HOLES, GONE, LATE, MOVED = NAMES[:11]              # what each of these is, see below
-FILED, SILENT = NAMES[13], NAMES[16]
+QUIET, FILED, STEPPED, UNSEEN, SILENT = NAMES[11], *NAMES[13:17]
+LISTED_LATE = int(SESSIONS.searchsorted(pd.Timestamp("2015-10-12")))
 
 
 def _world() -> dict:
     """Seventeen stocks. ``SPLIT`` gives ten for ten and pays inside a halt, ``OFTEN`` is halted again and again, ``LONG`` for four months, ``YOUNG`` is listed late in
     2015, ``WARNED`` is ST for a while, ``SMALL`` trades few shares and on some days almost none, ``HOLES`` lacks rows and has a day nobody explains, ``GONE`` is
     delisted, of ``LATE`` the share capital is known late, of ``FILED`` new shares are known four weeks after they are there, ``MOVED`` changes its industry and that is known ten
-    sessions later, ``OFTEN`` changes it on a day known for years, ``SILENT`` has no amounts for six weeks and, like ``LATE``, a step of the factor that nobody explains, ``SMALL`` is at its limit for some days. Dividends: ``PLAIN`` every year, two begin, two stop."""
+    sessions later, ``OFTEN`` changes it on a day known for years, ``SILENT`` has no amounts for six weeks and, like ``LATE``, a step of the factor that nobody explains, ``STEPPED`` has no rows around the start
+    of 2016 and another factor after them, ``LONG`` and ``QUIET`` have a dividend on record that the panel does not enter (in a halt, and where rows are missing), ``UNSEEN`` was listed
+    long before its first row, ``SMALL`` is at its limit for some days. Dividends: ``PLAIN`` every year, two begin, two stop."""
     g, size = np.random.default_rng(7), len(SESSIONS)
     common = g.normal(0.0004, 0.012, size) * np.where(g.random(size) < 0.05, 2.5, 1)
     cash = {PLAIN: {t: 0.3 for t in range(110, size, 250)}, SPLIT: {1105: 0.5}, WARNED: {600: 0.1, 1210: 0.2}, MOVED: {840: 0.4}, NAMES[12]: {900: 0.2, 1000: 0.1}, HOLES: {1120: 0.1}}
@@ -68,8 +71,7 @@ def _world() -> dict:
             f.loc[t, ["ca_cash_per_share", "ca_basis"]] = [paid, "corporate_action"]
         if symbol == LATE:
             f.loc[1100, ["ca_cash_per_share", "ca_basis"]] = [1.7, "factor_value_equivalent"]
-        if symbol == OFTEN:
-            f.loc[700, "ca_basis"] = "corporate_action"                                # new shares, no cash
+        f.loc[list(ex), "ca_basis"] = "corporate_action"                               # new shares, with cash or without
         if symbol == WARNED:
             f.loc[1080:1200, "is_st"] = True
         if symbol == HOLES:
@@ -83,6 +85,9 @@ def _world() -> dict:
             f.loc[800, ["ca_cash_per_share", "ca_basis"]] = [0.9, "factor_value_equivalent"]
         if symbol == SMALL:
             f.loc[1190:1194, "is_limit_up"] = True
+        if symbol == STEPPED:
+            f.loc[1047:, "adjust_factor"] *= 1.25
+        f = f.drop({STEPPED: range(1036, 1047), QUIET: range(800, 806), UNSEEN: range(800)}.get(symbol, []))
         panel.append(f.iloc[start:stop] if symbol != HOLES else f)
         count, tradable = 1e8 * (1 + n % 4), 4e7 * (1 + n % 3)
         steps = [(SESSIONS[1060] if symbol == LATE else CALENDAR[0], 1.0), *((SESSIONS[t], factor[t]) for t in ex)]
@@ -97,7 +102,9 @@ def _world() -> dict:
     listed = pd.Series({s: SESSIONS[0] - pd.Timedelta(days=40 * n + 200) for n, s in enumerate(NAMES)})
     listed[YOUNG] = pd.Timestamp("2015-10-12")
     panel = pd.concat(panel, ignore_index=True)
-    return dict(panel=panel.assign(available_at=panel["trade_date"] + pd.Timedelta(hours=15)), shares=pd.concat(shares, ignore_index=True),
+    records = [(s, SESSIONS[t], x) for s, days in cash.items() for t, x in days.items()]
+    records += [(LONG, SESSIONS[1130], 0.05), (QUIET, SESSIONS[803], 0.05), (YOUNG, SESSIONS[900], 0.05), (OFTEN, SESSIONS[700], 0.0), (NAMES[8], SESSIONS[1200], 0.05)]
+    return dict(dividends=pd.DataFrame(records, columns=["symbol", "ex_date", "cash_dividend_per_share"]), panel=panel.assign(available_at=panel["trade_date"] + pd.Timedelta(hours=15)), shares=pd.concat(shares, ignore_index=True),
                 membership=pd.DataFrame(rows, columns=["symbol", "industry", "start_date", "end_date", "available_at"]), listed=listed, calendar=CALENDAR)
 
 
@@ -121,9 +128,10 @@ def truth(world):
     """{(stock, session): its items} by the plain program, for the sessions that matter and some drawn at random."""
     everyone, g, of = Everyone(**world), np.random.default_rng(3), {s: n for n, s in enumerate(NAMES)}
     cells = {(i, j) for i in range(len(NAMES)) for j in (FIRST, len(SESSIONS) - 1)}
-    cells |= {(of[s], j) for s, days in {SPLIT: (1099, 1104, 1105, 1110, 1118), LONG: (1089, 1100, 1174, 1175, 1200, 1250), YOUNG: (1050, 1100, 1180), WARNED: (1100, 1209, 1210),
+    cells |= {(of[s], j) for s, days in {SPLIT: (1099, 1104, 1105, 1110, 1118), WARNED: (1100, 1209, 1210),
                                          HOLES: (1120, 1125), GONE: (1159, 1165), LATE: (1059, 1070, 1080, 1101), MOVED: (1089, 1090, 1155, 1160), PLAIN: (1109, 1110, 1111, 1155), SMALL: (1140, 1160),
-                                         FILED: (1205, 1214, 1225), SILENT: (1049, 1050, 1299, 1300), OFTEN: (1239, 1240)}.items() for j in days}
+                                         FILED: (1205, 1214, 1225), SILENT: (1049, 1050, 1299, 1300), LONG: (1089, 1100, 1129, 1130, 1174, 1175, 1200, 1250),
+                                         QUIET: (1052, 1055, 1056), STEPPED: (1047, 1296, 1297), UNSEEN: (1049, 1050, 1299, 1300), YOUNG: (1050, 1100, 1180, LISTED_LATE + 248, LISTED_LATE + 249), OFTEN: (1239, 1240)}.items() for j in days}
     cells |= {(int(g.integers(len(NAMES))), int(g.integers(FIRST, len(SESSIONS)))) for _ in range(70)}
     return {cell: everyone.items(*cell) for cell in sorted(cells)}
 
@@ -155,24 +163,57 @@ def test_the_highest_close_is_also_that_of_a_halted_day(built):
     assert pi.of_stock(p, i, FIRST, pi.market(built[0], FIRST))["high_250"][j - FIRST] == close[i, j] / 1000.0
 
 
-def test_an_unexplained_step_of_the_factor_leaves_no_dividend_item(world):
+def _dividend_items(world, expected: dict) -> None:
+    """Of both programs. ``expected``: stock and session -> yield, start, stop."""
+    p, out = _built(world)
+    everyone = Everyone(**world)
+    for (symbol, t), values in expected.items():
+        i = NAMES.index(symbol)
+        plain = everyone.items(i, t)
+        for name, x in zip(("dividend_yield", "dividend_start", "dividend_stop"), values):
+            assert float(out[name][i, t - FIRST]) == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
+            assert plain[name] == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
+
+
+def test_an_unexplained_step_of_the_factor_leaves_no_dividend_item(world, built):
     """By hand, for both programs. Signal days are the sessions 1299 and 1300. PLAIN paid 0.3 a share at 610, 860 and 1110 and has such a step at 1050:
     249 and 250 sessions before. SILENT paid nothing and has one at 800: 499 and 500 sessions before. FILED has one on the signal day itself."""
     panel, last = world["panel"].copy(), 1299
     for symbol, t in ((PLAIN, 1050), (FILED, 1300)):                                  # that of SILENT is there already
         panel.loc[(panel["symbol"] == symbol) & (panel["trade_date"] == SESSIONS[t]), ["ca_basis", "ca_cash_per_share"]] = ["factor_value_equivalent", 0.9]
-    marked = {**world, "panel": panel}
-    p, out = _built(marked)
-    everyone, names = Everyone(**marked), ("dividend_yield", "dividend_start", "dividend_stop")
-    paid = 0.3 * 1.1e8 / p.market_cap[NAMES.index(PLAIN), last + 1]                    # that of 1110, on the shares of then: a hundred million and one new for ten at 400
-    expected = {(PLAIN, last): (NONE, NONE, NONE), (PLAIN, last + 1): (paid, NONE, NONE),                    # a dividend on record in both windows
-                (SILENT, last): (0.0, NONE, NONE), (SILENT, last + 1): (0.0, 0.0, 0.0), (FILED, last): (0.0, 0.0, 0.0), (FILED, last + 1): (NONE, NONE, NONE)}
-    for (symbol, t), values in expected.items():
-        i = NAMES.index(symbol)
-        plain = everyone.items(i, t)
-        for name, x in zip(names, values):
-            assert float(out[name][i, t - FIRST]) == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
-            assert plain[name] == pytest.approx(x, rel=1e-6, nan_ok=True), (symbol, t, name)
+    paid = 0.3 * 1.1e8 / built[0].market_cap[NAMES.index(PLAIN), last + 1]             # that of 1110, on the shares of then: a hundred million and one new for ten at 400
+    _dividend_items({**world, "panel": panel}, {
+        (PLAIN, last): (NONE, NONE, NONE), (PLAIN, last + 1): (paid, NONE, NONE),      # a dividend on record in both windows
+        (SILENT, last): (0.0, NONE, NONE), (SILENT, last + 1): (0.0, 0.0, 0.0), (FILED, last): (0.0, 0.0, 0.0), (FILED, last + 1): (NONE, NONE, NONE)})
+
+
+def test_a_day_that_the_panel_does_not_mark_leaves_no_dividend_item_either(world, built):
+    """By hand, for both programs: the three cases A, B and C of ALPHA_C37 section 12."""
+    none, nothing = (NONE, NONE, NONE), (0.0, 0.0, 0.0)
+    _dividend_items(world, {
+        (STEPPED, 1047): none, (STEPPED, 1296): none, (STEPPED, 1297): (0.0, NONE, NONE),          # A: the last row of the early panel is 1035, the next one 1047
+        (LONG, 1129): nothing, (LONG, 1130): none, (LONG, 1250): none,                             # B: on record at 1130, in a halt, and the factor stays
+        (QUIET, 1055): none, (QUIET, 1056): (0.0, NONE, NONE),                                     # B: ex-day 803, no row before 806
+        (UNSEEN, 1049): none, (UNSEEN, 1050): (0.0, NONE, NONE),                                   # C: the first row is 800, 249 and 250 sessions before
+        (UNSEEN, 1299): (0.0, NONE, NONE), (UNSEEN, 1300): nothing,                                # 499 and 500 sessions before
+        (YOUNG, LISTED_LATE + 248): none, (YOUNG, LISTED_LATE + 249): (0.0, NONE, NONE)})          # the first row is the listing day: the age rule and no other
+    found = table.unknown_payments(built[0])
+    assert found["moved"] == [[STEPPED, str(SESSIONS[1047].date())]] and found["record only"] == [[LONG, str(SESSIONS[1130].date())], [QUIET, str(SESSIONS[806].date())]]
+    assert found["marked"] == [[LATE, str(SESSIONS[1100].date())], [SILENT, str(SESSIONS[800].date())]]
+    assert [x for x in found["first row"] if x[1] != str(SESSIONS[0].date())] == [[UNSEEN, str(SESSIONS[800].date())]] and YOUNG not in dict(found["first row"])
+
+
+@pytest.mark.parametrize("program", [lambda world: pi.trading(**world), lambda world: Everyone(**world)])
+def test_a_record_with_another_cash_than_the_panel_stops_both_programs(world, program):
+    with pytest.raises(ValueError, match="does not say|does not know"):
+        program({**world, "dividends": world["dividends"].replace({"cash_dividend_per_share": {0.4: 0.41}})})
+
+
+def test_a_case_that_the_text_does_not_know_stops_the_run(files, monkeypatch):
+    monkeypatch.setattr(table, "NO_MARK", {**table.NO_MARK, "record only": set()})
+    with pytest.raises(SystemExit, match="stop and ask.*record only"):
+        table.cmd_build(files)
+    assert not files.out.exists()
 
 
 def test_the_cost_of_a_stock_that_hardly_trades_is_cut(built):
@@ -181,7 +222,7 @@ def test_the_cost_of_a_stock_that_hardly_trades_is_cut(built):
 
 
 def test_the_prices_and_the_universe_are_those_of_the_fields(built, world):
-    p, found = built[0], fields.build(**world, flows=no_flows())
+    p, found = built[0], fields.build(**{name: x for name, x in world.items() if name != "dividends"}, flows=no_flows())
     np.testing.assert_array_equal(found.universe, p.universe)
     np.testing.assert_array_equal(found.industry, p.industry)
     for name in ("close", "high", "low", "ret1", "market_cap"):
@@ -255,9 +296,15 @@ FAULTS = {
     "no cap on the cost": ("MOST_COST, MILLION = 0.25, 0.30, 30.0,", "MOST_COST, MILLION = 0.25, 0.30, 3e9,", {"beta_lcc", "beta_lcr", "beta_net"}, False),
     "the market's illiquidity over the stocks of another day": ("inside = p.universe[:, j] & np.isfinite(w) & np.isfinite(x)", "inside = p.universe[:, j - MONTH] & np.isfinite(w) & np.isfinite(x)",
                                                                {"beta_lcc", "beta_lrc", "beta_net"}, False),
-    "a step that nobody explains is no dividend": ("return ~window(p.unexplained[i], k).any(axis=1)", "return np.ones(len(on_list), bool)", {"dividend_yield", "dividend_start", "dividend_stop"}, False),
-    "an unexplained step spoils the yield for two years": ("(on_list >= YEAR - 1) & explained(YEAR)", "(on_list >= YEAR - 1) & explained(2 * YEAR)", {"dividend_yield"}, False),
-    "an unexplained step spoils start and stop for one year": ("(on_list >= 2 * YEAR - 1) & explained(2 * YEAR)", "(on_list >= 2 * YEAR - 1) & explained(YEAR)",
+    "a step that nobody explains is no dividend": ("return ~window(p.not_known[i] > 0, k).any(axis=1)", "return np.ones(len(on_list), bool)", {"dividend_yield", "dividend_start", "dividend_stop"}, False),
+    "a factor that moved without a mark": ("(paid > 0) & ~entered], [NOT_SEEN, MARKED, MOVED, NOT_ENTERED]", "(paid > 0) & ~entered], [NOT_SEEN, MARKED, 0, NOT_ENTERED]", {"dividend_yield"}, False),
+    "a dividend on record that the panel does not enter": ("[NOT_SEEN, MARKED, MOVED, NOT_ENTERED]", "[NOT_SEEN, MARKED, MOVED, 0]", {"dividend_yield", "dividend_start"}, False),
+    "a record of an ex-day without a row is lost": ("days[place[place < len(days)]], records", "days[place[place < len(days)]] * there[i][sessions.get_indexer(records['ex_date'])[place < len(days)]], records",
+                                                   {"dividend_yield"}, False),
+    "the window begins with the first row": ("np.arange(len(sessions)) <= np.where", "np.arange(len(sessions)) < np.where", {"dividend_yield", "dividend_start"}, False),
+    "a new listing was not seen before": ("np.where(since < sessions.to_numpy()[first], first, -1)", "np.where(since <= sessions.to_numpy()[first], first, -1)", {"dividend_yield"}, False),
+    "an unexplained step spoils the yield for two years": ("(on_list >= YEAR - 1) & every_day_known(YEAR)", "(on_list >= YEAR - 1) & every_day_known(2 * YEAR)", {"dividend_yield"}, False),
+    "an unexplained step spoils start and stop for one year": ("(on_list >= 2 * YEAR - 1) & every_day_known(2 * YEAR)", "(on_list >= 2 * YEAR - 1) & every_day_known(YEAR)",
                                                                {"dividend_start", "dividend_stop"}, False),
     "dividends on the shares after the ex-day": ("cash * _before(total)", "cash * total", {"dividend_yield"}, False),
     "the size of the universe for that of the market": ("value[j] = now[np.isfinite(now)].sum()", "value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()", {"beta_lcc", "beta_lrc", "beta_net"}, False),
@@ -315,13 +362,15 @@ def files(tmp_path, world, monkeypatch):
     early = panel["trade_date"] < "2016-01-01"
     master = world["listed"].rename_axis("symbol").rename("listing_date").reset_index()
     for name, frame in {fields.PANELS["2012-01-04"]: panel[early].drop(columns="buy_excluded"), fields.PANELS["2016-01-04"]: panel[~early], table.SHARES: world["shares"],
-                        table.INDUSTRIES: world["membership"], table.CALENDAR: pd.DataFrame({"trade_date": CALENDAR, "is_open": True}), table.MASTER: master}.items():
+                        table.INDUSTRIES: world["membership"], table.CALENDAR: pd.DataFrame({"trade_date": CALENDAR, "is_open": True}), table.MASTER: master,
+                        table.DIVIDENDS: world["dividends"].assign(rights_ratio=0.0)}.items():
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(data / name, index=False)
     monkeypatch.setattr(table, "INPUTS", {name: table.hash_file(data / name) for name in table.INPUTS})
     monkeypatch.setattr(table, "LAST_DAY", str(SESSIONS[-1].date()))
     monkeypatch.setattr(table.read, "__defaults__", (table.LAST_DAY, pi.COLUMNS))
     monkeypatch.setattr(table.cut_days, "CUTS", ("2016-08-31",))
+    monkeypatch.setattr(table, "NO_MARK", {"moved": {(STEPPED, str(SESSIONS[1047].date()))}, "record only": {(LONG, str(SESSIONS[1130].date())), (QUIET, str(SESSIONS[806].date()))}})
     monkeypatch.setattr(table, "code_state", lambda: {"commit": "none"})
     return types.SimpleNamespace(data=data, out=data / pi.FOLDER, workers=1, cuts=("2016-08-31",), pairs=25, catalogue=_catalogue(tmp_path / "table.csv", pi.ITEMS))
 
@@ -348,7 +397,7 @@ def test_the_table_is_written_checked_and_loaded(files, world, built, monkeypatc
     proof = table.json.loads((files.out / table.PROOF).read_text())
     assert list(proof) == ["passed", "days", "columns", "inputs", "outputs", "code", "values"] and proof["passed"] is True and proof["days"] == ["2016-08-31"]
     assert proof["columns"] == {name: {"cells": 17 * (last + 1)} for name in pi.ITEMS} and proof["inputs"] == table.INPUTS and proof["code"] == checks["code_sha256"]
-    assert len(proof["outputs"]) == 71 and all(table.hash_file(files.data / path) == sha for path, sha in proof["outputs"].items())
+    assert list(proof["outputs"]) == [f"{pi.FOLDER}/manifest.json"] and all(table.hash_file(files.data / path) == sha for path, sha in proof["outputs"].items())
     assert proof["values"] == {"file": table.REBUILT, "sha256": table.hash_file(files.out / table.REBUILT)}
     assert list(checks)[-1] == "limit" and {"scripts/u0_published_items.py", "src/quantagent/factors/published_items.py"} <= set(checks["code_sha256"])
     assert checks["P0"]["different_cells"]["close"] == 0 and checks["P1"]["pairs"] == 25 and checks["P2"]["cuts"]["2016-08-31"]["sessions"] > 100
@@ -582,7 +631,14 @@ def test_the_result_of_the_gates(files, built, monkeypatch):
     table.cmd_build(files)
     table.cmd_check(files)
     day, i, j = "2016-08-31", NAMES.index(PLAIN), SESSIONS[FIRST:].get_loc("2016-08-31")
+    forms = {"P1": {"both_programs_agree": True, "marked": 2, "moved": [[STEPPED, str(SESSIONS[1047].date())]], "stocks_first_seen_after_their_listing": 1}}
     right = {(PLAIN, day): {"price": float(built[1]["price"][i, j]), "turn_20": float(built[1]["turn_20"][i, j])}}
+    monkeypatch.setattr(table, "BY_HAND", right)
+    files.causes = None
+    with pytest.raises(SystemExit):              # nobody has read the extremes yet
+        table.cmd_gates(files)
+    waits = table.json.loads((files.out / table.GATES).read_text())
+    assert waits["passed"] is False and {name for name, x in waits["gates"].items() if x["passed"] is not True} == {"P4"} and waits["gates"]["P4"]["passed"] is None
     files.causes, path = files.out.parent / "causes.json", files.out / table.GATES
     causes = {"checks_sha256": table.hash_file(files.out / "checks.json"), "items": {name: {"cause": "made up", "fault": False} for name in pi.ITEMS}}
 
@@ -596,8 +652,9 @@ def test_the_result_of_the_gates(files, built, monkeypatch):
             assert stopped.code == 3, stopped.code
         return table.json.loads(path.read_text())
     found = run()
-    assert list(found) == ["passed", "table", "gates"] and found["passed"] is True and list(found["gates"]) == [f"P{n}" for n in range(7)] and all(x["passed"] is True for x in found["gates"].values())
-    assert found["table"] == {"file": f"{pi.FOLDER}/manifest.json", "sha256": table.hash_file(files.out / "manifest.json")}
+    assert list(found) == ["passed", "table", "gates", "checked_at_commit", "commit"] and found["passed"] is True and list(found["gates"]) == [f"P{n}" for n in range(7)] and all(x["passed"] is True for x in found["gates"].values())
+    assert found["table"] == {"file": "manifest.json", "sha256": table.hash_file(files.out / "manifest.json")}
+    assert forms["P1"].items() <= found["gates"]["P1"]["unknown_payments"].items() and len(found["gates"]["P1"]["unknown_payments"]["record_only"]) == 2
     assert found["gates"]["P1"]["stock_days"] == 25 and found["gates"]["P1"]["disagree"] == 0 and found["gates"]["P5"]["figures"] == 2
     assert found["gates"]["P2"]["days"][day]["different_cells"] == 0 and found["gates"]["P2"]["days"][day]["cells_compared"] == 71 * 17 * (j + 1)
     assert found["gates"]["P3"]["drop_out"] == table.json.loads((files.out / "checks.json").read_text())["below_least_coverage"] and set(found["gates"]["P3"]["by_year"]) == set(pi.ITEMS)
@@ -611,6 +668,50 @@ def test_the_result_of_the_gates(files, built, monkeypatch):
         with pytest.raises(AssertionError, match="other extremes|no cause"):
             run(bad)
         assert not path.exists()
+    files.causes.write_text(table.json.dumps(causes))
+    _the_study_takes_them(files, monkeypatch, right)
+    _only_files_of_one_run(files, path)
+
+
+def _the_study_takes_them(files, monkeypatch, right) -> None:
+    """The proof and the gates, by the reader of ALPHA_C37 itself where the repository has it."""
+    try:
+        from quantagent.research import hybrid_sources as sources
+    except ImportError:
+        return
+    monkeypatch.setattr(table, "BY_HAND", right)
+    table.cmd_gates(files)
+    proof, gates = (table.json.loads((files.out / name).read_text()) for name in (table.PROOF, table.GATES))
+    manifest, repo, days = files.out / "manifest.json", Path(table.__file__).resolve().parents[1], table.cut_days.CUTS
+    registered = {f"{pi.FOLDER}/manifest.json": table.hash_file(manifest)}
+    assert sources.proof(proof, files.out, list(pi.ITEMS), registered, repo, days) == files.out / table.REBUILT
+    assert sources.gates_open(gates, manifest) == [] and sources.gates_open(gates, files.out / "symbols.parquet")
+    for wrong in ({"columns": {}}, {"outputs": {f"{pi.FOLDER}/manifest.json": "0"}}, {"values": {"file": table.REBUILT, "sha256": "0"}}):
+        with pytest.raises(ValueError):
+            sources.proof({**proof, **wrong}, files.out, list(pi.ITEMS), registered, repo, days)
+    waits = {**gates, "passed": False, "gates": {**gates["gates"], "P4": {"passed": None}}}
+    assert len(sources.gates_open(waits, manifest)) == 2
+
+
+def _only_files_of_one_run(files, path) -> None:
+    """Each file for itself looks right; ``gates`` holds them against each other."""
+    path.unlink(missing_ok=True)
+    checks, proof = files.out / "checks.json", files.out / table.PROOF
+    said, proven = table.json.loads(checks.read_text()), table.json.loads(proof.read_text())
+    empty = {**said, "P1": {**said["P1"], "pairs": 0}, "P2": {**said["P2"], "cuts": {}}}
+    causes = table.json.loads(files.causes.read_text())
+    for file, content, what in [
+            (checks, empty, "checks.json, by the manifest; the days of checks.json; the stock-days of P1"), (checks, {**said, "runtime": 0}, "checks.json, by the manifest"),
+            (proof, {"passed": True}, "the days of proof.json; the cells of proof.json; the inputs and the code of proof.json; the table of proof.json; cut_days.parquet"),
+            (proof, {**proven, "days": ["2019-04-26"]}, "the days of proof.json"), (proof, {**proven, "outputs": {f"{pi.FOLDER}/manifest.json": "0"}}, "the table of proof.json"),
+            (proof, {**proven, "values": {**proven["values"], "sha256": "0"}}, "cut_days.parquet"), (files.out / table.REBUILT, None, "cut_days.parquet")]:
+        before = file.read_bytes()
+        file.write_bytes(before + b" " if content is None else table.json.dumps(content).encode())
+        files.causes.write_text(table.json.dumps({**causes, "checks_sha256": table.hash_file(checks)}))
+        with pytest.raises(SystemExit, match=f"do not belong together: {what}"):
+            table.cmd_gates(files)
+        assert not path.exists()
+        file.write_bytes(before)
 
 
 def test_the_files_are_named_as_they_lie_under_the_data(files, tmp_path, monkeypatch):
