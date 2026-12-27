@@ -22,7 +22,6 @@ import torch
 
 from quantagent.data.ashare.minute_bars import STATISTICS
 from quantagent.data.ashare.slow_characteristics import quarter_number
-from quantagent.data.manifest import hash_file
 from quantagent.factors.company_fields import last_due
 from quantagent.factors.fields import STATES, UNITS
 from quantagent.factors.formula import PRICE
@@ -393,20 +392,24 @@ class _Placed(Mapping):
         return len(self.names)
 
 
-def read_tables(data: Path, wanted: Mapping[str, Sequence[str]], symbols: pd.Index, sessions: pd.DatetimeIndex) -> Tables:
-    """The one place where the two tables are read. Their loaders refuse files other than the pinned ones; a table with other columns than the catalogue's is refused here."""
+def read_tables(data: Path, named: Mapping[str, tuple[Path, str]], wanted: Mapping[str, Sequence[str]], symbols: pd.Index, sessions: pd.DatetimeIndex) -> Tables:
+    """The one place where the two tables are read. ``named``: the file of 甲 and the manifest of 乙, each with the sha256 that the registration gives; the manifest names every file of 乙
+    by its own. The loaders refuse any other; a table with other columns than the catalogue's is refused here."""
     from quantagent.factors import company_items, published_items
 
     for group, module in ((COMPANY, company_items), (PUBLISHED, published_items)):
         lost, more = (sorted(a - b) for a, b in ((set(wanted[group]), set(module.ITEMS)), (set(module.ITEMS), set(wanted[group]))))
         if lost or more:
             raise ValueError(f"the table of {group} is not that of the catalogue: it lacks {lost} and has {more} besides")
-    own = {name: np.asarray(x, dtype=np.float32) for name, x in company_items.load(data, symbols, sessions, wanted[COMPANY]).items()}       # as 乙 is stored and as control 3 reads both
-    events = pd.read_parquet(Path(data) / company_items.FOLDER / "company_events.parquet", columns=["symbol", "available_at", "report_period"]).dropna()
+    (events_file, digest), (manifest, whole) = named[COMPANY], named[PUBLISHED]
+    if events_file.name != "company_events.parquet":
+        raise ValueError(f"the table of {COMPANY} is company_events.parquet, not {events_file.name}")
+    own = {name: np.asarray(x, dtype=np.float32)                               # as 乙 is stored and as control 3 reads both
+           for name, x in company_items.load(data, symbols, sessions, wanted[COMPANY], str(events_file.parent.relative_to(data)), digest).items()}
+    events = pd.read_parquet(events_file, columns=["symbol", "available_at", "report_period"]).dropna()
     events = events[events["available_at"] <= sessions[-1]]                # with cut sessions nothing later is looked at
     first = events.sort_values("available_at", kind="stable").drop_duplicates(["symbol", "report_period"])
-    folder = Path(data) / published_items.FOLDER
-    items = published_items.load(folder, hash_file(folder / "manifest.json"))                # the registration names the manifest by its sha256, and that every file of the table
+    items = published_items.load(manifest.parent, whole, manifest.name)
     row, column = items.symbols.get_indexer(symbols), items.sessions.get_indexer(sessions)
     if (row < 0).any() or (column < 0).any():
         raise ValueError(f"the table of {PUBLISHED} lacks stocks or sessions of the study")
@@ -477,8 +480,10 @@ def placed(column: Column, values: np.ndarray, group: np.ndarray | None, univers
     return packed(less_exchange(values, universe, exchange) if column.among == EXCHANGE else places(values, universe, group))
 
 
-def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches: Mapping[str, bool]) -> dict:
-    """Writes the ranks of 甲 to 丁, their flags and the states from the first training day on. What is in, what is left out and why is returned and kept as ``columns.json``."""
+def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches: Mapping[str, bool], dropped: Sequence[str]) -> dict:
+    """Writes the ranks of 甲 to 丁, their flags and the states from the first training day on. What is in, what is left out and why is returned and kept as ``columns.json``.
+
+    Of 甲 and 乙 the items in ``dropped`` are left out, by name: their own coverage gates decide. What is counted here checks that: another set stops the run. Of 丙 and 丁 the count decides."""
     first, last = int(store.sessions.searchsorted(TRAINING_FROM)), len(store.sessions) - 1
     days, universe, exchange = store.sessions[first:], np.asarray(store["universe"][:, first:]), store.symbols.str[-2:].to_numpy()
     years, own = days.year.to_numpy(), columns(switches)
@@ -488,6 +493,7 @@ def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches
     files = {y: np.lib.format.open_memmap(folder / f"hybrid_{y}.npy", "w+", np.int16, (most, len(store.symbols), int((years == y).sum()))) for y in np.unique(years).tolist()}
     kept: list[dict] = []
     left_out: dict[str, dict] = {}
+    against: dict[str, float | None] = {}
     missing: dict[str, tuple[np.ndarray, list[str]]] = {}
 
     def put(name: str, group: str, x: np.ndarray, **more: object) -> None:
@@ -498,13 +504,18 @@ def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches
     for column, values, group in every_value(store, tables, sources, switches, first, last):
         x, could = placed(column, values, group, universe, exchange), can[column.listed]
         covered = {year: round(float(((x != MISSING) & could)[:, years == year].sum() / max(could[:, years == year].sum(), 1)), 5) for year in files if year >= column.since}
-        if not covered or min(covered.values()) < COVERED:
+        few = not covered or min(covered.values()) < COVERED
+        if column.group in (COMPANY, PUBLISHED) and few != (column.name in dropped):
+            against[column.name] = min(covered.values(), default=None)
+        if few or column.name in dropped:
             left_out[column.name] = {"group": column.group, "coverage": covered}
             continue
         put(column.name, column.group, x, compared_with=column.among, coverage=covered)
         if column.flagged:
             lost = np.packbits((x == MISSING) & universe)
             missing.setdefault(hashlib.sha256(lost).hexdigest(), (lost, []))[1].append(column.name)
+    if against or (strange := set(dropped) - set(left_out)):
+        raise ValueError(f"the items left out are not those of the gates of {COMPANY} and {PUBLISHED}: they leave out {sorted(dropped)}, and the least coverage of a year counted here is another for {against or sorted(strange)}")
     for lost, names in missing.values():         # one flag for all that are missing in the same cells, whatever their group
         if lost.any():
             put(f"missing_{names[0]}", FLAGS, packed(places(np.unpackbits(lost, count=universe.size).reshape(universe.shape), universe)), of=names)

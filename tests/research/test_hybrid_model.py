@@ -31,7 +31,7 @@ def made(tmp_path_factory):
         for name in ("y60", "exit60"):           # as in the study: the first round's store has no such label
             shutil.move(store.folder / f"{name}.npy", store.more / f"{name}.npy")
         sources, tables = world.sources(store), world.tables(store)
-        inputs.build(folder / "inputs", store, tables, sources, world.ON)
+        inputs.build(folder / "inputs", store, tables, sources, world.ON, ())
         yield store, inputs.Inputs(folder / "inputs", store), sources, folder
 
 

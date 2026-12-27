@@ -27,7 +27,7 @@ def made(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(inputs, "STATE_HISTORY", 200)
         store = world.study(folder / "store", stocks=150)
-        inputs.build(folder / "inputs", store, world.tables(store), world.sources(store), world.ON)
+        inputs.build(folder / "inputs", store, world.tables(store), world.sources(store), world.ON, ())
         blind = trial.WithoutLabels(store.folder, folder / "more")
         yield store, blind, trial.world(blind, inputs.Inputs(folder / "inputs", store), "cpu"), folder
 

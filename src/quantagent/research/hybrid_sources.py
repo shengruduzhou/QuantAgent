@@ -1,6 +1,7 @@
 """ALPHA_C37: the files behind the hybrid model's inputs, whole and as they were on an evening (control 3)."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -102,8 +103,13 @@ def unlike(whole: Mapping[str, np.ndarray], known: Fields, symbols: pd.Index) ->
 
 #: the program that makes each proof
 BUILDERS = {"library": "scripts/u0_library_cuts.py", "company": "scripts/u0_company_items.py", "published": "scripts/u0_published_items.py"}
-#: the gates of each table by the names its program gives them; those of 甲 are entered when its final program is merged, and until then nothing starts
-GATES = {"published": ("P0", "P1", "P2", "P3", "P4", "P5", "P6"), "company": ()}
+#: the gates of each table by the names its program gives them
+GATES = {"published": ("P0", "P1", "P2", "P3", "P4", "P5", "P6"),
+         "company": ("second program on random stock-days", "twenty most extreme values read", "coverage of the scoring universe by year", "older reports by year", "same as daily_v4", "cut days")}
+#: the gates of the table of notices (``u0_notice_build.py``), and the classes of titles that each item of 丁 reads. ALPHA_C36 section 3, gate 3: a class that fails takes out its items alone
+NOTICE_GATES = ("1_windows", "2_known_notices", "2b_company_months", "2c_vendor", "3_delisted", "4_listing", "5_times", "6_duplicates", "7_cut", "8_code_names", "9_relation_tab")
+NOTICE_CLASSES = {"reduction_running": ("reduction_plan", "reduction_done"), "company_buying": ("buyback_plan", "holding_increase"), "inquiry": ("exchange_inquiry",), "investigation": ("investigation_penalty",)}
+RIGHT = 0.95                                     # least share of a class that is right, and that is found
 
 
 def proof(said: Mapping, folder: Path, columns: Sequence[str], reads: Mapping[str, str], registered: Mapping[str, str], days: Sequence[str], builder: str, then: Callable[[str], str | None]) -> Path:
@@ -155,6 +161,44 @@ def gates_open(said: Mapping, table: Path, names: Sequence[str]) -> list[str]:
     return wrong
 
 
+def dropped(said: Mapping, items: Sequence[str]) -> list[str]:
+    """The items of a table that its coverage gate takes out, by name: ``drop_out`` of the one gate that has it, a list or a mapping. The study takes the other items and no others."""
+    lists = [one["drop_out"] for one in (said.get("gates") or {}).values() if "drop_out" in one]
+    if len(lists) != 1 or not isinstance(lists[0], (list, dict)):
+        raise ValueError(f"{len(lists)} gates say which items are left out, not one with a list of names")
+    if strange := sorted(set(lists[0]) - set(items)):
+        raise ValueError(f"the gate leaves out items that the table does not have: {strange}")
+    return sorted(lists[0])
+
+
+def notices_open(verdict: Path, classes: Path, table: Path, items: Sequence[str]) -> list[str]:
+    """What keeps the ``items`` of the notices out; empty when every gate of the very ``table`` has passed and every class that they read was right and found often enough.
+
+    ``verdict``: the builder's verdict.json; beside it lie gates.json, vendor_check.json and notices.manifest.json as the builder wrote them. ``classes``: the result of the two
+    blind readings (``notice_classes.score``) with the ``table_sha256`` of the table the titles were drawn from."""
+    try:
+        said, gates, vendor, made, read = (json.loads(path.read_text(encoding="utf-8")) for path in (verdict, *(verdict.with_name(name) for name in ("gates.json", "vendor_check.json", "notices.manifest.json")), classes))
+    except (OSError, ValueError) as error:
+        return [f"a result of the notices cannot be read: {error}"]
+    wrong, status, digest = [] if said.get("verdict") == "PASS" else ["the notices have not passed"], said.get("status") or {}, hash_file(table)
+    if set(status) != set(NOTICE_GATES):
+        wrong.append(f"the notices lack the gates {sorted(set(NOTICE_GATES) - set(status))} and have {sorted(set(status) - set(NOTICE_GATES))} besides")
+    if shut := sorted(name for name, one in status.items() if one != "PASS"):
+        wrong.append(f"these gates of the notices have not passed: {shut}")
+    if other := [name for name in ("gates", "vendor_check") if said.get(f"{name}_sha256") != hash_file(verdict.with_name(f"{name}.json"))]:
+        wrong.append(f"the verdict on the notices is about another {other}")
+    if {name: one.get("status") for name, one in (gates.get("gates") or {}).items() if name != "2c_vendor"} != {name: one for name, one in status.items() if name != "2c_vendor"}:
+        wrong.append("the verdict on the notices does not say what its gates say")
+    if other := [name for name, one in (("manifest", made.get("content_sha256")), ("vendor check", vendor.get("table_sha256")), ("reading of the classes", read.get("table_sha256"))) if one != digest]:
+        wrong.append(f"these are about another table of notices: {other}")
+    if made.get("partial") is not False:
+        wrong.append("the table of notices is not known to be whole")
+    for item in items:
+        if bad := [name for name in NOTICE_CLASSES[item] for one in [(read.get("classes") or {}).get(name) or {}] if one.get("passes") is not True or not all((one.get(what) or 0) >= RIGHT for what in ("precision", "recall"))]:
+            wrong.append(f"{item} reads classes that have not passed: {bad}")
+    return wrong
+
+
 def grid_on(files: Mapping[Path, Sequence[str]], symbols: pd.Index, day: pd.Timestamp) -> np.ndarray:
     """Raw values of one session, columns x stocks, float32."""
     out = []
@@ -180,4 +224,4 @@ def library_on(day: pd.Timestamp, files: Mapping[Path, Sequence[str]], values: P
     return again, {"another rank": [n for n, bad in zip(names, ranks) if bad], "another value, the same ranks": [n for n, bad, rank in zip(names, raw, ranks) if bad and not rank]}
 
 
-__all__ = ["BUILDERS", "GATES", "HOLDERS", "NEWS", "NOTICES", "fields_until", "gates_open", "grid_on", "library_on", "proof", "sources", "sources_until", "unlike"]
+__all__ = ["BUILDERS", "GATES", "HOLDERS", "NEWS", "NOTICES", "NOTICE_CLASSES", "NOTICE_GATES", "dropped", "fields_until", "gates_open", "grid_on", "library_on", "notices_open", "proof", "sources", "sources_until", "unlike"]

@@ -20,7 +20,7 @@ def made(tmp_path_factory):
     folder = tmp_path_factory.mktemp("hybrid")
     store = world.store(folder / "store")
     sources, tables = world.sources(store), world.tables(store)
-    said = inputs.build(folder / "inputs", store, tables, sources, world.ON)
+    said = inputs.build(folder / "inputs", store, tables, sources, world.ON, ())
     return store, sources, tables, inputs.Inputs(folder / "inputs", store), said
 
 
@@ -86,7 +86,7 @@ def test_the_evening_news_count_from_2018_and_have_no_flag(tmp_path):
     sources = world.sources(store)
     only = {name: name == "industry_attention" for name in inputs.GATED}
     silent = sources.news[(sources.news["industry"] != 2) | (sources.news["trade_date"] < "2019-01-01")]           # an industry without a word
-    said = inputs.build(tmp_path / "a", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=silent), only)
+    said = inputs.build(tmp_path / "a", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=silent), only, ())
     column = next(c for c in said["columns"] if c["name"] == "industry_attention")
     assert set(column["coverage"]) == {2018, 2019} and not any("industry_attention" in c.get("of", ()) for c in said["columns"])
     got = inputs.Inputs(tmp_path / "a", store)
@@ -94,7 +94,7 @@ def test_the_evening_news_count_from_2018_and_have_no_flag(tmp_path):
     x = got.read(np.array([first - 1, first, len(store.sessions) - 1]), ["industry_attention"])[0]
     assert (x[:, 0] == 0).all() and x[:, 1].any() and (x[np.asarray(store["industry"][:, -1]) == 2, 2] == 0).all() and x[:, 2].any()
     few = silent[(silent["industry"] == 1) | (silent["trade_date"] < "2019-01-01")]
-    assert "industry_attention" in inputs.build(tmp_path / "b", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=few), only)["left out"]
+    assert "industry_attention" in inputs.build(tmp_path / "b", store, inputs.Tables({}, np.empty(0)), inputs.Sources(sources.listed, news=few), only, ())["left out"]
 
 
 def test_places_are_those_of_the_text():
@@ -335,7 +335,36 @@ def test_a_flag_that_differs_by_group_stops_the_control(made):
 def test_an_item_without_its_table_is_refused(made, tmp_path):
     store, sources, tables, _, _ = made
     with pytest.raises(ValueError, match="no table for"):
-        inputs.build(tmp_path / "x", store, tables, inputs.Sources(sources.listed, None, sources.notices, sources.news), world.ON)
+        inputs.build(tmp_path / "x", store, tables, inputs.Sources(sources.listed, None, sources.notices, sources.news), world.ON, ())
+
+
+def test_the_items_of_the_two_tables_are_left_out_by_name_and_counted_again(made, tmp_path):
+    """The gates of the tables say which items are out; the study's own count of the coverage may only agree with them."""
+    store, sources, tables, whole, said = made
+    thin = {group: {name: x.copy() for name, x in own.items()} for group, own in tables.values.items()}
+    for group, name in ((inputs.COMPANY, "sue"), (inputs.PUBLISHED, "beta_250")):
+        thin[group][name][:, ::2] = np.nan                                               # half of the days: under 60 % of 2016
+    given = inputs.Tables(thin, tables.quarter)
+    out = inputs.build(tmp_path / "a", store, given, sources, world.ON, ["beta_250", "sue"])
+    assert set(out["left out"]) == {"sue", "beta_250", *said["left out"]} and out["left out"]["sue"]["group"] == inputs.COMPANY
+    assert [c["name"] for c in out["columns"] if c["group"] == inputs.COMPANY] == ["ep_ttm", "bp", inputs.AGE] and not any("sue" in c.get("of", ()) for c in out["columns"])
+    got = inputs.Inputs(tmp_path / "a", store)
+    days = np.arange(got.first, len(store.sessions), 7)
+    assert np.array_equal(got.read(days, ["bp", "turnover_20"]), whole.read(days, ["bp", "turnover_20"]))
+    for tables_, dropped, why in ((given, ["beta_250"], "'sue': 0.4"), (given, [], "'beta_250': 0.4"), (tables, ["sue"], "'sue': 0.8"), (tables, ["an item"], r"\['an item'\]"), (tables, ["loans"], r"\['loans'\]")):
+        with pytest.raises(ValueError, match="not those of the gates.*" + why):
+            inputs.build(tmp_path / "b", store, tables_, sources, world.ON, dropped)
+        assert not (tmp_path / "b/columns.json").exists()                                # nothing that a later step could take for finished
+
+
+def test_a_value_outside_the_universe_is_not_used(made, tmp_path):
+    store, sources, tables, whole, _ = made
+    first = whole.first
+    outside = ~np.asarray(store["universe"][:, first:])
+    changed = inputs.Tables({group: {name: np.where(outside, np.float32(1e6), x).astype(np.float32) for name, x in own.items()} for group, own in tables.values.items()}, tables.quarter)
+    inputs.build(tmp_path / "a", store, changed, sources, world.ON, ())
+    got, days = inputs.Inputs(tmp_path / "a", store), np.arange(first, len(store.sessions))
+    assert outside.sum() > 100 and list(got.place) == list(whole.place) and all(np.array_equal(got.raw(days, name), whole.raw(days, name)) for name in whole.place)
 
 
 CATALOGUE = 'list,no,name,name_zh,verdict,columns,group,formula,changed,reason\nHQZ,1,a,a,in,ep_ttm ep_q,甲,x,,\nLWZ,1,a,a,same,ep_ttm,甲,,,same\nHQZ,2,b,b,in,beta_250,乙,x,,\nHQZ,3,c,c,out,,,,,no costs\n'
@@ -361,26 +390,29 @@ def test_a_table_without_a_column_of_the_catalogue_is_refused(tmp_path, monkeypa
     days, symbols = pd.bdate_range("2016-01-04", periods=5), pd.Index(["a", "b"])
     company, published = ModuleType("quantagent.factors.company_items"), ModuleType("quantagent.factors.published_items")
     company.ITEMS, company.FOLDER, published.ITEMS, published.FOLDER = {"ep_ttm": 0, inputs.AGE: 0}, "c", {"beta_250": 0}, "p"
-    company.load = lambda data, symbols, sessions, items: {n: np.zeros((2, 5)) for n in items}
-    published.load = lambda folder, pinned: type("Items", (), {"symbols": pd.Index(["b", "c", "a"]), "sessions": days, "values": {"beta_250": np.arange(15.0).reshape(3, 5)}})
+    loaded = []
+    company.load = lambda data, symbols, sessions, items, folder, sha256: loaded.append((data / folder / "company_events.parquet", sha256)) or {n: np.zeros((2, 5)) for n in items}
+    published.load = lambda folder, pinned, name: loaded.append((folder / name, pinned)) or type("Items", (), {"symbols": pd.Index(["b", "c", "a"]), "sessions": days, "values": {"beta_250": np.arange(15.0).reshape(3, 5)}})
     for name, module in (("company_items", company), ("published_items", published)):
         monkeypatch.setitem(sys.modules, f"quantagent.factors.{name}", module)
         monkeypatch.setattr(factors, name, module, raising=False)
-    (tmp_path / "c").mkdir()
-    (tmp_path / "p").mkdir()
-    (tmp_path / "p/manifest.json").write_text("{}")
-    pd.DataFrame({"symbol": ["a", "a"], "available_at": [days[2], days[4]], "report_period": pd.to_datetime(["2015-12-31", "2016-03-31"])}).to_parquet(tmp_path / "c/company_events.parquet")
+    (tmp_path / "c/r9").mkdir(parents=True)
+    named = {inputs.COMPANY: (tmp_path / "c/r9/company_events.parquet", "1" * 64), inputs.PUBLISHED: (tmp_path / "p/manifest.json", "2" * 64)}
+    pd.DataFrame({"symbol": ["a", "a"], "available_at": [days[2], days[4]], "report_period": pd.to_datetime(["2015-12-31", "2016-03-31"])}).to_parquet(tmp_path / "c/r9/company_events.parquet")
     wanted = {inputs.COMPANY: ["ep_ttm", inputs.AGE], inputs.PUBLISHED: ["beta_250"]}
-    got = inputs.read_tables(tmp_path, wanted, symbols, days)
+    got = inputs.read_tables(tmp_path, named, wanted, symbols, days)
     assert got.values[inputs.PUBLISHED]["beta_250"][:, 0].tolist() == [10, 0] and np.isnan(got.quarter[0, 1]) and got.quarter[0, 2] == 2015 * 4 + 3
+    assert loaded == [named[inputs.COMPANY], named[inputs.PUBLISHED]]                       # the folders and hashes that were named, whatever the modules say of themselves
     seen, quarters = [], inputs.quarters
     monkeypatch.setattr(inputs, "quarters", lambda rows, *a: seen.append(len(rows)) or quarters(rows, *a))
-    early = inputs.read_tables(tmp_path, wanted, symbols, days[:4])                       # a table that ends earlier shows nothing of what came later
+    early = inputs.read_tables(tmp_path, named, wanted, symbols, days[:4])                       # a table that ends earlier shows nothing of what came later
     assert seen == [1] and early.quarter[0, 3] == got.quarter[0, 3] == 2015 * 4 + 3 and got.quarter[0, 4] == 2016 * 4 and all(x.dtype == np.float32 for x in early.values[inputs.COMPANY].values())
     for group, name in ((inputs.COMPANY, "bp"), (inputs.PUBLISHED, "beta_60")):
         with pytest.raises(ValueError, match="it lacks"):
-            inputs.read_tables(tmp_path, {**wanted, group: [*wanted[group], name]}, symbols, days)
+            inputs.read_tables(tmp_path, named, {**wanted, group: [*wanted[group], name]}, symbols, days)
     with pytest.raises(ValueError, match=r"has \['ep_ttm'\] besides"):
-        inputs.read_tables(tmp_path, {**wanted, inputs.COMPANY: [inputs.AGE]}, symbols, days)
+        inputs.read_tables(tmp_path, named, {**wanted, inputs.COMPANY: [inputs.AGE]}, symbols, days)
     with pytest.raises(ValueError, match="lacks stocks"):
-        inputs.read_tables(tmp_path, wanted, pd.Index(["a", "z"]), days)
+        inputs.read_tables(tmp_path, named, wanted, pd.Index(["a", "z"]), days)
+    with pytest.raises(ValueError, match="not other.parquet"):
+        inputs.read_tables(tmp_path, {**named, inputs.COMPANY: (tmp_path / "c/r9/other.parquet", "1" * 64)}, wanted, symbols, days)

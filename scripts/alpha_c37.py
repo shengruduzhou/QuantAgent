@@ -35,12 +35,14 @@ artificial labels, random lists, and before the verdict every day's return is tu
 from __future__ import annotations
 
 import argparse
+import ast
 import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -85,14 +87,16 @@ CALIBRATION = REPO / "configs/alpha_c37_calibration.json"
 #: the record that ``twice`` leaves in the folder of the rehearsal, copied here for the registration
 TWICE = REPO / "configs/alpha_c37_twice.json"
 CATALOGUE = REPO / "configs/alpha_c37_catalogue.csv"
-#: which gated items of 丁 take part, why, and the result of their own gates ("evidence"; null for an item that is off for another reason); the files behind them;
-#: the three proofs of control 3, each with the commit whose program made it; the results of the gates of 甲 and 乙. All paths are under runtime/data
+#: which gated items of 丁 take part, why, and the result of their own gates ("evidence"; null for an item that is off for another reason); the files behind them; the tables
+#: of 甲 and 乙 and the results of their gates, each with its sha256, so that nothing is read that nobody named; the three proofs of control 3, each with the commit whose program
+#: made it. All paths are under runtime/data. A table that is built anew, or an item that passes later, is a matter of this file and of no code; what then has to be done
+#: again say ``not_calibrated`` and ``not_twice``
 TAKES_PART = REPO / "configs/alpha_c37_takes_part.json"
 #: the complete list of the price steps on which two sources differ, and its manifest (section 12). Only ``after`` reads them; no input, label or book is made from them
 STEPS_DIFFER = {"price steps that differ": "u0/factor_step_differences_v1/steps.parquet", "price steps that differ, manifest": "u0/factor_step_differences_v1/manifest.json"}
 LEARNED_BY = tuple(f"src/quantagent/{name}.py" for name in (
     "research/hybrid_nets", "research/hybrid_model", "research/hybrid_calibration", "research/hybrid_inputs", "research/hybrid_sources", "research/alpha_steps", "research/alpha_study", "research/alpha_second",
-    "research/model_comparison", "factors/judge", "factors/fields", "factors/formula", "factors/formula_engine", "factors/library", "factors/company_fields", "factors/published_items", "factors/evaluation",
+    "research/model_comparison", "factors/judge", "factors/fields", "factors/formula", "factors/formula_engine", "factors/library", "factors/company_fields", "factors/company_items", "factors/published_items", "factors/evaluation",
     "quant_math/performance", "data/ashare/slow_characteristics", "data/ashare/minute_bars", "data/ashare/industry_sw", "data/ashare/share_capital"))
 #: what decides the scores: that, how labels are read and made, and this file. ``twice`` counts for these files alone, or section 11 says why the record may stand after a change of one
 FITTED_BY = (*LEARNED_BY, "src/quantagent/data/label_contract.py", "src/quantagent/data/ashare/gold_bridge.py", "src/quantagent/data/ashare/execution_panel.py", "scripts/alpha_c37.py")
@@ -107,8 +111,14 @@ AGAIN = 2019                                     # the year that is fitted a sec
 GARBLED = 6
 DISK_GB = 20
 PROOFS, GATES = tuple(files.BUILDERS), ("company", "published")
-MOST_MEMORY, MOST_ON_THE_CARD, GRADE = 48, 20, "searched_validation"                 # GiB (section 10); section 7
-NOT_THE_SAME = "两遍不逐位相同而无法改正："                                             # control 4: only a line of section 11 with this start lets such a study run (ALPHA_C34 section 5, 3)
+TABLES = ("company items", "company manifest", "published items")                   # of 乙 the manifest, which names each of its files
+MOST_MEMORY, MOST_ON_THE_CARD, DRIVER, GRADE = 48, 20, 0.5, "searched_validation"    # GiB (section 10); section 7
+#: what the ledger says of a run that was killed outright or lost its power, and how it says that the program stopped itself: every control that fails and every value that is not as it
+#: must be is a ValueError. An error of the machine, too little memory or a full disk, is none
+NO_REASON, OF_THE_PROGRAM = "it ended without a reason: killed, or the power failed", r"(^|: |; )ValueError\b"
+#: control 4: only a line of section 11 with this start lets such a study run (ALPHA_C34 section 5, 3). It names each model and year with the number of cells and the largest
+#: difference, as ``twice`` writes them, and what was tried (section 12, 2026-12-27, eleven readings, (1))
+NOT_THE_SAME, TRIED = "两遍不逐位相同而无法改正：", "试过："
 
 
 def takes_part() -> dict:
@@ -116,59 +126,129 @@ def takes_part() -> dict:
     if not TAKES_PART.exists():
         raise guard.Refused(f"{TAKES_PART} is missing: it says which gated items take part, and why")
     said = read_json(TAKES_PART)
-    items, own, proofs, gates = (said.get(part) or {} for part in ("items", "files", "proofs", "gates"))
-    needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name in inputs.GATED if items.get(name, {}).get("on") is True}
+    items, own, proofs, gates, tables_ = (said.get(part) or {} for part in ("items", "files", "proofs", "gates", "tables"))
+    on = [name for name in inputs.GATED if items.get(name, {}).get("on") is True]
+    needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name in on}
+    wanted = {*GATES, *(("notices", "notice classes") if "notices" in needed else ())}
     lacking = [f"item {name}: \"on\", true or false" for name in inputs.GATED if type(items.get(name, {}).get("on")) is not bool]
     lacking += [f"item {name}: \"why\"" for name in inputs.GATED if not str(items.get(name, {}).get("why") or "").strip()]
     lacking += [f"item {name}: \"evidence\", the file with the result of its gates" for name in inputs.GATED
                 if not (one := items.get(name, {})).get("evidence") and not (one.get("on") is False and "evidence" in one)]
-    lacking += [f"file: {name}" for name in sorted(needed - set(own))] + [f"{kind}: {name}" for kind, names, there in (("proof", PROOFS, proofs), ("gates", GATES, gates)) for name in names if name not in there]
-    lacking += [f"proof {name}: \"file\" and \"commit\", the whole number" for name, one in proofs.items() if not isinstance(one, dict) or set(one) != {"file", "commit"} or not re.fullmatch("[0-9a-f]{40}", str(one["commit"]))]
-    paths = [*own.values(), *gates.values(), *(one["file"] for one in proofs.values() if isinstance(one, dict) and "file" in one), *(one["evidence"] for one in items.values() if one.get("evidence"))]
+    lacking += [f"{kind}: {name}" for kind, names, there in (("file", needed, own), ("proof", PROOFS, proofs), ("gates", wanted, gates), ("table", TABLES, tables_)) for name in sorted(names) if name not in there]
+
+    def short_of(kind: str, there: Mapping, digest: str, length: int) -> list[str]:
+        return [f"{kind} {name}: \"file\" and \"{digest}\", the whole number" for name, one in there.items()
+                if not isinstance(one, dict) or set(one) != {"file", digest} or not re.fullmatch(f"[0-9a-f]{{{length}}}", str(one[digest]))]
+
+    lacking += short_of("proof", proofs, "commit", 40) + [text for kind, there in (("file", own), ("gates", gates), ("table", tables_)) for text in short_of(kind, there, "sha256", 64)]
+    paths = [*(one["file"] for there in (own, gates, tables_, proofs) for one in there.values() if isinstance(one, dict) and "file" in one), *(one["evidence"] for one in items.values() if one.get("evidence"))]
     lacking += [f"{path} is not under {first.DATA}" for path in dict.fromkeys(paths) if not (first.DATA / path).is_file()]
-    surplus = [*(set(items) - set(inputs.GATED)), *(set(own) - needed), *(set(proofs) - set(PROOFS)), *(set(gates) - set(GATES)), *(set(said) - {"items", "files", "proofs", "gates"})]
+    if not lacking and Path(tables_["company items"]["file"]).with_suffix(".manifest.json") != Path(tables_["company manifest"]["file"]):
+        lacking.append("the company manifest that lies beside its table and that its loader reads")
+    surplus = [*(set(items) - set(inputs.GATED)), *(set(own) - needed), *(set(proofs) - set(PROOFS)), *(set(gates) - wanted), *(set(tables_) - set(TABLES)), *(set(said) - {"items", "files", "proofs", "gates", "tables"})]
     if lacking or surplus:
         raise guard.Refused(f"{TAKES_PART.name} lacks {lacking}" + (f"; and has what nobody asked for: {sorted(surplus)}" if surplus else ""))
     return said
 
 
-def features(proofs: bool = True) -> dict[str, Path]:
-    """Every file the inputs of the model are made from; with ``proofs`` also what shows that their builders do not look ahead and that the tables and the items of 丁 passed their gates, or did not."""
-    from quantagent.factors import company_items, published_items
+def named() -> dict[str, tuple[Path, str]]:
+    """The files that ``TAKES_PART`` names with their sha256, by the names they have in section 11."""
+    said = takes_part()
+    return {f"{before}{name}{after}": (first.DATA / one["file"], one["sha256"]) for part, before, after in (("tables", "", ""), ("files", "", " of 丁"), ("gates", "gates, ", "")) for name, one in said[part].items()}
 
+
+def features(proofs: bool = True) -> dict[str, Path]:
+    """Every file the inputs of the model are made from, with the gates that say which items of 甲 and 乙 are taken; with ``proofs`` also what shows that their builders do not look ahead and that the items of 丁 passed their gates, or did not."""
     said = takes_part()
     base = {name: path for name, path in first.Study.inputs(None).items() if name not in ("labels", "quarantine", "cards")}
-    company, published = first.DATA / company_items.FOLDER, first.DATA / published_items.FOLDER
-    return {**base, "company items": company / "company_events.parquet", "published items": published / "manifest.json",
+    return {**base, **{name: path for name, (path, _) in named().items()},
             "corporate actions": first.DATA / "u0/pit/corporate_actions.parquet",                 # 乙 was made from it, and section 12 wants it registered
             "catalogue": CATALOGUE, "takes part": TAKES_PART,
-            **{f"{name} of 丁": first.DATA / path for name, path in said["files"].items()},
-            **({**{f"proof, {name}": first.DATA / one["file"] for name, one in said["proofs"].items()}, **{f"gates, {name}": first.DATA / path for name, path in said["gates"].items()},
+            **({**{f"proof, {name}": first.DATA / one["file"] for name, one in said["proofs"].items()},
                 **{f"evidence, {name}": first.DATA / one["evidence"] for name, one in said["items"].items() if one["evidence"]}} if proofs else {})}
 
 
+def not_named(given: Mapping[str, str]) -> list[str]:
+    """Files of ``given``, their sha256 by name, that are not those of ``TAKES_PART``."""
+    return [f"{name} is another file than {TAKES_PART.name} names: {given.get(name, '')[:12] or 'none'}, not {digest[:12]}" for name, (_, digest) in named().items() if given.get(name) != digest]
+
+
 def shut_gates() -> list[str]:
-    """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads."""
-    given = features()
-    return [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"], files.GATES[name])]
+    """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads, and those of the notices if an item of them takes part."""
+    given, on = {name: path for name, (path, _) in named().items()}, [name for name in inputs.NOTICES if switches()[name]]
+    found = [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"], files.GATES[name])]
+    return found + (files.notices_open(given["gates, notices"], given["gates, notice classes"], given["notices of 丁"], on) if on else [])
+
+
+def dropped() -> list[str]:
+    """The items of 甲 and 乙 that their coverage gates take out."""
+    given, whole = named(), inputs.catalogue(CATALOGUE)
+    return [name for which, group in (("company", inputs.COMPANY), ("published", inputs.PUBLISHED)) for name in files.dropped(read_json(given[f"gates, {which}"][0]), whole[group])]
 
 
 def tables(store: model.Plain, last: int | None = None) -> inputs.Tables:
     """甲 and 乙 from the first training day to session ``last``."""
-    start = int(store.sessions.searchsorted(TRAINING_FROM))
-    return inputs.read_tables(first.DATA, inputs.catalogue(CATALOGUE), store.symbols, store.sessions[start:None if last is None else last + 1])
+    start, given = int(store.sessions.searchsorted(TRAINING_FROM)), named()
+    return inputs.read_tables(first.DATA, {inputs.COMPANY: given["company items"], inputs.PUBLISHED: given["published items"]}, inputs.catalogue(CATALOGUE), store.symbols,
+                              store.sessions[start:None if last is None else last + 1])
 
 
 def sources() -> inputs.Sources:
-    return files.sources(first.DATA, {name: first.DATA / path for name, path in takes_part()["files"].items()})
+    return files.sources(first.DATA, {name: first.DATA / one["file"] for name, one in takes_part()["files"].items()})
 
 
 def switches() -> dict[str, bool]:
     return {name: takes_part()["items"][name]["on"] for name in inputs.GATED}
 
 
+def wanted_items() -> list[str]:
+    """Every column that this study would build. One that the calibration did not know, neither among its items nor among what had too little coverage, needs a new calibration."""
+    table, out = inputs.catalogue(CATALOGUE), set(dropped())
+    return [*inputs.columns(switches()), *(name for group in (inputs.COMPANY, inputs.PUBLISHED) for name in table[group] if name not in out)]
+
+
+#: what this file has a part of in a calibration. A change of anything else in it changes no calibration, so it is not in ``LEARNED_BY`` as a whole
+OF_THIS_FILE = "scripts/alpha_c37.py (calibrate)"
+SHAPES = ("_calibrate", "takes_part", "named", "features", "dropped", "tables", "sources", "switches", "wanted_items")
+
+
+def digest_of(name: str) -> str | None:
+    """sha256 of a program file as it is now, or of the functions of this one that shape a calibration; None if it is gone."""
+    if name == OF_THIS_FILE:
+        text = Path(__file__).read_text(encoding="utf-8")
+        parts = {one.name: ast.get_source_segment(text, one) for one in ast.parse(text).body if isinstance(one, ast.FunctionDef)}
+        return hashlib.sha256("\n".join(parts[one] for one in SHAPES).encode()).hexdigest()
+    return hash_file(REPO / name) if (REPO / name).is_file() else None
+
+
 def learned_by() -> dict[str, str]:
-    return {name: hash_file(REPO / name) for name in LEARNED_BY}
+    return {name: digest_of(name) for name in (*LEARNED_BY, OF_THIS_FILE)}
+
+
+class Ended(SystemExit):
+    """Somebody ended the program with a signal. The children it waits for end with it: a step at once, the books when each has been priced."""
+
+
+@contextmanager
+def ended_by_signals() -> Iterator[None]:
+    """SIGTERM and SIGHUP leave the program as an exception does, so that the ledger gets the reason. Who has it ignore a signal, as nohup does with SIGHUP, keeps that."""
+    def end(number: int, _: object) -> None:
+        raise Ended(f"ended by {signal.Signals(number).name}")
+
+    before = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        for number, handler in before.items():
+            if handler is not signal.SIG_IGN:
+                signal.signal(number, end)
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def unsteady(cells: Mapping[str, Mapping[str, Mapping]]) -> list[str]:
+    """What section 11 has to say of each model and year that did not give the same bits twice."""
+    return [f"{year} 年 {name} {n['differ']} 格不同（共 {n['compared']} 格），最大相差 {n['largest']:.2g}" for year, one in cells.items() for name, n in one.items() if n["differ"]]
 
 
 def git(*command: str) -> bytes:
@@ -215,7 +295,7 @@ class Study(earlier.Study):
         return {**super().code(), **{f"scripts/{name}.py": hash_file(REPO / f"scripts/{name}.py") for name in ("alpha_c35", "alpha_c37")}}
 
     def problems(self) -> list[str]:
-        return first.Study.problems(self) + self.not_final() + shut_gates() + self.not_proven() + self.not_calibrated() + self.not_twice() + self.not_listed() + ([why] if (why := self.not_yet()) else [])
+        return first.Study.problems(self) + self.not_final() + not_named(self.made_from["inputs"]) + shut_gates() + self.not_proven() + self.not_calibrated() + self.not_twice() + self.not_listed() + self.not_there() + ([why] if (why := self.not_yet()) else [])
 
     def not_final(self) -> list[str]:
         """In what sections 1 to 9 are not those of the commit named before the first round's verdict."""
@@ -226,11 +306,23 @@ class Study(earlier.Study):
         text, final = DOC.read_text(), git("show", f"{FINAL}:{DOC.relative_to(REPO)}").decode()
         return [f"section {n} is not that of the final commit" for n in range(1, 10) if guard.section(text, n) != guard.section(final, n)]
 
-    def changed_since(self, then: Mapping[str, str], what: str) -> list[str]:
-        """Files that are others now and are not named in section 11: a line with `path`：what was changed and why it may stand. So a corrected error of the program does not end a round that has begun."""
-        text = guard.section(DOC.read_text(), 11)
-        return [f"{what} another {name}, and section 11 does not say why it may stand" for name, digest in then.items()
-                if (not (REPO / name).is_file() or hash_file(REPO / name) != digest) and not re.search(rf"`{re.escape(name)}`：\S", text)]
+    def changed_since(self, then: Mapping[str, str], what: str, scores: bool = False) -> list[str]:
+        """Files that are others now and that section 11 does not excuse. A line there excuses one file as it is now, `path`（the first 12 characters of its sha256）：what was changed and
+        why it may stand; after another change of the file the line no longer counts.
+
+        ``scores``: what ``then`` was made for decides scores, the calibration and ``twice``. Section 12, 2026-12-27 (3): before the start a change means that they are made again, and
+        a line takes the place of that only if no number can change and the scores were shown to be the same bits (逐位相同) before and after on made-up data, which it has to say.
+        After the start both are registered inputs and stay; a corrected error of the program needs its line."""
+        text, found = guard.section(DOC.read_text(), 11), []
+        for name, digest in then.items():
+            if (now := digest_of(name)) == digest:
+                continue
+            said = re.search(rf"^`{re.escape(name)}`（{(now or '不在了')[:12]}）：(\S.*)$", text, re.M)
+            if not said:
+                found.append(f"{what} another {name}, and section 11 does not say why it may stand as it is now, {(now or '不在了')[:12]}")
+            elif scores and "逐位相同" not in said[1] and not self.entries("start"):
+                found.append(f"{what} another {name}, and section 11 does not say that the scores on made-up data are the same bits before and after (逐位相同)")
+        return found
 
     def not_proven(self) -> list[str]:
         """The three proofs of control 3, all of what ``make_known`` will ask of them: nothing may fail after the start that could have failed before."""
@@ -264,42 +356,57 @@ class Study(earlier.Study):
         if not self.calibration.exists():
             return ["there is no calibration"]
         said = read_json(self.calibration)
-        found, made = list(calibration.read(said, self.wanted_items()).problems), said["made on"]
-        if made["device"] != "cuda":
-            found.append(f"the calibration was made on {made['device']}, not on the card")
-        if made["versions"] != (now := machine("cpu")["versions"]):
-            found.append(f"the calibration was made with other versions: {sorted(name for name, one in now.items() if made['versions'].get(name) != one)}")
-        store = {name.removeprefix("store/"): digest for name, digest in read_json(self.pins)["files"].items() if name.startswith("store/")} if self.pins.exists() else {}
-        if other := sorted({name for name, _ in made["store"].items() ^ store.items() if not name.startswith(("y", "exit"))}):
+        found, made = list(calibration.read(said, wanted_items()).problems), said["made on"]
+        now = self.here
+        if made["device"] != "cuda" or not made["card"] or made["card"] != now["card"]:
+            found.append(f"the calibration was made on {made['card'] or made['device']}, not on the card of this study, {now['card']}")
+        if made["versions"] != now["versions"]:
+            found.append(f"the calibration was made with other versions: {sorted(name for name, one in now['versions'].items() if made['versions'].get(name) != one)}")
+        if other := self.another_store(made["store"]):
             found.append(f"the calibration was made from another store: {other}")
         found += [f"the calibration was made with another file: {name}" for name, digest in said["inputs"].items() if name in self.inputs() and name != "takes part" and digest != self.made_from["inputs"][name]]
-        if lost := sorted(set(LEARNED_BY) - set(said["code"])):
+        wanted = {*LEARNED_BY, OF_THIS_FILE}
+        if lost := sorted(wanted - set(said["code"])):
             found.append(f"the calibration does not say which code it was made with: {lost}")
-        return found + self.changed_since({name: digest for name, digest in said["code"].items() if name in LEARNED_BY}, "the calibration was made with")
+        return found + self.changed_since({name: digest for name, digest in said["code"].items() if name in wanted}, "the calibration was made with", scores=True)
 
-    def wanted_items(self) -> list[str]:
-        """Every column that this study would build. One that the calibration did not know, neither among its items nor among what had too little coverage, needs a new calibration."""
-        table = inputs.catalogue(CATALOGUE)
-        return [*inputs.columns(switches()), *table[inputs.COMPANY], *table[inputs.PUBLISHED]]
+    @cached_property
+    def here(self) -> dict:
+        return machine("cuda" if self.device == "cuda" else "cpu")
+
+    def of_the_store(self) -> dict[str, str]:
+        """sha256 of the pinned files of the first round's store that are no labels."""
+        files_ = read_json(self.pins)["files"] if self.pins.exists() else {}
+        return {name.removeprefix("store/"): digest for name, digest in files_.items() if name.startswith("store/") and not name.startswith(("store/y", "store/exit"))}
+
+    def another_store(self, store: Mapping[str, str]) -> list[str]:
+        """The files that are no labels in which ``store`` is not the pinned one."""
+        return sorted({name for name, _ in store.items() ^ self.of_the_store().items() if not name.startswith(("y", "exit"))})
 
     def not_twice(self) -> list[str]:
         """Control 4: the record of two runs on the card must be there, whole, and about this code and these inputs."""
         if not TWICE.exists():
             return ["there is no record that every fit gives the same bits twice on the card (the command twice, after a rehearsal)"]
-        said, now = read_json(TWICE), machine("cuda" if self.device == "cuda" else "cpu")
+        said, now, text = read_json(TWICE), self.here, guard.section(DOC.read_text(), 11)
         found = [f"the two runs were made on another {name}: {said.get(name)}" for name in ("device", "card", "versions") if said.get(name) != now[name]]
         if now["device"] != "cuda":
             found.append("control 4 is asked of the card")
         cells = said["cells"]
         if set(cells) != set(map(str, TEST_YEARS)) or any(set(one) != set(self.refitted()) or not all(n["compared"] > 0 for n in one.values()) for one in cells.values()):
             found.append("the record of the two runs does not hold every model of every year")
-        if any(n["differ"] for one in cells.values() for n in one.values()) and not re.search(rf"^{NOT_THE_SAME}\S", guard.section(DOC.read_text(), 11), re.M):
-            found.append(f"the two runs did not give the same bits, and section 11 has no line \"{NOT_THE_SAME}\" with the reason")
+        if wanted := unsteady(cells):
+            line = re.search(rf"^{NOT_THE_SAME}(.*)$", text, re.M)
+            if lost := [one for one in wanted if not line or one not in line[1]]:
+                found.append(f"the two runs did not give the same bits, and section 11 has no line \"{NOT_THE_SAME}\" with {lost}")
+            elif not re.search(rf"{TRIED}\S", line[1]):
+                found.append(f"the two runs did not give the same bits, and section 11 does not say after \"{TRIED}\" what was tried")
+        if other := self.another_store(said.get("store") or {}):
+            found.append(f"the two runs were fitted on another store of the first round: {other}")
         mine = self.made_from["inputs"]          # the first round of a rehearsal is not the registered one; no score knows of the list of price steps
         found += [f"the two runs were made with another file: {name}" for name in sorted(set(mine) - {"first round", "control 4", *STEPS_DIFFER}) if said["inputs"].get(name) != mine[name]]
         if lost := sorted(set(FITTED_BY) - set(said["code"])):
             found.append(f"the record of the two runs does not say which code they were made with: {lost}")
-        return found + self.changed_since({name: digest for name, digest in said["code"].items() if name in FITTED_BY}, "the two runs were made with")
+        return found + self.changed_since({name: digest for name, digest in said["code"].items() if name in FITTED_BY}, "the two runs were made with", scores=True)
 
     @staticmethod
     def refitted() -> list[str]:
@@ -360,20 +467,36 @@ class Study(earlier.Study):
         if (free := shutil.disk_usage(self.first).free / 1e9) < DISK_GB:
             raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
         try:
-            super().run()
-        except (Exception, SystemExit) as error:                                    # section 1: every reason goes into the ledger, also that of a control that fails after the start
+            with ended_by_signals():
+                super().run()
+        except BaseException as error:                                              # section 1: every reason goes into the ledger, also that of a control that fails after the start
             if self.at and not self.entries("verdict"):
                 self.log("stopped", {"at": self.at, "why": self.why or earlier.without_figures(f"{type(error).__name__}: {error}")}, "STOPPED")
+                self.running.unlink(missing_ok=True)
             raise
+        self.running.unlink(missing_ok=True)
 
     def log(self, kind: str, metrics: dict, outcome: str) -> None:
         super().log(kind, {"grade": GRADE, **metrics} if kind == "verdict" else metrics, outcome)
 
     at, why = "", ""                             # where a run that has begun is, and what it said when it stopped
+    #: there while a run goes on. Who finds it at a start, with the lock in his hand, knows that the last run could not say why it ended
+    running = property(lambda self: self.out / "running.json")
 
     def begin(self) -> None:
+        if self.running.exists():
+            self.log("stopped", {"at": read_json(self.running)["at"], "why": NO_REASON}, "STOPPED")
+            self.running.unlink()
+        now = first.config_hash(self.made_from)
+        if failed := [one["metrics"] for one in self.entries("stopped") if one["config_hash"] == now and re.search(OF_THE_PROGRAM, one["metrics"]["why"])]:
+            # section 12, 2026-12-27, eleven readings, (2): only what has nothing to do with the result, a power failure or too little memory, is started again as it is
+            raise guard.Refused(f"the program stopped itself with this very code and these inputs, {failed[-1]}: find its error, correct it and say --because REASON, or end the round with the command end")
         super().begin()
-        self.at = "begin"
+        self.reached("begin")
+
+    def reached(self, where: str) -> None:
+        self.at = where
+        keep_json(self.running, {"at": where})
 
     def end(self) -> None:
         """Section 1: this round does not run, or does not go on. A person decides it; no figure has been shown."""
@@ -409,13 +532,16 @@ class Study(earlier.Study):
                 keep_json(path, peaks)
 
     def limits(self) -> dict:
-        """Whether section 10 was kept: 48 GiB of memory, 20 GiB and 24 hours of the card. A step whose memory on the card is not known leaves the question open."""
+        """Whether section 10 was kept: 48 GiB of memory, 20 GiB and 24 hours of the card. The card's is what torch reserved and ``DRIVER`` more, which the driver takes and torch does not
+        count (section 12, 2026-12-27, eleven readings, (4)). The hours are those of every step on the card with all its tries, without the books. A step whose memory on the card is not
+        known leaves the question open. It is said in the verdict and changes nothing."""
         peaks = read_json(self.out / "peaks.json")
         card = {step: one["card, GiB"] for step, one in peaks.items() if step != "books"}                                   # the evaluator does not use the card
         machine_, hours = max(one["machine, GiB"] for one in peaks.values()), sum(one["seconds"] for step, one in peaks.items() if card.get(step) != 0 and step != "books") / 3600
         unknown = sorted(step for step, most in card.items() if most is None)
-        kept_ = None if unknown else machine_ <= MOST_MEMORY and max(card.values()) <= MOST_ON_THE_CARD and hours <= calibration.MOST_HOURS
-        return {"kept": kept_, "machine, GiB": machine_, "card, GiB": max((most for most in card.values() if most is not None), default=None), "hours of the steps on the card": round(hours, 2), "not known of": unknown, "of each step": peaks}
+        most_ = max((round(most + DRIVER, 2) for most in card.values() if most), default=0.0)          # a step that never opened the card holds nothing of it
+        kept_ = None if unknown else machine_ <= MOST_MEMORY and most_ <= MOST_ON_THE_CARD and hours <= calibration.MOST_HOURS
+        return {"kept": kept_, "machine, GiB": machine_, f"card, GiB, what torch reserved and {DRIVER} of the driver": most_, "hours of the steps on the card": round(hours, 2), "not known of": unknown, "of each step": peaks}
 
     def step(self) -> None:
         try:
@@ -425,12 +551,16 @@ class Study(earlier.Study):
             keep_json(self.out / f"card/{self.args.name}.json", {"GiB": torch.cuda.max_memory_reserved() / 2 ** 30 if torch and torch.cuda.is_initialized() else 0.0})
 
     def child(self, step: str) -> None:
-        self.at, tried = step, len(list((self.out / "logs").glob(f"{step}_*")))
+        tried = len(list((self.out / "logs").glob(f"{step}_*")))
+        if self.at:                              # ``twice`` is no run
+            self.reached(step)
         if (done := self.out / f"done/{step}.json").exists() and read_json(done).get("basis") == self.basis(step):
             return super().child(step)           # it is kept, or refused
         try:
             with self.watched(step):
                 super().child(step)
+        except Ended:
+            raise
         except SystemExit:
             if len(logs := sorted((self.out / "logs").glob(f"{step}_*"), key=lambda p: int(p.name.rpartition("_")[2]))) > tried:
                 self.why = earlier.cause(logs[-1] / "log.txt")
@@ -459,10 +589,15 @@ class Study(earlier.Study):
             path.replace(to / path.name)
 
     def price(self) -> Path:
-        self.at, self.why = "books", ""
+        self.reached("books")
+        self.why = ""
+        if gone := self.not_there():             # before hours of pricing, not after them
+            raise guard.Refused("; ".join(gone))
         try:
             with self.watched("books"):
                 return self.priced()
+        except Ended:
+            raise
         except SystemExit:
             tried = self.kept / f"attempt{len(self.entries('books'))}"
             self.why = "; ".join(f"{name}: {earlier.cause(tried / name / 'log.txt')}" for name in self.wanted if not (tried / name / "nav.parquet").exists())
@@ -481,19 +616,23 @@ class Study(earlier.Study):
         """Control 4 before the registration: every fit of a finished rehearsal once more, in a process of its own."""
         if self.real or not (self.out / "done/lists.json").exists():
             raise guard.Refused("this is for a finished rehearsal")
+        store = self.of_the_store()
+        # a rehearsal draws other labels and nothing else, so every other file of its store has the bytes of the study's; anything else was fitted on other data
+        if wrong := sorted({name for name, _ in store.items() ^ {name: digest for name, digest in read_json(earlier.STORE).items() if not name.startswith(("y", "exit"))}.items()}):
+            raise guard.Refused(f"the store of this rehearsal is not the one of the study, and nothing was fitted: {wrong}")
         cells: dict[str, dict] = {}
         for year in TEST_YEARS:
             self.child(f"second_{year}")
             with np.load(self.kept / f"second/{year}.npz") as again, np.load(self.kept / f"scores/{year}.npz") as own:
                 if set(own.files) != set(again.files) - {"gru"} or set(own.files) != set(self.refitted()):
                     raise ValueError("not the same models twice")
-                cells[str(year)] = {name: {"compared": int(own[name].size), "differ": int((own[name] != again[name]).sum())} for name in own.files}
+                cells[str(year)] = {name: {"compared": int(own[name].size), "differ": int((own[name] != again[name]).sum()), "largest": float(np.abs(own[name] - again[name]).max())} for name in own.files}
                 for name, n in cells[str(year)].items():
-                    print(f"{year} {name}: {n['differ']} of {n['compared']} cells differ, at most by {np.abs(own[name] - again[name]).max():.2g}", flush=True)
-        other = sum(n["differ"] for one in cells.values() for n in one.values())
-        keep_json(self.out / "twice.json", {**machine(self.device), "commit": first.current_git_hash(), "rehearsal": self.rehearsal, "inputs": self.made_from["inputs"], "code": self.made_from["code"], "cells": cells})
+                    print(f"{year} {name}: {n['differ']} of {n['compared']} cells differ, at most by {n['largest']:.2g}", flush=True)
+        other = unsteady(cells)
+        keep_json(self.out / "twice.json", {**machine(self.device), "commit": first.current_git_hash(), "rehearsal": self.rehearsal, "store": store, "inputs": self.made_from["inputs"], "code": self.made_from["code"], "cells": cells})
         print(f"for the registration: {self.out / 'twice.json'} as {TWICE.relative_to(REPO)}")
-        print("every score is the same bit for bit" if not other else "THE CARD DOES NOT REPEAT ITSELF: find out why before the registration")
+        print("every score is the same bit for bit" if not other else f"THE CARD DOES NOT REPEAT ITSELF: find out why before the registration. Only if that cannot be put right, for section 11:\n{NOT_THE_SAME}{'；'.join(other)}；{TRIED}")
         raise SystemExit(5 if other else 0)
 
     # -- the steps ------------------------------------------------------------------------
@@ -521,7 +660,7 @@ class Study(earlier.Study):
         keep_json(self.out / "store.json", second.add_long_label(self.store, first.DATA, first.LABELS, self.rehearsal))
 
     def make_inputs(self) -> None:
-        inputs.build(self.out / "inputs", self.store, tables(self.store), sources(), switches())
+        inputs.build(self.out / "inputs", self.store, tables(self.store), sources(), switches(), dropped())
         if self.chosen.problems:
             raise ValueError("; ".join(self.chosen.problems))
 
@@ -668,17 +807,38 @@ class Study(earlier.Study):
                 "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in self.wanted},
                 "orders": {name: hash_file(folder / name / "trades.parquet") for name in self.wanted}}, verdict
 
-    def against_the_last(self, excess: pd.Series) -> dict:
-        """The newest round before this one that has a book of its own, each against the benchmark at its own time of trading. A morning book is set against ours over periods of
-        five sessions: what moves between eleven o'clock and the close is in the difference of a day and leaves it again."""
+    def last_with_a_book(self) -> tuple[str, list[tuple[Path, str]]] | None:
+        """The newest round before this one that has a book of its own: its name, and the net values of its main book and of the benchmark at its own time of trading, with whose they are."""
         for name in ("ALPHA_C35 问题二", "ALPHA_C34") if self.real else ():
             entry = self.of(run := BEFORE_THIS[name], "verdict")
             if entry and "net values" in entry["metrics"]:
-                morning = run == third.Two.run_id
-                theirs, bench = (result.daily_log(pd.read_parquet(self.left_by(of, "book", f"{who}_0_8"))["nav"], first.CASH[EVERYONE if who == EVERYONE else "book"])
-                                 for of, who in ((run, MAIN), (run if morning else first.RUN_ID, EVERYONE)))
-                return {f"net excess less that of the newest round before, {name}, pp (decides nothing)": (third.by_period if morning else result.interval)(result.difference(excess, result.difference(theirs, bench)))}
-        return {}
+                return name, [(self.left_by(of, "book", f"{who}_0_8"), who) for of, who in ((run, MAIN), (run if run == third.Two.run_id else first.RUN_ID, EVERYONE))]
+        return None
+
+    def not_there(self) -> list[str]:
+        """What the verdict will compare with and cannot: the books of the first round and of the newest one before this, each as its ledger or the pins name it."""
+        found = []
+
+        def ask(what: str, open_: Callable[[], object]) -> None:
+            try:
+                open_()
+            except (OSError, KeyError, ValueError, guard.Refused) as error:
+                found.append(f"{what} is missing or another one now ({type(error).__name__})")
+
+        for name in read_json(self.pins)["files"] if self.pins.exists() else ():
+            if name.startswith("sealed/"):
+                ask(f"{name} of the first round", lambda: self.pinned(name))
+        ask("a book of the newest round before this", self.last_with_a_book)
+        return found
+
+    def against_the_last(self, excess: pd.Series) -> dict:
+        """The newest round before this one that has a book of its own, each against the benchmark at its own time of trading. A morning book is set against ours over periods of
+        five sessions: what moves between eleven o'clock and the close is in the difference of a day and leaves it again."""
+        if not (last := self.last_with_a_book()):
+            return {}
+        theirs, bench = (result.daily_log(pd.read_parquet(path)["nav"], first.CASH[EVERYONE if who == EVERYONE else "book"]) for path, who in last[1])
+        measured = third.by_period if BEFORE_THIS[last[0]] == third.Two.run_id else result.interval
+        return {f"net excess less that of the newest round before, {last[0]}, pp (decides nothing)": measured(result.difference(excess, result.difference(theirs, bench)))}
 
     def as_registered(self, name: str) -> Path:
         """An input, if it is still the file that section 11 names."""
@@ -809,9 +969,10 @@ def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
         raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
     if folder == earlier.FIRST / "store" and (wrong := [name for name, digest in read_json(earlier.STORE).items() if not name.startswith(("y", "exit")) and hash_file(folder / name) != digest]):
         raise guard.Refused(f"not the features the searches of the first round read: {wrong}")
-    if shut := shut_gates():
+    given = {name: hash_file(path) for name, path in features(proofs=False).items()}
+    if shut := not_named(given) + shut_gates():
         raise guard.Refused("; ".join(shut))
-    about = {"inputs": {name: hash_file(path) for name, path in features(proofs=False).items()}, "code": learned_by()}
+    about = {"inputs": given, "code": learned_by()}
     made = {**machine(args.device), "store": {path.name: hash_file(path) for path in sorted(folder.iterdir()) if not path.name.startswith(("y", "exit"))}}
     if (begun := out / "calibration/made_on.json").exists() and (other := [name for name, one in read_json(begun).items() if one != made[name]]):
         raise guard.Refused(f"this calibration was begun with another {', '.join(other)}: give a new --out")
@@ -826,7 +987,7 @@ def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
         opened.update(read_json(path)["opened"])
         return read_json(path)["found"]
 
-    built = saved("inputs", lambda: inputs.build(out / "inputs", store, tables(store), sources(), switches()))
+    built = saved("inputs", lambda: inputs.build(out / "inputs", store, tables(store), sources(), switches(), dropped()))
     world = calibration.world(blind, inputs.Inputs(out / "inputs", store), args.device)
     said = calibration.calibrate(world, calibration.rows_of_study(np.asarray(store["universe"]), store.windows), saved)
     keep_json(args.calibration, {**about, "made on": made, **said, "left out": sorted(built["left out"]), "opened": sorted(opened)})

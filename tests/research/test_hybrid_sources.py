@@ -12,6 +12,7 @@ pytest.importorskip("torch")
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors import fields as F  # noqa: E402
 from quantagent.factors.library import library_ranks  # noqa: E402
+from quantagent.research import hybrid_inputs as inputs  # noqa: E402
 from quantagent.research import hybrid_sources as files  # noqa: E402
 from tests.factors.test_fields import CALENDAR, DAYS, NAMES, _world  # noqa: E402
 
@@ -198,4 +199,50 @@ def test_the_gates_of_a_table_are_about_this_file(tmp_path):
         wrong = files.gates_open({**good, **more}, table, names)
         assert len(wrong) == 1 and why in wrong[0]
     assert "does not know yet" in files.gates_open(good, table, ())[0]
-    assert files.GATES["published"] == ("P0", "P1", "P2", "P3", "P4", "P5", "P6") and set(files.BUILDERS) == {"library", "company", "published"}
+    assert files.GATES["published"] == ("P0", "P1", "P2", "P3", "P4", "P5", "P6") and len(files.GATES["company"]) == 6 and set(files.BUILDERS) == {"library", "company", "published"}
+
+
+def test_the_items_a_gate_leaves_out_are_taken_by_name():
+    items = ["a", "b", "c"]
+    for lists in (["c", "a"], {"c": {"2016": 0.4}, "a": {}}):                             # the two builders write it in two ways
+        assert files.dropped({"gates": {"P0": {"passed": True}, "P3": {"passed": True, "drop_out": lists}}}, items) == ["a", "c"]
+    assert files.dropped({"gates": {"P3": {"drop_out": []}}}, items) == []
+    for gates, why in (({}, "0 gates say"), ({"P3": {"passed": True}}, "0 gates say"), ({"P3": {"drop_out": []}, "P4": {"drop_out": []}}, "2 gates say"), ({"P3": {"drop_out": "a"}}, "not one with a list"), ({"P3": {"drop_out": ["z"]}}, r"\['z'\]")):
+        with pytest.raises(ValueError, match=why):
+            files.dropped({"gates": gates}, items)
+
+
+def test_the_notices_need_every_gate_and_the_classes_of_each_item(tmp_path):
+    """The files as ``u0_notice_build.py`` writes them, and a reading of the classes with the table it was drawn from."""
+    table, verdict, classes = tmp_path / "notices.parquet", tmp_path / "verdict.json", tmp_path / "classes.json"
+    table.write_text("rows")
+    digest, right = hash_file(table), {"titles": 20, "precision": 1.0, "recall": 0.95, "passes": True}
+    names = sorted({name for own in files.NOTICE_CLASSES.values() for name in own})
+    assert set(files.NOTICE_CLASSES) == set(inputs.NOTICES) and len(names) == 6
+
+    def write(gates=None, vendor=None, made=None, **more):
+        status = dict.fromkeys(files.NOTICE_GATES, "PASS")
+        built = {name: {"status": "NOT_RUN" if name == "2c_vendor" else "PASS"} for name in files.NOTICE_GATES} | (gates or {})
+        (tmp_path / "gates.json").write_text(json.dumps({"gates": built}))
+        (tmp_path / "vendor_check.json").write_text(json.dumps({"table_sha256": digest, **(vendor or {})}))
+        (tmp_path / "notices.manifest.json").write_text(json.dumps({"content_sha256": digest, "partial": False, **(made or {})}))
+        said = {"verdict": "PASS", "status": status, "gates_sha256": hash_file(tmp_path / "gates.json"), "vendor_check_sha256": hash_file(tmp_path / "vendor_check.json")}
+        verdict.write_text(json.dumps({**said, **{k: v for k, v in more.items() if k != "read"}}))
+        classes.write_text(json.dumps({"table_sha256": digest, "classes": dict.fromkeys(names, right), **more.get("read", {})}))
+        return files.notices_open(verdict, classes, table, list(files.NOTICE_CLASSES))
+
+    assert write() == []
+    whole = dict.fromkeys(files.NOTICE_GATES, "PASS")
+    for more, why in (({"verdict": "BLOCKED"}, "have not passed"), ({"status": {n: "PASS" for n in files.NOTICE_GATES if n != "7_cut"}, "gates": {}}, "lack the gates ['7_cut']"), ({"gates_sha256": "0"}, "about another ['gates']"),
+                      ({"vendor_check_sha256": "0"}, "about another ['vendor_check']"), ({"status": {**whole, "5_times": "FAIL"}, "gates": {"5_times": {"status": "FAIL"}}}, "not passed: ['5_times']"),
+                      ({"gates": {"5_times": {"status": "FAIL"}}}, "does not say what its gates say"), ({"vendor": {"table_sha256": "0"}}, "another table of notices: ['vendor check']"), ({"made": {"content_sha256": "0"}}, "['manifest']"),
+                      ({"read": {"table_sha256": "0"}}, "['reading of the classes']"), ({"made": {"partial": True}}, "not known to be whole"), ({"made": {"partial": None}}, "not known to be whole"),
+                      ({"read": {"classes": {**dict.fromkeys(names, right), "exchange_inquiry": {**right, "passes": False}}}}, "inquiry reads classes that have not passed: ['exchange_inquiry']"),
+                      ({"read": {"classes": {**dict.fromkeys(names, right), "buyback_plan": {**right, "recall": 0.94}}}}, "company_buying reads"),
+                      ({"read": {"classes": {name: right for name in names if name != "reduction_done"}}}, "reduction_running reads classes that have not passed: ['reduction_done']")):
+        found = write(**more)
+        assert any(why in one for one in found) and len(found) <= 2, (more, found)
+    write(read={"classes": {**dict.fromkeys(names, right), "exchange_inquiry": {**right, "passes": False}}})
+    assert files.notices_open(verdict, classes, table, ["reduction_running", "company_buying", "investigation"]) == []        # a class that fails takes out its own item alone
+    (tmp_path / "vendor_check.json").unlink()
+    assert "cannot be read" in files.notices_open(verdict, classes, table, ["inquiry"])[0]
