@@ -263,7 +263,29 @@ def test_the_list_must_be_whole(tmp_path):
     ("GOAL REACHED IN DEVELOPMENT", 2, 20, 10.1, -0.2, 0.0, "EFFECTIVE"), ("CANNOT TELL", -0.1, 9, 5, 0.5, 0.0, None), ("CLOSED (this configuration)", -5, 2.9, 0, 0.5, 0.0, None)])
 def test_a_worse_verdict_must_be_said_and_a_better_one_is_not(verdict, low, high, gap, main, everyone, then):
     metrics = {"net excess a year, pp": {"estimate": gap, "low": low, "high": high}, "difference of yearly growth, pp": gap, "gates": {"one": {"pass": True}}}
-    assert result.verdict(low, high, gap, True) == verdict
-    found = after.with_correction(verdict, metrics, {"correction, pp a year": main}, {"correction, pp a year": everyone})
+    assert result.verdict(low, high, gap, True) == verdict and after.BEST_FIRST == ("GOAL REACHED IN DEVELOPMENT", "EFFECTIVE", "CANNOT TELL", "CLOSED (this configuration)")
+    found = after.with_correction(verdict, metrics, _own(main), _own(everyone))
     assert found["correction of the net excess, pp a year"] == pytest.approx(main - everyone)
-    assert found["the conclusion must say"] == (f"with this correction the verdict would be {then}, which is worse than {verdict}" if then else None)
+    assert found["the conclusion must say"] == (f"with this correction the verdict would be {then}, which is worse than {verdict}; the gates were not computed again" if then else None)
+    assert "not computed again" in found["the gates"] and found["one row of the list is an exception"][0].startswith("600145.SH 2020-06-30: the panel books no share")
+
+
+def _own(correction: float, held: list | None = None) -> dict:
+    return {"correction, pp a year": correction, "held, and the formula does not apply": held or []}
+
+
+def test_no_number_when_a_book_held_the_stock_without_an_entry_in_the_panel(simulate, monkeypatch):
+    assert set(after.NOT_FOR_THE_FORMULA) == {("600145.SH", "2020-06-30")}
+    stock, day = STEP, str(LONG[50].date())
+    panel, rows = _panel(), _list()
+    book, without = simulate({STEP: 0.2, OF_R0: 0.2}, panel), simulate({OF_R0: 0.2}, panel)
+    assert _on(rows, book, panel)["held, and the formula does not apply"] == []
+    monkeypatch.setattr(after, "NOT_FOR_THE_FORMULA", {(stock, day): "no entry in the panel"})
+    found = _on(rows, book, panel)
+    (held,) = found["held, and the formula does not apply"]
+    assert (held["symbol"], held["trade_date"]) == (stock, day) and held["weight"] > 0
+    metrics = {"net excess a year, pp": {"estimate": 5.0, "low": 1.0, "high": 9.0}, "difference of yearly growth, pp": 5.0, "gates": {"one": {"pass": True}}}
+    for main, everyone, who in ((found, _own(0.0), "the main book"), (_own(0.0), found, "the benchmark")):
+        said = after.with_correction("EFFECTIVE", metrics, main, everyone)
+        assert said["correction of the net excess, pp a year"] is None and who in said["the conclusion must say"] and "no correction may be quoted" in said["the conclusion must say"]
+    assert _on(rows, without, panel)["held, and the formula does not apply"] == []

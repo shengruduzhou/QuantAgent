@@ -26,6 +26,10 @@ STYLES = {"small size": ("market_cap", -1), "low volatility": ("ts_std(ret1, 60)
 STEP_COLUMNS, THIRD = ("symbol", "trade_date", "step_ours", "step_second", "third_supports"), {"ours", "second", "none"}
 #: verdicts of section 7, the better one first
 BEST_FIRST = ("GOAL REACHED IN DEVELOPMENT", "EFFECTIVE", "CANNOT TELL", "CLOSED (this configuration)")
+#: section 12, 2026-12-27, eleven readings, (6): the one row of the list of 2019-01 to 2025-08 to which the formula of the correction does not apply
+NOT_FOR_THE_FORMULA = {("600145.SH", "2020-06-30"): "the panel books no share and no cash on that day, although the list has a step of ours; the stock was not traded from 2019-01-02 to 2020-06-29, so a book that "
+                                                    "began in 2019 with cash cannot have bought it before. No number here depends on it"}
+GATES_AS_JUDGED = "the gates were not computed again: the correction is added to the net excess, to both ends of its interval and to the difference of yearly growth, and nothing else changes"
 PARTS, SIZES = 5, ("small", "middle", "large")
 A_YEAR = result.SESSIONS * 100
 
@@ -175,7 +179,11 @@ def on_steps(rows: pd.DataFrame, nav: pd.Series, trades: pd.DataFrame, panel: pd
     the step itself gave included, at the close, over the value of the book; what is bought at that close had no part in the step.
 
     A day on which the third source does not support us and the list lacks one of the two steps cannot be corrected: nobody knows by how much. It adds nothing to the number, is counted,
-    and each one held is listed with its weight, so that a reader sees what the number leaves open. ``bonus_shares``: what the evaluator wrote down; another number means other orders or another panel."""
+    and each one held is listed with its weight, so that a reader sees what the number leaves open.
+
+    The panel books on a day of the list just what our step says, new shares or cash, and the formula rests on that. Of the 407 rows of 2019-01 to 2025-08 it holds for 406. One of them
+    is 002017.SZ, 2019-02-28, which may look like an exception and is none: the cash of 2.2615 a share is our step at that day's ex-price of 11.58; only measured against the close of that
+    day, 12.80, it seems to be 1.6 % off. The one row for which it does not hold is in ``NOT_FOR_THE_FORMULA``. ``bonus_shares``: what the evaluator wrote down; another number means other orders or another panel."""
     inside = rows[rows["trade_date"].between(nav.index[0], nav.index[-1])].reset_index(drop=True)
     if strange := sorted(set(inside["trade_date"]) - set(nav.index)):
         raise ValueError(f"the list has days on which the book has no value: {strange[:3]}")
@@ -191,7 +199,8 @@ def on_steps(rows: pd.DataFrame, nav: pd.Series, trades: pd.DataFrame, panel: pd
     against, known = (inside["third_supports"] != "ours").to_numpy(), inside[["step_ours", "step_second"]].notna().all(axis=1).to_numpy()
     each = np.where(held & against & known, weight * (inside["step_second"] / inside["step_ours"] - 1), 0.0)
     shown = inside.assign(trade_date=inside["trade_date"].dt.strftime("%Y-%m-%d"), weight=weight, correction=each)
-    return {"correction, pp a year": float(each.sum() * A_YEAR / len(nav)), "corrected": shown[held & against & known].to_dict("records"),
+    exception = pd.Series([NOT_FOR_THE_FORMULA.get(key) for key in zip(shown["symbol"], shown["trade_date"])], shown.index, dtype=object)
+    return {"held, and the formula does not apply": shown[held & exception.notna()].to_dict("records"), "correction, pp a year": float(each.sum() * A_YEAR / len(nav)), "corrected": shown[held & against & known].to_dict("records"),
             "held, and the list lacks a step: not in the number": shown[held & against & ~known].drop(columns="correction").to_dict("records"),
             "rows": {"in the years of the book": len(inside), "the third source supports us": int((~against).sum()), "without one of the steps": int((against & ~known).sum()),
                      "with both steps, not held": int((against & known & ~held).sum()), "corrected": int((held & against & known).sum())}}
@@ -199,13 +208,17 @@ def on_steps(rows: pd.DataFrame, nav: pd.Series, trades: pd.DataFrame, panel: pd
 
 def with_correction(verdict: str, metrics: Mapping[str, object], book: Mapping[str, object], benchmark: Mapping[str, object]) -> dict:
     """The correction of the net excess, and whether the verdict of section 7 would be a worse one with it: then the conclusion has to say so. If it would be a better one only the
-    number is given. The verdict stands either way. The number is added to the estimate, both ends of its interval and the difference of growth; the gates stay as they were judged."""
+    number is given. The verdict stands either way. The number is added to the estimate, both ends of its interval and the difference of growth; the gates stay as they were judged.
+    Worse goes from the goal to effective, to cannot tell, to closed. If a book held the stock to which the formula does not apply, there is no number to quote until the reason is known."""
+    said = {"the gates": GATES_AS_JUDGED, "one row of the list is an exception": [f"{stock} {day}: {why}" for (stock, day), why in NOT_FOR_THE_FORMULA.items()], "main book": dict(book), "benchmark": dict(benchmark)}
+    if held := [name for name, own in (("the main book", book), ("the benchmark", benchmark)) if own["held, and the formula does not apply"]]:
+        return {"correction of the net excess, pp a year": None, **said, "the conclusion must say": f"no correction may be quoted: {' and '.join(held)} held a stock on a day to which the formula does not apply; find out why first"}
     more = book["correction, pp a year"] - benchmark["correction, pp a year"]
     own, gates_hold = metrics["net excess a year, pp"], all(gate["pass"] for gate in metrics["gates"].values())
     then = result.verdict(own["low"] + more, own["high"] + more, metrics["difference of yearly growth, pp"] + more, gates_hold)
     worse = BEST_FIRST.index(then) > BEST_FIRST.index(verdict)
-    return {"correction of the net excess, pp a year": more, "main book": dict(book), "benchmark": dict(benchmark),
-            "the conclusion must say": f"with this correction the verdict would be {then}, which is worse than {verdict}" if worse else None}
+    return {"correction of the net excess, pp a year": more, **said,
+            "the conclusion must say": f"with this correction the verdict would be {then}, which is worse than {verdict}; the gates were not computed again" if worse else None}
 
 
 __all__ = ["BEST_FIRST", "STEP_COLUMNS", "STYLES", "by_size", "on_steps", "on_styles", "periods", "shares_brought", "step_differences", "style_returns", "with_correction", "worth"]
