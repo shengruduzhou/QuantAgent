@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -46,7 +49,7 @@ def data(store, tmp_path_factory):  # noqa: F811
 def ready(data, monkeypatch):
     register_inputs(data / "u0", monkeypatch)
     monkeypatch.setattr(cuts, "START", "2023-07-03")
-    monkeypatch.setattr(cuts.items, "CUTS", DAYS)
+    monkeypatch.setattr(cuts.cut_days, "CUTS", DAYS)
     monkeypatch.setattr(cuts, "code_state", lambda: {"commit": "none"})
     return data
 
@@ -62,7 +65,7 @@ def _copy(data, tmp_path, *changed):
 
 
 def _proof(tmp_path) -> dict:
-    return json.loads((tmp_path / "out" / cuts.items.PROOF).read_text())
+    return json.loads((tmp_path / "out" / cuts.PROOF).read_text())
 
 
 def _command(monkeypatch, *words) -> int:
@@ -127,6 +130,25 @@ def test_the_builders_as_they_are_pass(ready, tmp_path, monkeypatch):
     assert proof["outputs"] == {f"{cuts.PANEL}/{name}.parquet": sha for name, sha in cuts.STORED.items()} and proof["values"] == {k: result["rebuilt_values"][k] for k in ("file", "sha256")}
     assert len(proof["inputs"]) == 15 and all(cuts.hash_file(ready / path) == sha for path, sha in {**proof["inputs"], **proof["outputs"]}.items())
     assert "refusing" in _command(monkeypatch, "collect", "--data", ready, "--work", tmp_path / "work", "--out", tmp_path / "out")
+    _the_study_takes_it(proof, tmp_path / "out", result["columns"])
+
+
+def test_the_proof_does_not_hang_on_the_program_of_the_published_items():
+    """A proof names every file of the repository that was loaded, and is good for as long as they stay the same."""
+    asked = "from scripts import u0_library_cuts as cuts; print(*cuts.code_files())"
+    loaded = subprocess.run([sys.executable, "-c", asked], cwd=Path(cuts.__file__).resolve().parents[1], check=True, capture_output=True, text=True).stdout.split()
+    assert "scripts/u0_cut_days.py" in loaded and not [name for name in loaded if "published_items" in name]
+
+
+def _the_study_takes_it(proof, folder, columns) -> None:
+    """By the reader of ALPHA_C37 itself, where the repository has it."""
+    sources = pytest.importorskip("quantagent.research.hybrid_sources")
+    registered = {f"{cuts.PANEL}/{name}.parquet": sha for name, sha in cuts.STORED.items()}
+    repo = Path(cuts.__file__).resolve().parents[1]
+    assert sources.proof(proof, folder, columns, registered, repo, DAYS) == folder / cuts.REBUILT
+    for wrong in ({"passed": False}, {"days": [DAYS[0]]}, {"code": {**proof["code"], "scripts/u0_cut_days.py": "another"}}, {"outputs": {**proof["outputs"], "x.parquet": "0"}}):
+        with pytest.raises(ValueError):
+            sources.proof({**proof, **wrong}, folder, columns, registered, repo, DAYS)
 
 
 def test_a_factor_without_any_value_proves_nothing(ready, tmp_path, monkeypatch):
@@ -226,13 +248,13 @@ def test_the_smallest_difference_a_hole_and_a_lost_row_are_named(ready, tmp_path
 
 @pytest.mark.parametrize("change,passed", [
     ({}, True), ({"identical": False}, False), ({"cells": {"a": 5}}, False), ({"cells": {"a": 5, "b": 4}}, False), ({"cells": {"a": 5, "b": 5, "c": 5}}, False),
-    ({"cells": {}, "planned": {}}, False), ({"cells": {"a": 5, "b": 0}, "planned": {"a": 5, "b": 0}}, False), ({"days": [DAYS[0]]}, False), ({"outputs": {}}, False)])
+    ({"cells": {}, "planned": {}}, False), ({"cells": {"a": 5, "b": 0}, "planned": {"a": 5, "b": 0}}, False), ({"days": [DAYS[0]]}, False), ({"outputs": {}}, False), ({"inputs": {}}, False), ({"code": {}}, False)])
 def test_a_missing_column_cell_or_day_makes_the_proof_fail(tmp_path, monkeypatch, change, passed):
-    monkeypatch.setattr(cuts.items, "CUTS", DAYS)
+    monkeypatch.setattr(cuts.cut_days, "CUTS", DAYS)
     (tmp_path / cuts.REBUILT).write_bytes(b"values")
-    right = {"identical": True, "cells": {"a": 5, "b": 5}, "planned": {"a": 5, "b": 5}, "days": list(DAYS), "inputs": {}, "outputs": {"x": "0"}, "code": {}}
-    assert cuts.items.write_proof(tmp_path, **{**right, **change}) is passed
-    assert json.loads((tmp_path / cuts.items.PROOF).read_text())["passed"] is passed
+    right = {"identical": True, "cells": {"a": 5, "b": 5}, "planned": {"a": 5, "b": 5}, "days": list(DAYS), "inputs": {"y": "0"}, "outputs": {"x": "0"}, "code": {"z": "0"}}
+    assert cuts.write_proof(tmp_path, **{**right, **change}) is passed
+    assert json.loads((tmp_path / cuts.PROOF).read_text())["passed"] is passed
 
 
 def test_a_row_that_became_known_after_22_o_clock_is_not_read(tmp_path):

@@ -321,7 +321,7 @@ def files(tmp_path, world, monkeypatch):
     monkeypatch.setattr(table, "INPUTS", {name: table.hash_file(data / name) for name in table.INPUTS})
     monkeypatch.setattr(table, "LAST_DAY", str(SESSIONS[-1].date()))
     monkeypatch.setattr(table.read, "__defaults__", (table.LAST_DAY, pi.COLUMNS))
-    monkeypatch.setattr(table, "CUTS", ("2016-08-31",))
+    monkeypatch.setattr(table.cut_days, "CUTS", ("2016-08-31",))
     monkeypatch.setattr(table, "code_state", lambda: {"commit": "none"})
     return types.SimpleNamespace(data=data, out=data / pi.FOLDER, workers=1, cuts=("2016-08-31",), pairs=25, catalogue=_catalogue(tmp_path / "table.csv", pi.ITEMS))
 
@@ -524,7 +524,7 @@ def test_what_changes_during_a_run_leaves_nothing(files, monkeypatch, command, w
     where, step = (pi, "compute") if command == "cmd_build" else (table, "from_truncated_files")
     monkeypatch.setattr(where, step, and_then_it_changes(getattr(where, step)))
     if what == "the code":
-        monkeypatch.setattr(table, "code_files", lambda: code() | ({"scripts/u0_published_items.py": "another"} if late else {}))
+        monkeypatch.setattr(table.cut_days, "code_files", lambda: code() | ({"scripts/u0_published_items.py": "another"} if late else {}))
     with pytest.raises(SystemExit, match="the code changed during the run" if what == "the code" else "not the pinned inputs.*security_master"):
         getattr(table, command)(files)
     assert late and (_nothing_is_left(files) if command == "cmd_check" else not files.out.exists() and list(files.out.parent.glob(".*")) == [])

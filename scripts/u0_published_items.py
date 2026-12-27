@@ -17,11 +17,7 @@ import argparse
 import csv
 import json
 import os
-import resource
 import shutil
-import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from time import perf_counter
 
@@ -31,10 +27,11 @@ import pandas as pd
 from quantagent.data.manifest import DataManifest, hash_file, utc_now_iso
 from quantagent.factors import fields
 from quantagent.factors import published_items as pi
+from scripts import u0_cut_days as cut_days
+from scripts.u0_cut_days import DATA, LIMIT, PROOF, REBUILT, aside, code_files, unchanged, usage, write_json, write_proof
 from scripts.u0_fundamentals_build import code_state
 from scripts.u0_published_items_plain import BY_HAND, Everyone, no_flows, same
 
-DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
 HISTORY, FIRST_DAY, LAST_DAY = "2012-01-04", "2016-01-04", "2025-08-29"
 SHARES, INDUSTRIES = "u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet"
 CALENDAR, MASTER = "u0/alpha_c33/trading_calendar.parquet", "u0/security_master.parquet"          # the calendar is a copy: a daily job rewrites the original
@@ -42,12 +39,9 @@ INPUTS = {fields.PANELS["2012-01-04"]: "183026a2c512155fe1422b2102179bb49c9a39ec
           fields.PANELS["2016-01-04"]: "ce4510b18b517e993a6e2644756dd0db965ad1f6b0cc1e20d24bb9cf2fa80b30",
           SHARES: "457564722f3f1b5a5b99444eaf604188ab9fc4238b37f5d14e59fbbd4d22f0a3", INDUSTRIES: "8073d05d742393d37a31ce3984e820c41a116aaf4f3cd2e9b6e4cc8beb83b3c9",
           CALENDAR: "eea3e0ef0a541a62d13d997eae28273b94b7f2a0a4e669b94fb843cc32942050", MASTER: "d0bd61a7b4d2f7beda9314cbbd48929c4c32749f794402bcefd8672e96253f12"}
-CUTS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30")
 PAIRS, SEED, WORKERS = 400, 37, 8
 QUANTILES, EXTREMES, LEAST_COVERAGE, ALIKE, EVERY = (0.001, 0.01, 0.5, 0.99, 0.999), 20, 0.6, 0.99, 5
-UNCHECKED, STOCKS, SESSIONS, REBUILT, CHECKS, MANIFEST, PROOF, GATES = ("manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "cut_days.parquet", "checks.json", "manifest.json",
-                                                                         "proof.json", "gates.json")
-LIMIT = "This shows that the builders do not look ahead. It does not show that the rows of panel r33 were never revised."
+UNCHECKED, STOCKS, SESSIONS, CHECKS, MANIFEST, GATES = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "checks.json", "manifest.json", "gates.json"
 
 
 def pinned(data: Path) -> dict[str, str]:
@@ -62,35 +56,6 @@ def named_in(catalogue: Path) -> dict[str, dict]:
     with catalogue.open(encoding="utf-8", newline="") as f:
         return {name: {"line": n, "formula": row["formula"], "changed": row["changed"]}
                 for n, row in enumerate(csv.DictReader(f), 2) if row["verdict"] == "in" and row["group"] == "乙" for name in row["columns"].split()}
-
-
-def code_files() -> dict[str, str]:
-    """sha256 of every file of this repository that is loaded."""
-    repo = Path(__file__).resolve().parents[1]
-    files = {Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
-    return {str(f.relative_to(repo)): hash_file(f) for f in sorted(files) if f.is_relative_to(repo) and f.suffix == ".py"}
-
-
-def unchanged(inputs: dict, again: Callable[[], dict], code: dict[str, str]) -> dict[str, str]:
-    """At the end of a run: the inputs and the code are those of its start. The code now, with what was imported meanwhile."""
-    now = code_files()
-    if changed := [name for name, sha in code.items() if now.get(name) != sha]:
-        raise SystemExit(f"the code changed during the run, nothing was written: {changed}")
-    if inputs != again():
-        raise SystemExit("an input changed during the run, nothing was written")
-    return now
-
-
-@contextmanager
-def aside(folder: Path) -> Iterator[Path]:
-    """A new hidden folder beside ``folder`` for what is not finished. It is gone afterwards; one that a killed run left behind goes first."""
-    path = folder.with_name(f".{folder.name}.unfinished")
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True)
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
 
 
 def name_under(data: Path, folder: Path) -> str:
@@ -140,31 +105,6 @@ def read(data: Path, last: str = LAST_DAY, columns: list[str] = pi.COLUMNS) -> d
 
 def first_of(sessions: pd.DatetimeIndex) -> int:
     return int(sessions.searchsorted(pd.Timestamp(FIRST_DAY)))
-
-
-def usage(started: float) -> dict[str, float]:
-    peak = max(resource.getrusage(who).ru_maxrss for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    return {"seconds": round(perf_counter() - started, 1), "peak_gb_of_one_process": round(peak / 1e6, 2)}
-
-
-def write_json(path: Path, content: object) -> None:
-    unfinished = path.with_name(f".{path.name}.unfinished")
-    unfinished.write_text(json.dumps(content, ensure_ascii=False, indent=1, default=lambda x: x.item()), encoding="utf-8")
-    os.replace(unfinished, path)
-
-
-def write_proof(folder: Path, identical: bool, cells: dict[str, int], planned: dict[str, int], days: list[str], inputs: dict[str, str], outputs: dict[str, str],
-                code: dict[str, str]) -> bool:
-    """``proof.json``, the one form in which control 3 of ALPHA_C37 reads a cut-day proof. ``cells``: how many were compared, by column; ``planned``: how
-    many there were to compare, counted on the inputs before anything was compared.
-
-    It passes when every planned column was compared on every planned cell of the four days and all of them are identical bit for bit. Ranks are not
-    looked at. ``inputs`` and ``outputs`` are named by their path under runtime/data.
-    """
-    passed = bool(identical and planned and all(planned.values()) and cells == planned and tuple(days) == CUTS and outputs)
-    write_json(folder / PROOF, {"passed": passed, "days": list(days), "columns": {name: {"cells": n} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
-                                "code": code, "values": {"file": REBUILT, "sha256": hash_file(folder / REBUILT)}})
-    return passed
 
 
 def cmd_build(args: argparse.Namespace) -> None:
@@ -377,7 +317,7 @@ def cmd_check(args: argparse.Namespace) -> None:
         first = first_of(p.sessions)
         if not (p.symbols.equals(items.symbols) and p.sessions[first:].equals(items.sessions)):
             raise SystemExit("the table has another grid than its inputs")
-        planned = dict.fromkeys(pi.ITEMS, len(p.symbols) * sum(int((p.sessions[first:] <= pd.Timestamp(cut)).sum()) for cut in CUTS))
+        planned = dict.fromkeys(pi.ITEMS, len(p.symbols) * sum(int((p.sessions[first:] <= pd.Timestamp(cut)).sum()) for cut in cut_days.CUTS))
         said("P0", same_inputs(p, world))
         universe, small = p.universe[:, first:].copy(), scored(p, world["panel"], first, eligible)
         result["P3"], result["P4"] = described(items, p, first, small)
@@ -465,7 +405,7 @@ def main() -> None:
     parser.add_argument("--catalogue", type=Path, help="build: configs/alpha_c37_catalogue.csv, the item-by-item table")
     parser.add_argument("--causes", type=Path, help="gates: why the extremes are what they are, see above")
     parser.add_argument("--workers", type=int, default=WORKERS)
-    parser.set_defaults(cuts=CUTS, pairs=PAIRS)
+    parser.set_defaults(cuts=cut_days.CUTS, pairs=PAIRS)
     args = parser.parse_args()
     args.out = args.out or args.data / pi.FOLDER
     if args.command == "build" and args.catalogue is None:

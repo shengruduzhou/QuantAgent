@@ -35,10 +35,10 @@ from quantagent.data.manifest import hash_file, utc_now_iso
 from quantagent.factors.fields import DECISION
 from scripts import build_full_universe_price_factors as library
 from scripts import build_u0_full_universe_gold as gold
+from scripts import u0_cut_days as cut_days
 from scripts.e1_econ_test import ALPHA_FEATURES, BASE_FEATURES, GTJA_FEATURES
 from scripts.u0_fundamentals_build import code_state
-from scripts import u0_published_items as items
-from scripts.u0_published_items import DATA, LIMIT, REBUILT, aside, code_files, unchanged, usage, write_json
+from scripts.u0_cut_days import DATA, LIMIT, PROOF, REBUILT, aside, code_files, unchanged, usage, write_json, write_proof
 
 FOLDER, RESULT, DAY = "u0/library_cut_days_v1", "result.json", "day.json"
 #: the stored files as ALPHA_C33 registered them (section 11), and the factors of the 158 that its first round takes from each
@@ -231,11 +231,11 @@ def cmd_collect(args: argparse.Namespace) -> None:
     out = args.out or args.data / FOLDER
     if out.exists():
         raise SystemExit(f"refusing to write: {out} is there")
-    if absent := [cut for cut in items.CUTS if not (args.work / cut / DAY).exists()]:
+    if absent := [cut for cut in cut_days.CUTS if not (args.work / cut / DAY).exists()]:
         raise SystemExit(f"not finished: {absent}")
     before, state = pinned(args.data), code_state()
-    each = {cut: json.loads((args.work / cut / DAY).read_text(encoding="utf-8")) for cut in items.CUTS}
-    code = each[items.CUTS[0]]["code_sha256"]
+    each = {cut: json.loads((args.work / cut / DAY).read_text(encoding="utf-8")) for cut in cut_days.CUTS}
+    code = each[cut_days.CUTS[0]]["code_sha256"]
     now = code_files()
     for cut, one in each.items():
         if one["day"] != cut or one["inputs"] != before or hash_file(args.work / cut / REBUILT) != one["values_sha256"]:
@@ -251,7 +251,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
     values = pd.concat([pd.read_parquet(args.work / cut / REBUILT) for cut in cuts], ignore_index=True)
     with aside(out) as unfinished:
         values.to_parquet(unfinished / REBUILT, index=False)
-        passed = items.write_proof(unfinished, all(c["passed"] for c in cuts.values()) and not empty, over_the_days("cells_compared"),
+        passed = write_proof(unfinished, all(c["passed"] for c in cuts.values()) and not empty, over_the_days("cells_compared"),
                                    dict.fromkeys(names, sum(c["planned_rows"]["factors"] for c in cuts.values())), list(cuts),
                                    {x["path"].removeprefix("runtime/data/"): x["sha256"] for x in before["raw_inputs"].values()},
                                    {f"{PANEL}/{name}.parquet": sha for name, sha in before["stored"].items()}, code)
@@ -269,7 +269,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         shutil.rmtree(args.work / cut)
     if not any(args.work.iterdir()):
         args.work.rmdir()
-    print("PASS" if passed else "FAIL", hash_file(out / RESULT), "proof.json", hash_file(out / items.PROOF))
+    print("PASS" if passed else "FAIL", hash_file(out / RESULT), "proof.json", hash_file(out / PROOF))
     if not passed:
         raise SystemExit(3)
 
@@ -277,7 +277,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("day", "collect"))
-    parser.add_argument("--day", choices=items.CUTS, help="day: which one")
+    parser.add_argument("--day", choices=cut_days.CUTS, help="day: which one")
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, help=f"collect: a new folder; <data>/{FOLDER} without it")
     parser.add_argument("--work", type=Path, required=True, help="the folder of the four results; a day needs about 10 GB in it while it runs")
