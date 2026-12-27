@@ -126,3 +126,140 @@ def test_the_thirds_add_up_and_name_the_right_one(market):
     market.x["universe"][3] = False
     with pytest.raises(ValueError, match="not eligible"):
         after.by_size(market, small_only, excess)
+
+
+# -- known differences of the price steps ---------------------------------------------------------------------
+
+LONG = pd.bdate_range("2019-01-02", periods=300)
+STEP, OURS_RIGHT, NOT_HELD, OF_R0, UNKNOWN = "600001.SH", "600002.SH", "600003.SH", "600004.SH", "600005.SH"
+
+
+def _panel(ratio=None, stocks=(STEP, OURS_RIGHT, NOT_HELD, OF_R0, UNKNOWN)):
+    """Flat prices at 10. On session 50 of the first stock our panel gives one new share for each old one and the price halves."""
+    rows = pd.MultiIndex.from_product([stocks, LONG], names=["symbol", "trade_date"]).to_frame(index=False).assign(close=10.0, volume=1e9, ca_share_ratio=0.0, ca_cash_per_share=0.0, delisting_writeoff=False)
+    there = rows["symbol"].eq(STEP) & (rows["trade_date"] >= LONG[50])
+    rows.loc[there, "close"] = 5.0
+    rows.loc[there & (rows["trade_date"] == LONG[50]), "ca_share_ratio"] = 1.0 if ratio is None else ratio
+    for name in ("is_suspended", "is_st", "is_limit_up", "is_limit_down"):
+        rows[name] = False
+    return rows.assign(amount=rows["close"] * rows["volume"])
+
+
+def _list(**changes):
+    rows = pd.DataFrame([(STEP, LONG[50], 2.0, 1.5, "second"), (OURS_RIGHT, LONG[60], 2.0, 1.0, "ours"), (NOT_HELD, LONG[70], 2.0, 1.0, "none"), (OF_R0, LONG[80], 1.0, 1.1, "none"), (UNKNOWN, LONG[90], 1.0, np.nan, "none")],
+                        columns=list(after.STEP_COLUMNS))
+    return rows.assign(**changes)
+
+
+@pytest.fixture
+def simulate(tmp_path):
+    """The evaluator itself: signal on the first session, bought on the second. It values the book until the purchase of the last signal, here one that changes nothing."""
+    from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig, simulate_ashare_target_weights
+
+    def run(weights, panel, cash=1e6):
+        plan = weights if isinstance(next(iter(weights)), pd.Timestamp) else {LONG[0]: weights}
+        targets = pd.DataFrame({**plan, LONG[150]: plan[max(plan)]}).T
+        targets.attrs["target_index_semantics"] = "signal_date"
+        return simulate_ashare_target_weights(targets.fillna(0.0), panel, AShareExecutionSimulationConfig(initial_cash=cash, slippage_bps=8.0, audit_log_dir=str(tmp_path / f"audit{len(list(tmp_path.iterdir()))}")))
+
+    return run
+
+
+def _on(rows, book, panel):
+    bonus = int(book.corporate_action_audit["bonus_shares"].sum()) if len(book.corporate_action_audit) else 0
+    return after.on_steps(rows, book.nav, book.order_audit, panel, bonus)
+
+
+def test_a_step_that_is_too_large_takes_from_the_book_and_only_there(simulate):
+    panel, rows = _panel(), _list()
+    main = simulate({STEP: 0.2, OURS_RIGHT: 0.2, UNKNOWN: 0.1}, panel)
+    everyone = simulate({OURS_RIGHT: 0.2, OF_R0: 0.3, UNKNOWN: 0.1}, panel)
+    of_main, of_all = _on(rows, main, panel), _on(rows, everyone, panel)
+    (one,) = of_main["corrected"]
+    assert (one["symbol"], one["trade_date"]) == (STEP, str(LONG[50].date())) and one["weight"] == pytest.approx(0.2, abs=2e-3) and one["correction"] == pytest.approx(one["weight"] * (1.5 / 2 - 1))
+    assert of_main["correction, pp a year"] == pytest.approx(one["correction"] * 252 * 100 / len(main.nav)) and of_main["correction, pp a year"] < 0
+    (theirs,) = of_all["corrected"]                                                      # held by the benchmark alone: its step is too small
+    assert theirs["symbol"] == OF_R0 and theirs["correction"] == pytest.approx(0.3 * 0.1, abs=5e-4) and of_all["correction, pp a year"] > 0
+    for found in (of_main, of_all):                                                      # no second step: named and counted, not in the number
+        (open_,) = found["held, and the list lacks a step: not in the number"]
+        assert open_["symbol"] == UNKNOWN and open_["weight"] == pytest.approx(0.1, abs=2e-3)
+        assert found["rows"] == {"in the years of the book": 5, "the third source supports us": 1, "without one of the steps": 1, "with both steps, not held": 2, "corrected": 1}
+    lacks = _on(rows.assign(step_ours=np.nan), main, panel)
+    assert lacks["correction, pp a year"] == 0 and len(lacks["held, and the list lacks a step: not in the number"]) == 2
+    # the evaluator with the smaller step loses what the correction says
+    true = simulate({STEP: 0.2, OURS_RIGHT: 0.2, UNKNOWN: 0.1}, _panel(0.5))
+    assert true.nav.iloc[-1] / main.nav.iloc[-1] - 1 == pytest.approx(one["correction"], abs=2e-4)
+
+
+def test_the_book_must_hold_the_stock_over_the_night_of_the_step(simulate):
+    panel = _panel()
+    late = simulate({LONG[49]: {STEP: 0.2}, LONG[60]: {STEP: 0.2}}, panel)                 # bought at the close of the very day
+    assert _on(_list(), late, panel)["corrected"] == []
+    sold = simulate({LONG[0]: {STEP: 0.2}, LONG[49]: {STEP: 0.0}, LONG[60]: {STEP: 0.0}}, panel)      # sold at the close of the day: it was there
+    assert len(_on(_list(), sold, panel)["corrected"]) == 1
+    gone = simulate({LONG[0]: {STEP: 0.2}, LONG[48]: {STEP: 0.0}}, panel)
+    assert _on(_list(), gone, panel)["corrected"] == []
+
+
+def test_the_shares_are_those_of_the_evaluator(simulate):
+    """Purchases, sales, bonus shares with a fraction, a stock that is struck off: every day of every stock."""
+    panel = _panel()
+    panel.loc[panel["symbol"].eq(OURS_RIGHT) & panel["trade_date"].isin(LONG[[20, 90]]), "ca_share_ratio"] = 0.137
+    panel.loc[panel["symbol"].eq(OF_R0) & (panel["trade_date"] == LONG[120]), "delisting_writeoff"] = True
+    plan = {LONG[0]: {STEP: 0.2, OURS_RIGHT: 0.3, OF_R0: 0.2}, LONG[30]: {STEP: 0.1, OURS_RIGHT: 0.4, OF_R0: 0.2}, LONG[70]: {STEP: 0.3, OURS_RIGHT: 0.1, OF_R0: 0.2}, LONG[100]: {OURS_RIGHT: 0.2, OF_R0: 0.2}}
+    book = simulate(plan, panel)
+    asked = pd.MultiIndex.from_product([[STEP, OURS_RIGHT, OF_R0], LONG[2:152]], names=["symbol", "trade_date"]).to_frame(index=False)
+    shares, bonus = after.shares_brought(book.order_audit, panel, asked)
+    at_close = book.position_history.assign(shares=lambda d: d["available_shares"] + d["frozen_shares"]).set_index(["symbol", "trade_date"])["shares"]
+    fills = book.order_audit.assign(x=lambda d: d["filled_quantity"] * np.where(d["side"].str.lower() == "buy", 1, -1)).groupby(["symbol", "trade_date"])["x"].sum()
+    keys = pd.MultiIndex.from_frame(asked)
+    assert np.array_equal(shares.to_numpy(), (at_close.reindex(keys, fill_value=0) - fills.reindex(keys, fill_value=0)).to_numpy()) and len(fills) >= 8 and (shares > 0).sum() > 300
+    audit = book.corporate_action_audit
+    assert bonus == audit.loc[audit["basis"] != "delisting_writeoff", "bonus_shares"].sum() > 0
+    with pytest.raises(ValueError, match="evaluator wrote down"):
+        after.on_steps(_list(), book.nav, book.order_audit, panel, bonus + 1)
+    with pytest.raises(ValueError, match="more than it had"):
+        after.shares_brought(book.order_audit.assign(side="SELL"), panel, asked)
+    with pytest.raises(ValueError, match="no price"):
+        after.on_steps(_list(), book.nav, book.order_audit, panel.assign(close=panel["close"].where(panel["trade_date"] != LONG[50])), bonus)
+    with pytest.raises(ValueError, match="book has no value"):
+        after.on_steps(_list(trade_date=pd.Timestamp("2019-03-02")).iloc[:1], book.nav, book.order_audit, panel, bonus)
+
+
+def test_the_list_must_be_whole(tmp_path):
+    path, manifest = tmp_path / "list.parquet", tmp_path / "manifest.json"
+
+    def ask(rows, named=True):
+        rows.to_parquet(path)
+        manifest.write_text(after.hash_file(path) if named else "{}")
+        return after.step_differences(path, manifest)
+
+    assert ask(_list().iloc[::-1].assign(st=True)).equals(_list())                        # more columns are no harm; the order is ours
+    with pytest.raises(ValueError, match="does not name this"):
+        ask(_list(), named=False)
+    for name in after.STEP_COLUMNS:
+        with pytest.raises(ValueError, match=f"lacks .*{name}"):
+            ask(_list().drop(columns=name))
+    for wrong in (_list().iloc[:0], pd.concat([_list(), _list().iloc[:1]]), _list(third_supports="us"), _list(trade_date=pd.NaT)):
+        with pytest.raises(ValueError, match="is empty, has a stock twice"):
+            ask(wrong)
+    assert ask(_list(step_ours=np.nan))["step_ours"].isna().all()                         # a day after the last one of our panel
+    for wrong in (_list(step_ours=0.0), _list(step_second=-1.0), _list(step_second=np.inf)):
+        with pytest.raises(ValueError, match="no positive number"):
+            ask(wrong)
+    for gone in (path, manifest):
+        ask(_list())
+        gone.unlink()
+        with pytest.raises(OSError):
+            after.step_differences(path, manifest)
+
+
+@pytest.mark.parametrize(("verdict", "low", "high", "gap", "main", "everyone", "then"), [
+    ("EFFECTIVE", 0.3, 9, 5, -0.5, -0.1, "CANNOT TELL"), ("EFFECTIVE", 0.3, 9, 5, -0.5, -0.3, None), ("EFFECTIVE", 0.3, 9, 5, 0.0, 0.4, "CANNOT TELL"), ("CANNOT TELL", -4, 3.2, 1, -0.3, 0.0, "CLOSED (this configuration)"),
+    ("GOAL REACHED IN DEVELOPMENT", 2, 20, 10.1, -0.2, 0.0, "EFFECTIVE"), ("CANNOT TELL", -0.1, 9, 5, 0.5, 0.0, None), ("CLOSED (this configuration)", -5, 2.9, 0, 0.5, 0.0, None)])
+def test_a_worse_verdict_must_be_said_and_a_better_one_is_not(verdict, low, high, gap, main, everyone, then):
+    metrics = {"net excess a year, pp": {"estimate": gap, "low": low, "high": high}, "difference of yearly growth, pp": gap, "gates": {"one": {"pass": True}}}
+    assert result.verdict(low, high, gap, True) == verdict
+    found = after.with_correction(verdict, metrics, {"correction, pp a year": main}, {"correction, pp a year": everyone})
+    assert found["correction of the net excess, pp a year"] == pytest.approx(main - everyone)
+    assert found["the conclusion must say"] == (f"with this correction the verdict would be {then}, which is worse than {verdict}" if then else None)

@@ -37,6 +37,7 @@ first, earlier, third = runner.first, runner.earlier, runner.third
 CODE = {name: first.hash_file(runner.REPO / name) for name in runner.FITTED_BY}
 PRICES = hashlib.sha256(b"prices").hexdigest()
 DAYS, SEED = pd.bdate_range("2019-01-09", "2025-08-29"), 3
+ORDERS = pd.DataFrame({"trade_date": DAYS[1], "symbol": ["a", "b"], "side": "BUY", "filled_quantity": [10_000, 20_000]})
 PHASES, YEARS = first.PHASES, runner.TEST_YEARS
 
 
@@ -55,6 +56,11 @@ class Bench:
         self.not_final = runner.Study.not_final
         monkeypatch.setattr(runner.Study, "not_final", lambda study: self.unlike)
         monkeypatch.setattr(runner.Study, "not_proven", lambda study: self.unproven)
+        monkeypatch.setattr(first, "DATA", tmp_path / "data")
+        self.steps = [tmp_path / "data" / path for path in runner.STEPS_DIFFER.values()]
+        rows = pd.DataFrame([("a", DAYS[50], 2.0, 1.5, "second"), ("b", DAYS[60], 2.0, 1.0, "ours"), ("b", DAYS[70], 1.0, np.nan, "none")], columns=list(runner.hybrid_after.STEP_COLUMNS))
+        first.keep(self.steps[0], lambda p: rows.to_parquet(p))
+        self.steps[1].write_text(first.hash_file(self.steps[0]))
         monkeypatch.setattr(runner.Study, "wanted_items", lambda study: ["an item"])
         monkeypatch.setattr(runner.calibration, "read", lambda said, items: SimpleNamespace(problems=self.problems + ([] if items == ["an item"] else ["asked about other items"])))
         monkeypatch.setattr(first.Study, "inputs", lambda study: {"labels": tmp_path / "labels", "quarantine": tmp_path / "windows"})
@@ -89,6 +95,7 @@ class Bench:
             first.keep(self.first / "sealed/lists/main_0.parquet", lambda p: pd.DataFrame({"symbol": ["a"]}).to_parquet(p))
             for name in earlier.REUSED:
                 first.keep(folder / name / "nav.parquet", lambda p, n=name: self.nav(*first.BOOKS[n], 10).to_parquet(p))
+                ORDERS.to_parquet(folder / name / "trades.parquet")
             self.entry(first.RUN_ID, "books", {"folder": str(folder), "lists": {"main_0": first.hash_file(self.first / "sealed/lists/main_0.parquet")}}, "started")
             self.entry(first.RUN_ID, "verdict", {"folder": str(folder), "net values": {n: first.hash_file(folder / n / "nav.parquet") for n in earlier.REUSED}}, verdict)
         else:
@@ -107,6 +114,7 @@ class Bench:
     def write(self, status="REGISTERED", rule="as it is"):
         rows = {"first round": runner.PINS, "calibration": runner.CALIBRATION, "company items": self.tmp / "items", "takes part": self.tmp / "part", "labels": self.tmp / "labels", "quarantine": self.tmp / "windows"}
         self.two_runs({name: first.hash_file(p) for name, p in rows.items() if name != "first round"} | {"first round": "that of the rehearsal"})
+        rows |= dict(zip(runner.STEPS_DIFFER, self.steps))
         rows["control 4"] = runner.TWICE
         last = TrialLedger(self.path).read()[0]["record_hash"]
         text = TEXT.format(status=status, rules="".join(f"\n## {n}. rule {n}\n\n{rule}\n" for n in range(1, 11)), ledger=self.path, entries=1, last=last, fixes="",
@@ -139,6 +147,7 @@ class Bench:
             nav = self.nav(*study.wanted[name], extra=self.extra)
             nav.iloc[700] += self.other_price * (name == "first_0_8")
             nav.to_parquet(folder / "nav.parquet")
+            ORDERS.to_parquet(folder / "trades.parquet")
             first.keep_json(folder / "result.json", {"turnover": 0.1})
         return 0
 
@@ -329,7 +338,17 @@ def test_a_file_of_the_first_round_that_is_another_one_now_is_refused(bench):
             with pytest.raises(runner.guard.Refused):
                 study.make_store()
         path.write_bytes(before)
-    assert study.texts(2020) == ["rank(ts_mean(ret1, 5))"]
+    assert study.texts(2020) == ["rank(ts_mean(ret1, 5))"] and "sealed/attempt1/everyone_0_8/trades.parquet" in first.read_json(runner.PINS)["files"]
+
+
+def test_the_list_of_price_steps_is_whole_before_the_start(bench):
+    bench.first_round(real=True).ended()("pin")
+    assert bench.write().study().problems() == []
+    whole = bench.steps[0].read_bytes()
+    bench.steps[0].write_bytes(whole + b" ")
+    assert "does not give price steps that differ" in bench.refused("run") and "does not name this" in bench.write().refused("run")
+    bench.steps[0].unlink()
+    assert "cannot be used" in bench.write().refused("run") and bench.new() == []
 
 
 def test_another_folder_device_or_calibration_is_refused(bench):
@@ -528,7 +547,7 @@ def as_registered(text: str) -> str:
     """What the registration does to a draft: the status and the two tables of section 11. A registered text stays as it is."""
     if re.search(rf"^{re.escape(SHUT)}", text, re.M):
         return text
-    names = ["first round", "calibration", "labels", "quarantine", "control 4", "company items"]
+    names = ["first round", "calibration", "labels", "quarantine", "control 4", *runner.STEPS_DIFFER, "company items"]
     rows = "\n".join(f"| {name} | {n:064x} |" for n, name in enumerate(names, 1))
     for old, new in ((OPEN, SHUT), ("| 输入 | sha256 |\n|---|---|\n", f"| 输入 | sha256 |\n|---|---|\n{rows}\n"), ("/state/trial_ledger.jsonl |\n", f"/state/trial_ledger.jsonl |\n| entries | 50 |\n| last hash | {'a' * 64} |\n")):
         assert text.count(old) == 1, old
@@ -589,9 +608,15 @@ def test_what_section_8_wants_afterwards(bench, monkeypatch):
         return real_left_by(self, run, kind, name) if kind == "book" else Path(next(p for p in names if name in p))
 
     monkeypatch.setattr(runner.Study, "left_by", left_by)
-    monkeypatch.setattr(published, "checked", lambda sealed, book: ({"initial_cash": first.CASH["everyone" if "everyone" in str(sealed) else "book"]}, pd.read_parquet(sealed / "nav.parquet")["nav"]))
+    record = {"variants": {published.VARIANT: {"corporate_action_credits_applied": {"credits": 1, "bonus_shares": 10_000}}}}
+    monkeypatch.setattr(published, "checked", lambda sealed, book: ({"initial_cash": first.CASH["everyone" if "everyone" in str(sealed) else "book"], **record}, pd.read_parquet(sealed / "nav.parquet")["nav"]))
+    panel = pd.MultiIndex.from_product([["a", "b", "z"], DAYS], names=["symbol", "trade_date"]).to_frame(index=False).assign(close=10.0, ca_share_ratio=0.0, delisting_writeoff=False)
+    panel.loc[panel["symbol"].isin(["a", "z"]) & (panel["trade_date"] == DAYS[50]), "ca_share_ratio"] = 1.0
+    panel.to_parquet(bench.tmp / "panel")
+    asked_for, whole = [], runner.Study.as_registered
+    monkeypatch.setattr(runner.Study, "as_registered", lambda self, name: asked_for.append(name) or (bench.tmp / "panel" if name.startswith("panel") else whole(self, name)))
     monkeypatch.setattr(published, "described", lambda home, books: {"books": sorted(books), "home": str(home)})
-    monkeypatch.setattr(runner.Study, "pinned", lambda self, name: bench.first / name)
+    monkeypatch.setattr(runner.Study, "pinned", lambda self, name, whole=runner.Study.pinned: bench.first / name if name.startswith("store/") else whole(self, name))
     store = SimpleNamespace(sessions=DAYS, symbols=pd.Index(["a", "b", "c"]), windows={2019: SimpleNamespace(test=(0, 0))})
     monkeypatch.setattr(runner.model, "Plain", lambda *folders: type("Made", (), {**vars(store), "__getitem__": lambda self, name: np.ones((3, len(DAYS)))})())
     monkeypatch.setattr(runner, "signal_days", lambda store, phase: days)
@@ -602,9 +627,20 @@ def test_what_section_8_wants_afterwards(bench, monkeypatch):
     monkeypatch.setattr(runner.hybrid_after, "on_styles", lambda excess, styles: {"mean": excess.mean()})
     monkeypatch.setattr(runner.hybrid_after, "by_size", lambda store, book, excess: {"days": len(book), "first": book[0].tolist()})
     before = bench.path.read_bytes()
+    orders = [bench.out / "sealed/attempt1/main_0_8/trades.parquet", bench.first / "sealed/attempt1/everyone_0_8/trades.parquet"]
+    for path in (*orders, *bench.steps):                                                 # each must be the file that was judged, pinned or registered
+        kept = path.read_bytes()
+        path.write_bytes(kept + b" ")
+        bench.refused("after")
+        path.write_bytes(kept)
     bench("after")
     said, verdict = first.read_json(bench.out / "after.json"), bench.new()[-1]
     assert bench.path.read_bytes() == before and said["net excess, pp a year"] == pytest.approx(verdict["metrics"]["net excess a year, pp"]) and said["verdict"]["record_hash"] == verdict["record_hash"]
+    more, navs = said["known differences of the price steps (section 12)"], [pd.read_parquet(p.with_name("nav.parquet"))["nav"] for p in orders]
+    weights = [2 * 10_000 * 10 / nav.iloc[50] for nav in navs]
+    ours, theirs = (-w / 4 * 25_200 / len(DAYS) for w in weights)
+    assert more["main book"]["correction, pp a year"] == pytest.approx(ours) and more["benchmark"]["correction, pp a year"] == pytest.approx(theirs) and more["correction of the net excess, pp a year"] == pytest.approx(ours - theirs)
+    assert len(more["main book"]["held, and the list lacks a step: not in the number"]) == 1 and more["the conclusion must say"] is None and set(asked_for) == {*runner.STEPS_DIFFER, "panel from 2016-01-04"}
     assert set(given) == set(runner.hybrid_after.STYLES) and np.isnan(given["value"][0]).all() and (given["value"][2] == 7).all()
     assert given["reversal"][1].tolist() == (len(DAYS) + days).tolist() and all(x.shape == (3, len(days)) for x in given.values())
     assert said["size"] == {"days": len(days), "first": [0, 1]} and said["indexes and futures"]["books"] == ["everyone_0_8", "main_0_8"]

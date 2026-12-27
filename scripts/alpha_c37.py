@@ -5,7 +5,8 @@
   pin        after the verdict of the first round: write down which of its files this round reads, with their sha256
   check      say what keeps the study from running
   run        inputs, controls, scores, lists, books, verdict, in the order and with the seals of scripts/alpha_c33.py
-  after      once the ledger holds the verdict: five styles, futures, terciles of size (section 8, last paragraph); one file that nothing reads
+  after      once the ledger holds the verdict: five styles, futures, terciles of size (section 8, last paragraph), and what the known differences of the price steps would
+             change (section 12); one file that nothing reads
   twice      on a finished rehearsal only, before the registration: every fit once more, bit for bit (control 4), and a record of it that the registration names
   end        with --because REASON: this round does not run, or a control has failed for good (section 1). The ledger keeps the reason; nothing runs after it
 
@@ -87,6 +88,8 @@ CATALOGUE = REPO / "configs/alpha_c37_catalogue.csv"
 #: which gated items of 丁 take part, why, and the result of their own gates ("evidence"; null for an item that is off for another reason); the files behind them;
 #: the three proofs of control 3, each with the commit whose program made it; the results of the gates of 甲 and 乙. All paths are under runtime/data
 TAKES_PART = REPO / "configs/alpha_c37_takes_part.json"
+#: the complete list of the price steps on which two sources differ, and its manifest (section 12). Only ``after`` reads them; no input, label or book is made from them
+STEPS_DIFFER = {"price steps that differ": "u0/factor_step_differences_v1/steps.parquet", "price steps that differ, manifest": "u0/factor_step_differences_v1/manifest.json"}
 LEARNED_BY = tuple(f"src/quantagent/{name}.py" for name in (
     "research/hybrid_nets", "research/hybrid_model", "research/hybrid_calibration", "research/hybrid_inputs", "research/hybrid_sources", "research/alpha_steps", "research/alpha_study", "research/alpha_second",
     "research/model_comparison", "factors/judge", "factors/fields", "factors/formula", "factors/formula_engine", "factors/library", "factors/company_fields", "factors/published_items", "factors/evaluation",
@@ -205,13 +208,14 @@ class Study(earlier.Study):
     # -- what the study rests on ------------------------------------------------------
     def inputs(self) -> dict[str, Path]:
         whole = first.Study.inputs(self)
-        return {"first round": self.pins, "calibration": self.calibration, "labels": whole["labels"], "quarantine": whole["quarantine"], **({"control 4": TWICE} if self.real else {}), **features()}
+        return {"first round": self.pins, "calibration": self.calibration, "labels": whole["labels"], "quarantine": whole["quarantine"], **({"control 4": TWICE} if self.real else {}),
+                **{name: first.DATA / path for name, path in STEPS_DIFFER.items()}, **features()}
 
     def code(self) -> dict[str, str]:
         return {**super().code(), **{f"scripts/{name}.py": hash_file(REPO / f"scripts/{name}.py") for name in ("alpha_c35", "alpha_c37")}}
 
     def problems(self) -> list[str]:
-        return first.Study.problems(self) + self.not_final() + shut_gates() + self.not_proven() + self.not_calibrated() + self.not_twice() + ([why] if (why := self.not_yet()) else [])
+        return first.Study.problems(self) + self.not_final() + shut_gates() + self.not_proven() + self.not_calibrated() + self.not_twice() + self.not_listed() + ([why] if (why := self.not_yet()) else [])
 
     def not_final(self) -> list[str]:
         """In what sections 1 to 9 are not those of the commit named before the first round's verdict."""
@@ -239,6 +243,14 @@ class Study(earlier.Study):
             else:
                 found += self.changed_since(read_json(first.DATA / takes_part()["proofs"][which]["file"])["code"], f"the proof of the {which} was made with")
         return found
+
+    def not_listed(self) -> list[str]:
+        """The list that ``after`` will read must be whole before the start."""
+        try:
+            hybrid_after.step_differences(*(first.DATA / path for path in STEPS_DIFFER.values()))
+        except (ValueError, OSError) as error:
+            return [f"the list of the price steps that differ cannot be used: {error}"]
+        return []
 
     def not_yet(self) -> str:
         """The first round has its verdict, and each round after it a verdict or, in section 11, a line that says why it has none."""
@@ -283,8 +295,8 @@ class Study(earlier.Study):
             found.append("the record of the two runs does not hold every model of every year")
         if any(n["differ"] for one in cells.values() for n in one.values()) and not re.search(rf"^{NOT_THE_SAME}\S", guard.section(DOC.read_text(), 11), re.M):
             found.append(f"the two runs did not give the same bits, and section 11 has no line \"{NOT_THE_SAME}\" with the reason")
-        mine = self.made_from["inputs"]          # the first round of a rehearsal is not the registered one
-        found += [f"the two runs were made with another file: {name}" for name in sorted(set(mine) - {"first round", "control 4"}) if said["inputs"].get(name) != mine[name]]
+        mine = self.made_from["inputs"]          # the first round of a rehearsal is not the registered one; no score knows of the list of price steps
+        found += [f"the two runs were made with another file: {name}" for name in sorted(set(mine) - {"first round", "control 4", *STEPS_DIFFER}) if said["inputs"].get(name) != mine[name]]
         if lost := sorted(set(FITTED_BY) - set(said["code"])):
             found.append(f"the record of the two runs does not say which code they were made with: {lost}")
         return found + self.changed_since({name: digest for name, digest in said["code"].items() if name in FITTED_BY}, "the two runs were made with")
@@ -325,7 +337,10 @@ class Study(earlier.Study):
     def pin(self) -> None:
         entry = self.of_the_first("verdict")
         if "net values" in entry["metrics"]:
-            return super().pin()
+            super().pin()
+            said = read_json(self.pins)          # the orders of the benchmark too: ``after`` needs what it held
+            name = f"{said['folder']}/{EVERYONE}_0_8/trades.parquet"
+            return keep_json(self.pins, {**said, "files": {**said["files"], name: hash_file(self.first / name)}})
         if self.real and (other := self.not_final()):
             raise guard.Refused("; ".join(other))
         left = [f"sealed/{what}/{y}.{kind}" for what, kind in (("found", "json"), ("scores", "npz")) for y in TEST_YEARS]
@@ -650,7 +665,8 @@ class Study(earlier.Study):
                 "contribution of a group: main less the model without it, pp (decides nothing; they do not add up)": {name: result.interval(result.difference(strategy, own[f"{name}_0_8"])) for name in ABLATIONS},
                 "described": {"main": result.describe(strategy, everyone), **{name: result.describe(own[f"{name}_0_8"], everyone) for name in ABLATIONS}, "lists": shapes,
                               f"deflated Sharpe ratio at N = {trials + also}, with the trials on the company items": result.deflated(excess, trials + also)},
-                "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in self.wanted}}, verdict
+                "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in self.wanted},
+                "orders": {name: hash_file(folder / name / "trades.parquet") for name in self.wanted}}, verdict
 
     def against_the_last(self, excess: pd.Series) -> dict:
         """The newest round before this one that has a book of its own, each against the benchmark at its own time of trading. A morning book is set against ours over periods of
@@ -663,6 +679,12 @@ class Study(earlier.Study):
                                  for of, who in ((run, MAIN), (run if morning else first.RUN_ID, EVERYONE)))
                 return {f"net excess less that of the newest round before, {name}, pp (decides nothing)": (third.by_period if morning else result.interval)(result.difference(excess, result.difference(theirs, bench)))}
         return {}
+
+    def as_registered(self, name: str) -> Path:
+        """An input, if it is still the file that section 11 names."""
+        if not (path := self.inputs()[name]).is_file() or guard.registered(DOC.read_text()).get(name) != [hash_file(path)]:
+            raise guard.Refused(f"{name} is not the registered file")
+        return path
 
     # -- after the verdict ------------------------------------------------------------------------
     def after(self) -> None:
@@ -683,6 +705,21 @@ class Study(earlier.Study):
             paths = self.left_by(run, "book", name), self.left_by(run, "list", f"{who}_{phase}")
             return dict(zip(("nav", "names_sha256"), map(hash_file, paths))) | {"folder": str(paths[0].parent), "names": str(paths[1])}
 
+        def changed_by_steps(name: str) -> dict:
+            """What the known differences of the price steps would change in one book, from its own orders."""
+            path = Path(given[name]["folder"]) / "trades.parquet"
+            if name in entries[0]["metrics"]["orders"]:
+                if hash_file(path) != entries[0]["metrics"]["orders"][name]:
+                    raise guard.Refused(f"the orders of {name} are not those of the verdict")
+            else:                                # the benchmark that the first round priced
+                self.pinned(str(path.relative_to(self.first)))
+            trades, (record, nav) = pd.read_parquet(path), books[name]
+            panel = pd.read_parquet(self.as_registered("panel from 2016-01-04"), columns=["symbol", "trade_date", "close", "ca_share_ratio", "delisting_writeoff"],
+                                    filters=[("trade_date", ">=", nav.index[0]), ("trade_date", "<=", nav.index[-1])])
+            credits_ = record["variants"][published.VARIANT]["corporate_action_credits_applied"]
+            return hybrid_after.on_steps(steps, nav, trades, panel[panel["symbol"].isin(set(trades["symbol"]))], int(credits_.get("bonus_shares", 0)))
+
+        steps = hybrid_after.step_differences(*(self.as_registered(name) for name in STEPS_DIFFER))
         given = {name: judged(name) for name in ("main_0_8", f"{EVERYONE}_0_8")}
         books = {name: published.checked(Path(book["folder"]), book) for name, book in given.items()}
         strategy, everyone = (result.daily_log(nav, record["initial_cash"]) for record, nav in books.values())
@@ -704,6 +741,7 @@ class Study(earlier.Study):
         found = {"decides": "nothing", "verdict": {key: entries[0][key] for key in ("verdict", "record_hash", "git_hash")}, "judged": given, "net excess, pp a year": result.interval(excess),
                  "five styles": hybrid_after.on_styles(excess, hybrid_after.style_returns(self.store, days, values)), "size": hybrid_after.by_size(self.store, book, excess),
                  "indexes and futures": published.described(first.DATA.parent, books)}
+        found["known differences of the price steps (section 12)"] = hybrid_after.with_correction(entries[0]["verdict"], entries[0]["metrics"], *map(changed_by_steps, given))
         keep_json(to, found)
         print(json.dumps(found, indent=1, ensure_ascii=False, default=float))
 

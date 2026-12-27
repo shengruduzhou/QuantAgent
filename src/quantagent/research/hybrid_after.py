@@ -7,10 +7,12 @@ signal day, no costs. A stock whose prices end keeps its last one.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from quantagent.data.manifest import hash_file
 from quantagent.research import alpha_result as result
 from quantagent.research.alpha_books import eligible
 from quantagent.research.alpha_steps import Store
@@ -20,6 +22,10 @@ BOOK_TO_MARKET = "HQZ B.2.2.1"
 #: name -> what the eligible stocks are ordered by, and whether the fifth with the largest (1) or the smallest values (-1) is bought against the other end
 STYLES = {"small size": ("market_cap", -1), "low volatility": ("ts_std(ret1, 60)", -1), "low turnover": ("ts_mean(turnover, 20)", -1),
           "reversal": ("close / delay(close, 20)", -1), "value": (BOOK_TO_MARKET, 1)}
+#: what the list of price steps on which two sources differ must say of each stock and day; the last column names whom the third source supports
+STEP_COLUMNS, THIRD = ("symbol", "trade_date", "step_ours", "step_second", "third_supports"), {"ours", "second", "none"}
+#: verdicts of section 7, the better one first
+BEST_FIRST = ("GOAL REACHED IN DEVELOPMENT", "EFFECTIVE", "CANNOT TELL", "CLOSED (this configuration)")
 PARTS, SIZES = 5, ("small", "middle", "large")
 A_YEAR = result.SESSIONS * 100
 
@@ -109,4 +115,97 @@ def by_size(store: Store, book: Mapping[int, np.ndarray], excess: pd.Series) -> 
                                                for year, own in parts.groupby(parts.index.year)}}
 
 
-__all__ = ["STYLES", "by_size", "on_styles", "periods", "style_returns", "worth"]
+# -- known differences of the price steps (section 12) ----------------------------------------------------------
+
+def step_differences(path: Path, manifest: Path) -> pd.DataFrame:
+    """The complete list of the days on which the step of a stock's adjustment factor is another in the second source. ``manifest`` must name the very file. A row may lack a step, but not say something that is no step."""
+    if hash_file(path) not in manifest.read_text(encoding="utf-8"):
+        raise ValueError(f"{manifest} does not name this {path.name}")
+    rows = pd.read_parquet(path)
+    if lost := [name for name in STEP_COLUMNS if name not in rows]:
+        raise ValueError(f"{path.name} lacks {lost}")
+    rows = rows[list(STEP_COLUMNS)].assign(symbol=rows["symbol"].astype(str), trade_date=pd.to_datetime(rows["trade_date"]), **{name: rows[name].astype(float) for name in ("step_ours", "step_second")})
+    if rows.empty or rows["trade_date"].isna().any() or rows.duplicated(["symbol", "trade_date"]).any() or not set(rows["third_supports"]) <= THIRD:
+        raise ValueError(f"{path.name} is empty, has a stock twice on a day, a row without a day, or another word than {sorted(THIRD)}")
+    steps = rows[["step_ours", "step_second"]]
+    if not (steps.isna() | np.isfinite(steps) & (steps > 0)).all(axis=None):
+        raise ValueError(f"{path.name} has a step that is no positive number")
+    return rows.sort_values(["trade_date", "symbol"]).reset_index(drop=True)
+
+
+def shares_brought(trades: pd.DataFrame, panel: pd.DataFrame, asked: pd.DataFrame) -> tuple[pd.Series, int]:
+    """How many shares a book brought into each session of ``asked`` (symbol, trade_date), before its orders of that day and after what the day itself gave: the evaluator books a
+    session in this order. Also how many shares the panel's bonus issues gave in all, a number that the evaluator wrote down as well.
+
+    ``trades``: the orders of the evaluator. ``panel``: symbol, trade_date, ``ca_share_ratio``, ``delisting_writeoff`` of every stock in them."""
+    filled = trades[trades["filled_quantity"] > 0]
+    side = filled["side"].astype(str).str.lower().map({"buy": 1, "sell": -1})
+    if side.isna().any():
+        raise ValueError("an order that neither buys nor sells")
+    given = panel[(panel["ca_share_ratio"] != 0) | panel["delisting_writeoff"].astype(bool)]
+    asked = asked.reset_index(drop=True)
+    events = pd.concat([pd.DataFrame({"symbol": given["symbol"], "day": given["trade_date"], "order": 0, "x": given["ca_share_ratio"].astype(float).where(~given["delisting_writeoff"].astype(bool), -1.0)}),
+                        pd.DataFrame({"symbol": asked["symbol"], "day": asked["trade_date"], "order": 1, "x": asked.index.astype(float)}),
+                        pd.DataFrame({"symbol": filled["symbol"], "day": pd.to_datetime(filled["trade_date"]), "order": 2, "x": side * filled["filled_quantity"]})]).sort_values(["symbol", "day", "order"], kind="stable")
+    if not np.isfinite(events["x"]).all():
+        raise ValueError("a share ratio or a quantity is missing")
+    brought, bonus = np.zeros(len(asked)), 0
+    for _, own in events.groupby("symbol", sort=False):
+        held = 0
+        for order, x in zip(own["order"], own["x"]):
+            if order == 0 and x == -1.0:         # struck off: nothing is left
+                held = 0
+            elif order == 0:
+                new = int(np.floor(held * x + 1e-9))
+                held, bonus = held + new, bonus + new
+            elif order == 1:
+                brought[int(x)] = held
+            else:
+                held += int(x)
+            if held < 0:
+                raise ValueError("a book sold more than it had: these are not its orders, or not its panel")
+    return pd.Series(brought, asked.index), bonus
+
+
+def on_steps(rows: pd.DataFrame, nav: pd.Series, trades: pd.DataFrame, panel: pd.DataFrame, bonus_shares: int) -> dict:
+    """What the known differences would change in the yearly return of one book: section 12, entry of 2026-12-27 on the price steps, (3).
+
+    On every day of the list on which the third source does not support us ("none" included) and the book holds the stock: its weight that day x (step of the second source / ours - 1),
+    added up over the days and put on a year as the net excess is. A step of ours that is too large gives a negative number. The weight is that of the shares brought into the day, those
+    the step itself gave included, at the close, over the value of the book; what is bought at that close had no part in the step.
+
+    A day on which the third source does not support us and the list lacks one of the two steps cannot be corrected: nobody knows by how much. It adds nothing to the number, is counted,
+    and each one held is listed with its weight, so that a reader sees what the number leaves open. ``bonus_shares``: what the evaluator wrote down; another number means other orders or another panel."""
+    inside = rows[rows["trade_date"].between(nav.index[0], nav.index[-1])].reset_index(drop=True)
+    if strange := sorted(set(inside["trade_date"]) - set(nav.index)):
+        raise ValueError(f"the list has days on which the book has no value: {strange[:3]}")
+    panel = panel[panel["trade_date"].isin(nav.index)]          # a session that the evaluator did not value gave nothing either
+    shares, given = shares_brought(trades, panel, inside)
+    if given != bonus_shares:
+        raise ValueError(f"the bonus shares of the panel give this book {given}, the evaluator wrote down {bonus_shares}")
+    close = panel.set_index(["symbol", "trade_date"])["close"].reindex(pd.MultiIndex.from_frame(inside[["symbol", "trade_date"]])).to_numpy(float)
+    held = shares.to_numpy() > 0
+    if not (np.isfinite(close[held]) & (close[held] > 0)).all():
+        raise ValueError("a stock that is held has no price on a day of the list")
+    weight = np.where(held, shares * np.where(held, close, 0.0), 0.0) / nav.reindex(inside["trade_date"]).to_numpy(float)
+    against, known = (inside["third_supports"] != "ours").to_numpy(), inside[["step_ours", "step_second"]].notna().all(axis=1).to_numpy()
+    each = np.where(held & against & known, weight * (inside["step_second"] / inside["step_ours"] - 1), 0.0)
+    shown = inside.assign(trade_date=inside["trade_date"].dt.strftime("%Y-%m-%d"), weight=weight, correction=each)
+    return {"correction, pp a year": float(each.sum() * A_YEAR / len(nav)), "corrected": shown[held & against & known].to_dict("records"),
+            "held, and the list lacks a step: not in the number": shown[held & against & ~known].drop(columns="correction").to_dict("records"),
+            "rows": {"in the years of the book": len(inside), "the third source supports us": int((~against).sum()), "without one of the steps": int((against & ~known).sum()),
+                     "with both steps, not held": int((against & known & ~held).sum()), "corrected": int((held & against & known).sum())}}
+
+
+def with_correction(verdict: str, metrics: Mapping[str, object], book: Mapping[str, object], benchmark: Mapping[str, object]) -> dict:
+    """The correction of the net excess, and whether the verdict of section 7 would be a worse one with it: then the conclusion has to say so. If it would be a better one only the
+    number is given. The verdict stands either way. The number is added to the estimate, both ends of its interval and the difference of growth; the gates stay as they were judged."""
+    more = book["correction, pp a year"] - benchmark["correction, pp a year"]
+    own, gates_hold = metrics["net excess a year, pp"], all(gate["pass"] for gate in metrics["gates"].values())
+    then = result.verdict(own["low"] + more, own["high"] + more, metrics["difference of yearly growth, pp"] + more, gates_hold)
+    worse = BEST_FIRST.index(then) > BEST_FIRST.index(verdict)
+    return {"correction of the net excess, pp a year": more, "main book": dict(book), "benchmark": dict(benchmark),
+            "the conclusion must say": f"with this correction the verdict would be {then}, which is worse than {verdict}" if worse else None}
+
+
+__all__ = ["BEST_FIRST", "STEP_COLUMNS", "STYLES", "by_size", "on_steps", "on_styles", "periods", "shares_brought", "step_differences", "style_returns", "with_correction", "worth"]
