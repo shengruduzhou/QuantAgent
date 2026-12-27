@@ -380,6 +380,12 @@ def cmd_gates(args) -> None:
     name = f"{ci.FOLDER}/company_events.parquet"
     if not checks["table_sha256"] == proof["outputs"].get(name) == hash_file(table) or not checks["inputs_sha256"] == proof["inputs"] == inputs(args.data):
         raise SystemExit("the checks are those of another table")
+    values, repo = args.out / proof["values"]["file"], Path(__file__).resolve().parents[1]
+    if not values.exists() or hash_file(values) != proof["values"]["sha256"]:
+        raise SystemExit("the values of the cut days are not those of the proof")
+    other = [p for p, digest in proof["code"].items() if not (repo / p).exists() or hash_file(repo / p) != digest]
+    if other or not proof["code"]:
+        raise SystemExit(f"the checks were made with other program files: {other}")
     result = gates(checks, proof, json.loads(judged.read_text(encoding="utf-8")), pd.read_csv(EXTREMES_READ, dtype=str, keep_default_na=False))
     result |= {**code_state(), "checks_sha256": hash_file(args.out / "checks.json"), "proof_sha256": hash_file(args.out / "proof.json"), "judgement_sha256": hash_file(judged)}
     write_json(out, result)

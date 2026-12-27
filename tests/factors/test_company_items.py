@@ -653,6 +653,19 @@ def test_the_commands_write_once_and_about_one_table(commands, monkeypatch):
     with pytest.raises(SystemExit, match="those of another table"):
         script.cmd_gates(args)
     table.write_bytes(whole)
+    right = (args.out / "proof.json").read_text()
+    for code in ({}, {"scripts/u0_company_items.py": "0"}, {**proof["code"], "scripts/no_such_file.py": "0"}):
+        (args.out / "proof.json").write_text(ci.json.dumps(proof | {"code": code}))
+        with pytest.raises(SystemExit, match="other program files"):
+            script.cmd_gates(args)
+    (args.out / "proof.json").write_text(right)
+    values = (args.out / script.REBUILT).read_bytes()
+    pd.read_parquet(args.out / script.REBUILT).assign(bp=0.0).to_parquet(args.out / script.REBUILT)
+    for _ in range(2):                                                                                      # another one, then none
+        with pytest.raises(SystemExit, match="not those of the proof"):
+            script.cmd_gates(args)
+        (args.out / script.REBUILT).unlink(missing_ok=True)
+    (args.out / script.REBUILT).write_bytes(values)
     script.cmd_gates(args)
     assert ci.json.loads((args.out / "gates.json").read_text())["table"] == {"file": "company_events.parquet", "sha256": before}
 
