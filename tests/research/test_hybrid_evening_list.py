@@ -122,9 +122,23 @@ def test_a_list_goes_on_from_the_last_one_that_was_made(tmp_path):
     two = _write(book, "2027-01-14", [], lists.KEPT)
     assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"])
     assert two["previous_hash"] == one["record_hash"] and two["trials"] == 0 and sorted(p.name for p in (tmp_path / "book/lists").iterdir()) == ["2027-01-07", "2027-01-14"]
-    for day in ("2027-01-14", "2027-01-07", "2027-01-12", "2026-12-30"):                # also an older evening that has no line of its own
+    assert book.last(pd.Timestamp("2027-01-14")) == ("2027-01-07", ["a", "b"]) and book.of(pd.Timestamp("2027-01-14")) == two and book.of(pd.Timestamp("2027-01-21")) is None       # the newest evening may be computed again
+    for day in ("2027-01-07", "2027-01-12", "2026-12-30"):                              # an older one not, nor one that has no line of its own
         with pytest.raises(Refused, match="what is written stays"):
             book.last(pd.Timestamp(day))
+
+
+def test_every_try_is_written_down_and_a_scored_evening_takes_no_other_inputs(tmp_path):
+    book, day = lists.Book(tmp_path), pd.Timestamp("2027-01-07")
+    assert book.tries(day) == [] and book.same_inputs(day, "a") is None
+    one = book.tried(day, NIGHT.tz_convert("Asia/Tokyo"), "ask", lists.REFUSED, "git", {"inputs": "a", "why": "minute bars"})
+    assert one["window"] == {"signal": "2027-01-07", "China time": "2027-01-07 22:30:00"} and one["trials"] == 0 and book.same_inputs(day, "b") is None
+    two = book.tried(day, NIGHT, "list", lists.SCORED, "git", {"inputs": "b", "sha256": {"scores.parquet": "1"}})
+    assert two["previous_hash"] == one["record_hash"] and [e["verdict"] for e in book.tries(day)] == [lists.REFUSED, lists.SCORED] and book.tries(pd.Timestamp("2027-01-14")) == []
+    assert book.same_inputs(day, "b") == {"scores.parquet": "1"}
+    with pytest.raises(Refused, match="has been scored with other inputs"):
+        book.same_inputs(day, "a")
+    assert book.entries() == [] and book.last(day) == (None, [])                        # a try is no list
 
 
 def test_what_was_written_and_changed_since_is_found(tmp_path):

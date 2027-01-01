@@ -13,7 +13,8 @@
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
   ask      --inputs DAY [--reference FILE]
-           may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English.
+           may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English. An evening after the study is asked from 22:00 until 09:15 of
+           the next session, China time, as often as one likes, and with --book: every try is written down. Once it has been scored it takes no other inputs
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
@@ -69,7 +70,7 @@ from scripts.u0_cut_days import aside, code_files, unchanged, usage, write_json 
 first, read_json, instead = runner.first, runner.read_json, runner.instead
 DECISION = REPO / "configs/hybrid_evening.json"
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
-REFUSED, REFERENCE = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json"
+REFUSED, REFERENCE, PARTS_OF = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json", "contributions.parquet"
 
 
 def raw_tables(day: pd.Timestamp, more: Path | None = None) -> evening.Raw:
@@ -263,7 +264,13 @@ def library_names() -> tuple[str, ...]:
 def cmd_inputs(args: argparse.Namespace) -> None:
     """The parts first, each in a process of its own, then the fields, and from all of them the inputs of the day."""
     started, day = time.perf_counter(), pd.Timestamp(args.day)
-    raw, wanted = raw_tables(day, args.more), wanted_by(args)
+    try:
+        raw, wanted = raw_tables(day, args.more), wanted_by(args)
+    except tables.Incomplete as why:                                             # a refused evening, before anybody could ask rule 3
+        if args.book is None:
+            raise evening.Refused(f"{why}; and without --book nobody writes this try down") from None
+        lists.Book(args.book).tried(day, now(), args.command, lists.REFUSED, current_git_hash(), {"why": str(why), "raw": {name: one.get("files") for name, one in read_json(args.more).items()} if args.more else {}})
+        raise
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     work = args.out.with_name(f"{args.out.name}.unfinished")
@@ -439,11 +446,25 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
-def cmd_ask(args: argparse.Namespace) -> None:
-    said, day = read_day(args.inputs)
-    evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
+def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, lists.Book | None, dict]:
+    """May this evening be scored? After the study only in its own hours and with a book, in which every try is written down. Gives the answer, the book, and what the folder says of the rules."""
+    when, newest = pd.Timestamp(said["day"]), said["newest session of the later tables"]
+    evening.may_read(when, read_json(DECISION))
+    if newest is None and args.command != "list":                                # a day of the study
+        say(found := answer(args, said, day))
+        return found, None, {"reference figures": hash_file(args.reference)}
+    lists.may_be_listed(when, sessions(), None if newest is None else pd.Timestamp(newest), now())
+    if args.book is None:
+        raise evening.Refused("an evening after the study needs --book: every try is written down there")
+    book, by = lists.Book(args.book), {"reference figures": hash_file(args.reference)}
+    book.same_inputs(when, said["files"][DAY])
     say(found := answer(args, said, day))
-    if not found.score:
+    book.tried(when, now(), args.command, lists.ALLOWED if found.score else lists.REFUSED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "rule 3": found.as_dict(), **by})
+    return found, book, by
+
+
+def cmd_ask(args: argparse.Namespace) -> None:
+    if not rule_3(args, *read_day(args.inputs))[0].score:
         raise SystemExit(3)
 
 
@@ -513,12 +534,21 @@ def checked(args: argparse.Namespace) -> dict:
     return about
 
 
-def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, pd.DataFrame, pd.DataFrame]:
-    """Rule 3 first; without its leave the model is not opened."""
-    say(found := answer(args, said, day))
+def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray], folder: Path) -> tuple[rules.Answer, lists.Book | None, dict, pd.DataFrame]:
+    """Rule 3 first; without its leave the model is not opened. The two tables go to ``folder``. An evening that has been scored before gives the same bits again, or nothing."""
+    found, book, by = rule_3(args, said, day)
     if not found.score:
-        raise SystemExit("REFUSED: rule 3 does not let this evening be scored; the list stays the one before")
-    return found, *evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+        raise evening.Refused("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
+    table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+    table.to_parquet(folder / SCORES, index=False)
+    parts.to_parquet(folder / PARTS_OF, index=False)
+    if book:
+        when, own = pd.Timestamp(said["day"]), {name: hash_file(folder / name) for name in (SCORES, PARTS_OF)}
+        if (theirs := book.same_inputs(when, said["files"][DAY])) not in (None, own):
+            raise evening.Refused("the same inputs gave other scores than the first time; nothing was written")
+        if theirs is None:
+            book.tried(when, now(), args.command, lists.SCORED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "sha256": own, **by})
+    return found, book, by, table
 
 
 def cmd_score(args: argparse.Namespace) -> None:
@@ -527,13 +557,11 @@ def cmd_score(args: argparse.Namespace) -> None:
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     about = checked(args)
-    found, table, parts = scored(args, said, day)
     with aside(args.out) as work:
-        table.to_parquet(work / SCORES, index=False)
-        parts.to_parquet(work / "contributions.parquet", index=False)
+        found, _, by, table = scored(args, said, day, work)
         write_json(work / "score.json", {"day": said["day"], "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
-                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table, day) if args.study else None, "model": about["files"], "inputs": said["files"], "rule 3": found.as_dict(), "reference figures": hash_file(args.reference),
-                                         **runner.machine(args.device), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table, day) if args.study else None, "model": about["files"], "inputs": said["files"],
+                                         "rule 3": found.as_dict(), **by, **runner.machine(args.device), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     held = read_json(args.out / "score.json")["against the study"]
     print(args.out, len(table), "stocks", json.dumps(held, ensure_ascii=False), usage(started), flush=True)
@@ -564,28 +592,34 @@ def sessions() -> pd.DatetimeIndex:
 
 
 def cmd_list(args: argparse.Namespace) -> None:
-    """Nothing is written for an evening that rule 3 does not let be scored. When no list meets the limits this is written, and the names of the last list stay."""
+    """Nothing but the try is written for an evening that rule 3 does not let be scored. When no list meets the limits this is written, and the names of the last list stay. An evening that has its list is
+    computed again and held against it, bit for bit, and nothing of it is written anew."""
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
-    when, newest, calendar = pd.Timestamp(said["day"]), said["newest session of the later tables"], sessions()
+    when = pd.Timestamp(said["day"])
     evening.may_read(when, read_json(DECISION))
-    lists.may_be_listed(when, calendar, None if newest is None else pd.Timestamp(newest), now())
-    book = lists.Book(args.book)
-    (before, held), about = book.last(when), checked(args)
-    found, table, parts = scored(args, said, day)
-    verdict, why = lists.MADE, None
-    try:
-        names = lists.the_list(day, table, held)
-    except lists.NoList as impossible:
-        verdict, why, names = lists.KEPT, str(impossible), None
-    work = book.new(when)
-    table.to_parquet(work / SCORES, index=False)
-    parts.to_parquet(work / "contributions.parquet", index=False)
-    if names is not None:
-        names.to_parquet(work / lists.LIST, index=False)
-    code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"]}
-    write_json(work / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, calendar, before)],
-                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "reference figures": hash_file(args.reference), "model": about["files"],
-                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **runner.machine(args.device), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
+    lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
+    book, about = lists.Book(args.book), checked(args)
+    (before, held), there = book.last(when), book.of(when)
+    with aside(args.book / "again") as work:
+        found, _, by, table = scored(args, said, day, work)
+        verdict, why = lists.MADE, None
+        try:
+            names = lists.the_list(day, table, held)
+            names.to_parquet(work / lists.LIST, index=False)
+        except lists.NoList as impossible:
+            verdict, why, names = lists.KEPT, str(impossible), None
+        if there:
+            if {p.name: hash_file(p) for p in work.iterdir()} | {"list.json": there["metrics"]["sha256"]["list.json"]} != there["metrics"]["sha256"]:
+                raise evening.Refused(f"{when.date()} has its list, and the same inputs gave another one; what is written stays")
+            print(f"{book.at(said['day'])}: computed again, every bit as it was written", usage(started), flush=True)
+            return
+        new = book.new(when)
+        for path in sorted(work.iterdir()):
+            os.replace(path, new / path.name)
+    code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"], **by, "inputs": said["files"][DAY]}
+    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
+                                   "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "model": about["files"],
+                                   "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **runner.machine(args.device), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short)
     print(f"{book.at(said['day'])}: {verdict}, {short['names']} names, line {entry['sequence']} of the ledger, {entry['record_hash']}", usage(started), flush=True)
 
@@ -641,7 +675,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--book", type=Path, help="list: the folder of all the lists and of their ledger")
+    parser.add_argument("--book", type=Path, help="list, and for an evening after the study ask, score and inputs: the folder of all the lists and of the ledger, in which every try is written down")
     parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")

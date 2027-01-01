@@ -263,10 +263,10 @@ def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, n
         raw = _asked(complete, early)
         assert raw.behind(LAST) == {name: DAYS[88] if read == "margin" else LAST - pd.Timedelta(days=1)} and raw.behind(CUT) == {}
     else:
-        with pytest.raises(tables.Refused, match=f"{name}: (fetched only up to|made from what was there at) {(enough - pd.Timedelta(seconds=1))}"):
+        with pytest.raises(tables.Incomplete, match=f"{name}: (fetched only up to|made from what was there at) {(enough - pd.Timedelta(seconds=1))}"):
             _asked(complete, early)
     if table and table.sessions:                 # the rows are looked at too, and not the note alone
-        with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
+        with pytest.raises(tables.Incomplete, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
             _asked(complete, _at(name, DAYS[91] + pd.Timedelta(hours=22)), day=DAYS[91])
 
 
@@ -286,11 +286,11 @@ def test_the_ex_days_without_a_step_of_the_vendor(complete, tmp_path):
     assert raw.ex_days(LAST) == {"stand-in": [f"{NAMES[3]} ({LAST.date()})"], "unresolved": [f"{NAMES[1]} ({DAYS[85].date()})", f"{NAMES[0]} ({LAST.date()})"], "stand-in after the fifth session": [f"{NAMES[4]} ({DAYS[82].date()})"]}
     assert raw.ex_days(CUT) == {} and _asked(complete).ex_days(LAST) == {} and set(tables.TREATED) == {*evening.rules.EX_DAYS, "known since"} and tables.UNRESOLVED == evening.rules.UNRESOLVED
     for wrong, why in (([(NAMES[0], LAST, "replaced")], "treated otherwise"), ([rows[0], rows[0]], "named twice"), ([(NAMES[0], CUT, "stand-in")], "from before the end")):
-        with pytest.raises(tables.Refused, match=f"ex_days .*{why}"):
+        with pytest.raises(tables.Incomplete, match=f"ex_days .*{why}"):
             _asked(complete, given(wrong))
-    with pytest.raises(tables.Refused, match="ex_days: 0 files instead of the one"):
+    with pytest.raises(tables.Incomplete, match="ex_days: 0 files instead of the one"):
         _asked(complete, lambda more: more[tables.EX_DAYS].update(files=[]))
-    with pytest.raises(tables.Refused, match="ex_days .*not the file whose sha256"):
+    with pytest.raises(tables.Incomplete, match="ex_days .*not the file whose sha256"):
         _asked(complete, lambda more: more[tables.EX_DAYS]["files"][0].update(sha256="0" * 64))
 
 

@@ -27,6 +27,10 @@ class Refused(Exception):
     """Something that nobody has agreed to yet, or that is not there."""
 
 
+class Incomplete(Refused):
+    """The tables do not reach the day: it may be asked for again when they do."""
+
+
 def _a_day(x: object) -> pd.Timestamp | None:
     """A calendar day written as 2026-12-31, and nothing else."""
     try:
@@ -328,7 +332,7 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
     if day not in raw.sessions:
         raise Refused(f"{day.date()} is no session of the calendar")
     if absent := [name for name in (*TABLES, EX_DAYS) if name not in raw.more]:
-        raise Refused(f"{day.date()} lies after the last day of the registered files, {raw.end.date()}, and nobody names what goes on with: {', '.join(absent)}")
+        raise Incomplete(f"{day.date()} lies after the last day of the registered files, {raw.end.date()}, and nobody names what goes on with: {', '.join(absent)}")
     wanted, wrong = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)], _ex_days_faults(raw)
     if raw.answers_for(EX_DAYS) < day:
         wrong.append(f"{EX_DAYS}: made from what was there at {raw.more[EX_DAYS].up_to}, which does not answer for this evening")
@@ -350,7 +354,7 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
         elif not table.late and table.read != "monthly" and raw.answers_for(name) < day:
             wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening")
     if wrong:
-        raise Refused(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
+        raise Incomplete(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
 
 
 def hashes(raw: Raw, names: Sequence[str], day: pd.Timestamp) -> dict[str, str]:
@@ -358,4 +362,4 @@ def hashes(raw: Raw, names: Sequence[str], day: pd.Timestamp) -> dict[str, str]:
     return {f"later {name}, {path}": hash_file(path) for name in names for path in raw.rest(name)} if day > raw.end else {}
 
 
-__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "read_more"]
+__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Incomplete", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "read_more"]

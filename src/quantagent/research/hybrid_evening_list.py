@@ -17,13 +17,14 @@ from quantagent.portfolio.limited_selection import NoList, select
 from quantagent.research import alpha_books as books
 from quantagent.research.alpha_steps import EVERY
 from quantagent.research.hybrid_evening_tables import Refused
-from quantagent.research.trial_ledger import TrialLedger
+from quantagent.research.trial_ledger import config_hash, TrialLedger
 
 #: The first signal day of the study in phase 0, ``alpha_books.signal_days(store, 0)``; the phases 1 to 4 begin on 2019-01-02, -03, -04 and -07.
 FIRST_SIGNAL_DAY = pd.Timestamp("2019-01-08")
 BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
-FAMILY, LEDGER, LIST = "hybrid_evening_lists", "ledger.jsonl", "list.parquet"
+FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
+REFUSED, ALLOWED, SCORED = "REFUSED", "MAY BE SCORED", "SCORED"
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
 
 
@@ -93,12 +94,33 @@ class Book:
             raise Refused(f"{folder} is not what the ledger names")
 
     def last(self, before: pd.Timestamp) -> tuple[str | None, list[str]]:
-        """The day and the names of the newest list; those of an evening without a list are the ones before."""
+        """The day and the names of the newest list before an evening; those of an evening without a list are the ones before. None for an evening that is older than one in the ledger."""
         entries = self.entries()
-        if late := [e["window"]["signal"] for e in entries if e["window"]["signal"] >= str(before.date())]:
+        if late := [e["window"]["signal"] for e in entries if e["window"]["signal"] > str(before.date())]:
             raise Refused(f"the ledger has an evening of {late[-1]} already, and {before.date()} is not after it: what is written stays")
-        made = [e["window"]["signal"] for e in entries if e["verdict"] == MADE]
+        made = [e["window"]["signal"] for e in entries if e["verdict"] == MADE and e["window"]["signal"] < str(before.date())]
         return (made[-1], pd.read_parquet(self.at(made[-1]) / LIST)["symbol"].tolist()) if made else (None, [])
+
+    def of(self, day: pd.Timestamp) -> dict | None:
+        """The line of an evening that has one."""
+        return next((e for e in self.entries() if e["window"]["signal"] == str(day.date())), None)
+
+    def tries(self, day: pd.Timestamp) -> list[dict]:
+        return [e for e in self.ledger.read(TRIES) if e["window"]["signal"] == str(day.date())]
+
+    def same_inputs(self, day: pd.Timestamp, inputs: str) -> dict[str, str] | None:
+        """What was written for an evening that has been scored: sha256 by file. Once it has, no other inputs are taken. None when it has not."""
+        if not (done := [e for e in self.tries(day) if e["verdict"] == SCORED]):
+            return None
+        if done[0]["metrics"]["inputs"] != inputs:
+            raise Refused(f"{day.date()} has been scored with other inputs ({done[0]['metrics']['inputs'][:12]}, not {inputs[:12]}): the same evening is only computed again from the same ones")
+        return done[0]["metrics"]["sha256"]
+
+    def tried(self, day: pd.Timestamp, now: pd.Timestamp, what: str, verdict: str, git: str, about: Mapping) -> dict:
+        """One line for every try: when, what came of it and why, and from which inputs."""
+        here = str(now.tz_convert(PLACE).tz_localize(None).floor("s"))
+        number = len(self.tries(day)) + 1
+        return self.ledger.record_trial(TRIES, f"{TRIES}:{day.date()}:{number}", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(about)), {"signal": str(day.date()), "China time": here}, dict(about), verdict, trials=0)
 
     def new(self, day: pd.Timestamp) -> Path:
         """An empty folder for the files of an evening. One that a stopped run left without a line in the ledger counts for nothing."""
@@ -125,4 +147,4 @@ class Book:
         return entry
 
 
-__all__ = ["Book", "FIRST_SIGNAL_DAY", "KEPT", "LIST", "MADE", "NoList", "choose", "list_days", "may_be_listed", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LIST", "MADE", "NoList", "REFUSED", "SCORED", "choose", "list_days", "may_be_listed", "the_list"]
