@@ -920,6 +920,38 @@ export interface InputTable {
   aside: number;
   passedItems: number | null;
 }
+/** An estimate with its 95% interval, in points a year. */
+export interface Interval { id: string; point: number; low: number; high: number }
+
+/** The one real test of the hybrid model, from its published run. Nothing here is computed by the page. */
+export type ModelResult =
+  | { state: "unreadable"; sourcePath: string }
+  | {
+    state: "published";
+    verdict: string;
+    inconclusive: boolean;
+    excess: { point: number; low: number; high: number };
+    measure: string | null;
+    /** The smallest difference the registration calls worth having. */
+    least: number;
+    conditions: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+    /** The main model less the model without a part; the order is fixed. */
+    contributions: Interval[];
+    lessFirstRound: Interval | null;
+    /** null while it is not computed. */
+    whereFrom: null | { state: "unreadable"; sourcePath: string } | {
+      state: "published"; sourcePath: string; left: Interval; explained: number;
+      styles: Array<{ id: string; explains: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
+    };
+    standing: ResultStanding;
+    standingReasons: string[];
+    trustClass: string;
+    start: string | null;
+    end: string | null;
+    backtestId: string;
+    sourcePath: string;
+  };
+
 export interface ModelInputs {
   count: (Record<InputNow | "designed", number>) | null;
   items: InputItem[];

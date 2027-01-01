@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ModelInputs } from "../../api/types";
+import type { ModelInputs, ModelResult } from "../../api/types";
 import { FactorCenterPage } from "../../pages/FactorCenterPage";
 import { HybridModel } from "../dashboard/Cards";
 import { INPUTS } from "../../test/modelInputs";
@@ -16,10 +16,10 @@ afterEach(() => {
 const question = { id: "ALPHA_C37", kind: "edge", question: "混合模型能多赚多少？", status: "preparing", result: null, registration: null, backtestId: null };
 const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
 
-function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model" }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string } = {}): void {
+function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model", result = null, answer = null }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string; result?: ModelResult | null; answer?: string | null } = {}): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status }] } : undefined;
+    const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status, result: answer }] } : undefined;
     if (data === undefined) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify({ status: "ready", data, issues: url.includes("model-inputs") ? issues : [] }), { headers: { "Content-Type": "application/json" } });
   }));
@@ -49,7 +49,9 @@ test("the address names the view, and the view says that nothing has been tested
 
 test("once the register has a verdict the page no longer says that nothing was tested", async () => {
   open({ status: "inconclusive" });
-  expect(await screen.findByText("结论见研究问题。本页只列输入，不放任何业绩数字。")).toBeTruthy();
+  // The register has a verdict and no run is published: no figure, and the command that publishes it.
+  expect(await screen.findByText("结论已经定了，数字还没有发布到工作台。")).toBeTruthy();
+  expect(screen.getByText("python scripts/publish_registered_run.py ALPHA_C37")).toBeTruthy();
 });
 
 test("the groups show their columns and the state of their tables, unknown as unknown", async () => {
@@ -203,7 +205,7 @@ test("the linear model reads the five groups of stocks and not the states of the
 
 test("a study that did not run is no verdict", async () => {
   open({ status: "blocked" });
-  expect(await screen.findByText("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")).toBeTruthy();
+  expect(await screen.findByText("检验没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
 });
 
 test("the start page says in three lines how far the model is and leads to its inputs", async () => {
@@ -299,4 +301,48 @@ test("a daily panel that fails a condition says which", async () => {
   open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, F: { columns: 6, taking: 0, tables: [panel] } } } });
   const groups = await screen.findByRole("table", { name: "六组信息" });
   expect(within(groups).getByRole("row", { name: /市场状态/ }).textContent).toContain("证书和文件清单不是同一次构建");
+});
+
+/** Made-up figures in the form the server sends: none of them is a result of any study. */
+const part = (id: string, point: number, low: number, high: number) => ({ id, point, low, high });
+const JUDGED: ModelResult = {
+  state: "published", verdict: "EFFECTIVE", inconclusive: false, excess: { point: 7, low: 2, high: 12 }, measure: "每日对数收益之差的平均，乘以 252", least: 3,
+  conditions: Array.from({ length: 14 }, (_, at) => ({ id: `c${at}`, label: `条件${at + 1}`, passed: at < 12, measured: at < 12 ? "好" : "差得远" })),
+  contributions: [part("no_company", -2, -4, 0.5), part("no_published", -1, -3, 1), part("no_flows", 0, -2, 2), part("no_own", 1, -1, 3), part("no_nets", 3, 1, 5)],
+  lessFirstRound: part("first", 1.5, -0.5, 3.5), whereFrom: null, standing: "effective", standingReasons: ["不能投入资金"], trustClass: "searched_validation",
+  start: "2019-01-03", end: "2025-08-28", backtestId: "backtest-1", sourcePath: "runtime/research/ALPHA_C37/verdict.json",
+};
+
+test("a published result is said with its interval, its conditions, and what each part added in the fixed order", async () => {
+  open({ status: "effective", result: JUDGED, answer: "有效，但没有全部达标。" });
+  expect(await screen.findByText("有效，但没有全部达标。", { selector: "strong" })).toBeTruthy();
+  expect(screen.getByText("每年 +7 个百分点，95% 区间 +2 到 +12。")).toBeTruthy();
+  expect(screen.getByText("要紧的最小差别 +3")).toBeTruthy();
+  expect(screen.getByText("14 项附加条件里达到 12 项。")).toBeTruthy();
+  expect(screen.getByText("条件13：差得远")).toBeTruthy();
+  expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交与资金、持有人、公告", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);
+  expect(screen.getByText("收益从哪里来（风格和市值）还没有算出来。")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /在回测页看完整记录/ }).getAttribute("href")).toBe("/backtests?run=backtest-1");
+  expect(screen.queryByText("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")).toBeNull();
+});
+
+test("where the gain came from is shown when it is published", async () => {
+  const one = part("left", 2, -1, 5);
+  open({ status: "effective", result: { ...JUDGED, whereFrom: { state: "published", sourcePath: "runtime/research/ALPHA_C37/where_from.json", left: one, explained: 0.25,
+    styles: ["small size", "low volatility", "low turnover", "reversal", "value"].map((id) => ({ id, explains: 1 })),
+    size: ["small", "middle", "large", "weights", "rest"].map((id) => part(id, 1, -1, 3)), shares: { small: 0.5, middle: 0.3, large: 0.2 } } } });
+  expect(await screen.findByRole("table", { name: "五种风格各解释了多少" })).toBeTruthy();
+  expect(named(screen.getByRole("table", { name: "按市值大小分开看" }))[3]).toBe("三档各放多少钱");
+});
+
+test("a published run that cannot be read gives no figure", async () => {
+  open({ status: "effective", result: { state: "unreadable", sourcePath: "runtime/research/ALPHA_C37" } });
+  expect(await screen.findByText("发布的结果读不了或被改过，不显示任何数字。")).toBeTruthy();
+  expect(screen.queryByText(/百分点/, { selector: ".atlas-surface-body strong" })).toBeNull();
+});
+
+test("a study that was closed without a run says why, from the register", async () => {
+  open({ status: "blocked", answer: "数据门没有通过，本轮不运行。" });
+  expect(await screen.findByText("检验没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
+  expect(screen.getByText("数据门没有通过，本轮不运行。")).toBeTruthy();
 });

@@ -323,3 +323,11 @@
 .vnext-shell .source-questions li { align-items: baseline; justify-content: space-between; }
 .vnext-shell .source-questions .ops-link { font-size: inherit; }
 .vnext-shell .source-tables summary small { margin-left: var(--vnx-space-2); }
+
+/* One estimate with its interval against zero, on the scale of its table. */
+.vnext-shell .model-interval { position: relative; display: block; width: 100%; min-width: 140px; height: 12px; border-radius: 6px; background: var(--vnx-surface-3); }
+.vnext-shell .model-interval i { position: absolute; }
+.vnext-shell .model-interval i[data-zero] { top: -4px; width: 2px; height: 20px; margin-left: -1px; background: var(--vnx-text-soft); }
+.vnext-shell .model-interval i[data-range] { top: 3px; height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--vnx-primary) 45%, var(--vnx-surface-1)); }
+.vnext-shell .model-interval i[data-point] { top: 0; width: 12px; height: 12px; margin-left: -6px; border: 2px solid var(--vnx-surface-1); border-radius: 50%; background: var(--vnx-primary); }
+.vnext-shell .model-verdict strong { color: var(--vnx-text-bright); }

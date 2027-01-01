@@ -7,8 +7,8 @@ import { useApi } from "../../hooks/useApi";
 import { formatNumber, formatPercent } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
-import { QUESTION } from "../runs/ResearchQuestions";
-import { BEFORE_A_RESULT, MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified } from "./modelState";
+import { ModelResultSection } from "./ModelResult";
+import { MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified } from "./modelState";
 import { DataTable } from "../workbench/DataTable";
 import { SegmentedTabs, TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
@@ -151,14 +151,6 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
         ) : null}
         <p>{t("这个模型把六组信息合起来给股票打分，四种学习方法各占四分之一，每 5 个交易日选一次股。指标进不进来只看我们的数据算不算得出，不看它过去灵不灵。")}</p>
         {data ? <Total data={data} /> : null}
-        <p>
-          {t("研究登记（检验前写下问题和标准的清单）里的状态：")}{" "}
-          {status ? <span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span>
-            : <span className="atlas-chip" data-tone="neutral">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</span>}
-        </p>
-        <p><strong>{!status ? t("读不到状态，不能说它检验过没有。本页只列输入，不放任何业绩数字。")
-          : status === "blocked" ? t("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")
-            : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。") : t("结论见研究问题。本页只列输入，不放任何业绩数字。")}</strong></p>
         {data?.items.length ? <p><button type="button" className="atlas-action" onClick={() => document.querySelector<HTMLInputElement>('#model-items input[type="search"]')?.focus()}>{t("跳到逐项清单")}</button></p> : null}
         <details><summary>{t("设计全文在哪个文件")}</summary><small><Path>{DESIGN}</Path></small></details>
       </div>
@@ -357,6 +349,7 @@ export function ModelInputsView(): JSX.Element {
   const data = inputs.data?.data;
   return (
     <>
+      <ModelResultSection />
       <Head data={data} />
       {inputs.error ? <StateView state="error" title={t("读不到模型的输入")} detail={inputs.error.message} />
         : !data ? <StateView state="loading" detail={t("正在读取定义表和数据表的状态。")} />

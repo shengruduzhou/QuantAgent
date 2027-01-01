@@ -12,6 +12,7 @@ from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.standing import WITHDRAWN
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import project_relative
+from quantagent.research.alpha_result import LEAST
 
 EXPERIMENT = "ALPHA_C37"
 #: The two criteria of a published verdict that are not among the fourteen conditions of the registration.
@@ -43,7 +44,7 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
     except (KeyError, TypeError, ValueError):
         return unreadable
     return {
-        "state": "published", "verdict": judged["verdict"], "inconclusive": judged["inconclusive"], "excess": excess, "measure": judged["measure"],
+        "state": "published", "verdict": judged["verdict"], "inconclusive": judged["inconclusive"], "excess": excess, "measure": judged["measure"], "least": LEAST,
         "conditions": [item for item in judged["criteria"] if item["id"] not in _NOT_CONDITIONS],
         "contributions": parts, "lessFirstRound": first, "whereFrom": _where_from(backtests, folder, relative, verified, verdict),
         "standing": row["standing"], "standingReasons": row["standingReasons"], "trustClass": row["trustClass"],

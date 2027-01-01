@@ -132,6 +132,9 @@
 .vnext-shell .ops-goal-scale span { top: 21px; }
 .vnext-shell .ops-goal-scale span[data-end] { top: auto; bottom: 20px; }
 .vnext-shell .ops-goal-scale span[data-goal] { color: var(--vnx-success); }
+.vnext-shell .ops-goal[data-least] { padding-bottom: 52px; }
+.vnext-shell .ops-goal-line[data-least] { height: 44px; background: var(--vnx-warning); }
+.vnext-shell .ops-goal-scale span[data-least] { top: 40px; color: var(--vnx-warning); }
 .vnext-shell .ops-counts { display: flex; flex-wrap: wrap; gap: var(--vnx-space-2); margin: 0; padding: 0; list-style: none; }
 .vnext-shell .ops-counts li { display: flex; align-items: baseline; gap: var(--vnx-space-2); padding: 4px 10px; border: 1px solid var(--vnx-line); border-radius: 99px; font-size: var(--vnx-text-small); }
 .vnext-shell .ops-counts strong { color: var(--vnx-text-bright); font-size: var(--vnx-text-body); }
