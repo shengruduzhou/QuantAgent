@@ -662,6 +662,39 @@ def test_the_cover_is_asked_of_the_collection_and_the_live_source_and_not_of_the
     assert said["covered"]["one"]["counts"] is (holed != "second") and said["numbers hold"] is (holed == "second")
 
 
+def test_the_study_and_an_evening_take_the_market_from_the_same_stocks(script, week, tmp_path, monkeypatch) -> None:
+    """All stocks of Shanghai and Shenzhen accepted that day: neither Beijing nor an index or a fund, nor a stock-day that does not
+    fit its daily row, moves the market, whether the study's builder reads the collection or an evening reads the capture."""
+    run, bars, daily = week
+    others = ("830001.BJ", "000300.SH", "510300.SH", "399001.SZ", "159915.SZ")
+    about = json.loads((tmp_path / "raw/manifest.json").read_text())
+    odd = _bars("2024-03-05", 77)                                                    # 300002 on one day: another day than the daily row says
+    for k, name in enumerate([*others, "300002.SZ"]):
+        mine = {day: _bars(day, 500 + 10 * k + i) for i, day in enumerate(WEEK)} if name in others else {**bars[name], "2024-03-05": odd}
+        path = tmp_path / "raw" / name[-2:] / f"{name[:6]}.parquet"
+        path.parent.mkdir(exist_ok=True)
+        pd.concat(mine.values()).to_parquet(path)
+        about["files"][f"data/stock_1m/{name[-2:]}/{name[:6]}.parquet"] = {}
+        _answers(tmp_path / "live", name, [mine[day] for day in WEEK[1:]], "2024-03-08T12:00:00+00:00")
+        if name in others:
+            daily = pd.concat([daily, *(M.stock_days(b)[0][["trade_date", "low", "high", "close", "volume"]].assign(symbol=name) for b in mine.values())])
+    about["files"] = {name: {} for name in about["files"] if "/BJ/" not in name}     # the collection's list has the two exchanges only
+    (tmp_path / "raw/manifest.json").write_text(json.dumps(about))
+    daily.to_parquet(tmp_path / "daily.parquet")
+    monkeypatch.setattr(script, "panel_rows", lambda data, start, end, columns: daily[columns])
+    assert script.main(["build", "--raw", str(tmp_path / "raw"), "--data", str(tmp_path / "data"), "--out", str(tmp_path / "v1"), "--start", "2024-03-04",
+                        "--end", "2024-03-08", "--workers", "1"]) == 0
+    run("days", "--evening", "2024-03-08", "--out", tmp_path / "tonight", source="capture", raw=("live",))
+    for folder in ("v1", "tonight"):
+        rows = _table(tmp_path / folder)
+        assert sorted(rows["symbol"].unique()) == sorted(STOCKS)
+        good = rows[rows["quality_status"].eq("OK")]
+        assert len(good) == 19
+        for day, mine in good.groupby("trade_date"):
+            five = np.array([M.stock_days(bars[name][f"{day.date()}"])[1][0] for name in mine["symbol"]])
+            assert np.allclose(mine["comovement"], [np.corrcoef(one, five.mean(0))[0, 1] for one in five], atol=1e-4)
+
+
 def _universe(names):
     return lambda data, start, end: pd.DataFrame({"symbol": names, "trade_date": pd.Timestamp(start), "inside": [name != "600003.SH" for name in names]})
 
