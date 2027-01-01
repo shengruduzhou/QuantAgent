@@ -341,6 +341,92 @@ def _accepted(s, monkeypatch):
     monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
 
 
+@pytest.fixture
+def list_of(evening_of, monkeypatch):
+    """The evening of the small study as if it were the present one and a signal day, with a model kept of it; 30 names of the 90 stocks, and a beta that the limits can meet."""
+    s = evening_of
+    _keep(s, s.tmp / "kept")
+    s.build("--model", str(s.tmp / "kept"))
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    day["beta"] = np.ones(len(day["symbols"]))
+    np.savez(s.out / "inputs.npz", **day)
+    said = program.read_json(s.out / "manifest.json")
+    assert said["newest session of the later tables"] is None
+    _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")}, **{"newest session of the later tables": s.day})
+    at = s.store.sessions.get_loc(pd.Timestamp(s.day))
+    real, s.names = program.lists.the_list, 30
+    monkeypatch.setattr(program.lists, "the_list", lambda day, table, held: real(day, table, held, names=s.names))
+    monkeypatch.setattr(program.lists, "FIRST_SIGNAL_DAY", s.store.sessions[at - 10])
+    monkeypatch.setattr(program, "sessions", lambda: s.store.sessions)
+    monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:30", tz="Asia/Shanghai"))
+    s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "book"
+    s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
+    return s
+
+
+def test_the_list_of_a_signal_day(list_of):
+    s, read = list_of, program.read_json
+    s.list()
+    folder = s.book / "lists" / s.day
+    names, about, scores = pd.read_parquet(folder / "list.parquet"), read(folder / "list.json"), pd.read_parquet(folder / "scores.parquet")
+    assert sorted(p.name for p in folder.iterdir()) == ["contributions.parquet", "list.json", "list.parquet", "scores.parquet"]
+    assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list"] and len(names) == 30 and not names["on_the_last_list"].any()
+    assert about["verdict"] == "LIST" and about["the list before"] is None and "从空仓开始" in about["to be said"][2]["zh"] and "不是交易建议" in about["to be said"][0]["zh"]
+    learnt = read(s.tmp / "kept/manifest.json")["last session of the training"]
+    assert about["last session of its training"] == learnt and learnt in about["to be said"][1]["en"] and about["rule 3"]["score"] and about["inputs"]["files"]["inputs.npz"] == hash_file(s.out / "inputs.npz")
+    (line,) = program.lists.Book(s.book).entries()
+    assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
+    with pytest.raises(SystemExit, match="REFUSED: the ledger has an evening of .* already"):
+        s.list()
+
+
+def about_universe(s) -> int:
+    return program.read_json(s.out / "manifest.json")["of the universe"]
+
+
+def test_a_later_list_goes_on_from_the_last_and_names_the_days_without_one(list_of):
+    s = list_of
+    book = program.lists.Book(s.book)
+    work, held = book.new(pd.Timestamp(s.before[0])), list(s.store.symbols[::3])
+    pd.DataFrame({"symbol": held}).to_parquet(work / "list.parquet")
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {})
+    s.list()
+    names, about = pd.read_parquet(s.book / "lists" / s.day / "list.parquet"), program.read_json(s.book / "lists" / s.day / "list.json")
+    assert names["on_the_last_list"].tolist() == names["symbol"].isin(held).tolist() and names["on_the_last_list"].sum() > 10
+    assert about["to be said"][2] == {"zh": f"接续 {s.before[0]} 的名单。其间没有名单的信号日：{s.before[1]}。", "en": f"Goes on from the list of {s.before[0]}. Signal days between without a list: {s.before[1]}."}
+
+
+def test_without_a_list_within_the_limits_the_last_one_stays(list_of):
+    s = list_of
+    book = program.lists.Book(s.book)
+    pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {})
+    s.names = 1000
+    s.list()
+    about, later = program.read_json(s.book / "lists" / s.day / "list.json"), s.store.sessions[s.store.sessions > s.day][4]
+    assert about["verdict"] == "NO LIST WITHIN THE LIMITS" and "1000 wanted" in about["why there is no list"] and about["names"] == 2 and not (s.book / "lists" / s.day / "list.parquet").exists()
+    assert book.last(later) == (s.before[0], ["a", "b"])
+
+
+@pytest.mark.parametrize("what", ["past", "older tables", "no signal day", "rule 3", "model"])
+def test_an_evening_that_may_have_no_list_leaves_nothing_behind(list_of, monkeypatch, what):
+    s = list_of
+    if what == "past":
+        monkeypatch.setattr(program, "now", lambda: pd.Timestamp("2027-01-07 22:30", tz="Asia/Shanghai"))
+    elif what == "older tables":
+        _say(s, **{"newest session of the later tables": str(s.store.sessions[s.store.sessions > s.day][0].date())})
+    elif what == "no signal day":
+        monkeypatch.setattr(program.lists, "FIRST_SIGNAL_DAY", s.store.sessions[s.store.sessions.get_loc(pd.Timestamp(s.day)) - 9])
+    elif what == "rule 3":
+        monkeypatch.setattr(program.rules, "may_be_scored", lambda *a: program.rules.Answer((program.rules.Reason("缺", "missing"),), (), ()))
+    else:
+        (s.tmp / "kept/trees.txt").write_text("x")
+    with pytest.raises(SystemExit, match={"past": "past evening", "older tables": "not the newest session", "no signal day": "no signal day", "rule 3": "rule 3 does not let", "model": "not those of its manifest"}[what]):
+        s.list()
+    assert not list(s.book.rglob("*")) if s.book.exists() else True
+
+
 def test_what_moves_further_than_rule_1_allows_stops_the_program():
     fine = {"stocks": 500, "stocks on another place": 5, "furthest move in places": 10}
     assert not program.too_far(fine) and program.too_far({**fine, "stocks on another place": 6}) and program.too_far({**fine, "furthest move in places": 11})

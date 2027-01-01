@@ -17,6 +17,9 @@
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
+  list     --model KEPT --inputs DAY --book FOLDER
+           the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
+           evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
            the figures that rule 3 needs, from the study's own inputs: how many stocks had a value of each column on its days, and how many were already on a newer report by the date
 
@@ -51,11 +54,13 @@ from quantagent.data.manifest import hash_file, utc_now_iso  # noqa: E402
 from quantagent.factors import company_items as ci  # noqa: E402
 from quantagent.factors import published_items as pi  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_list as lists  # noqa: E402
 from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research import hybrid_inputs as inputs  # noqa: E402
 from quantagent.research import hybrid_model as model  # noqa: E402
 from quantagent.research.alpha_steps import TEST_YEARS, TRAINING_FROM  # noqa: E402
+from quantagent.research.trial_ledger import config_hash, current_git_hash  # noqa: E402
 from scripts import u0_company_items as company  # noqa: E402
 from scripts import u0_library_cuts as cuts  # noqa: E402
 from scripts import u0_published_items as published  # noqa: E402
@@ -280,6 +285,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
                                  "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()},
+                                 "newest session of the later tables": None if (newest := raw.newest()) is None else str(newest.date()),
                                  "files": {p.name: hash_file(p) for p in sorted(work.glob("*.parquet")) + [work / DAY]}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
     os.replace(work, args.out)
     print(f"{args.out}: {len(known.symbols)} stocks, {int(given['universe'].sum())} of them in the universe, {len(wanted.names)} columns", usage(started), flush=True)
@@ -377,7 +383,7 @@ def cmd_keep(args: argparse.Namespace) -> None:
             theirs = {name: own[name] for name in again}
         held = dict(zip(evening.HELD, (evening.against(again, theirs, there), evening.against(fitted, theirs, there), evening.against(again, fitted, there))))
         wrong = evening.not_the_study(held)
-        write_json(work / (REFUSED if wrong else MANIFEST), {**about, **held, "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **runner.machine(args.device),
+        write_json(work / (REFUSED if wrong else MANIFEST), {**about, **held, "longest way from the training in the study, sessions": max(w.test[1] - w.cutoff for w in store.windows.values()), "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **runner.machine(args.device),
                                      "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     for what, cells in held.items():
@@ -463,11 +469,8 @@ def cmd_reference(args: argparse.Namespace) -> None:
     print(args.out, len(low), "columns", usage(started), flush=True)
 
 
-def cmd_score(args: argparse.Namespace) -> None:
-    started, (said, day) = time.perf_counter(), read_day(args.inputs)
-    evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
-    if args.out.exists():
-        raise SystemExit(f"refusing to write: {args.out} is there")
+def checked(args: argparse.Namespace) -> dict:
+    """The manifest of a kept model that is the study's and whose files are as it says."""
     if not (args.model / MANIFEST).is_file():
         raise SystemExit(f"{args.model} has no {MANIFEST}: a model that was not finished, or whose scores were not those of the study")
     about = read_json(args.model / MANIFEST)
@@ -475,10 +478,24 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit(f"this model has not passed the comparison with its study: {'; '.join(wrong)}")
     if other := [name for name, digest in about["files"].items() if hash_file(args.model / name) != digest]:
         raise SystemExit(f"these files of the model are not those of its manifest: {other}")
+    return about
+
+
+def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, pd.DataFrame, pd.DataFrame]:
+    """Rule 3 first; without its leave the model is not opened."""
     say(found := answer(args, said, day))
     if not found.score:
         raise SystemExit("REFUSED: rule 3 does not let this evening be scored; the list stays the one before")
-    table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+    return found, *evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+
+
+def cmd_score(args: argparse.Namespace) -> None:
+    started, (said, day) = time.perf_counter(), read_day(args.inputs)
+    evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
+    if args.out.exists():
+        raise SystemExit(f"refusing to write: {args.out} is there")
+    about = checked(args)
+    found, table, parts = scored(args, said, day)
     with aside(args.out) as work:
         table.to_parquet(work / SCORES, index=False)
         parts.to_parquet(work / "contributions.parquet", index=False)
@@ -490,6 +507,55 @@ def cmd_score(args: argparse.Namespace) -> None:
     print(args.out, len(table), "stocks", json.dumps(held, ensure_ascii=False), usage(started), flush=True)
     if isinstance(held, dict) and too_far(held["score"]):
         raise SystemExit(f"more has moved than rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
+
+
+def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before: str | None) -> list[rules.Reason]:
+    """What stands on every list, whatever the verdict of the registered test (rules 2 and 4 of section 12)."""
+    learnt = pd.Timestamp(about["last session of the training"])
+    gap, longest = int(((sessions > learnt) & (sessions <= day)).sum()), about["longest way from the training in the study, sessions"]
+    days = lists.list_days(sessions)
+    between = [str(d.date()) for d in days[(days > pd.Timestamp(before)) & (days < day)]] if before else []
+    return [rules.Reason("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
+                         "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
+            rules.Reason(f"模型只学到 {learnt.date()}，离今晚 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
+                         f"The model learned up to {learnt.date()}, {gap} sessions before tonight; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
+            rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
+            rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
+
+
+def now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+def sessions() -> pd.DatetimeIndex:
+    return tables.Raw(first.DATA, first.FLOWS, first.CALENDAR, {}).sessions
+
+
+def cmd_list(args: argparse.Namespace) -> None:
+    """Nothing is written for an evening that rule 3 does not let be scored. When no list meets the limits this is written, and the names of the last list stay."""
+    started, (said, day) = time.perf_counter(), read_day(args.inputs)
+    when, newest, calendar = pd.Timestamp(said["day"]), said["newest session of the later tables"], sessions()
+    evening.may_read(when, read_json(DECISION))
+    lists.may_be_listed(when, calendar, None if newest is None else pd.Timestamp(newest), now())
+    book = lists.Book(args.book)
+    (before, held), about = book.last(when), checked(args)
+    found, table, parts = scored(args, said, day)
+    verdict, why = lists.MADE, None
+    try:
+        names = lists.the_list(day, table, held)
+    except lists.NoList as impossible:
+        verdict, why, names = lists.KEPT, str(impossible), None
+    work = book.new(when)
+    table.to_parquet(work / SCORES, index=False)
+    parts.to_parquet(work / "contributions.parquet", index=False)
+    if names is not None:
+        names.to_parquet(work / lists.LIST, index=False)
+    code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"]}
+    write_json(work / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, calendar, before)],
+                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "reference figures": hash_file(args.reference), "model": about["files"],
+                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **runner.machine(args.device), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
+    entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short)
+    print(f"{book.at(said['day'])}: {verdict}, {short['names']} names, line {entry['sequence']} of the ledger, {entry['record_hash']}", usage(started), flush=True)
 
 
 MOVED, FURTHEST = 0.01, 10                       # rule 1 of section 12, for the three days that the study has scored too
@@ -523,7 +589,7 @@ def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, t
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "reference", "part"))
+    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "list", "reference", "part"))
     parser.add_argument("--study", type=Path, help="folder of ALPHA_C37, or of a rehearsal of it")
     parser.add_argument("--first", type=Path, help="folder of its first round")
     parser.add_argument("--calibration", type=Path)
@@ -532,21 +598,22 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--book", type=Path, help="list: the folder of all the lists and of their ledger")
     parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
     args = parser.parse_args(argv)
-    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
+    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
     if lost := [name for name in needed if getattr(args, name) is None]:
         parser.error(f"{args.command} needs {' '.join('--' + name for name in lost)}")
     if args.command == "score" and args.study and not args.first:
         parser.error("score --study needs --first")
-    args.device = args.device or ("cuda" if args.command in ("keep", "score") else "cpu")
+    args.device = args.device or ("cuda" if args.command in ("keep", "score", "list") else "cpu")
     try:
-        with alone(args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
-            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "reference": cmd_reference, "part": cmd_part}[args.command](args)
+        with alone(args.book if args.command == "list" else args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
+            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
         raise SystemExit(f"REFUSED: {why}") from None
 

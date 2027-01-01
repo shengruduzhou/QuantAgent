@@ -198,6 +198,11 @@ class Raw:
     def sessions(self) -> pd.DatetimeIndex:
         return pd.DatetimeIndex(pd.read_parquet(self.calendar, columns=["trade_date", "is_open"]).query("is_open")["trade_date"]).sort_values().unique()
 
+    def newest(self) -> pd.Timestamp | None:
+        """The last session in the daily bars that go on; None when there are none, which is so for every day of the study."""
+        days = [pd.read_parquet(p, columns=["trade_date"])["trade_date"].max() for name in ("panel", "bars") for p in self.rest(name)]
+        return max(days) if days else None
+
     def shares(self, day: pd.Timestamp) -> pd.DataFrame:
         return self.known("shares", day)
 

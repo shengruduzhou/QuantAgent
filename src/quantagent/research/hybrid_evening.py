@@ -23,12 +23,14 @@ from quantagent.factors.fields import STATES, UNITS, Fields
 from quantagent.factors.formula import parse
 from quantagent.factors.formula_engine import Engine
 from quantagent.factors.library import library_ranks
+from quantagent.research import alpha_books as books
 from quantagent.research import hybrid_evening_rules as rules
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research import hybrid_model as model
 from quantagent.research import hybrid_nets as nets
 from quantagent.research import hybrid_sources as files
 from quantagent.research.alpha_steps import FIRST_DAY, TEST_YEARS, TRAINING_FROM, Store, Window
+from quantagent.research.alpha_study import BETA
 from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, Raw, Refused, may_read
 
 GROUPS = (inputs.COMPANY, inputs.PUBLISHED, inputs.INTRADAY, inputs.FLOWS, inputs.OWN, inputs.MARKET, inputs.FLAGS)
@@ -149,7 +151,7 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
             "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
             "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32),
-            **about_the_evening(known, store, wanted, device), "torn": torn}
+            **about_the_evening(known, store, wanted, device), **for_the_list(store, device), "torn": torn}
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
@@ -158,6 +160,14 @@ def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) 
     minutes = np.isfinite(known.values["twap"][:, -rules.MINUTE_SESSIONS:]) & known.universe[:, -rules.MINUTE_SESSIONS:]
     return {"formulas_there": formulas_there(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "absent": known.universe[:, -2] & ~np.isfinite(known.values["close"][:, -1]), "minutes": minutes.any(0)}
+
+
+def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
+    """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session."""
+    at = len(store.sessions) - 1
+    there = np.zeros(len(store.symbols), dtype=bool)
+    there[books.eligible(store, at)] = True
+    return {"eligible": there, "beta": store.engine(at, at, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()[:, 0], "market_cap": np.asarray(store["market_cap"][:, at])}
 
 
 def leaves(texts: Sequence[str]) -> set[str]:
@@ -416,4 +426,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "formulas_there", "known_by", "leaves", "listed_only", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "seen", "sources_on", "taking", "unlike"]
+__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "for_the_list", "formulas_there", "known_by", "leaves", "listed_only", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "seen", "sources_on", "taking", "unlike"]
