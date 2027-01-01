@@ -156,14 +156,56 @@ def test_every_try_is_written_down_and_a_scored_evening_takes_no_other_inputs(tm
     assert book.entries() == [] and book.last(day) == (None, [])                        # a try is no list
 
 
-def test_the_reference_figures_are_those_of_the_first_list(tmp_path):
+@pytest.mark.parametrize("what", ["reference figures", "text of the rules", "model"])
+def test_what_an_evening_goes_by_is_that_of_the_first_list(tmp_path, what):
     book = lists.Book(tmp_path)
-    book.one_reference("anything")
+    book.as_at_first({what: "anything"})
     (book.new(pd.Timestamp("2027-01-07")) / "list.json").write_text("{}")
-    book.add(pd.Timestamp("2027-01-07"), lists.KEPT, "test", "git", "config", {"reference figures": "1" * 64})
-    book.one_reference("1" * 64)
+    book.add(pd.Timestamp("2027-01-07"), lists.KEPT, "test", "git", "config", {"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64})
+    book.as_at_first({"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64})
     with pytest.raises(Refused, match="are not those of the first list of this book"):
-        book.one_reference("2" * 64)
+        book.as_at_first({"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64, what: "2" * 64})
+
+
+def test_the_last_session_of_the_calendar_has_no_known_end():
+    with pytest.raises(Refused, match="is the last session of the trading calendar"):
+        lists.is_over(SESSIONS[-1], SESSIONS, NIGHT)
+
+
+def test_a_line_written_later_than_now_shows_that_the_clock_is_wrong(tmp_path):
+    book = lists.Book(tmp_path)
+    book.not_later_than(NIGHT)
+    book.tried(pd.Timestamp("2027-01-07"), NIGHT, "ask", lists.REFUSED, "git", {})
+    book.not_later_than(NIGHT)
+    with pytest.raises(Refused, match="the clock is wrong"):
+        book.not_later_than(NIGHT - pd.Timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("lost", ["a line", "the ledger"])
+def test_a_folder_whose_line_is_gone_refuses_everything(tmp_path, lost):
+    """The review's two: a ledger cut by one line, with the file that tells its length gone too, and no ledger at all."""
+    book = lists.Book(tmp_path)
+    _write(book, "2027-01-07", ["a", "b"])
+    _write(book, "2027-01-14", ["a", "c"])
+    path = tmp_path / "ledger.jsonl"
+    lines = path.read_text().splitlines(keepends=True)
+    (tmp_path / "ledger.head.json").unlink()
+    path.write_text(lines[0]) if lost == "a line" else path.unlink()
+    for ask in (lambda: lists.Book(tmp_path).entries(), lambda: lists.Book(tmp_path).last(pd.Timestamp("2027-01-21")), lambda: lists.Book(tmp_path).as_at_first({})):
+        with pytest.raises(Refused, match="2027-01-14, and no line of the ledger names it"):
+            ask()
+
+
+def test_a_list_that_is_refused_in_the_last_moment_leaves_no_line_and_no_file(tmp_path):
+    book, day = lists.Book(tmp_path), pd.Timestamp("2027-01-07")
+    (book.new(day) / "list.json").write_text("{}")
+
+    def too_late():
+        raise lists.Over("it is 09:15")
+
+    with pytest.raises(lists.Over):
+        book.add(day, lists.MADE, "test", "git", "config", {}, too_late)
+    assert book.entries() == [] and list((tmp_path / "lists").iterdir()) == []
 
 
 def test_what_was_written_and_changed_since_is_found(tmp_path):

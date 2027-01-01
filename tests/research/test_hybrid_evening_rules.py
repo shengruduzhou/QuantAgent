@@ -29,6 +29,27 @@ def test_a_column_must_be_below_both_limits_to_stop_the_evening(coverage, score)
     assert found.score == score and (score or "columns have a value for too few stocks" in found.against[0].en)
 
 
+def test_bars_that_were_lacking_on_the_sessions_before_are_named():
+    found = _say(absent_before=["600000.SH (2027-01-05)", "600001.SH (2027-01-06)"])
+    assert found.score and not found.marks and "600000.SH (2027-01-05)、600001.SH (2027-01-06)" in found.told[0].zh and "2 daily bars" in found.told[0].en
+
+
+@pytest.mark.parametrize(("each", "flags", "score"), [(50, 1, True), (17, 3, False), (16, 3, True)])
+def test_torn_flags_are_counted_one_by_one_and_together(each, flags, score):
+    """1% of the 5,000 stocks are 50. Whether it is meant for each flag or for all is asked; both are, until there is an answer."""
+    found = _say(torn={f"flag{n}": [f"s{n}-{k}" for k in range(each)] for n in range(flags)})
+    assert found.score == score and (score or "3 flags together" in found.against[0].en)
+    assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
+
+
+def test_an_unresolved_stock_counts_once():
+    """Two ex-days of one stock are one of "such stocks"."""
+    rows = [f"s{n} (2027-01-0{k})" for n in range(50) for k in (5, 6)]
+    found = _say(ex_days={"unresolved": rows})
+    assert found.score and "1.00%" in found.told[0].en and "100 ex-days" in found.told[0].en
+    assert not _say(ex_days={"unresolved": [*rows, "another (2027-01-05)"]}).score
+
+
 def test_a_column_that_nobody_has_measured_is_an_error():
     with pytest.raises(ValueError, match="usual coverage of .*new"):
         _say(coverage={"new": 1.0})

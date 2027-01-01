@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -257,25 +258,29 @@ def test_the_cut_never_writes_into_the_tables_it_cuts(tmp_path):
 CUT, LAST = DAYS[80], DAYS[90]
 
 
-@pytest.fixture(scope="module")
-def complete(tmp_path_factory):
-    """Every table in miniature, with rows before the cut and after it."""
-    folder = tmp_path_factory.mktemp("complete") / "whole"
-    days = DAYS[70:95]
+def miniature(folder: Path, days: pd.DatetimeIndex, calendar: pd.DatetimeIndex) -> tuple[tables.Raw, dict]:
+    """Every table in miniature, with rows before the cut, the eleventh of 25 sessions, and after it up to the twenty-first. One stock is delisted on the fifteenth and one listed on the sixteenth."""
+    long_ago = days[0] - pd.Timedelta(days=200)
     grid = pd.MultiIndex.from_product([NAMES, days], names=["symbol", "trade_date"]).to_frame(index=False)
     events = pd.DataFrame({"symbol": NAMES[0], "trade_date": days, "available_at": days + pd.Timedelta(hours=21)})
     dated = pd.DataFrame({"symbol": NAMES[0], "available_at": days, "x": 1.0})
-    frames = {"panel": grid.assign(adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, available_at=grid["trade_date"].astype(str)),
-              "adjust_factors": dated.assign(effective_date=days, available_at=days.astype(str)), "measured_turnover": events.assign(amount=1.0),
-              "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [DAYS[0]] * 6 + [DAYS[85]], "delisting_date": [DAYS[84]] + [pd.NaT] * 6, "available_at": [DAYS[0]] * 6 + [DAYS[85]]}),
-              "shares": dated.assign(effective_date=days), "industry": dated.assign(start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
+    grid = pd.concat([grid, pd.DataFrame({"symbol": "688999.SH", "trade_date": days[days >= days[15]]})], ignore_index=True)           # listed after the cut
+    frames = {"panel": grid.assign(volume=100.0, adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, buy_excluded=False, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, amount=1.0, available_at=grid["trade_date"].astype(str)),
+              "adjust_factors": pd.concat([dated.assign(effective_date=days), pd.DataFrame({"symbol": NAMES[1:], "x": 1.0, "effective_date": days[0], "available_at": days[0]})], ignore_index=True).assign(hfq_factor=1.0, available_at=lambda f: f["effective_date"].astype(str)), "measured_turnover": events.assign(amount=1.0),
+              "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [long_ago] * 6 + [days[15]], "delisting_date": [days[14]] + [pd.NaT] * 6, "available_at": [long_ago] * 6 + [days[15]]}),
+              "shares": dated.assign(effective_date=days), "industry": dated.assign(industry="SW2021:银行", start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
               "reports": dated.assign(report_period=days), "readings": dated.assign(report_period=days), "rests": dated.assign(announcementId=days.astype(str), field="revenue"),
-              "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": events.assign(reason_code="1"), "institutions": events.assign(reason="1"),
+              "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": pd.concat([events, events.assign(symbol="600004.SH")], ignore_index=True).assign(reason_code="1"), "institutions": events.assign(reason="1"),
               "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0).pipe(_entered), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
               "holder_counts": dated.assign(report_period=days)}
     assert set(frames) == set(tables.TABLES)
-    _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": pd.bdate_range("2019-01-01", "2020-12-31"), "is_open": True})})
-    return hybrid_cut.cut(tables.Raw(folder, folder / "flows", folder / "calendar.parquet", {}), folder.parent, CUT, LAST)
+    _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": calendar, "is_open": True})})
+    return hybrid_cut.cut(tables.Raw(folder, folder / "flows", folder / "calendar.parquet", {}), folder.parent, days[10], days[20])
+
+
+@pytest.fixture(scope="module")
+def complete(tmp_path_factory):
+    return miniature(tmp_path_factory.mktemp("complete") / "whole", DAYS[70:95], pd.bdate_range("2019-01-01", "2020-12-31"))
 
 
 def _asked(complete, change=None, day=LAST, **other) -> tables.Raw:
@@ -334,6 +339,156 @@ def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, n
             _asked(complete, _at(name, DAYS[91] + pd.Timedelta(hours=22)), day=DAYS[91])
 
 
+def _with(tmp_path, name, change, complete):
+    """Another later file of a table, with its own sha256."""
+    path = tmp_path / f"{name}.parquet"
+    change(pd.read_parquet(complete[1][name]["files"][0]["path"])).to_parquet(path, index=False)
+    return lambda more: more[name].update(files=[{"path": str(path), "sha256": hash_file(path)}])
+
+
+def _but(name: str, day) -> object:
+    return lambda f: f[~((f["trade_date"] == day) & (f["symbol"] == name))]
+
+
+def _stepped(f, symbol, day, times, reason=None):
+    after = f["symbol"].eq(symbol) & (f["trade_date"] >= day)
+    f = f.assign(adjust_factor=f["adjust_factor"].where(~after, f["adjust_factor"] * times))
+    return f if reason is None else f.assign(ca_basis=f["ca_basis"].where(~(after & (f["trade_date"] == day)), reason))
+
+
+@pytest.mark.parametrize(("name", "change", "why"), [
+    ("panel", _but(NAMES[1], DAYS[85]), "panel: 1 sessions on which more than 1% of the stocks that should have a row have none, the worst 2"),
+    ("bars", _but(NAMES[1], DAYS[85]), "bars: 1 sessions on which .* that traded have no raw bar"),
+    ("bars", lambda f: f.assign(amount=f["amount"].where(~f["trade_date"].isin(DAYS[83:88]))), "measured_turnover: 5 sessions on which .* no turnover in either table"),
+    ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 2.0), "panel: the adjustment factor of 1 stocks moves without a reason"),
+    ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 1.01), "panel: the adjustment factor of 1 stocks moves without a reason"),
+    ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 2.0, "corporate_action"), "adjust_factors: 1 steps are not those of the panel"),
+    ("adjust_factors", lambda f: f.assign(hfq_factor=f["hfq_factor"] * 7), "adjust_factors: 1 steps are not those of the panel"),
+    ("unusual", lambda f: f[f["symbol"].str.endswith(".SZ") | (f["trade_date"] != DAYS[88])], "unusual: no row of SH on 1 sessions that are not named as missing, the last of them"),
+    ("unusual", lambda f: f[f["symbol"].str.endswith(".SH")], "unusual: no row of SZ on 10 sessions"), ("block_trades", lambda f: f.assign(symbol="600004.SH"), "block_trades: no row of SZ on 10 sessions"),
+    ("institutions", lambda f: f[f["trade_date"] != LAST], "institutions: no row of SZ on 1 sessions"),
+    ("dividends", lambda f: pd.concat([f, f.tail(1)]), "dividends: 1 rows stand twice")])
+def test_tables_that_hold_less_than_they_say_are_refused(complete, tmp_path, name, change, why):
+    """The six cases of the review: each was taken before."""
+    with pytest.raises(tables.Incomplete, match=why):
+        _asked(complete, _with(tmp_path, name, change, complete))
+
+
+def test_what_is_known_to_be_missing_is_not_refused(complete, tmp_path):
+    for name, change, note in (("unusual", lambda f: f[f["trade_date"] != DAYS[88]], {"missing sessions": [str(DAYS[88].date())]}), ("unusual", lambda f: f[f["trade_date"] < DAYS[88]], {"fetched up to": hybrid_cut.at(DAYS[87] + pd.Timedelta(hours=22))})):
+        put = _with(tmp_path, name, change, complete)
+        _asked(complete, lambda more: (put(more), more[name].update(note)))
+
+
+def test_a_step_that_stands_in_both_tables_goes_on(complete, tmp_path):
+    """With its reason in the panel. That of a halt shows on the next row; and two dividends of one day are two."""
+    panel = _with(tmp_path, "panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 1.25, "corporate_action"), complete)
+    rows = lambda f: pd.concat([f, f.tail(1).assign(symbol=NAMES[1], effective_date=DAYS[86], available_at=str(DAYS[86].date()), hfq_factor=1.25)])  # noqa: E731
+    factors, twice = _with(tmp_path, "adjust_factors", rows, complete), _with(tmp_path, "dividends", lambda f: pd.concat([f, f.tail(1).assign(x=2.0)]), complete)
+    raw = _asked(complete, lambda more: (panel(more), factors(more), twice(more)))
+    assert tables.steps(raw, LAST)[["symbol", "trade_date", "step", "ca_basis"]].values.tolist() == [[NAMES[1], DAYS[86], 1.25, "corporate_action"]] and tables.steps(raw, DAYS[85]).empty
+
+
+@pytest.mark.parametrize("at_the_seam", [DAYS[81], DAYS[84]])
+def test_a_step_where_the_files_meet_needs_a_reason_too(complete, tmp_path, at_the_seam):
+    """Also of a stock that has its first later row only some sessions after the seam."""
+    def change(f):
+        return _stepped(f[~(f["symbol"].eq(NAMES[1]) & (f["trade_date"] < at_the_seam))], NAMES[1], at_the_seam, 1.05)
+
+    with pytest.raises(tables.Incomplete, match="moves without a reason" if at_the_seam == DAYS[81] else "should have a row have none"):
+        _asked(complete, _with(tmp_path, "panel", change, complete))
+    raw = replace(complete[0], more=tables.read_more(json.loads(json.dumps(complete[1]))), decision=AGREED)
+    path = tmp_path / "panel.parquet"
+    found = tables._factors(replace(raw, more={**raw.more, "panel": replace(raw.more["panel"], files={path: hash_file(path)})}), LAST)
+    assert len(found) == 2 and f"{NAMES[1]} ({at_the_seam.date()})" in found[0]
+
+
+def test_who_lacks_a_bar_is_counted_from_the_pool_and_not_from_the_session_before(complete, tmp_path):
+    """Point (6): a stock whose bars end two sessions before the evening was not counted. The master's 1970 is no listing day."""
+    raw = _asked(complete)
+    gone = lambda f: f[~(f["symbol"].eq(NAMES[2]) & (f["trade_date"] >= DAYS[89]))]  # noqa: E731
+    path = tmp_path / "panel.parquet"
+    gone(pd.read_parquet(raw.rest("panel")[0])).to_parquet(path, index=False)
+    short = replace(raw, more={**raw.more, "panel": replace(raw.more["panel"], files={path: hash_file(path)})})
+    found = evening.without_a_bar(short, LAST)
+    assert found["absent"].tolist() == [NAMES[2]] and found["absent_before"].tolist() == [f"{NAMES[2]} ({DAYS[89].date()})"]
+    assert [len(x) for x in evening.without_a_bar(raw, LAST).values()] == [0, 0]
+    lost, should = raw.lacking(raw.sessions[raw.sessions.slice_indexer(DAYS[83], DAYS[86])])
+    assert not lost.any(axis=None) and should.tolist() == [6, 5, 6, 6]                       # one delisted on 84, one listed on 85
+    master = pd.read_parquet(raw.path("master"))
+    later = pd.read_parquet(raw.rest("master")[0])
+    folder = tmp_path / "first"
+    (folder / "u0").mkdir(parents=True)
+    pd.concat([master, master.iloc[[0]].assign(symbol="001232.SZ", listing_date=pd.Timestamp("1970-01-01")), master.iloc[[0]].assign(symbol="301677.SZ", listing_date=pd.Timestamp("1970-01-01"))]).to_parquet(folder / "u0/security_master.parquet")
+    pd.concat([later, later.iloc[[0]].assign(symbol="001232.SZ", listing_date=DAYS[88], delisting_date=pd.NaT)]).to_parquet(tmp_path / "master.parquet")
+    placeholders = replace(raw, data=folder, more={**raw.more, "master": replace(raw.more["master"], files={tmp_path / "master.parquet": ""})})
+    assert "301677.SZ" not in placeholders.pool.index and placeholders.listed["001232.SZ"] == DAYS[88] == placeholders.pool.loc["001232.SZ", "listing_date"]
+
+
+def test_a_registered_file_that_runs_on_gives_no_industry_from_after_the_study(complete, tmp_path):
+    raw = _asked(complete)
+    shutil.copytree(raw.data, tmp_path / "first")
+    longer = replace(raw, data=tmp_path / "first")
+    known = pd.read_parquet(longer.path("industry"))
+    pd.concat([known, known.tail(1).assign(symbol=NAMES[1], start_date=DAYS[83], available_at=DAYS[83])], ignore_index=True).to_parquet(longer.path("industry"), index=False)
+    assert NAMES[1] not in set(raw.membership["symbol"])
+    pd.testing.assert_frame_equal(longer.membership, raw.membership)
+
+
+def test_the_panel_goes_on_with_a_shares_alone(complete, tmp_path):
+    others = _with(tmp_path, "panel", lambda f: pd.concat([f, *(f[f["symbol"].eq(NAMES[1])].assign(symbol=s) for s in ("200002.SZ", "900901.SH", "830001.BJ"))], ignore_index=True), complete)
+    rows = _asked(complete, others).panel(str(DAYS[81].date()), LAST, ["symbol", "trade_date", "adjust_factor"])
+    assert set(rows["symbol"]) == {*NAMES, "688999.SH"}
+
+
+@pytest.mark.parametrize(("rows", "why"), [
+    ([(NAMES[1], DAYS[85], "unresolved")], "the panel lets 1 stocks be bought whose ex-day is not settled"),
+    ([(NAMES[1], LAST, "stand-in", 1.25)], "1 stand-ins are not in the panel with their size"), ([(NAMES[1], DAYS[82], "stand-in after the fifth session")], "1 stand-ins are not in the panel")])
+def test_the_table_of_ex_days_is_held_against_the_panel(complete, tmp_path, rows, why):
+    def given(more):
+        more[tables.EX_DAYS].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", rows))
+
+    with pytest.raises(tables.Incomplete, match=why):
+        _asked(complete, given)
+
+
+@pytest.mark.parametrize(("size", "taken"), [(1.25, True), (1.26, False)])
+def test_a_stand_in_must_stand_in_the_panel_with_its_size(complete, tmp_path, size, taken):
+    panel = _with(tmp_path, "panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 1.25, "corporate_action"), complete)
+    factors = _with(tmp_path, "adjust_factors", lambda f: pd.concat([f, f.tail(1).assign(symbol=NAMES[1], effective_date=DAYS[86], available_at=str(DAYS[86].date()), hfq_factor=1.25)]), complete)
+    shut = lambda f: f.assign(buy_excluded=f["symbol"].eq(NAMES[2]))  # noqa: E731
+    rows = [(NAMES[1], DAYS[86], "stand-in", size), (NAMES[2], DAYS[86], "unresolved"), ("830001.BJ", DAYS[86], "unresolved")]
+
+    def given(more):
+        panel(more)
+        shut(pd.read_parquet(more["panel"]["files"][0]["path"])).to_parquet(tmp_path / "shut.parquet", index=False)
+        more["panel"]["files"] = [{"path": str(tmp_path / "shut.parquet"), "sha256": hash_file(tmp_path / "shut.parquet")}]
+        factors(more)
+        more[tables.EX_DAYS].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", rows))
+
+    if not taken:
+        with pytest.raises(tables.Incomplete, match="stand-ins are not in the panel with their size"):
+            _asked(complete, given)
+        return
+    assert _asked(complete, given).ex_days(LAST) == {"stand-in": [f"{NAMES[1]} ({DAYS[86].date()})"], "unresolved": [f"{NAMES[2]} ({DAYS[86].date()})"]}
+
+
+def test_a_table_that_says_nothing_for_more_than_a_quarter_is_refused(complete, monkeypatch):
+    monkeypatch.setattr(tables, "A_QUARTER", LAST - CUT - pd.Timedelta(days=1))
+    _asked(complete)
+    with pytest.raises(tables.Incomplete, match="shares, reports: not one row in more than"):
+        _asked(complete, lambda more: [more[name].update(files=[]) for name in ("shares", "reports")])
+
+
+def test_nothing_was_read_later_than_it_is(complete):
+    raw = _asked(complete)
+    now = max(one.up_to for one in raw.more.values())
+    tables.not_from_the_future(raw.more, now)
+    for other in ({"up_to": now + pd.Timedelta(seconds=1)}, {"checked": now + pd.Timedelta(seconds=1)}, {"missing": (now + pd.Timedelta(days=1),)}):
+        with pytest.raises(tables.Refused, match="say that they were read later: margin"):
+            tables.not_from_the_future({**raw.more, "margin": replace(raw.more["margin"], **other)}, now)
+
+
 def test_dividends_that_were_not_read_completely_refuse_the_evening_in_the_words_of_the_rules(complete):
     with pytest.raises(tables.Incomplete, match="dividends: fetched only up to .*third supplement.*分红送转表到次日 09:15 仍没有取全的，不打分"):
         _asked(complete, _at("dividends", LAST + pd.Timedelta(hours=21, minutes=59)))
@@ -372,7 +527,9 @@ def test_the_ex_days_without_a_step_of_the_vendor(complete, tmp_path):
         return lambda more: more[tables.EX_DAYS].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", rows))
 
     rows = [(NAMES[3], LAST, "stand-in"), (NAMES[1], DAYS[85], "unresolved"), (NAMES[0], LAST, "unresolved"), (NAMES[2], DAYS[86], "known since"), (NAMES[4], DAYS[91], "stand-in"), (NAMES[4], DAYS[82], "stand-in after the fifth session")]
-    raw = _asked(complete, given(rows))
+    more = json.loads(json.dumps(complete[1]))
+    given(rows)(more)
+    raw = replace(complete[0], more=tables.read_more(more))                          # by itself; what the panel must say to it is another test
     assert raw.ex_days(LAST) == {"stand-in": [f"{NAMES[3]} ({LAST.date()})"], "unresolved": [f"{NAMES[1]} ({DAYS[85].date()})", f"{NAMES[0]} ({LAST.date()})"], "stand-in after the fifth session": [f"{NAMES[4]} ({DAYS[82].date()})"]}
     assert raw.ex_days(CUT) == {} and _asked(complete).ex_days(LAST) == {} and set(tables.TREATED) == {*evening.rules.EX_DAYS, "known since"} and tables.UNRESOLVED == evening.rules.UNRESOLVED
     for wrong, why in (([(NAMES[0], LAST, "replaced")], "treated otherwise"), ([rows[0], rows[0]], "named twice"), ([(NAMES[0], CUT, "stand-in")], "from before the end")):
@@ -404,7 +561,7 @@ def _other(complete, tmp_path, name, change, match):
     ("unusual", lambda f: pd.concat([f, f.head(1)]), "unusual: two rows of 1 names"),
     ("reports", lambda f: f.assign(report_period=f["report_period"].mask(f.index == 0, DAYS[75])), "reports: 1 rows that the registered file has already"),
     ("master", lambda f: f.assign(listing_date=DAYS[0], delisting_date=pd.NaT), "master .*rows from before"),
-    ("panel", lambda f: f.assign(adjust_factor=f["adjust_factor"].where(f["symbol"] != NAMES[2], 2.0)), f"panel: the adjustment factor of 1 stocks moves without a reason where the files meet.*{NAMES[2]}"),
+    ("panel", lambda f: f.assign(adjust_factor=f["adjust_factor"].where(f["symbol"] != NAMES[2], 2.0)), f"panel: the adjustment factor of 1 stocks moves without a reason.*{NAMES[2]} .{DAYS[81].date()}"),
 ])
 def test_a_file_that_cannot_go_on_is_refused(complete, tmp_path, name, change, match):
     _other(complete, tmp_path, name, change, match)
@@ -446,6 +603,18 @@ def test_the_program_reads_the_file_for_a_later_day_only(complete, tmp_path, mon
     for name, value in (("DATA", raw.data), ("FLOWS", raw.flows), ("CALENDAR", raw.calendar)):
         monkeypatch.setattr(program.first, name, value)
     monkeypatch.setattr(program.evening, "Raw", lambda *a: tables.Raw(*a, end=CUT))
+    monkeypatch.setattr(program, "DAILY", tmp_path / "daily.parquet")
+    days = pd.read_parquet(raw.calendar)
+    days.to_parquet(program.DAILY)
     assert set(program.raw_tables(LAST, path).more) == {*tables.TABLES, tables.EX_DAYS} and program.raw_tables(CUT, path).more == {}
+    assert program.raw_tables(LAST, path).calendar == program.DAILY and program.raw_tables(CUT, path).calendar == raw.calendar
+    with monkeypatch.context() as patch:
+        patch.setattr(program, "now", lambda: pd.Timestamp(LAST, tz="Asia/Shanghai"))
+        with pytest.raises(tables.Refused, match="say that they were read later: .*panel"):
+            program.raw_tables(LAST, path)
+    days[days["trade_date"] != DAYS[60]].to_parquet(program.DAILY)
+    with pytest.raises(tables.Refused, match="has other sessions up to"):
+        program.raw_tables(LAST, path)
+    days.to_parquet(program.DAILY)
     with pytest.raises(tables.Refused, match="nobody names what goes on with: panel, bars"):
         program.raw_tables(LAST)

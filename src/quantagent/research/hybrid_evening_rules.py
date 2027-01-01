@@ -15,11 +15,12 @@ import pandas as pd
 #: the limits of section 12, rule (3) and its three supplements, which are to be read beside that text and changed only with it
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
-MINUTE_SESSIONS, MINUTES_MAY_LACK = 5, 1
+MINUTE_SESSIONS, MINUTES_MAY_LACK, MINUTES_OF = 5, 1, 0.98               # a session counts only with minute bars of so many of the stocks that traded, in Shanghai and in Shenzhen
 LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
+OF_THE_REPORTS = ("reports", "readings", "rests")         # the figures of the company reports lie in three tables, and the oldest of them counts
 DECISION = pd.Timedelta(hours=22)
 
 
@@ -36,7 +37,7 @@ class Seen:
     event tables each session of the last sixty that its source had not published; ``last_read``: when each source was last read."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
-    absent: Sequence[str]                        # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
+    absent: Sequence[str]                        # stocks that are listed, not delisted and have no daily bar on the day, whatever they had before; one that is halted has a row
     coverage: Mapping[str, float]                # of every column of the model but flags and states, among the stocks that can have a value
     minutes: Sequence[bool]                      # of the last five sessions, the day last: whether there are minute bars
     torn: Mapping[str, Sequence[str]] = field(default_factory=dict)           # of each flag that stands for several columns, the stocks that lack some of them only
@@ -46,6 +47,7 @@ class Seen:
     read_whole: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
     missing_days: Sequence[tuple[str, pd.Timestamp]] = ()
+    absent_before: Sequence[str] = ()            # the same on the four sessions before, each with the day
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
 
 
@@ -95,6 +97,9 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         (against if share > FEW else told).append(Reason(f"有 {n} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%），当晚不打分：{'、'.join(seen.absent)}。",
                                                          f"{n} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%); they get no score: {', '.join(seen.absent)}."))
 
+    if before := seen.absent_before:
+        told.append(Reason(f"此前 4 个交易日里应有日线而没有的：{len(before)} 处：{'、'.join(before)}。", f"On the 4 sessions before, {len(before)} daily bars that should be there are not: {', '.join(before)}."))
+
     lost = sum(not there for there in seen.minutes)
     if not seen.minutes[-1]:
         against.append(Reason("当天没有分钟线，而近 5 日各列都要用到它。", "There are no minute bars of today, and every column over five days needs them."))
@@ -136,11 +141,17 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
             (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {len(who)} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理：{'、'.join(who)}。",
                                                              f"Of the columns that share the flag {flag}, {len(who)} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing: {', '.join(who)}."))
 
+    if len(torn := [flag for flag, who in seen.torn.items() if who]) > 1:       # whether the 1% is meant for each flag or for all of them is asked: until there is an answer both are
+        who = sorted({x for some in seen.torn.values() for x in some})
+        if (share := len(who) / seen.universe) > FEW:
+            against.append(Reason(f"共用标志的几列只缺一部分的股票，{len(torn)} 个标志合起来 {len(who)} 只，{_share(share)}（上限 1%）：{'、'.join(torn)}。",
+                                  f"Stocks that lack only some of the columns that share a flag: {len(who)} for {len(torn)} flags together, {_share(share)} (limit 1%): {', '.join(torn)}."))
+
     for how, who in seen.ex_days.items():
         zh, en = EX_DAYS[how]
-        share = len(who) / seen.universe
-        (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 只（{_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
-                                                                              f"Steps of ex-days, {en}: {len(who)} stocks ({_share(share)}{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
+        share = len({x.split(" ")[0] for x in who}) / seen.universe              # a stock counts once, however many ex-days it has
+        (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 处（股票占 {_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
+                                                                              f"Steps of ex-days, {en}: {len(who)} ex-days ({_share(share)} of the stocks{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
 
     if seen.missing_days:
         zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))

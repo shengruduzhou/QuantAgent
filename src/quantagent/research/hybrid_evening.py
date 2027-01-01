@@ -155,11 +155,27 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
-    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which stocks of the session before have no bar today, which of the last sessions have minute bars."""
+    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
-    minutes = np.isfinite(known.values["twap"][:, -rules.MINUTE_SESSIONS:]) & known.universe[:, -rules.MINUTE_SESSIONS:]
     return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
-            "absent": known.universe[:, -2] & ~np.isfinite(known.values["close"][:, -1]), "minutes": minutes.any(0)}
+            "minutes": minutes_there(known)}
+
+
+def minutes_there(known: Fields) -> np.ndarray:
+    """Point (4) of the second supplement, for each of the last ``MINUTE_SESSIONS`` sessions: whether there are minute bars of 98% of the stocks that traded, in Shanghai and in Shenzhen; with fewer the session has none."""
+    traded, have = (known.values[name][:, -rules.MINUTE_SESSIONS:] for name in ("amount", "twap"))
+    traded, exchange, out = traded > 0, known.symbols.str[-2:].to_numpy(), []
+    for of in ("SH", "SZ"):
+        mine = traded[exchange == of]
+        out.append((mine & np.isfinite(have[exchange == of])).sum(0) >= rules.MINUTES_OF * mine.sum(0))
+    return np.logical_and.reduce(out) & traded.any(0)
+
+
+def without_a_bar(raw: Raw, day: pd.Timestamp) -> dict[str, np.ndarray]:
+    """Rule (6): who should have a daily bar on the day and has none, whatever the session before had; and who lacked one on the sessions before that the columns over five days look at, with the day."""
+    sessions = raw.sessions[raw.sessions <= day][-rules.MINUTE_SESSIONS:]
+    lost, _ = raw.lacking(sessions)
+    return {"absent": np.array(lost.columns[lost.loc[day]], dtype=str), "absent_before": np.array([f"{symbol} ({d.date()})" for d in sessions[:-1] for symbol in lost.columns[lost.loc[d]]], dtype=str)}
 
 
 def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
@@ -210,7 +226,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **ab
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), day["symbols"][day["absent"]].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
+    return rules.Seen(when, int(universe.sum()), day["absent"].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, absent_before=day["absent_before"].tolist(), **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +43,10 @@ class NoSignalDay(Refused):
     code = 6
 
 
+class NoBook(Refused):
+    """The folder is not the one in which the lists lie: nothing is written there, not even that it was refused."""
+
+
 def list_days(sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
     """Every fifth session of the trading calendar, counted from the study's first signal day."""
     return sessions[int(sessions.get_loc(FIRST_SIGNAL_DAY))::EVERY]
@@ -60,7 +64,15 @@ def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Time
 
 
 def is_over(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> bool:
-    return now.tz_convert(PLACE).tz_localize(None) >= sessions[sessions > day][0] + OPENS
+    if not len(after := sessions[sessions > day]):
+        raise Refused(f"{day.date()} is the last session of the trading calendar: nobody knows when its evening ends, the calendar must be read again first")
+    return now.tz_convert(PLACE).tz_localize(None) >= after[0] + OPENS
+
+
+def still(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> None:
+    """Asked once more in the moment in which a score or a list is written down."""
+    if is_over(day, sessions, now):
+        raise Over(f"it is {now.tz_convert(PLACE):%Y-%m-%d %H:%M} in China: the program was not ready before 09:15, and the evening of {day.date()} is over; nothing of it counts")
 
 
 def thirds(there: np.ndarray, cap: np.ndarray) -> np.ndarray:
@@ -98,7 +110,7 @@ class Book:
     def __init__(self, folder: Path):
         self.folder = Path(folder)
         if (where := self.folder.resolve()).is_relative_to(RUNTIME.resolve()) and where != RUNTIME.resolve() / PLACE_OF_THE_BOOK:
-            raise Refused(f"no list is written below {RUNTIME} but in {PLACE_OF_THE_BOOK}")
+            raise NoBook(f"no list is written below {RUNTIME} but in {PLACE_OF_THE_BOOK}")
         self.ledger = TrialLedger(self.folder / LEDGER)
 
     def at(self, day: str) -> Path:
@@ -107,6 +119,8 @@ class Book:
     def entries(self) -> list[dict]:
         """Every line, after the chain and the files of each have been held against it. An evening whose program was stopped between its line and its folder is finished here."""
         out = self.ledger.read(FAMILY)
+        if nameless := sorted({p.name for p in (self.folder / "lists").glob("[!.]*")} - {one["window"]["signal"] for one in out}):
+            raise Refused(f"{self.folder / 'lists'} holds {', '.join(nameless)}, and no line of the ledger names it: a line is gone, or somebody has written there")
         for one in out:
             day = one["window"]["signal"]
             folder, waiting = self.at(day), self._waiting(day)
@@ -135,10 +149,17 @@ class Book:
         """The line of an evening that has one."""
         return next((e for e in self.entries() if e["window"]["signal"] == str(day.date())), None)
 
-    def one_reference(self, digest: str) -> None:
-        """The figures that rule 3 goes by are those of the first list as long as there is a book."""
-        if (entries := self.entries()) and (theirs := entries[0]["metrics"]["reference figures"]) != digest:
-            raise Refused(f"the reference figures ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): the rules do not change once the first evening has been made")
+    def as_at_first(self, by: Mapping[str, str]) -> None:
+        """The figures that rule 3 goes by, the text of the rules and the model are those of the first evening of the book as long as there is a book. ``by``: the sha256 of each, by its name."""
+        was = entries[0]["metrics"] if (entries := self.entries()) else by
+        for name, digest in by.items():
+            if (theirs := str(was.get(name))) != digest:
+                raise Refused(f"the {name} ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): nothing of it changes once the first evening has been made")
+
+    def not_later_than(self, now: pd.Timestamp) -> None:
+        """A clock that was set back would open an evening that is over."""
+        if (lines := self.ledger.read(TRIES)) and pd.Timestamp(last := lines[-1]["window"]["China time"]) > now:
+            raise Refused(f"it is {now.tz_convert(PLACE):%Y-%m-%d %H:%M} in China, and the newest line of the ledger was written at {last}: the clock is wrong")
 
     def tries(self, day: pd.Timestamp) -> list[dict]:
         return [e for e in self.ledger.read(TRIES) if e["window"]["signal"] == str(day.date())]
@@ -152,7 +173,7 @@ class Book:
         return done[0]["metrics"]["sha256"]
 
     def tried(self, day: pd.Timestamp, now: pd.Timestamp, what: str, verdict: str, git: str, about: Mapping) -> dict:
-        """One line for every try: when, what came of it and why, and from which inputs."""
+        """One line for every try, also for one that was refused: when, what came of it and why, and from which inputs."""
         here = now.tz_convert(PLACE).floor("s").isoformat()
         number = len(self.tries(day)) + 1
         return self.ledger.record_trial(TRIES, f"{TRIES}:{day.date()}:{number}", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(about)), {"signal": str(day.date()), "China time": here}, dict(about), verdict, trials=0)
@@ -164,8 +185,8 @@ class Book:
         path.mkdir(parents=True)
         return path
 
-    def add(self, day: pd.Timestamp, verdict: str, command: str, git: str, config: str, about: Mapping) -> dict:
-        """First the files on the disk, then the line, then the folder under its name."""
+    def add(self, day: pd.Timestamp, verdict: str, command: str, git: str, config: str, about: Mapping, before: Callable[[], None] = lambda: None) -> dict:
+        """First the files on the disk, then the line, then the folder under its name. ``before``: what is asked once more in the moment before the line; if it refuses, nothing stays."""
         name = str(day.date())
         waiting = self._waiting(name)
         if self.at(name).exists():
@@ -177,9 +198,14 @@ class Book:
                 os.fsync(handle)
             finally:
                 os.close(handle)
+        try:
+            before()
+        except Refused:
+            shutil.rmtree(waiting)
+            raise
         entry = self.ledger.record_trial(FAMILY, f"{FAMILY}:{name}", command, git, config, {"signal": name}, {"sha256": files, **about}, verdict, trials=0)
         os.replace(waiting, self.at(name))
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SCORED", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SCORED", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "still", "the_list"]
