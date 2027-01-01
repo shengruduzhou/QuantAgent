@@ -67,7 +67,7 @@ def notices(day, count, companies, plate="sz"):
 
 def site_of(ni, fake, tmp_path, **how):
     how = {"gate": lambda: None, "sleep": lambda _: None, **how}
-    return ni.Site(fake, per_second=2, marker=tmp_path / "HOST_REFUSED.json", **how)
+    return ni.Site(fake, per_second=1, marker=tmp_path / "HOST_REFUSED.json", **how)
 
 
 def record(tmp_path, name):
@@ -154,9 +154,26 @@ def test_pacing_and_pause(ni, tmp_path):
                    clock=lambda: now[0])
     site.call("GET", "u", "stockList")
     site.call("GET", "u", "stockList")
-    assert slept == [60, 0.5]
-    with pytest.raises(SystemExit):
-        ni.Site(None, per_second=3, marker=tmp_path / "m")
+    assert slept == [60, 1.0]
+
+
+def test_at_most_one_request_a_second(ni, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit, match="1 request a second"):
+        ni.Site(None, per_second=1.5, marker=tmp_path / "m")
+    asked = []
+
+    class Stop(Exception):
+        pass
+
+    def site(session, *, per_second, marker):
+        asked.append(per_second)
+        raise Stop
+
+    monkeypatch.setattr(ni, "Site", site)
+    with pytest.raises(Stop):
+        ni.main(["fetch", "--allow-network", "--start", "2012-01-01", "--end", "2012-01-31",
+                 "--refusal-marker", str(tmp_path / "m")])
+    assert asked == [1.0]
 
 
 def test_no_requests_on_weekday_mornings(ni, monkeypatch):
@@ -212,7 +229,7 @@ def test_a_cut_off_line_of_the_company_log_is_left_out(ni, tmp_path):
 def test_the_quiet_hours_are_wired_in(ni, tmp_path, monkeypatch):
     reasons, slept = iter(["weekday morning", None]), []
     monkeypatch.setattr(ni, "quiet_reason", lambda now: next(reasons))
-    site = ni.Site(FakeSite([]), per_second=2, marker=tmp_path / "m", sleep=slept.append)
+    site = ni.Site(FakeSite([]), per_second=1, marker=tmp_path / "m", sleep=slept.append)
     site.call("GET", "u", "stockList")
     assert slept == [60]
 
@@ -238,7 +255,7 @@ def test_retries_wait_longer_each_time_and_success_resets_the_count(ni, tmp_path
     site.call("GET", "u", "stockList")
     assert not (tmp_path / "HOST_REFUSED.json").exists()
     assert len(gates) == site.requests == 10                     # every attempt passes the gate and the pacing
-    assert slept == [5, 10, 20, 40, 0.5, 5, 10, 20, 40]
+    assert slept == [5, 10, 20, 40, 1.0, 5, 10, 20, 40]
 
 
 def test_a_company_group_beyond_the_page_limit_is_split(ni, tmp_path):

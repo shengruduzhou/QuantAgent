@@ -19,7 +19,7 @@ first pass turned out to hold no Beijing record). So a month is two windows: "al
 found under any plate or column. The stamp is the time of publication; the day of a meeting
 in a title is not.
 
-One process, one connection, at most 2 requests a second. No requests on weekdays
+One process, one connection, at most 1 request a second. No requests on weekdays
 05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
 failures in a row, writes the shared HOST_REFUSED.json and stops.
 
@@ -88,8 +88,8 @@ class Site:
 
     def __init__(self, session, *, per_second: float, marker: Path,
                  gate=lambda: quiet_reason(dt.datetime.now(JST)), sleep=time.sleep, clock=time.monotonic):
-        if not 0 < per_second <= 2:
-            raise SystemExit("this download is limited to 2 requests a second")
+        if not 0 < per_second <= 1:
+            raise SystemExit("this download is limited to 1 request a second")
         self.session, self.marker, self.gate, self.sleep, self.clock = session, marker, gate, sleep, clock
         self.interval = 1.0 / per_second
         self.last = float("-inf")
@@ -417,7 +417,7 @@ def main(argv=None) -> int:
     p.add_argument("--allow-network", action="store_true")
     p.add_argument("--start", type=dt.date.fromisoformat, required=True)
     p.add_argument("--end", type=dt.date.fromisoformat, required=True)
-    p.add_argument("--per-second", type=float, default=2.0)
+    p.add_argument("--per-second", type=float, default=1.0)
     p.add_argument("--root", type=Path, default=ROOT)
     p.add_argument("--refusal-marker", type=Path, default=MARKER)
     p.add_argument("--seed-companies", type=Path, default=SEED)
