@@ -180,6 +180,37 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
 
 
+def test_a_reset_connection_to_the_register_is_asked_again_and_an_answer_is_not(tmp_path, monkeypatch) -> None:
+    """On three mornings from 2026-12-30 on the exchange reset the first connection, and its delistings stayed unread."""
+    import argparse
+    import types
+
+    import requests
+
+    import scripts.u0_pit_intervals as pit
+
+    answers, waited = [], []
+
+    def shenzhen(symbol):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    rows = pd.DataFrame({"证券代码": ["000003"], "终止上市日期": "2020-01-02"})
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(
+        stock_info_sh_delist=lambda symbol: pd.DataFrame({"公司代码": ["600001"], "暂停上市日期": "2020-01-02"}),
+        stock_info_sz_delist=shenzhen))
+    monkeypatch.setattr(pit.time, "sleep", waited.append)
+    args, reset = argparse.Namespace(out_dir=str(tmp_path)), requests.exceptions.ConnectionError("reset")
+    answers[:] = [reset, reset, rows]
+    assert pit.cmd_delistings(args) == 0 and waited == [3, 8]
+    assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
+    answers[:] = [reset, reset, reset, rows]
+    assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
+    answers[:] = [ValueError("a page that says no"), rows]
+    assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
+
+
 def test_a_known_delisting_may_not_vanish_or_move() -> None:
     import scripts.u0_pit_intervals as pit
 
