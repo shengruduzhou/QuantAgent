@@ -700,6 +700,31 @@ def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
     assert calls[5].startswith("scripts/u0_st_announcements.py refresh-szse --alone")
 
 
+@pytest.mark.parametrize(("fails", "clock", "tries", "waits"), [
+    (1, "0501", 2, 1), (2, "0503", 3, 2), (9, "0501", 3, 2), (9, "0558", 3, 2),
+    (9, "0559", 1, 0), (9, "0600", 1, 0), (9, "1606", 1, 0), (9, "0430", 1, 0), (0, "0501", 1, 0)])
+def test_the_morning_list_is_tried_three_times_before_six(tmp_path, fails, clock, tries, waits):
+    """On a morning that ends with cninfo's refusal there is no later attempt, and the day's list cannot be fetched afterwards."""
+    import os
+    import subprocess
+
+    for name in ("scripts", "bin"):
+        (tmp_path / name).mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    stubs = {"python": f'echo "$*" >> calls\ncase "$*" in *crawl*) exit 77 ;; *snapshot) [ "$(grep -c snapshot calls)" -gt {fails} ] ;; esac\n',
+             "sleep": 'echo "sleep $*" >> calls\n',
+             "date": f'case "$*" in *%H%M*) echo {clock} ;; *) exec /bin/date "$@" ;; esac\n'}
+    for name, body in stubs.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/bash\n" + body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "PY": "python"})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert done.returncode == 77 and sum("snapshot" in c for c in calls) == tries and calls.count("sleep 60") == waits
+    assert ("instrument snapshot failed" in done.stdout) == (fails >= tries) and calls[tries + waits].endswith("begin")
+
+
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     """Runs the real script on a temp tree whose python and helper scripts are stubs."""
     import os

@@ -46,7 +46,17 @@ ask_cninfo() {
 # The 06:00 job starts at 05:00 in China; every list so far was taken after 05:00:45,
 # and nobody knows whether an earlier one already holds that day's new listings.
 while [ "$(TZ=Asia/Shanghai date +%H%M)" = 0500 ]; do sleep 5; done
-$PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
+# Up to three tries a minute apart; none is begun again from 05:59 on, as a list taken at
+# 06:00 or later no longer speaks for the session before it (ENG_ST36 §3.1).
+for try in 1 2 3; do
+  $PY scripts/u0_st_forward.py snapshot && break
+  clock=$(TZ=Asia/Shanghai date +%H%M)
+  if [ $try = 3 ] || [[ $clock < 0500 ]] || [[ $clock > 0558 ]]; then
+    echo "WARN: instrument snapshot failed after $try tries; no new anchor today"
+    break
+  fi
+  sleep 60
+done
 # Backup rows (ENG_ST33) are in force for one day only: they leave the table here, whatever
 # happens below, and come back if `publish` finds every condition to hold today as well.
 $PY scripts/u0_st_sz_backup.py begin || echo "WARN: ST backup: begin failed; publish will refuse"
