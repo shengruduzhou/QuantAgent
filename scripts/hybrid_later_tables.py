@@ -20,6 +20,8 @@ the program where the right answer is known, goes with days of the study only. N
   AI_quant_venv/bin/python3 scripts/hybrid_later_tables.py day --day 2027-01-04 --on runtime/data/u0/hybrid_evening/base_2026-12-31 \\
       --present ../present-tables --allow-network --out runtime/data/u0/hybrid_evening/2027-01-04
 
+A host that answers with a refusal is named in one line, "REFUSED BY <host>: <code>", at once and whatever the exit code.
+
 Exit codes: 2 refused, 4 written, but a table does not reach the day or was not read completely (manifest.json names them).
 """
 from __future__ import annotations
@@ -30,16 +32,19 @@ import fcntl
 import gzip
 import json
 import os
+import re
 import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TextIO
 from urllib.parse import urlparse
 
 import numpy as np
@@ -93,7 +98,12 @@ SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares",
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
 REFUSALS = (401, 403, 429, 456, 501)      # 501 is Tencent's and 456 Sina's way of saying 429
+GO_AWAY = (*REFUSALS, 451, 555)  # every code that is told to the evening's command; 555 is cninfo's
+IN_A_MESSAGE = re.compile(rf"\bHTTP ({'|'.join(map(str, GO_AWAY))})\b")
+#: whom a command of the other program asks, where its message names no address
+ASKED_BY = {"u0_flow_tables.py": "datacenter-web.eastmoney.com", "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
 HANDSHAKES = 8                   # Shenwan's: some of its servers show an incomplete chain of certificates; nothing was asked then, and nothing is skipped
+TICKFLOW = "https://api.tickflow.org"
 AT_ONCE = 50                     # stocks in one question to it
 
 
@@ -605,10 +615,36 @@ def delisting_days(path: Path) -> pd.Series:
     return pd.to_datetime(rows.set_index("symbol")["effective_start"], errors="coerce").dropna()
 
 
+_TOLD: set[str] = set()
+
+
+def refused_by(host: str, code: object) -> None:
+    """One line for a host that refused, for the command that runs this one: it leaves that host alone until the next morning. Said at once, so that it stands there however the program ends."""
+    if host not in _TOLD:
+        _TOLD.add(host)
+        print(f"REFUSED BY {host}: {code}", flush=True)
+
+
+def _pass_on(lines: Iterator[str], to: TextIO, script: str) -> None:
+    for line in lines:
+        if said := re.fullmatch(r"REFUSED BY (\S+): (\S+)", line.strip()):
+            refused_by(*said.groups())
+            continue
+        to.write(line)
+        to.flush()
+        if code := IN_A_MESSAGE.search(line):
+            where = re.search(r"https?://[^\s/]+", line)
+            refused_by(urlparse(where[0]).netloc if where else ASKED_BY.get(script, script), code[1])
+
+
 def present(src: Sources, script: str, *args, allowed: Sequence[int] = (0,)) -> None:
     """A command of the program that makes the flow tables and the minute statistics, in its own checkout."""
     env = {**os.environ, "PYTHONPATH": f"{src.present / 'src'}:{src.present}"}
-    done = subprocess.run([sys.executable, str(src.present / "scripts" / script), *map(str, args)], env=env, cwd=src.present, check=False)
+    with subprocess.Popen([sys.executable, str(src.present / "scripts" / script), *map(str, args)], env=env, cwd=src.present, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as done:
+        beside = threading.Thread(target=_pass_on, args=(done.stderr, sys.stderr, script))
+        beside.start()
+        _pass_on(done.stdout, sys.stdout, script)
+        beside.join()
     if done.returncode not in allowed:
         raise Refused(f"{script} {args[0]} ended with {done.returncode}")
 
@@ -734,6 +770,8 @@ class Careful(HttpClient):
             time.sleep(AFTER_A_FAILURE if n else 0)
             self.asked[host], n = self.asked.get(host, 0) + 1, n + 1
             answer = super()._request(method, url, **how)
+            if answer.status_code in GO_AWAY:
+                refused_by(host, answer.status_code)
             if answer.ok:
                 return answer
             if answer.status_code in REFUSALS or n >= (self.handshakes if "SSLError" in (answer.error or "") else 2):
@@ -796,6 +834,8 @@ class Network(Vendor):
                     time.sleep(SECOND_PAUSE if n or again else 0)
                     answer = source.daily_bars(symbol, day - pd.Timedelta(days=3), day)                                           # its bounds are midnights of another zone
                     self.count("tickflow")
+                    if (code := (getattr(answer, "metadata", None) or {}).get("status_code")) in GO_AWAY:
+                        refused_by(urlparse(getattr(getattr(source, "client", None), "base_url", None) or TICKFLOW).netloc, code)
                     failed = not answer.rows and answer.retry_class != RETRY_EMPTY
                     if not failed or answer.retry_class in (RETRY_RATE_LIMITED, RETRY_ENTITLEMENT):
                         break
@@ -1656,6 +1696,7 @@ def main(argv: list[str] | None = None) -> int:
             one.add_argument("--days", nargs="+", required=True)
             one.add_argument("--allow-quarantined", metavar="REASON", help="why prices of a closed window are read; it stands in the report")
     args = parser.parse_args(argv)
+    _TOLD.clear()
     try:
         return args.run(args)
     except (Refused, tables.Refused, ValueError) as no:

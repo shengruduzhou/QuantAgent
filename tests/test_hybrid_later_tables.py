@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import json
 import sys
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1545,6 +1546,88 @@ def test_the_hosts_are_counted_by_their_names_and_one_ends_without_the_other(mon
     with pytest.raises(program.DatacenterError, match="not asked any more"):
         vendor.shares([OPEN])
     assert vendor.asked == {"vip.stock.finance.sina.com.cn": 1, "datacenter-web.eastmoney.com": 1} and set(site.waits) == {1.0}
+
+
+@pytest.fixture
+def lines(monkeypatch, capsys):
+    monkeypatch.setattr(program, "_TOLD", set())
+    return lambda: [x for x in capsys.readouterr().out.splitlines() if x.startswith("REFUSED BY")]
+
+
+@pytest.mark.parametrize("code", [401, 403, 429, 451, 456, 501, 555])
+@pytest.mark.parametrize("host, ask", [
+    ("finance.sina.com.cn", lambda v: v.pages("adjust_factors", STRANGE)), ("vip.stock.finance.sina.com.cn", lambda v: v.pages("dividends", STRANGE)), ("datacenter-web.eastmoney.com", lambda v: v.shares([OPEN])),
+    ("www.swsresearch.com", lambda v: program.industry_sw.download(program.Careful({}, handshakes=program.HANDSHAKES), "history"))], ids=["factors", "dividends", "shares", "industries"])
+def test_a_host_that_refuses_is_named_in_one_line(monkeypatch, lines, host, ask, code):
+    Site(monkeypatch, code)
+    vendor = program.Network()
+    for _ in range(2):
+        with suppress(program.DatacenterError, program.industry_sw.IndustrySourceError):
+            ask(vendor)
+    assert lines() == [f"REFUSED BY {host}: {code}"]
+
+
+def test_a_host_that_refuses_once_and_then_answers_is_named_and_one_that_only_fails_is_not(monkeypatch, lines):
+    Site(monkeypatch, 555, PAGE)
+    assert not program.Network().pages("adjust_factors", [OPEN])[1] and lines() == ["REFUSED BY finance.sina.com.cn: 555"]
+    program._TOLD.clear()
+    for nothing in (500, 404, 302, "please wait", requests.exceptions.ConnectionError("HTTP 403")):
+        Site(monkeypatch, nothing)
+        program.Network().pages("adjust_factors", STRANGE[:3])
+    assert lines() == []
+
+
+@pytest.mark.parametrize("code, told", [(401, True), (403, True), (429, True), (555, True), (404, False), (None, False)])
+def test_the_second_source_of_bars_is_named_when_it_refuses(monkeypatch, tmp_path, lines, code, told):
+    class No(Exception):
+        status_code = code
+
+    def get(symbol, **how):
+        raise No("429 is no code here, 300429.SZ")
+
+    (tmp_path / "u0/bars").mkdir(parents=True)
+    monkeypatch.setattr(program, "DATA", tmp_path)
+    real = program.TickFlowSource
+    monkeypatch.setattr(program, "TickFlowSource", lambda max_retries: real(client=SimpleNamespace(klines=SimpleNamespace(get=get), base_url="https://api.tickflow.org")))
+    monkeypatch.setattr(program.time, "sleep", lambda s: None)
+    monkeypatch.setattr(program.extend, "quota_owner_running", lambda: None)
+    monkeypatch.setattr(program.extend, "in_reserved_window", lambda now: False)
+    program.Network().bars([OPEN, QUIET], FIRST)
+    assert lines() == ([f"REFUSED BY api.tickflow.org: {code}"] if told else [])
+
+
+@pytest.mark.parametrize("script, message, line", [
+    ("u0_flow_tables.py", "margin 2027-01-04: RPT (TRADE_DATE='2027-01-04') page 1: PERMANENT HTTP 456", "REFUSED BY datacenter-web.eastmoney.com: 456"),
+    ("u0_flow_tables.py", "stopped after 1 failures in a row, the last one: page 3: TRANSIENT HTTP 555", "REFUSED BY datacenter-web.eastmoney.com: 555"),
+    ("u0_minute_bars.py", "600429.SH HTTP 501", "REFUSED BY web.ifzq.gtimg.cn: 501"), ("u0_minute_bars.py", "https://host.invalid/a/b: HTTP 403; stopped", "REFUSED BY host.invalid: 403"),
+    ("u0_flow_tables.py", "REFUSED BY query.sse.com.cn: 403", "REFUSED BY query.sse.com.cn: 403"), ("u0_flow_tables.py", "margin: 429 rows, HTTP 500, HTTP 4031", None)])
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("ends", [0, 4, 9])
+def test_a_refusal_inside_the_other_program_is_passed_on_with_its_message(tmp_path, monkeypatch, capsys, script, message, line, stream, ends):
+    """Whatever its exit code, on either stream, twice said and told once."""
+    monkeypatch.setattr(program, "_TOLD", set())
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / script).write_text(f"import sys\nfor _ in range(2): print({message!r}, file=sys.{stream}, flush=True)\nprint('last', file=sys.{stream})\nsys.exit({ends})")
+    with pytest.raises(Refused) if ends == 9 else nullcontext():
+        program.present(SimpleNamespace(present=tmp_path), script, "evening", allowed=(0, 4))
+    said = capsys.readouterr()
+    assert [x for x in said.out.splitlines() if x.startswith("REFUSED BY")] == ([line] if line else [])
+    assert [x for x in getattr(said, {"stdout": "out", "stderr": "err"}[stream]).splitlines() if not x.startswith("REFUSED BY")] == ([] if message == line else [message] * 2) + ["last"]
+
+
+@pytest.mark.parametrize("end", [0, 2, KeyboardInterrupt])
+def test_the_line_stands_there_however_the_command_ends(world, monkeypatch, capsys, end):
+    def run(args):
+        program.refused_by("host.invalid", 403)
+        if end == 0:
+            return 0
+        raise Refused("no") if end == 2 else end
+
+    monkeypatch.setattr(program, "cmd_base", run)
+    for _ in range(2):                                                                                                  # a second run tells it again
+        with pytest.raises(KeyboardInterrupt) if end is KeyboardInterrupt else nullcontext():
+            assert program.main(["base", "--to", "2025-06-05", "--data", str(world.data), "--out", str(world.out / "x")]) == end
+        assert capsys.readouterr().out.splitlines() == ["REFUSED BY host.invalid: 403"]
 
 
 def test_a_handshake_that_fails_is_tried_again_only_where_that_is_known(monkeypatch):
