@@ -5,6 +5,7 @@ import type { ModelResult } from "../../api/types";
 import { t } from "../../i18n";
 import { formatPercent } from "../../utils/format";
 import { doNotQuoteAlone, moreOrLess, reached } from "../factors/judged";
+import { brokenLine, eveningLine, useEveningList } from "../factors/eveningState";
 import { MODEL, useModelResult } from "../factors/modelState";
 import { QUESTION } from "../runs/ResearchQuestions";
 import { points } from "./GoalInterval";
@@ -32,6 +33,20 @@ function published(result: Extract<ModelResult, { state: "published" }>): string
   ].filter(Boolean);
 }
 
+/** The last list and the next one, or that tonight's is being made, or why there is none. */
+function Evening(): JSX.Element | null {
+  const answer = useEveningList();
+  const data = answer.data?.data;
+  if (!data) return answer.error ? <span>{t("读不到晚间名单。")}</span> : null;
+  return (
+    <>
+      {data.list ? <span>{t("最近一份名单：{0}，{1} 只。", data.list.day, data.list.rows.length)}</span> : null}
+      <span>{brokenLine(data.broken) ?? eveningLine(data).line}</span>
+      <Link className="ops-link" to="/factors?view=list">{t("看晚间名单")}<ArrowRight size={12} aria-hidden="true" /></Link>
+    </>
+  );
+}
+
 /** On the first screen of the start page and on the models page: the study the owner waits for. A published result counts before
  * what the register says, which is written by hand and may be behind. */
 export function HybridLine(): JSX.Element | null {
@@ -47,6 +62,7 @@ export function HybridLine(): JSX.Element | null {
         : result?.state === "published" ? published(result).map((part) => <span key={part}>{part}</span>)
           : <span>{result?.state === "unreadable" ? t("结果已经发布，但读不了或被改过，不显示数字。") : question ? waiting(question) : t("读不到研究登记。")}</span>}
       <Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link>
+      <Evening />
     </p>
   );
 }

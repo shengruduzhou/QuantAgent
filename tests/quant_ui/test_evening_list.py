@@ -149,7 +149,7 @@ def test_the_server_answers_in_both_languages_and_leaves_the_pairs_alone(home: A
         assert answer["data"]["list"]["marks"] == [MARK]
         assert answer["data"]["list"]["said"] == books.SAID
     one = client.get("/api/factors/evening-list/contributions", params={"day": "2027-01-05", "symbol": books.symbol(0)}, headers={"Accept-Language": "en"}).json()
-    assert {row["groupId"] for row in one["data"]} >= {"甲", "标志"}                    # ids, which the page words itself
+    assert {row["groupId"] for row in one["data"]} >= {"company", "flags", "path"}      # ids, which the page words itself
     assert client.get("/api/factors/evening-list", params={"day": "2027-01-06"}).status_code == 404
     assert client.get("/api/factors/evening-list", params={"day": "../.."}).status_code == 422
     assert client.get("/api/factors/evening-list/contributions", params={"day": "2027-01-05", "symbol": "000000.SZ"}).status_code == 404

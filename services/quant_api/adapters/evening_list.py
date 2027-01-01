@@ -35,6 +35,9 @@ LEARNERS = ("ridge", "trees", "small", "gru")
 #: The words of ``status.json`` and the ids the page knows them by.
 STATES = {"waiting": "waiting", "collecting": "collecting", "refused for now": "refused", "no list": "noList", "kept": "kept", "listed": "listed", "stopped": "stopped"}
 SIZES = ("small", "middle", "large")
+#: The groups of inputs as the contributions name them, and the ids the page words.
+GROUPS = {"甲": "company", "乙": "published", "丙": "intraday", "丁": "flows", "戊": "own", "己": "market", "标志": "flags",
+          "the price path of sixty days": "path", "the same for every stock": "same"}
 
 
 class Unreadable(ValueError):
@@ -241,7 +244,7 @@ class EveningListAdapter:
             raise KeyError(symbol)
         try:
             table = pd.read_parquet(self._folder / "lists" / day / "contributions.parquet", filters=[("symbol", "==", symbol)])
-            rows = [{"learner": str(one["learner"]), "groupId": str(one["group"]), "contribution": _number(one["contribution"])} for one in table.to_dict("records")]
+            rows = [{"learner": str(one["learner"]), "groupId": GROUPS.get(str(one["group"]), str(one["group"])), "contribution": _number(one["contribution"])} for one in table.to_dict("records")]
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise Unreadable(f"contributions of {day}: {exc}") from exc
         if not rows or any(row["learner"] not in LEARNERS for row in rows):

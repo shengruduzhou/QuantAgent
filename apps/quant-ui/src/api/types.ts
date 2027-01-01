@@ -979,3 +979,45 @@ export interface ModelInputs {
   blindFrom: string | null;
   sources: { catalogue: string; own: string; library: string };
 }
+
+export interface Sentence { zh: string; en: string }
+export type Learner = "ridge" | "trees" | "small" | "gru";
+
+/** One listed stock: its score and places among the scored stocks of that evening, never a price or a return. */
+export interface ListedStock {
+  symbol: string;
+  name: string | null;
+  industry: string | null;
+  sizeThird: "small" | "middle" | "large" | null;
+  place: number;
+  score: number;
+  /** From -0.5, the lowest of the scored stocks, to 0.5. */
+  ranks: Record<Learner, number>;
+  /** Not on the list before this one. */
+  isNew: boolean;
+}
+
+export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "missing" | "torn" | "stale";
+
+export interface EveningList {
+  state: "none" | "listed" | "unreadable";
+  broken: "ledger" | "files" | null;
+  /** The days that have a list, the newest first. */
+  days: string[];
+  newest: { day: string; verdict: "list" | "kept" } | null;
+  list: null | {
+    day: string;
+    before: string | null;
+    lastTraining: string;
+    said: Sentence[];
+    marks: Sentence[];
+    told: Sentence[];
+    scored: number | null;
+    rows: ListedStock[];
+  };
+  status: { state: EveningState; day: string | null; step: Sentence | null; why: Sentence[]; nextTry: string | null; nextListDay: string | null; at: string | null };
+  nextListDay: string | null;
+  sourcePath: string;
+}
+
+export interface Contribution { learner: Learner; groupId: string; contribution: number }

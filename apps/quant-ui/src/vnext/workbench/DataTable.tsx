@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useOpened } from "./bring";
 import { reveal } from "./reveal";
 
@@ -40,7 +40,7 @@ function fitOf(box: HTMLElement, last: Fit): Fit {
 }
 
 /** The one table. It asks how wide it is itself, so a side column, a split screen and a phone all get a form that fits. */
-export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, onSelect, opens, withdrawn, height, cards = true }: {
+export function DataTable<Row>({ label, rows, rowKey, columns, note, below, selected, onSelect, opens, withdrawn, height, cards = true }: {
   label: string;
   rows: readonly Row[];
   rowKey: (row: Row, index: number) => string;
@@ -48,6 +48,8 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   columns: Array<Column<Row>>;
   /** A second line under the name. */
   note?: (row: Row) => ReactNode;
+  /** What is opened under one row, over the whole width; nothing for the others. */
+  below?: (row: Row) => ReactNode;
   selected?: string;
   /** Makes rows choosable: by the name for the keyboard, anywhere in the row for the mouse. */
   onSelect?: (key: string) => void;
@@ -121,6 +123,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
                       : <div key={at}><dt>{column.header}</dt><dd className={column.numeric && compared ? "num" : undefined} data-fact={column.fact}>{value}</dd></div>;
                   })}
                 </dl>
+                {below?.(row)}
               </li>
             );
           })}
@@ -131,12 +134,14 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
           <tbody>
             {rows.map((row, index) => {
               const key = rowKey(row, index);
-              return (
-                <tr key={key} {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
+              const opened = below?.(row);
+              return (<Fragment key={key}>
+                <tr {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
                   <th scope="row" className={name.short ? "short" : undefined}>{nameOf(row, key)}</th>
                   {shown.map((column, at) => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>)}
                 </tr>
-              );
+                {opened ? <tr><td colSpan={shown.length + 1}>{opened}</td></tr> : null}
+              </Fragment>);
             })}
           </tbody>
         </table>
