@@ -206,7 +206,8 @@ def again(names: list[str], start: str, end: str, raw: Path, out: Path, vendor: 
 
 
 def china_now() -> pd.Timestamp:
-    return pd.Timestamp.now(tz="Asia/Shanghai")
+    """Whole seconds: the program that reads the status file takes times written as 2027-01-07T22:31:00+08:00 and no others."""
+    return pd.Timestamp.now(tz="Asia/Shanghai").floor("s")
 
 
 class Reading(NamedTuple):
@@ -224,7 +225,8 @@ def days_of(path: str) -> list[str]:
 
 def written(path: Path, name: str) -> Reading:
     answer, window = stored(path, name), days_of(path.name)
-    return Reading(path, (window[0], window[-1]), *(pd.Timestamp(answer[at]).tz_convert("Asia/Shanghai") for at in ("began", "retrieved_at")), answer["rows"])
+    began, ended = (pd.Timestamp(answer[at]).tz_convert("Asia/Shanghai") for at in ("began", "retrieved_at"))
+    return Reading(path, (window[0], window[-1]), began.floor("s"), ended.ceil("s"), answer["rows"])
 
 
 def ask_and_store(vendor: Vendor, name: str, window: tuple[str, str], folder: Path, label: str, stamp: str, **how) -> Reading:

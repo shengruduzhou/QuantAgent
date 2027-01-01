@@ -591,6 +591,7 @@ def test_fewer_rows_than_on_any_day_of_the_study_mean_not_published(name, rows, 
     assert set(flow_tables.lacks(name, readings, day, day, DAYS)) == lacking
     for alone in (_runs(rows), _runs((50, 50), rows), _runs(rows, rows, step=29), _runs(rows, (50, 50), rows)):        # never twice the same, half an hour apart
         assert set(flow_tables.lacks(name, {name: {LAST: alone}}, day, day, DAYS)) == {"SH", "SZ"}
+    assert set(flow_tables.lacks(name, {name: {LAST: _runs((50, 50), until="2024-10-21")}}, day, day, DAYS)) == {"SH", "SZ"}      # of the day itself, however late
 
 
 @pytest.mark.parametrize(("name", "at", "shenzhen", "unusual", "published"), [
@@ -601,7 +602,8 @@ def test_no_row_in_shanghai_is_believed_the_next_morning_when_the_rest_is_there(
     morning = pd.Timestamp(f"2024-10-12 {at}", tz="Asia/Shanghai")
     flow_tables.add_reading(runs, {"SH": 0, "SZ": shenzhen}, morning, morning)
     readings = {name: {LAST: runs}, "unusual": {LAST: _runs((unusual, 17), (unusual, 17))}}
-    assert (not flow_tables.lacks(name, readings, day, day, DAYS)) is published
+    lacking = set(flow_tables.lacks(name, readings, day, day, DAYS))
+    assert lacking == (set() if published else {"SH"} if shenzhen == TABLES[name].least["SZ"] else {"SH", "SZ"})
 
 
 def test_an_unusually_small_day_is_believed_when_the_fifth_session_after_still_says_it():
@@ -614,7 +616,10 @@ def test_an_unusually_small_day_is_believed_when_the_fifth_session_after_still_s
             flow_tables.add_reading(runs, {"SH": count, "SZ": 17}, at, at)
         return not flow_tables.lacks("unusual", {"unusual": {f"{day.date()}": runs}}, day, evening, DAYS)
     assert not later(4, [3, 3]) and later(5, [3]) and later(6, [3])
+    assert not later(1, [7])                                                          # it was read on its evening, so the new number has to be read twice
     assert not later(5, [4]) and later(5, [4, 4]) and later(5, [7, 7]) and not later(4, [6, 6]) and later(1, [7, 7])
+    first_read = _runs((3, 17), until="2024-10-17")                                  # four sessions after: the fifth says something else
+    assert later(5, [3], first_read) and not later(5, [4], first_read) and later(5, [4, 4], first_read)
     assert later(5, [3], runs=[]) and not later(4, [3], runs=[]) and later(1, [7], runs=[])            # a day that nobody read on its evening: by the number alone
 
 
@@ -805,6 +810,16 @@ def test_what_a_check_found_goes_on_with_the_next_evening_and_only_once(check, t
     rows = _all_rows(after)
     one = _evening(tonight, {**rows, "margin": margin + _evening_rows("margin", NEXT, SIXTY)}, after)[1]["tables"]["margin"]
     assert one["complete"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == LAST and len(one["files"]) == 2
+
+
+def test_times_are_whole_seconds_in_china(script, tonight):
+    """The program that reads the status file knows no other form."""
+    assert script.china_now().microsecond == 0
+    tonight(_all_rows(), f"{LAST} 22:00:00.250296")
+    said = tonight(_all_rows(), f"{LAST} 22:45:10.7")[1]
+    times = [one["began"] for one in said["tables"].values()] + [run[at] for one in said["tables"].values() for x in one["sessions"].values() for run in x["readings"]
+                                                                  for at in ("first began", "first ended", "last began", "last ended")]
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00", at) for at in times)
 
 
 def test_an_evening_without_a_check_does_not_speak_of_one(tonight):
