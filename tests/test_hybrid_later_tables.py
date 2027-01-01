@@ -192,7 +192,7 @@ def test_evenings_follow_each_other(world):
     assert panel.loc[HALT, "ca_cash_per_share"] == 1.0 and panel.loc[HALT, "gap_classification"] == "SUSPENDED" and panel.loc[HALT, "close"] == 9.0                     # the last price, less what was paid
     assert panel.loc[QUIET, "st_status"] == "TRUE" and panel.loc[OPEN, "serving_provider"] == "tencent_eod_snapshot" and panel.loc[OPEN, "available_at"] == FIRST + pd.Timedelta("17:13:00")
     assert rows(first, "bars").index.tolist() == [OPEN, CHAIN, QUIET] and sorted(rows(first, "adjust_factors").index) == [HALT, CHAIN]
-    assert rows(first, "shares").index.tolist() == [OPEN] and said["tables"]["shares"]["asked"] == 1
+    assert rows(first, "shares").index.tolist() == [OPEN] and said["tables"]["shares"][ASKED] == 1 and said["number of shares still unknown"] == []
     assert {p: said["sources"].get(p) for p in lists_read(world)} == lists_read(world)
     assert rows(first, "industry").loc[OPEN, "start_date"] == FIRST and rows(first, "reports").index.tolist() == [QUIET]
 
@@ -344,6 +344,36 @@ def test_a_page_that_was_not_read_ends_no_waiting(world):
     assert ex_days(world.out / "x").loc[OPEN, "treated"] == "unresolved" and rows(world.out / "x", "panel").loc[OPEN, "buy_excluded"]
 
 
+def test_no_row_of_the_day_after_is_handed_on(world):
+    """The register of shares and Shenwan's list, read later, already have what becomes public tomorrow."""
+    shares, lists = (pd.read_parquet(world.later / f"{name}.parquet") for name in ("shares", "industry"))
+    tomorrow = share_rows((OPEN, "2025-06-05", 2e8), (OPEN, "2025-06-06", 4e8)).assign(available_at=[FIRST, SECOND])
+    put(world.later / "shares.parquet", pd.concat([shares[~shares["effective_date"].eq(FIRST)], tomorrow], ignore_index=True))
+    put(world.later / "industry.parquet", pd.concat([lists, industry_rows((CHAIN, "2025-06-05", None), (QUIET, "2025-06-06", None)).assign(available_at=SECOND)], ignore_index=True))
+    _, first, _ = evening(world, FIRST, start(world))
+    assert held(first, "shares")["total_shares"].tolist() == [2e8] and (program.later.moments(held(first, "industry")["available_at"]) <= FIRST + program.later.LATEST).all() and set(held(first, "industry")["symbol"]) == {OPEN}
+    put(world.later / "whole.parquet", pd.read_parquet(world.later / "shares.parquet").assign(retrieved_at="2025-07-01T01:00:00+00:00"))                       # a whole reading made since
+    _, again, _ = evening(world, FIRST, world.out / "base", name="again")
+    assert held(again, "shares")["total_shares"].tolist() == [2e8]
+
+
+def test_a_second_distribution_is_not_the_first_one_dated_otherwise(world):
+    """Two distributions of nearly the same size: a stand-in of the first that was kept says nothing of the second, whose own step comes from the vendor a day late."""
+    days, quiet = SESSIONS[SESSIONS > FIRST], {OPEN: (10.0, 10.0, False), QUIET: (10.0, 10.0, False), HALT: (9.0, 9.0, False), CHAIN: (9.5, 9.5, False)}
+    first_pages = VENDOR_FACTORS[~(VENDOR_FACTORS["symbol"].eq(CHAIN) & VENDOR_FACTORS["hfq_factor"].ne(1.0))]
+    put(world.later / "vendor/adjust_factors.parquet", first_pages)
+    _, on, _ = evening(world, FIRST, start(world), states=EVENINGS[FIRST] | {CHAIN: (9.5, 9.5, False)})
+    for day in days[:7]:
+        _, on, _ = evening(world, day, on, states=quiet)
+    _, on, _ = evening(world, days[7], on, states=quiet | {CHAIN: (9.1, 9.1, False)})
+    assert ex_days(on).loc[[CHAIN]].set_index("ex_date")["treated"].to_dict() == {FIRST: "stand-in after the fifth session", days[7]: "unresolved"}
+    put(world.later / "vendor/corporate_actions.parquet", pd.concat([VENDOR_DIVIDENDS, dividend_rows((CHAIN, str(days[7].date()), 0.4))]))
+    put(world.later / "vendor/adjust_factors.parquet", pd.concat([first_pages, factor_rows((CHAIN, str(days[7].date()), 9.5 / 9.1))]))
+    _, on, _ = evening(world, days[8], on, states=quiet | {CHAIN: (9.1, 9.1, False)})
+    assert factors_of(on, CHAIN) == {FIRST: pytest.approx(10 / 9.5), days[7]: pytest.approx(10 / 9.1)} and ex_days(on).loc[[CHAIN]].set_index("ex_date")["treated"].to_dict() == {FIRST: "stand-in after the fifth session", days[7]: "known since"}
+    assert panel_of(on, CHAIN).loc[days[7]:, "adjust_factor"].tolist() == pytest.approx([10 / 9.1] * 2) and not panel_of(on, CHAIN).loc[days[8], "buy_excluded"]
+
+
 def test_an_ex_day_during_a_halt_is_met_once(world):
     """The exchange goes on giving the lowered price while the stock does not trade: that is no second distribution, neither on the next evening nor on the day it trades again."""
     states = EVENINGS[FIRST]
@@ -356,13 +386,42 @@ def test_an_ex_day_during_a_halt_is_met_once(world):
     assert panel_of(third, HALT)["adjust_factor"].tolist() == pytest.approx([10 / 9.0] * 3) and panel_of(third, HALT)["ca_cash_per_share"].tolist() == [1.0, 0.0, 0.0] and states[HALT][1] is None
 
 
-def test_a_difference_in_shares_is_asked_about_once(world):
+ASKED = "asked, because the capture has another number"
+
+
+def held(out: Path, name: str) -> pd.DataFrame:
+    """Every row that an evening hands on of one table."""
+    files = json.loads((out / "more.json").read_text())[name]["files"]
+    return pd.concat([pd.read_parquet(f["path"]) for f in files], ignore_index=True) if files else pd.DataFrame(columns=["symbol"])
+
+
+@pytest.mark.parametrize("why", ["the question fails", "the source has it a day late", "its notice comes a day late"])
+def test_a_number_of_shares_is_asked_for_until_the_source_has_it(world, monkeypatch, why):
+    """A change that the source does not give on its day comes on the evening on which it does, and until then the stock is named for the program that scores."""
+    whole, base = pd.read_parquet(world.later / "shares.parquet"), start(world)
+    new = whole["symbol"].eq(OPEN) & whole["effective_date"].eq(FIRST)
+    if why == "its notice comes a day late":
+        put(world.later / "shares.parquet", whole.assign(**{c: whole[c].mask(new, SECOND) for c in ("notice_date", "available_at")}))
+    elif why == "the source has it a day late":
+        put(world.later / "shares.parquet", whole[~new])
+    with monkeypatch.context() as patch:
+        if why == "the question fails":
+            patch.setattr(program.Stored, "shares", lambda self, symbols: (_ for _ in ()).throw(program.DatacenterError("page 1: TRANSIENT timeout")))
+        _, first, said = evening(world, FIRST, base)
+    assert said["number of shares still unknown"] == [OPEN] and not len(held(first, "shares"))
+    if why == "the source has it a day late":
+        put(world.later / "shares.parquet", whole)
+    _, second, said = evening(world, SECOND, first)
+    assert said["tables"]["shares"][ASKED] == 2 and said["number of shares still unknown"] == [] and sorted(held(second, "shares")["symbol"]) == [NEW, OPEN] and not said["not read completely"]
+
+
+def test_a_difference_in_shares_is_asked_about_every_evening(world):
     states = {s: v for s, v in EVENINGS[FIRST].items()}
     put(world.later / "shares.parquet", share_rows(*((s, "2020-01-01", 1e8) for s in STOCKS)))                 # the vendor does not know of the new shares
     _, first, said = evening(world, FIRST, start(world), states=states)
-    assert said["tables"]["shares"]["asked"] == 1 and list(said["tables"]["shares"]["still different"]) == [OPEN]
+    assert said["tables"]["shares"][ASKED] == 1 and list(said["tables"]["shares"]["still different"]) == [OPEN]
     _, _, said = evening(world, SECOND, first)
-    assert said["tables"]["shares"]["asked"] == 1 and list(said["tables"]["shares"]["still different"]) == [OPEN, NEW]        # only the new stock
+    assert said["tables"]["shares"][ASKED] == 2 and list(said["tables"]["shares"]["still different"]) == said["number of shares still unknown"] == [NEW, OPEN]
 
 
 class Forgetful(program.Stored):
@@ -702,6 +761,31 @@ def test_the_status_may_speak_of_margin_sessions_that_its_answers_do_not_hold(wo
     answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]})                                               # the fourth is published and was read on the evening before; "from" reaches back to it
     _, second, _ = evening(world, SECOND, first, **answers.how)
     assert handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0), (OPEN, "2025-06-05", 1.0)]
+
+
+@pytest.mark.parametrize("late", ["", "a second try of the evening before", "one that failed again"])
+def test_a_margin_session_counts_when_its_rows_are_there(world, answers, late):
+    """The status calls the fourth published, and no answer of this evening holds it. A reading that came after the folder of the evening before had been made has it, or the table stays where it was."""
+    answers.put(FIRST, {}, margin={"complete": False, "why not": "rows are gone"})
+    base = start(world)
+    _, first, _ = evening(world, FIRST, base, **answers.how)
+    if late:
+        answers.put(FIRST, {"margin": [(OPEN, END, 7)]}, stamp="235000", margin={"complete": late != "one that failed again", "why not": "rows are gone"})
+    answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]})
+    code, second, said = evening(world, SECOND, first, **answers.how)
+    up_to = json.loads((second / "more.json").read_text())["margin"]["fetched up to"]
+    if late == "a second try of the evening before":
+        assert handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-04", 7.0), (OPEN, "2025-06-05", 1.0)] and up_to == "2025-06-06T22:31:00+08:00" and "margin" not in said["not read completely"]
+    else:
+        assert code == 4 and handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-05", 1.0)] and up_to == json.loads((base / "more.json").read_text())["margin"]["fetched up to"]
+        assert said["not read completely"]["margin"].endswith("no answer here has a row of 2025-06-04") and "margin" in said["behind"]
+
+
+def test_a_margin_row_of_the_morning_after_waits_for_its_evening(world, answers):
+    """The numbers of a session come on the next morning: an evening does not hand on those of its own day, also when an answer already has them."""
+    answers.put(FIRST, {"margin": [(OPEN, END, 1), (OPEN, FIRST, 2)]}, margin={"sessions": {str(d.date()): {"published": True} for d in (END, FIRST)}})
+    _, first, _ = evening(world, FIRST, start(world), **answers.how)
+    assert handed_on(first, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0)]
 
 
 @pytest.mark.parametrize("change, left_open", [({"complete": "yes"}, "whether the reading is complete"), ({"sessions": {}}, "which sessions were published"), ({"sessions": {"2025-06-04": {"published": True}}}, "which sessions"),

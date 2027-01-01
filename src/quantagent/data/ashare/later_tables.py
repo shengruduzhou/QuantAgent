@@ -572,20 +572,17 @@ def shares_on(table: pd.DataFrame, day: pd.Timestamp, column: str) -> pd.Series:
     return known.sort_values(["effective_date", "available_at", "notice_date"], kind="mergesort").groupby("symbol")[column].last().astype(float)
 
 
-def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, answered: Mapping[str, Sequence[float]]) -> tuple[list[str], dict[str, list[float]]]:
-    """(stocks to ask for, every difference as [total of the capture, listed of the capture, total of the table, listed of the table]).
-
-    ``answered``: differences of the evening before that the source did not remove; while the capture says the same, it is not asked again.
-    """
+def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp) -> dict[str, list[float]]:
+    """The stocks to ask for, each with [total of the capture, listed of the capture, total of the table, listed of the table]. Nothing is remembered: the source often has a change days late, so it is asked
+    on every evening while the numbers differ."""
     names = pd.Index(evidence["symbol"])
     frame = pd.DataFrame({"total": evidence["total_shares"].to_numpy(float), "listed": evidence["float_shares"].to_numpy(float),
                           **{f"{c} here": shares_on(table, day, column).reindex(names).to_numpy() for c, column in (("total", "total_shares"), ("listed", "listed_a_shares"))}}, index=names)
     other = np.zeros(len(frame), dtype=bool)
     for c in ("total", "listed"):
         other |= (frame[c].notna() & ~((frame[c] - frame[f"{c} here"]).abs() <= SHARES_ROUNDED)).to_numpy()
-    found = {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in zip(frame.index[other], frame[other].to_numpy())}
-    return sorted(s for s, row in found.items() if list(answered.get(s, [None, None]))[:2] != row[:2]), found
+    return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
 __all__ = ["Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "OWN", "PROVIDER", "Reading", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "published_during_a_halt", "read_twice", "references", "renewed", "share_questions", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]

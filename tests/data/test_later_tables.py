@@ -572,10 +572,7 @@ def test_the_shares_of_an_evening_are_those_of_the_registered_rule():
             np.testing.assert_array_equal(ours, theirs)
 
 
-def test_a_question_is_asked_once_for_a_difference():
+def test_a_stock_is_asked_for_while_its_numbers_differ():
     evidence = pd.DataFrame({"symbol": ["a", "b"], "total_shares": [120.4, 50.0], "float_shares": [90.0, 55.0]})
-    names, found = later.share_questions(share_table(), evidence, TO, {})
-    assert names == ["b"] and found == {"b": [50.0, 55.0, 50.0, 60.0]}                                # 120.4 is 120, rounded
-    assert later.share_questions(share_table(), evidence, TO, found)[0] == []
-    assert later.share_questions(share_table(), evidence.assign(float_shares=[90.0, 56.0]), TO, found)[0] == ["b"]
-    assert later.share_questions(share_table(), evidence.assign(float_shares=[90.0, np.nan]), TO, {})[0] == []
+    assert later.share_differences(share_table(), evidence, TO) == {"b": [50.0, 55.0, 50.0, 60.0]}                                # 120.4 is 120, rounded
+    assert later.share_differences(share_table(), evidence.assign(float_shares=[90.0, np.nan]), TO) == {}

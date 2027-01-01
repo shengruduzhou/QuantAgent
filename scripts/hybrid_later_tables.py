@@ -980,7 +980,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
-            evening_shares(folder, src, files["shares"], evidence, day, vendor, on["tables"].get("shares", {}).get("still different", {}))
+            evening_shares(folder, src, files["shares"], evidence, day, vendor)
         with folder.timed("industry"):
             whole = pd.read_parquet(folder.source(src.industry))
             folder.add("industry", later.industry_after(whole, raw.end, day), begun(whole["retrieved_at"]), [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
@@ -993,7 +993,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                     folder.said[name] = {"new rows": 0, "reason": "left out" if left & set(names) else "no --present: nobody made it"}
             else:
                 make(folder, src, files, day, args)
-        manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked)
+        manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{"number of shares still unknown": sorted(folder.said["shares"]["still different"])})
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["not read completely"] else 0
 
@@ -1029,22 +1029,22 @@ def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Times
     return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
 
 
-def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor, answered: dict) -> None:
+def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor) -> None:
     """The last whole reading of the register, and since it the stocks for which the closing capture shows another number. Where the register now says something else of an entry after the study, that counts."""
     raw, keys = folder.raw, list(TABLES["shares"].keys)
     whole, table = pd.read_parquet(folder.source(src.shares)), public(raw, "shares", day)
     registered = later.moments(table["available_at"]) <= raw.end + later.LATEST
     read, before = begun(whole["retrieved_at"]), raw.more["shares"].up_to
     newly = later.without(later.after(whole if read > before else whole.iloc[:0], "available_at", raw.end, day), table[registered], keys)[0]
-    names, found = later.share_questions(together(later.without(table, newly, keys)[0], newly), evidence, day, answered)
-    reading = some_shares(vendor, names, table, day)
+    found = later.share_differences(together(later.without(table, newly, keys)[0], newly), evidence, day)
+    reading = some_shares(vendor, list(found), table, day)
     asked = later.without(later.after(reading.frame, "available_at", raw.end, day), table[registered], keys)[0]
     now = together(asked, later.without(newly, asked, keys)[0])
     new, had = later.without(now, table, [*keys, "total_shares", "listed_a_shares"])
     changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
-    still = later.share_questions(together(later.without(table, new, keys)[0], new), evidence, day, {})[1]
+    still = later.share_differences(together(later.without(table, new, keys)[0], new), evidence, day)
     folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed),
-               **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "changed by the source since": len(changed), "still different": still}, **folder.read("shares", reading))
+               **{"asked, because the capture has another number": len(found), "in the table already": had, "changed by the source since": len(changed), "still different": still}, **folder.read("shares", reading))
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
@@ -1095,27 +1095,51 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
             if not one["complete"]:                              # nothing of it is used: the table stays what it was
                 folder.add(name, None, prior.up_to, files[name], lacks=prior.missing, checked=prior.checked, **folder.read(name, later.Reading(pd.DataFrame(), one.get("why not") or "the command that asked says so")), **said)
                 continue
-            parts = []
-            for path in (store / p for p in one["files"]):
-                answer = json.loads(gzip.decompress(folder.source(path).read_bytes()))
-                if answer["columns"] != list(FLOW_TABLES[name].columns):
-                    raise Refused(f"{path} answers another question")
-                parts.append(normalise(FLOW_TABLES[name], [dict(zip(answer["columns"], row)) for row in answer["rows"]], raw.sessions, answer["retrieved_at"]))
-            whole, dated = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=schema.names), TABLES[name].late
+            whole, dated, since, holes = answers_in(folder, name, store, one["files"]), TABLES[name].late, pd.Timestamp(one["from"]), []
+            if name == "margin":                                 # a session counts when its rows are here, not when somebody says that they were published
+                wanted, had = raw.sessions[(raw.sessions > answered) & (raw.sessions < day)], [pd.read_parquet(p, columns=[dated])[dated] for p in raw.rest(name)]
+                holes = [d for d in wanted if sessions.get(d) and not any(x.eq(d).any() for x in (whole[dated], *had))]
+                if holes and len(older := answers_of_earlier_evenings(folder, store, raw.sessions[(raw.sessions >= holes[0]) & (raw.sessions < day)], holes)):
+                    whole, since, holes = together(whole, older), min(since, holes[0]), [d for d in holes if not older[dated].eq(d).any()]
             read = pd.DatetimeIndex([d for d, there in sessions.items() if there]).sort_values()
             read = read[read.isin(whole["trade_date"])] if name == "margin" else read                   # its answers are of one session each, and the status also speaks of sessions that it read on earlier evenings
             now, stored = (later.conform(f, schema).to_pandas() for f in (later.after(whole, "available_at", raw.end, day) if len(whole) else whole, pd.concat([pd.read_parquet(p) for p in raw.rest(name)] or [pd.DataFrame(columns=schema.names)])))
-            now, stored = (f[later.days_read(f[dated], read, pd.Timestamp(one["from"]), raw.sessions)] for f in (now, stored))
+            now, stored = (f[later.days_read(f[dated], read, since, raw.sessions)] for f in (now, stored))
             fresh, old = later.renewed(stored, now, keys, [c for c in ORIGIN if c not in keys])
             came = len(later.without(fresh, stored, keys)[0])
             if name == "margin":
-                wanted = raw.sessions[(raw.sessions > answered) & (raw.sessions < day)]
-                up_to, lacks = hour(one["began"]) if all(sessions.get(d) for d in wanted) else prior.up_to, ()
+                up_to, lacks = hour(one["began"]) if all(sessions.get(d) for d in wanted) and not holes else prior.up_to, ()
+                if holes:
+                    folder.incomplete[name] = f"said to be published, and no answer here has a row of {', '.join(str(d.date()) for d in holes)}"
             else:
                 up_to, lacks = hour(one["began"]), later.lacking(prior.missing, answered, sessions, day, raw.sessions, raw.end)
             checked = max([prior.checked, *([hour(one["checked whole"])] if "checked whole" in one else [])]) if name == "margin" else None
             folder.add(name, fresh, up_to, folder.without_rows(name, files[name], old), lacks=lacks, checked=checked, **{"complete": True, **said, "already there": len(now) - len(fresh), "new": came,
                        "changed or no longer there": len(old), "of earlier sessions": int((fresh[dated] < (wanted[-1] if name == "margin" and len(wanted) else day)).sum())})
+
+
+def answers_in(folder: Folder, name: str, store: Path, files: Sequence[str]) -> pd.DataFrame:
+    """The rows of some stored answers of one table."""
+    parts = []
+    for path in (store / p for p in files):
+        answer = json.loads(gzip.decompress(folder.source(path).read_bytes()))
+        if answer["columns"] != list(FLOW_TABLES[name].columns):
+            raise Refused(f"{path} answers another question")
+        parts.append(normalise(FLOW_TABLES[name], [dict(zip(answer["columns"], row)) for row in answer["rows"]], folder.raw.sessions, answer["retrieved_at"]))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=pq.read_schema(folder.raw.path(name)).names)
+
+
+def answers_of_earlier_evenings(folder: Folder, store: Path, evenings: Sequence[pd.Timestamp], wanted: Sequence[pd.Timestamp]) -> pd.DataFrame:
+    """Margin rows of the sessions ``wanted`` from the newest complete reading that has them: one that came to an end after the folder of its own evening had been made. None: a frame without rows."""
+    parts, left = [pd.DataFrame(columns=["trade_date"])], set(wanted)
+    for path in (p for d in reversed(evenings) for p in sorted(store.glob(f"*/{d.date()}_status_*.json"), reverse=True)):
+        one = json.loads(path.read_text(encoding="utf-8"))["tables"].get("margin") or {}
+        if left and not not_said(one, None) and one["complete"]:
+            rows = answers_in(folder, "margin", store, one["files"])
+            good = {d for d in left if one["sessions"].get(str(d.date()), {}).get("published")}
+            parts.append(rows[rows["trade_date"].isin(good)])
+            left -= set(parts[-1]["trade_date"])
+    return together(*parts)
 
 
 def hour(x: object) -> pd.Timestamp | None:
