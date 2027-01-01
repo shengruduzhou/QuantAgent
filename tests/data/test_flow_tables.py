@@ -331,7 +331,7 @@ PERIOD = ("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-09")
 
 
 @pytest.mark.parametrize("more", [(), ("--allow-quarantined", ""), ("--allow-quarantined", "  ")])
-@pytest.mark.parametrize(("what", "words"), [("fetch", PERIOD), ("build", PERIOD), ("check", PERIOD), ("again", PERIOD), ("evening", ("--day", "2024-10-09")),
+@pytest.mark.parametrize(("what", "words"), [("fetch", PERIOD), ("build", PERIOD), ("check", PERIOD), ("again", PERIOD), ("evening", ("--day", "2024-10-09")), ("margin", ("--day", "2024-10-10")),
                                              ("evening", ("--day", "2025-12-31"))])      # the last one looks back from behind the edge
 def test_a_quarantined_window_stays_shut_without_a_reason(script, closed, tmp_path, monkeypatch, what, words, more, capsys):
     days = pd.bdate_range("2024-09-02", "2024-10-31").append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
@@ -346,7 +346,7 @@ def test_a_quarantined_window_stays_shut_without_a_reason(script, closed, tmp_pa
     assert "QUARANTINE VIOLATION" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("what", ["fetch", "again", "evening"])
+@pytest.mark.parametrize("what", ["fetch", "again", "evening", "margin"])
 def test_the_access_is_written_down_before_the_first_question(script, closed, tmp_path, what):
     days = pd.bdate_range("2024-09-02", "2024-10-31").append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
@@ -358,7 +358,7 @@ def test_the_access_is_written_down_before_the_first_question(script, closed, tm
         def get_json(self, url, params=None):
             seen.append(len(closed))
             return super().get_json(url, params)
-    words = ("--day", "2024-10-09", "--table", "holders") if what in ("evening", "margin") else PERIOD if what == "again" else ("--table", "holders", "--start", "2024-09-30", "--end", "2024-11-01")
+    words = ("--day", "2024-10-10") if what == "margin" else ("--day", "2024-10-09", "--table", "holders") if what == "evening" else PERIOD if what == "again" else ("--table", "holders", "--start", "2024-09-30", "--end", "2024-11-01")
     script.run(what, "--allow-network", *words, "--allow-quarantined", "inputs", "--out", str(tmp_path / "out"), vendor=Watching([] if what == "margin" else [_notice("2024-10-08")]))
     assert seen and set(seen) == {1} and closed[0][4] == ("raw/access_log.jsonl" if what == "fetch" else "out/access_log.jsonl")
 
@@ -753,6 +753,58 @@ def test_an_evening_of_a_day_without_trading_is_refused(tonight):
     with pytest.raises(SystemExit) as refused:
         tonight(_all_rows(), f"{LAST} 22:00:00", day="2024-10-12")
     assert refused.value.code == 2
+
+
+SINCE = "2024-08-05"                                                                  # 70 days before the 14th
+
+
+@pytest.fixture
+def check(script, tonight, tmp_path):
+    """The monthly check on the morning of the 14th, against what was fetched once under raw/."""
+    days = [day for day in _before_all(NEXT) if day >= SINCE]
+    for day in days:
+        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, SIXTY, RZYE=1.0), "margin")
+
+    def run(change=lambda row: row, at=f"{NEXT} 10:00:00", serve=lambda answer, asked: answer):
+        rows = [new for day in days for row in _evening_rows("margin", day, SIXTY, RZYE=1.0) if (new := change(row))]
+        return (*tonight({"margin": rows}, at, NEXT, "margin", serve), rows, days)
+    return run
+
+
+def _before_all(day):
+    return [f"{d.date()}" for d in DAYS if f"{d.date()}" < day]
+
+
+def test_once_a_month_all_seventy_days_of_margin_are_compared(check):
+    code, said, vendor, _, days = check(lambda row: {**row, "RZYE": 2.0} if (row["SCODE"], row["DATE"][:10]) == ("600003", "2024-09-02") else row)
+    assert code == 0 and said["complete"] and list(said["sessions"]) == days and len(vendor.asked) == len(days) == said["requests"]
+    assert said["began"] == f"{NEXT}T10:00:00+08:00" and said["sessions"]["2024-09-02"]["changed"] == [{"row": "600003.SH 2024-09-02", "RZYE": [1.0, 2.0]}]
+    assert sum(len(one["changed"]) + len(one["gone"]) for one in said["sessions"].values()) == 1 and all(one["compared with"] for one in said["sessions"].values())
+
+
+@pytest.mark.parametrize(("codes", "complete"), [(SIXTY[:3], True), (SIXTY[:4], False)])
+def test_rows_that_are_gone_are_asked_for_again_at_once_and_named(check, codes, complete):
+    code, said, vendor, _, days = check(lambda row: None if row["SCODE"] in codes and row["DATE"][:10] == "2024-09-02" else row)
+    assert (code == 0) is said["complete"] is complete and len(vendor.asked) == len(days) + 1
+    assert said["sessions"]["2024-09-02"]["gone"] == [f"{name}.SH 2024-09-02" for name in codes]
+
+
+def test_a_check_that_was_cut_short_is_none(check):
+    code, said, vendor, _, days = check(serve=lambda answer, asked: {"message": "busy", "result": None} if asked > 5 else answer)
+    assert code == 4 and not said["complete"] and len(said["sessions"]) == 5 and "busy" in said["why not"]
+
+
+def test_what_a_check_found_goes_on_with_the_next_evening_and_only_once(check, tonight):
+    _evening(tonight, _all_rows())
+    _, _, _, margin, days = check(lambda row: {**row, "RZYE": 2.0} if row["DATE"][:10] == "2024-09-02" else row)
+    one = _evening(tonight, {**_all_rows(NEXT), "margin": margin}, NEXT)[1]["tables"]["margin"]
+    assert one["complete"] and one["settled"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == SINCE
+    named = sorted(path.split("_margin_")[1][:10] for path in one["files"])
+    assert named == days and sum(one["sessions"][day]["published"] for day in days) == len(days) - 1           # nothing to measure the first by
+    after = "2024-10-15"
+    rows = _all_rows(after)
+    one = _evening(tonight, {**rows, "margin": margin + _evening_rows("margin", NEXT, SIXTY)}, after)[1]["tables"]["margin"]
+    assert one["complete"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == LAST and len(one["files"]) == 2
 
 
 def test_an_evening_without_a_check_does_not_speak_of_one(tonight):

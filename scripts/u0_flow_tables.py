@@ -12,6 +12,8 @@
            07:30 the next morning: every call adds a reading and asks only for the tables that are not settled. Each call writes
            <day>_status_<time>.json, which says by the rules of ALPHA_C37 section 12 (supplements 1 and 2) for each table whether
            what was read is complete, for each session whether the source had published it, and what the readings were
+  margin   once a month: the margin numbers of the last 70 days before --day once more, compared with what was stored under --out
+           or --raw: OUT/<Beijing day>/<day>_whole_<time>.json. Changed numbers go on with the next evening
 
 For margin trading Shanghai's own files are fetched too: of the sessions the vendor lacks, and of 20 random others to compare.
 
@@ -388,6 +390,48 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     return 0 if complete else 4
 
 
+def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path, vendor: Vendor) -> int:
+    """Every session of margin of the 70 days before ``day`` once more, compared with the newest stored answer under ``out`` or ``raw``.
+
+    Changed numbers are named and go on with the next evening. Up to three rows may be gone, when a second reading right after
+    the first says the same; more, or a session that could not be read, and it does not count as a check."""
+    now = china_now()
+    table, last, folder, stamp, begun = TABLES["margin"], f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}", time.monotonic()
+    earlier = {}
+    for path in sorted(out.glob("*/*_margin_*.json.gz"), key=lambda path: (path.parent.name, path.name[-14:])):
+        earlier[days_of(path.name)[0]] = path
+    days = [f"{d.date()}" for d in sessions[(sessions >= day - LOOK_BACK) & (sessions < day)] if f"{d.date()}" not in table.gaps]
+    said, why, ended = {}, "", now
+    for d in days:
+        old = earlier.get(d) or (answer_path(raw, "margin", (d, d)) if answer_path(raw, "margin", (d, d)).exists() else None)
+        before = stored(old, "margin")["rows"] if old else []
+        try:
+            one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", stamp)
+            gone, changed, came = matched(table, before, one.rows)
+            if gone:                                 # read twice in a row: does the source say the same again?
+                one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", f"{int(stamp) + 1:06d}")
+                again, changed, came = matched(table, before, one.rows)
+                if sorted(named(table, row) for row in again) != sorted(named(table, row) for row in gone):
+                    why = f"{d}: two readings lack other rows"
+                gone = again
+        except DatacenterError as exc:
+            why = f"{d}: {exc}"
+            break
+        ended = one.ended
+        said[d] = {"rows": rows_by_day(table, one.rows).get(d, dict.fromkeys(PLACES, 0)), "file": one.path.relative_to(out).as_posix(), "compared with": str(old) if old else None,
+                   "gone": [named(table, row) for row in gone], "came": came,
+                   "changed": [{"row": named(table, a), **{c: [a[c], b[c]] for c in table.columns if a[c] != b[c]}} for a, b in changed]}
+    gone = sum(len(one["gone"]) for one in said.values())
+    why = why or (f"{gone} rows are gone" if gone > MAY_BE_GONE else "")
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"{last}_whole_{stamp}.json").open("x") as file:
+        json.dump({"day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
+                   "seconds": round(time.monotonic() - begun, 1), "sessions": said}, file, indent=1, ensure_ascii=False)
+    print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
+          f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, {time.monotonic() - begun:.0f} seconds {why}")
+    return 4 if why else 0
+
+
 def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, end: str, raw: Path, out: Path, access: dict | None) -> None:
     table, parts = TABLES[name], []
     for path in paths:
@@ -541,6 +585,8 @@ def main() -> int:
         vendor = Vendor(args.pace, args.failures)
         if args.what == "evening":
             return evening(names, sessions, day, args.out, vendor)
+        if args.what == "margin":
+            return margin_whole(sessions, day, args.out, args.raw, vendor)
         if args.what == "again":
             return again(names, start, end, args.raw, args.out, vendor)
         fill, compare = shanghai_days(sessions, start, end)
