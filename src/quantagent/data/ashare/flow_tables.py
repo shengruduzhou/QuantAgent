@@ -18,6 +18,7 @@ executives' trades lack the stocks that were delisted since, northbound holdings
 
 from __future__ import annotations
 
+import collections
 import io
 from dataclasses import dataclass, field
 from typing import Any
@@ -94,10 +95,12 @@ def windows(table: Table, sessions: pd.DatetimeIndex, start: str, end: str) -> l
     return [(max(f"{m.start_time.date()}", start), min(f"{m.end_time.date()}", end)) for m in months]
 
 
-def fetch(client: HttpClient, table: Table, start: str, end: str) -> list[dict[str, Any]]:
-    """All rows dated ``start`` to ``end`` as the vendor serves them."""
+def fetch(client: HttpClient, table: Table, start: str, end: str, *, empty_ok: bool | None = None) -> list[dict[str, Any]]:
+    """All rows dated ``start`` to ``end`` as the vendor serves them. A session of a table that has rows on every one may be
+    empty only where ``empty_ok`` says so: on the evening of a day whose figures come the next morning."""
     dated = f"({table.date}='{start}')" if table.by_session else f"({table.date}>='{start}')({table.date}<='{end}')"
-    return fetch_rows(client, table.report, table.columns, table.where + dated, table.key, empty_ok=not table.by_session)
+    return fetch_rows(client, table.report, table.columns, table.where + dated, table.key,
+                      empty_ok=not table.by_session if empty_ok is None else empty_ok)
 
 
 def normalise(table: Table, rows: list[dict[str, Any]], sessions: pd.DatetimeIndex, retrieved_at: str) -> pd.DataFrame:
@@ -159,6 +162,53 @@ def fill_gap(margin: pd.DataFrame, day: pd.Timestamp, shanghai: pd.DataFrame, se
     return rows.assign(trade_date=day, available_at=sessions[here + 1] + pd.Timedelta(hours=9), quality_status=RETRY_OK).reindex(columns=margin.columns)
 
 
+#: sessions 2020-01 to 2025-08 on which the collected tables lack an exchange (of 1,373): block trades and unusual trading none,
+#: institutions 10, margin none; holders 101 (Shanghai), and no row at all on 4. So holders ask for a row of either exchange
+_EITHER = {"RPT_SHARE_HOLDER_INCREASE"}
+#: margin: an exchange with fewer rows than this share of the session before has not finished publishing
+_WHOLE = 0.9
+
+
+def published(table: Table, rows: list[dict[str, Any]], asked: pd.DatetimeIndex, now: pd.Timestamp) -> dict[str, Any]:
+    """Whether the source holds the newest day that an evening needs: the last of ``asked``, of margin the one before it.
+
+    Only then does the absence of a stock mean that it had no event. ``now`` is when the rows were read. Of event tables it
+    must be 21:00 in Beijing or later, the hour from which history counts a day's rows as known. What this cannot see is an
+    exchange whose list is there in part; the same days are read again on the next evenings for that.
+    """
+    needed = asked[-2 if table.by_session else -1]
+    seen = collections.Counter((str(row[table.date])[:10], (_symbol(row[next(iter(table.columns))]) or "?")[-2:]) for row in rows)
+    days = {f"{day.date()}": {place: seen[f"{day.date()}", place] for place in ("SH", "SZ", "BJ")} for day in asked}
+    counts, before = days[f"{needed.date()}"], days[f"{asked[asked.get_loc(needed) - 1].date()}"]
+    lacking = [place for place in ("SH", "SZ") if not counts[place]]
+    known_from = (needed + pd.Timedelta(hours=21)).tz_localize("Asia/Shanghai")
+    if len(lacking) == 2 or (lacking and table.report not in _EITHER):
+        why = f"no row of {' and '.join(lacking)} for that day"
+    elif table.by_session and (part := [place for place in ("SH", "SZ") if counts[place] < _WHOLE * before[place]]):
+        why = f"{' and '.join(part)} has fewer than {_WHOLE:.0%} of the rows of the session before"
+    elif not table.by_session and now < known_from:
+        why = f"read before {known_from:%Y-%m-%d %H:%M} in Beijing: rows may still come"
+    else:
+        why = None
+    return {"day_needed": f"{needed.date()}", "published": why is None, "why": why or "the source holds that day", "rows": days}
+
+
+def difference(table: Table, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    """(stored answer, answer of today) for the same questions: how many rows came, went or changed, and in which columns."""
+    out, columns, examples = collections.Counter(), collections.Counter(), []
+    for old, new in pairs:
+        before, after = ({tuple(row[name] for name in table.key): row for row in answer["rows"]} for answer in (old, new))
+        gone, come = [key for key in before if key not in after], [key for key in after if key not in before]
+        changed = {key: [name for name in table.columns if before[key][name] != after[key][name]] for key in before if key in after}
+        changed = {key: names for key, names in changed.items() if names}
+        out.update({"rows then": len(before), "rows now": len(after), "added": len(come), "removed": len(gone), "changed": len(changed)})
+        columns.update(name for names in changed.values() for name in names)
+        examples += [{"added": after[key]} for key in come] + [{"removed": before[key]} for key in gone]
+        examples += [{"changed": list(map(str, key)), **{name: [before[key][name], after[key][name]] for name in names}} for key, names in changed.items()]
+    return {"answers": len(pairs), **{name: out[name] for name in ("rows then", "rows now", "added", "removed", "changed")},
+            "changed by column": dict(columns.most_common()), "examples": examples[:200]}
+
+
 def _symbol(code: Any) -> str | None:
     try:
         return canonical_symbol(code)
@@ -176,4 +226,4 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["SHANGHAI_FILE", "TABLES", "Table", "fetch", "fill_gap", "normalise", "shanghai_rows", "windows"]
+__all__ = ["SHANGHAI_FILE", "TABLES", "Table", "difference", "fetch", "fill_gap", "normalise", "published", "shanghai_rows", "windows"]

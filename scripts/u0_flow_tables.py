@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Collect the dated capital-flow and trading-event tables (quantagent.data.ashare.flow_tables).
 
-  fetch  store the vendor's answers, one file per session (margin) or month; continues where it stopped
-  build  once every answer is there, write one table and its manifest to a new folder
-  check  the data gates of ALPHA_C33 section 2 on a built folder: DIR/checks.json
+  fetch    store the vendor's answers, one file per session (margin) or month; continues where it stopped
+  build    once every answer is there, write one table and its manifest to a new folder
+  check    the data gates of ALPHA_C33 section 2 on a built folder: DIR/checks.json
+  again    ask once more what --raw holds of a period (of margin twenty random sessions), store it under --out and count the
+           rows that were added, removed or changed since: OUT/differences.json
+  evening  what the session --day needs: its rows and again those of the five sessions before, which may have come late.
+           OUT/<Beijing day of the retrieval>/, nothing overwritten. A status file says for each table whether the source
+           has published the day; only then does "no row" mean "no event"
 
 For margin trading Shanghai's own files are fetched too: of the sessions the vendor lacks, and of 20 random others to compare.
 
@@ -11,8 +16,11 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py build --start 2012-01-01 --end 2025-08-29 --out runtime/data/u0/flows/v1
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py check --start 2012-01-01 --end 2025-08-29 --out runtime/data/u0/flows/v1
 
-Rows of a quarantined window are neither requested nor built. Exit codes: 2 refused, 4 incomplete or a gate
-that did not pass, 73 another run is fetching.
+  AI_quant_venv/bin/python3 scripts/u0_flow_tables.py evening --allow-network --day 2025-08-27 --out runtime/data/u0/flows/_raw_present/evenings
+
+Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason, which goes to the
+access log. An entry there that touches the blinded window holds up its registered first read (fresh_blind_status.py). Exit
+codes: 2 refused, 4 incomplete, a gate that did not pass or a day that is not published yet, 73 another run is fetching.
 """
 from __future__ import annotations
 
@@ -21,6 +29,7 @@ import fcntl
 import gzip
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -31,11 +40,12 @@ import pandas as pd
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
-from quantagent.data.ashare import flow_checks  # noqa: E402
+from quantagent.backtest.quarantine import check_window, log_access, violation_message  # noqa: E402
+from quantagent.data.ashare import flow_checks, http  # noqa: E402
 from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
-from quantagent.data.ashare.flow_tables import SHANGHAI_FILE, TABLES, fetch, fill_gap, normalise, shanghai_rows, windows  # noqa: E402
+from quantagent.data.ashare.flow_tables import (  # noqa: E402
+    SHANGHAI_FILE, TABLES, difference, fetch, fill_gap, normalise, published, shanghai_rows, windows)
 from quantagent.data.ashare.http import HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
@@ -46,16 +56,32 @@ CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.
 MAX_FAILURES = 3
+REFUSED = re.compile(r"HTTP (401|403|429|501|555)\b")      # an answer that means: go away
+PACE = 1.0                                       # seconds between two requests to the vendor
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
+#: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
+INPUTS_ONLY = "input_collection_no_evaluation"
+#: sessions of margin that ``again`` asks for, and the sessions before the day that ``evening`` asks for once more
+ASKED_AGAIN, LATE = 20, 5
 
 
 def store(path: Path, rows: list, table: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} is there; an answer is never overwritten")
     partial = path.with_name(f".{path.name}.tmp")
     answer = {"report": TABLES[table].report, "columns": list(TABLES[table].columns), "retrieved_at": utc_now(),
               "rows": [[row[name] for name in TABLES[table].columns] for row in rows]}
     partial.write_bytes(gzip.compress(json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode(), 6, mtime=0))
     os.replace(partial, path)
+
+
+def stored(path: Path, table: str) -> dict:
+    """An answer as it was stored: ``rows`` by the vendor's names, and ``retrieved_at``."""
+    answer = json.loads(gzip.decompress(path.read_bytes()))
+    if answer["report"] != TABLES[table].report or answer["columns"] != list(TABLES[table].columns):
+        raise SystemExit(f"{path} answers another question than the program asks today")
+    return {**answer, "rows": [dict(zip(answer["columns"], row)) for row in answer["rows"]]}
 
 
 def answer_path(raw: Path, table: str, window: tuple[str, str]) -> Path:
@@ -93,11 +119,16 @@ def fetch_shanghai(client: HttpClient, days: list[pd.Timestamp], raw: Path) -> i
     return 0
 
 
-def fetch_all(names: list[str], sessions: pd.DatetimeIndex, start: str, end: str, raw: Path) -> int:
-    client = HttpClient(timeout=30, max_attempts=3, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
-    lost = 0
+def vendor() -> HttpClient:
+    """One attempt for each question: what failed is asked again by the next run, and a refusal is not argued with."""
+    http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PACE
+    return HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+
+
+def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: Path, shanghai: list[pd.Timestamp]) -> int:
+    client, lost = vendor(), 0
     for name in names:
-        missing = [w for w in windows(TABLES[name], sessions, start, end) if not answer_path(raw, name, w).exists()]
+        missing = [w for w in wanted[name] if not answer_path(raw, name, w).exists()]
         print(f"{name}: {len(missing)} answers to fetch", flush=True)
         failures = 0
         for done, window in enumerate(missing, 1):
@@ -106,8 +137,8 @@ def fetch_all(names: list[str], sessions: pd.DatetimeIndex, start: str, end: str
             except DatacenterError as exc:
                 failures, lost = failures + 1, lost + 1
                 print(f"{name} {window[0]}: {exc}", flush=True)
-                if failures == MAX_FAILURES:
-                    print(f"stopped after {failures} failures in a row", flush=True)
+                if failures == MAX_FAILURES or REFUSED.search(str(exc)):
+                    print(f"stopped after {failures} failures in a row, the last one: {exc}", flush=True)
                     return 4
                 continue
             failures = 0
@@ -115,21 +146,69 @@ def fetch_all(names: list[str], sessions: pd.DatetimeIndex, start: str, end: str
             if done % 100 == 0 or done == len(missing):
                 print(f"{name}: {done} of {len(missing)}, now {window[0]}, {len(rows)} rows", flush=True)
     if "margin" in names:
-        fill, compare = shanghai_days(sessions, start, end)
-        lost += fetch_shanghai(client, fill + compare, raw)
+        lost += fetch_shanghai(client, shanghai, raw)
     return 4 if lost else 0
 
 
-def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, end: str, raw: Path, out: Path) -> None:
+def again(names: list[str], start: str, end: str, raw: Path, out: Path) -> int:
+    """Asks what ``raw`` holds of the period once more and compares the two answers row by row."""
+    wanted = {}
+    for name in names:
+        held = [tuple((path.name.removesuffix(".json.gz").split("_") * 2)[:2]) for path in sorted((raw / name).glob("*.json.gz"))]
+        held = [window for window in held if window[0] >= start and window[1] <= end]
+        if TABLES[name].by_session:
+            held = [held[i] for i in np.sort(np.random.default_rng(COMPARED_SEED).choice(len(held), min(ASKED_AGAIN, len(held)), replace=False))]
+        wanted[name] = held
+    code = fetch_all(names, wanted, out, [])
+    said = {name: difference(TABLES[name], [(stored(answer_path(raw, name, w), name), stored(answer_path(out, name, w), name))
+                                            for w in wanted[name] if answer_path(out, name, w).exists()]) for name in names}
+    (out / f"differences_{utc_now().replace(':', '')[:17]}.json").write_text(json.dumps(said, indent=1, ensure_ascii=False))
+    for name, one in said.items():
+        print(name, {key: value for key, value in one.items() if key != "examples"})
+    return code
+
+
+def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path) -> int:
+    """Everything a list of the evening of ``day`` needs from these tables, and for each whether it is there."""
+    here = sessions.get_loc(day)
+    asked, now = sessions[here - LATE:here + 1], pd.Timestamp.now(tz="Asia/Shanghai")
+    first, last, folder, stamp = f"{asked[0].date()}", f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
+    client, said, begun, failures = vendor(), {}, time.monotonic(), 0
+    for name in names:
+        table, rows, lost = TABLES[name], [], []
+        for window in [(f"{d.date()}",) * 2 for d in asked] if table.by_session else [(first, last)]:
+            if failures == MAX_FAILURES:
+                lost.append(f"{window[0]}: not asked, the source failed before")
+                continue
+            try:
+                found = fetch(client, table, *window, empty_ok=True)
+            except DatacenterError as exc:
+                lost.append(f"{window[0]}: {exc}")
+                failures = MAX_FAILURES if REFUSED.search(str(exc)) else failures + 1
+                continue
+            failures = 0
+            store(folder / f"{last}_{name}_{'_'.join(dict.fromkeys(window))}_{stamp}.json.gz", found, name)
+            rows += found
+        said[name] = published(table, rows, asked, now)
+        if lost:                                 # an answer that failed may hide the day or a part of it
+            said[name] |= {"published": False, "why": f"{len(lost)} questions without an answer", "not read": lost}
+        print(f"{name}: {'published' if said[name]['published'] else 'NOT PUBLISHED'} for {said[name]['day_needed']}; "
+              f"{said[name]['why']}", flush=True)
+    complete = all(one["published"] for one in said.values())
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"{last}_status_{stamp}.json").open("x") as file:
+        json.dump({"day": last, "complete": complete, "retrieved_at": utc_now(), "seconds": round(time.monotonic() - begun, 1), "tables": said},
+                  file, indent=1, ensure_ascii=False)
+    return 0 if complete else 4
+
+
+def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, end: str, raw: Path, out: Path, access: dict | None) -> None:
     table, parts = TABLES[name], []
     for path in paths:
-        answer = json.loads(gzip.decompress(path.read_bytes()))
-        if answer["report"] != table.report or answer["columns"] != list(table.columns):
-            raise SystemExit(f"{path} answers another question than the program asks today")
-        rows = [dict(zip(answer["columns"], row)) for row in answer["rows"]]
-        if not rows:                             # every month and session asked for has some
+        answer = stored(path, name)
+        if not answer["rows"]:                             # every month and session asked for has some
             raise SystemExit(f"{path} is an answer without rows")
-        parts.append(normalise(table, rows, sessions, answer["retrieved_at"]))
+        parts.append(normalise(table, answer["rows"], sessions, answer["retrieved_at"]))
     frame = pd.concat(parts, ignore_index=True)
     filled = shanghai_days(sessions, start, end)[0] if name == "margin" else []
     for day in filled:
@@ -147,12 +226,21 @@ def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, 
                "unusable_rows": int(frame["quality_status"].ne("OK").sum()),
                "sessions_the_vendor_lacks": [f"{day.date()}" for day in filled],
                "vintage_note": "the vendor's rows of today; whether an old row was corrected later is not recorded",
-               }).write(out / f"{name}_manifest.json")
+               **({"quarantine_access": access} if access else {})}).write(out / f"{name}_manifest.json")
     print(f"{name}: {len(frame)} rows, {frame['symbol'].nunique()} stocks, {day.min().date()} to {day.max().date()} -> {target}")
 
 
-def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: str, end: str) -> int:
-    panel = panel_rows(data, start, end, ["symbol", "trade_date", "close", "amount"])
+def other_panel(paths: list[Path], start: str, end: str) -> pd.DataFrame:
+    """Daily rows of days that the certified panels do not reach or that are quarantined, from the tables named on the command line."""
+    rows = pd.concat([pd.read_parquet(path, columns=["symbol", "trade_date", "close", "amount"]) for path in paths], ignore_index=True)
+    if rows.duplicated(["symbol", "trade_date"]).any():
+        raise SystemExit("the tables of --panel hold a stock-day twice")
+    return rows[rows["trade_date"].between(start, end) & rows["symbol"].str.fullmatch(flow_checks.A_SHARE).fillna(False)]
+
+
+def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: str, end: str, panels: list[Path] | None = None,
+          access: dict | None = None) -> int:
+    panel = other_panel(panels, start, end) if panels else panel_rows(data, start, end, ["symbol", "trade_date", "close", "amount"])
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "delisting_date"])
     delisted = set(master.loc[master["delisting_date"].notna(), "symbol"])
     margin = pd.read_parquet(out / "margin.parquet")
@@ -168,7 +256,8 @@ def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: s
         found[f"{name} delisted present"] = flow_checks.delisted_present(table, TABLES[name].columns[TABLES[name].date], panel, delisted)
     passed = all(gate["passed"] for gate in found.values())
     (out / "checks.json").write_text(json.dumps({"passed": passed, "tables": {p.stem: hash_file(p) for p in sorted(out.glob("*.parquet"))},
-                                                 "panels": panel_hashes(data), "gates": found}, indent=1, ensure_ascii=False))
+                                                 "panels": {str(path): hash_file(path) for path in panels} if panels else panel_hashes(data),
+                                                 **({"quarantine_access": access} if access else {}), "gates": found}, indent=1, ensure_ascii=False))
     for name, gate in found.items():
         print("PASS " if gate["passed"] else "FAIL ", name, {k: v for k, v in gate.items() if k != "passed"})
     return 0 if passed else 4
@@ -176,28 +265,49 @@ def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: s
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("what", choices=["fetch", "build", "check"])
+    parser.add_argument("what", choices=["fetch", "build", "check", "again", "evening"])
     parser.add_argument("--table", action="append", choices=list(TABLES), help="default: all, the small ones first")
-    parser.add_argument("--start", required=True)
-    parser.add_argument("--end", required=True)
+    parser.add_argument("--start", help="first day, for all but evening")
+    parser.add_argument("--end", help="last day, for all but evening")
+    parser.add_argument("--day", help="evening: the session")
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument("--calendar", type=Path, default=CALENDAR)
-    parser.add_argument("--out", type=Path, help="new folder for the built tables")
+    parser.add_argument("--out", type=Path, help="new folder for the built tables, or the folder for the answers of again and evening")
     parser.add_argument("--data", type=Path, default=REPO / "runtime/data")
+    parser.add_argument("--panel", type=Path, action="append", help="check: daily rows (symbol, trade_date, close, amount) instead of "
+                        "the certified panels, which are never read inside a quarantined window; may be given again")
+    parser.add_argument("--allow-quarantined", metavar="REASON", help="fetch or build days of a quarantined window "
+                        "(configs/quarantined_windows.json); needs a reason, which the access log keeps. Inputs only, nothing is evaluated")
     args = parser.parse_args()
-    start, end = (f"{pd.Timestamp(day).date()}" for day in (args.start, args.end))
-    if hit := check_window(start, end):
-        parser.error(violation_message(start, end, hit))
+    if (args.day is None) == (args.what == "evening") or (args.what != "evening" and None in (args.start, args.end)):
+        parser.error("evening goes with --day, the others with --start and --end")
+    start, end = (f"{pd.Timestamp(day).date()}" for day in ((args.day, args.day) if args.day else (args.start, args.end)))
     names = args.table or [*(name for name in TABLES if name != "margin"), "margin"]
     sessions = require_covers(pd.read_parquet(args.calendar), pd.Timestamp(end) + pd.Timedelta(days=15))
+    if args.what == "evening":
+        if pd.Timestamp(end) not in sessions:
+            parser.error(f"{end} is no session")
+        start = f"{sessions[sessions.get_loc(pd.Timestamp(end)) - LATE].date()}"
+    hit, reason = check_window(start, end), (args.allow_quarantined or "").strip()
+    if hit and not reason:
+        parser.error(violation_message(start, end, hit))
+    if args.what in ("fetch", "again", "evening") and not args.allow_network:
+        parser.error("refusing to touch the network without --allow-network")
+    if args.what in ("again", "evening") and args.out is None:
+        parser.error(f"{args.what} needs --out, the folder for its answers")
+    if args.what == "again" and args.out.resolve() == args.raw.resolve():
+        parser.error("again compares two folders: --out is the one that it reads")
+    if args.what == "check" and (args.out is None or not args.out.is_dir()):
+        parser.error("check needs --out, the folder of the built tables")
+    if args.what == "check" and hit and not args.panel:
+        parser.error("check needs --panel for days of a quarantined window")
+    if args.what == "build" and (args.out is None or args.out.exists()):
+        parser.error("build needs --out, a folder that does not exist yet")
+    access = log_access(hit, reason, start, end, trust_class=INPUTS_ONLY) if hit else None
     if args.what == "check":
-        if args.out is None or not args.out.is_dir():
-            parser.error("check needs --out, the folder of the built tables")
-        return check(args.out, args.data, args.raw, sessions, start, end)
+        return check(args.out, args.data, args.raw, sessions, start, end, args.panel, access)
     if args.what == "build":
-        if args.out is None or args.out.exists():
-            parser.error("build needs --out, a folder that does not exist yet")
         paths = {name: [answer_path(args.raw, name, w) for w in sorted(windows(TABLES[name], sessions, start, end))]
                  for name in names}
         own = [shanghai_path(args.raw, day) for day in shanghai_days(sessions, start, end)[0] if "margin" in names]
@@ -207,18 +317,22 @@ def main() -> int:
             return 4
         args.out.mkdir(parents=True)
         for name in names:
-            build(name, paths[name], sessions, start, end, args.raw, args.out)
+            build(name, paths[name], sessions, start, end, args.raw, args.out, access)
         return 0
-    if not args.allow_network:
-        parser.error("refusing to touch the network without --allow-network")
-    args.raw.mkdir(parents=True, exist_ok=True)
-    with (args.raw / ".lock").open("w") as lock:
+    target = args.raw if args.what == "fetch" else args.out
+    target.mkdir(parents=True, exist_ok=True)
+    with (target / ".lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("another run is fetching")
             return 73
-        return fetch_all(names, sessions, start, end, args.raw)
+        if args.what == "evening":
+            return evening(names, sessions, pd.Timestamp(end), args.out)
+        if args.what == "again":
+            return again(names, start, end, args.raw, args.out)
+        fill, compare = shanghai_days(sessions, start, end)
+        return fetch_all(names, {name: windows(TABLES[name], sessions, start, end) for name in names}, args.raw, fill + compare)
 
 
 if __name__ == "__main__":

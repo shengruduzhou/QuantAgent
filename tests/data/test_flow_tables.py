@@ -8,6 +8,7 @@ import re
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -306,5 +307,225 @@ def test_a_check_says_which_tables_and_panels_it_was_made_with(script, tmp_path,
 def test_an_answer_comes_from_the_host_that_was_asked_and_has_a_limit(script, monkeypatch):
     asked = {}
     monkeypatch.setattr(script, "HttpClient", lambda **how: asked.update(how) or Vendor([], lambda answer, n: {"message": "refused", "result": None}))
-    assert script.fetch_all(["holders"], pd.bdate_range("2024-09-02", "2024-10-31"), "2024-09-02", "2024-09-30", Path("/nowhere")) == 4
+    assert script.fetch_all(["holders"], {"holders": [("2024-09-02", "2024-09-30")]}, Path("/nowhere"), []) == 4
     assert asked["follow_redirects"] is False and asked["max_bytes"] == 8 << 20
+
+
+@pytest.fixture
+def closed(script, monkeypatch):
+    """Everything from 2024-10-09 is quarantined; what the access log is given is kept here."""
+    window, log = SimpleNamespace(start=pd.Timestamp("2024-10-09"), end=pd.Timestamp("2027-12-31"), reason="a holdout", evidence="a file"), []
+    monkeypatch.setattr(script, "check_window", lambda start, end: window if pd.Timestamp(end) >= window.start else None)
+    monkeypatch.setattr(script, "log_access", lambda *what, **how: log.append((*what[1:], how["trust_class"])) or {"reason": what[1]})
+    return log
+
+
+PERIOD = ("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-09")
+
+
+@pytest.mark.parametrize("more", [(), ("--allow-quarantined", ""), ("--allow-quarantined", "  ")])
+@pytest.mark.parametrize("what", ["fetch", "build", "check"])
+def test_a_quarantined_window_stays_shut_without_a_reason(script, closed, tmp_path, what, more, capsys):
+    vendor = Vendor([])
+    with pytest.raises(SystemExit) as refused:
+        script.run(what, "--allow-network", *PERIOD, *more, vendor=vendor)
+    assert refused.value.code == 2 and not vendor.asked and not closed and not (tmp_path / "raw").exists()
+    assert "QUARANTINE VIOLATION" in capsys.readouterr().err
+
+
+def _notice(day, code="600519", **more):
+    return {**dict.fromkeys(TABLES["holders"].columns), "SECURITY_CODE": code, "NOTICE_DATE": f"{day} 00:00:00", "HOLDER_NAME": "a fund",
+            "DIRECTION": "减持", "CHANGE_NUM": 1.0, **more}
+
+
+def test_with_a_reason_it_is_fetched_and_built_and_the_access_is_written_down(script, closed, tmp_path):
+    vendor = Vendor([_notice("2024-09-30"), _notice("2024-10-08"), _notice("2024-10-10")])
+    with pytest.raises(SystemExit):
+        script.run("fetch", *PERIOD, "--allow-quarantined", "inputs", vendor=vendor)         # the network is another question
+    assert not closed
+    assert script.run("fetch", "--allow-network", *PERIOD, "--allow-quarantined", " inputs ", vendor=vendor) == 0
+    assert closed == [("inputs", "2024-09-30", "2024-10-09", "input_collection_no_evaluation")]
+    assert script.run("build", *PERIOD, "--allow-quarantined", "inputs", "--out", str(tmp_path / "v1")) == 0 and len(closed) == 2
+    assert len(pd.read_parquet(tmp_path / "v1/holders.parquet")) == 2
+    assert json.loads((tmp_path / "v1/holders_manifest.json").read_text())["extra"]["quarantine_access"] == {"reason": "inputs"}
+    clean = ("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-08")
+    assert script.run("fetch", "--allow-network", *clean, "--allow-quarantined", "inputs", vendor=vendor) == 0 and len(closed) == 2
+    assert script.run("build", *clean, "--out", str(tmp_path / "v2")) == 0
+    assert "quarantine_access" not in json.loads((tmp_path / "v2/holders_manifest.json").read_text())["extra"]
+
+
+def test_a_check_inside_a_quarantined_window_takes_its_prices_from_the_named_table(script, closed, tmp_path, monkeypatch):
+    out, data, panel = tmp_path / "v1", tmp_path / "data", tmp_path / "days.parquet"
+    out.mkdir()
+    (data / "u0").mkdir(parents=True)
+    pd.DataFrame({"symbol": ["600000.SH"], "delisting_date": [pd.NaT]}).to_parquet(data / "u0/security_master.parquet")
+    for name in TABLES:
+        pd.DataFrame({"symbol": ["600000.SH"], "quality_status": ["OK"]}).to_parquet(out / f"{name}.parquet")
+    pd.DataFrame({"symbol": ["600000.SH", "600000.SH", "510050.SH"], "trade_date": pd.to_datetime(["2024-10-09", "2024-10-10", "2024-10-09"]),
+                  "close": 1.0, "amount": 2.0}).to_parquet(panel)
+    seen = []
+    for gate in ("margin_complete", "same_as_exchange", "delisted_present"):
+        monkeypatch.setattr(script.flow_checks, gate, lambda *args: {"passed": True})
+    monkeypatch.setattr(script.flow_checks, "same_prices", lambda table, rows: seen.append(rows) or {"passed": True})
+    monkeypatch.setattr(script, "panel_rows", lambda *args: pytest.fail("the certified panels are not read in there"))
+    period = ("--start", "2024-09-30", "--end", "2024-10-09", "--allow-quarantined", "inputs", "--out", str(out), "--data", str(data))
+    with pytest.raises(SystemExit) as refused:
+        script.run("check", *period)
+    assert refused.value.code == 2 and not closed
+    assert script.run("check", *period, "--panel", str(panel)) == 0
+    assert all(rows[["symbol", "trade_date"]].astype(str).values.tolist() == [["600000.SH", "2024-10-09"]] for rows in seen) and seen
+    said = json.loads((out / "checks.json").read_text())
+    assert said["panels"] == {str(panel): script.hash_file(panel)} and said["quarantine_access"] == {"reason": "inputs"}
+    with pytest.raises(SystemExit, match="twice"):
+        script.run("check", *period, "--panel", str(panel), "--panel", str(panel))
+
+
+@pytest.mark.parametrize(("error", "asked"), [("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
+def test_a_refusal_ends_the_run_at_once_and_other_failures_after_three(script, error, asked):
+    class Refusing(Vendor):
+        def get_json(self, url, params=None):
+            self.asked.append(params)
+            return FetchOutcome(ok=False, endpoint=url, retry_class="TRANSIENT", error=error)
+    vendor = Refusing([])
+    assert script.run("fetch", "--allow-network", "--table", "margin", "--start", "2024-09-27", "--end", "2024-10-11", vendor=vendor) == 4
+    assert len(vendor.asked) == asked
+
+
+def test_the_vendor_is_asked_at_most_once_a_second_and_once(script, monkeypatch):
+    how = {}
+    monkeypatch.setattr(script, "HttpClient", lambda **words: how.update(words))
+    monkeypatch.setitem(script.http.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
+    script.vendor()
+    assert script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 1.0 and how["max_attempts"] == 1
+
+
+def test_asked_again_the_rows_that_came_went_or_changed_are_counted(script, tmp_path):
+    period = ("--table", "holders", "--start", "2024-09-01", "--end", "2024-10-31")
+    then = [_notice("2024-09-27", "600000"), _notice("2024-09-27", "600519"), _notice("2024-10-08", "000001", HOLD_RATIO=5.0)]
+    assert script.run("fetch", "--allow-network", *period, vendor=Vendor(then)) == 0
+    now = [then[0], {**then[2], "HOLD_RATIO": 4.0}, _notice("2024-10-09", "000002"), _notice("2024-10-10", "000002")]
+    held = {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.gz")}
+    with pytest.raises(SystemExit):
+        script.run("again", "--allow-network", *period, "--out", str(tmp_path / "raw"), vendor=Vendor(now))
+    assert script.run("again", "--allow-network", *period, "--out", str(tmp_path / "later"), vendor=Vendor(now)) == 0
+    said = json.loads(next((tmp_path / "later").glob("differences_*.json")).read_text())["holders"]
+    assert {name: said[name] for name in ("answers", "rows then", "rows now", "added", "removed", "changed")} == {
+        "answers": 2, "rows then": 3, "rows now": 4, "added": 2, "removed": 1, "changed": 1}
+    assert said["changed by column"] == {"HOLD_RATIO": 1} and {"HOLD_RATIO": [5.0, 4.0]}.items() <= said["examples"][-1].items()
+    assert held == {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.gz")}
+
+
+def test_of_margin_the_same_twenty_sessions_are_asked_again(script, monkeypatch, tmp_path):
+    days = [f"{day.date()}" for day in pd.bdate_range("2024-01-01", periods=50)]
+    for day in days:
+        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _margin(CODES[:1], day), "margin")
+    vendor = Vendor([row for day in days for row in _margin(CODES[:1], day)])
+    monkeypatch.setattr(script, "HttpClient", lambda **how: vendor)
+    (tmp_path / "later").mkdir()
+    assert script.again(["margin"], "2024-01-05", "2024-12-31", tmp_path / "raw", tmp_path / "later") == 0
+    asked = [re.search(r"'([\d-]+)'", one["filter"]).group(1) for one in vendor.asked]
+    assert len(asked) == 20 == len(set(asked)) and min(asked) >= "2024-01-05" and set(asked) <= set(days)
+
+
+EVENING = pd.bdate_range("2024-09-23", "2024-10-11")
+LAST = "2024-10-11"
+
+
+def _evening_rows(name, day, codes=("600519", "000001")):
+    table = TABLES[name]
+    return [{**dict.fromkeys(table.columns), **dict(zip(table.key, ["1"] * len(table.key))), next(iter(table.columns)): code, table.date: f"{day} 00:00:00"}
+            for code in codes]
+
+
+@pytest.fixture
+def tonight(script, tmp_path, monkeypatch):
+    pd.DataFrame({"trade_date": EVENING.append(pd.DatetimeIndex(["2025-12-31"])), "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+
+    def run(rows, at="2024-10-11 21:30:05", table=(), day=LAST, serve=lambda answer, asked: answer):
+        tables = {TABLES[name].report: found for name, found in rows.items()}
+
+        class Tonight(Vendor):
+            def get_json(self, url, params=None):
+                self.rows = tables[params["reportName"]]
+                return super().get_json(url, params)
+        vendor = Tonight([], serve)
+        clock = type("Clock", (pd.Timestamp,), {"now": staticmethod(lambda tz=None: pd.Timestamp(at, tz="Asia/Shanghai"))})
+        monkeypatch.setattr(script.pd, "Timestamp", clock)
+        code = script.run("evening", "--allow-network", "--day", day, "--out", str(tmp_path / "out"),
+                          *(word for name in table for word in ("--table", name)), vendor=vendor)
+        monkeypatch.undo()
+        newest = max((tmp_path / "out").rglob("*_status_*.json"), key=lambda path: path.name)
+        return code, json.loads(newest.read_text()), vendor
+    return run
+
+
+def _all_rows(margin_until="2024-10-10"):
+    return {name: [row for day in EVENING for row in _evening_rows(name, f"{day.date()}") if name != "margin" or f"{day.date()}" <= margin_until]
+            for name in TABLES}
+
+
+def test_an_evening_takes_the_day_and_the_five_sessions_before_and_says_that_all_is_there(tonight, tmp_path):
+    code, said, vendor = tonight(_all_rows())
+    assert code == 0 and said["complete"] and said["day"] == LAST
+    assert {name: one["day_needed"] for name, one in said["tables"].items()} == {
+        **dict.fromkeys(("block_trades", "unusual", "institutions", "holders"), LAST), "margin": "2024-10-10"}
+    asked = {one["filter"] for one in vendor.asked if "DATE=" in one["filter"] and "SCODE>" not in one["filter"]}
+    assert asked == {f"(DATE='{day.date()}')" for day in EVENING[-6:]}                       # the day itself too: nothing yet, and no failure
+    assert said["tables"]["margin"]["rows"][LAST] == {"SH": 0, "SZ": 0, "BJ": 0}
+    assert all("2024-10-04')" in one["filter"] and f"<='{LAST}'" in one["filter"] for one in vendor.asked if "DATE=" not in one["filter"])
+    files = list((tmp_path / "out/2024-10-11").glob("*.gz"))
+    assert len(files) == 4 + 6 and all(json.loads(gzip.decompress(path.read_bytes()))["retrieved_at"] for path in files)
+
+
+def test_a_second_evening_run_overwrites_nothing(tonight, tmp_path):
+    tonight(_all_rows())
+    first = {path: path.read_bytes() for path in (tmp_path / "out").rglob("*.json*")}
+    assert tonight(_all_rows(), at="2024-10-11 23:10:00")[0] == 0
+    assert len(list((tmp_path / "out/2024-10-11").glob("*.json*"))) == 2 * len(first)
+    assert all(path.read_bytes() == held for path, held in first.items())
+    with pytest.raises(FileExistsError):
+        tonight(_all_rows())
+
+
+@pytest.mark.parametrize(("name", "leave", "why"), [
+    ("block_trades", lambda row: row["TRADE_DATE"][:10] != LAST, "no row of SH and SZ"),
+    ("unusual", lambda row: row["TRADE_DATE"][:10] != LAST or row["SECURITY_CODE"] != "000001", "no row of SZ"),
+    ("holders", lambda row: row["NOTICE_DATE"][:10] != LAST, "no row of SH and SZ"),
+    ("margin", lambda row: row["DATE"][:10] != "2024-10-10", "no row of SH and SZ"),
+    ("margin", lambda row: row["DATE"][:10] != "2024-10-10" or row["SCODE"] != "600519", "no row of SH")])
+def test_a_table_without_rows_of_the_day_is_not_published(tonight, name, leave, why):
+    rows = _all_rows()
+    rows[name] = list(filter(leave, rows[name]))
+    code, said, _ = tonight(rows)
+    assert code == 4 and not said["complete"] and why in said["tables"][name]["why"]
+    assert [n for n, one in said["tables"].items() if not one["published"]] == [name]
+
+
+def test_one_exchange_is_enough_for_notices_and_a_part_of_margin_is_not(tonight):
+    rows = _all_rows()
+    rows["holders"] = [row for row in rows["holders"] if row["NOTICE_DATE"][:10] != LAST or row["SECURITY_CODE"] == "000001"]
+    assert tonight(rows)[0] == 0
+    many = [f"{600000 + n}" for n in range(20)] + ["000001"]
+    rows["margin"] = [row for day in EVENING[:-1] for row in _evening_rows("margin", f"{day.date()}", many if day < EVENING[-2] else many[3:])]
+    code, said, _ = tonight(rows, at="2024-10-11 22:00:00")
+    assert code == 4 and "SH has fewer than 90%" in said["tables"]["margin"]["why"]
+
+
+def test_before_nine_in_the_evening_an_event_table_is_not_final(tonight):
+    code, said, _ = tonight(_all_rows(), at="2024-10-11 20:59:59")
+    assert code == 4 and {name for name, one in said["tables"].items() if one["published"]} == {"margin"}
+    assert "read before 2024-10-11 21:00" in said["tables"]["unusual"]["why"]
+
+
+def test_a_question_without_an_answer_is_not_a_day_without_events(tonight):
+    code, said, vendor = tonight(_all_rows(), table=("margin",), serve=lambda answer, asked: {"message": "busy", "result": None} if asked == 1 else answer)
+    one = said["tables"]["margin"]
+    assert code == 4 and not one["published"] and one["why"] == "1 questions without an answer" and "busy" in one["not read"][0]
+    code, said, vendor = tonight(_all_rows(), at="2024-10-11 22:00:00", serve=lambda answer, asked: {"message": "busy", "result": None})
+    assert code == 4 and len(vendor.asked) == 3 and "not asked" in said["tables"]["margin"]["not read"][0]
+
+
+def test_an_evening_of_a_day_without_trading_is_refused(tonight):
+    with pytest.raises(SystemExit) as refused:
+        tonight(_all_rows(), day="2024-10-12")
+    assert refused.value.code == 2
