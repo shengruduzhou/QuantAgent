@@ -1,6 +1,6 @@
 # ALPHA_C37 预注册 — 混合多因子模型：公开文献的指标、公司财报、资金与持有人、自己找到的因子，合成一个模型
-状态：**草案，未登记**。写于 2026-12-27 清晨，ALPHA_C33 第一轮的裁决出来之前；作者没有看过任何一轮的结果，也没有计算过 §3 任何一项与收益的关系。
-§1–§8 在第一轮裁决之前写定；裁决之后只可更正错字与事实。还没有程序，所以有几样要到登记时才填，它们全部列在 §9，并写明只能凭什么来定。登记前须经统计与代码两方审计。
+**状态：REGISTERED**（2027-01-02，前面各轮的裁决写入台账之后、本轮算出任何收益之前；§1–§9 与 `EXPERIMENT_LEDGER.md` 所记定稿提交逐字相同）。写于 2026-12-27 清晨，ALPHA_C33 第一轮的裁决出来之前；作者没有看过任何一轮的结果，也没有计算过 §3 任何一项与收益的关系。
+§1–§8 在第一轮裁决之前写定；裁决之后只可更正错字与事实。写作时还没有程序，所以有几样留到登记之前才定，它们全部列在 §9，并写明只能凭什么来定。统计与代码两方审计见 §12。登记之后 §1–§10 与 §11 的输入不再改动。
 
 ## 1. 问题、来由、轮次
 **问题**：把六类信息合成一个选股模型——公司财报、公开文献里的价量与风险指标、日内成交、资金流与持有人和公告、自己找到的因子、市场状态——扣除成本后是否跑赢 R0，多出多少；每一类各贡献多少。
@@ -121,12 +121,58 @@
 前面某一轮没有裁决时，在这里各写一行，句首为“ALPHA_C34 没有裁决：”“ALPHA_C35 问题一 没有裁决：”或“ALPHA_C35 问题二 没有裁决：”，后面是原因；没有写原因的，程序等它。
 校准、“两遍”的记录或三份截断日证明做成之后，它们所依据的程序文件又有改动的，每个文件在这里写一行：行首是反引号括起的路径，接全角括号里这个文件现在的 sha256 的前 12 位，接一个冒号，然后写改了什么、为什么它们仍然算数；没有写的，或写完之后文件又改过的，程序不运行。“开始”之前，校准与“两遍”所依据的文件有改动就重做；只有改动不可能影响任何数字、并在人造数据上证明改动前后得分逐位相同的，才可以只写一行，行中须有“逐位相同”四字。对照 ④ 做不到逐位相同时，在这里另起一行，句首为“两遍不逐位相同而无法改正：”，后面照 `twice` 打印的写明每个模型的年份、多少格不同、最大相差多少，再以“试过：”写明试过什么。
 
+ALPHA_C35 问题二 没有裁决：按它 §5 在第一轮裁决之前写死的表，落在写明“不运行”的一格；没有试过，不占试验数。
+
 | 输入 | sha256 |
 |---|---|
+| first round | 157e9fefccd4bbd065920ff626d105954c09c1a522ffa8df8b7983912d6f6f28 |
+| calibration | 151f997484a8a677a5acceff8d188363708267a7187e8d552b444aa5f67f3ff5 |
+| labels | b2539935ee62be93a523f4ed06187ff3d0bf59e9fb7607e2acc72175d0e96049 |
+| quarantine | 79c1f33c1d4968cfa26b22f96a72187cf93cae7069a8d987a3c7a9dbc6eae69c |
+| control 4 | e953b59ad5d5be43205dd4f8ec88dd9cc913eed055911ee16c2ec90cf4ad75d9 |
+| price steps that differ | 808b8ca29427e5e76ca4a490922a99f5da1ae64debec19dd93eab27565cfc65e |
+| price steps that differ, manifest | 863fbb9757748f047d540714c88f261c63c7a427368351aaa831c4d9e5feb8ea |
+| panel from 2012-01-04 | 183026a2c512155fe1422b2102179bb49c9a39ec3f07612afb1b5540a0685175 |
+| panel from 2016-01-04 | ce4510b18b517e993a6e2644756dd0db965ad1f6b0cc1e20d24bb9cf2fa80b30 |
+| base features | 5efaeab1e3ce777dc769e731ff8352b5272a228a7601f707e834a44bb7fc3dc9 |
+| alpha101 | a62ff7571f46d5c103e9740d4ff1fba35ed5acfb7f90d71376b2aa881fbc9bf8 |
+| gtja191 | d5fb170227df2c2a277c075bf9fe273b80bf46f26f561be33f85378072d9aa4c |
+| share capital | 457564722f3f1b5a5b99444eaf604188ab9fc4238b37f5d14e59fbbd4d22f0a3 |
+| industry | 8073d05d742393d37a31ce3984e820c41a116aaf4f3cd2e9b6e4cc8beb83b3c9 |
+| security master | d0bd61a7b4d2f7beda9314cbbd48929c4c32749f794402bcefd8672e96253f12 |
+| trading calendar | eea3e0ef0a541a62d13d997eae28273b94b7f2a0a4e669b94fb843cc32942050 |
+| margin | bd1192252cb5b0d3be60ad9842d0da8e864187b6ad8590feae40f8d4d0be6ef9 |
+| block_trades | 69df3f1d5a74b59c8c1b2cc9d23f4335a5cb98f3cc05e6cb262b54f8a6d43532 |
+| unusual | db11653dc4a354e369f96579be7bcd3111ff67d971b74bc321109f4e9c29b6dc |
+| institutions | a66390d4910a34dd4f7f5ae065906d2866de8f7b4ec11bf71a713d8aee53f0a0 |
+| holders | 0169bb556386004c9e2c408048f7f9a0defabf9c9ca3f4a97fc8d027624e095d |
+| minute bars | 8c0370ead0a65730b5e41b6a25ef5b004f32cee080e9e5f8862ef11386bfca9d |
+| company items | 96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c |
+| company manifest | f7fdf711a9d45f233a126e71f7fa661cb158b9c0831aa17b9e342a43f09d81d0 |
+| published items | 96d98685f5e5bdb19cbd2acb9c30e2e2650bab94994c309305986a79a1d73086 |
+| holders of 丁 | 99cd5bba42725edafbc82b9be56ae72ca5ebdc1bc0fdc76cdf2330afc2d3ffff |
+| gates, company | 8c57a329490b8a8e0fc094384a7c5bfc6b4153e2076e0eadc3daede321d8f48d |
+| gates, published | 1f8cedc889de43313517bd259e76ca2c35aad3119187663ad8d3db5a7287cdd4 |
+| corporate actions | 4ddf92bb6b408cf5fcabf796808b2e306d2d9f050a9485f48c65c8b79c5b0c02 |
+| catalogue | 2b56ffaf36dae6fcf8e91aa877983ebbb30db18ff195e853c3cf0496f6954d8f |
+| takes part | 42c171621099416aa898e5097b82e303570016f2a2d1a43ddd81d93132f82f19 |
+| proof, library | 4404ed011f7f15710b90bc9862b6367bc7cffc222fc128cafdaee5bb993eee25 |
+| proof, company | 566c62b6cdcb7cadfe13dae7d757eb51866c5134a5ea91355bfe7850c273a06b |
+| proof, published | 0d1f13b6d85db9e32b8a1a37be081532afcc5a2b167dc2b703791a530a2c5656 |
+| evidence, holders_number_change | d2f92449bc7e88321f79f3d896b72ffc163c3973309a4e6640112c8b38256091 |
+| evidence, value_per_holder | d2f92449bc7e88321f79f3d896b72ffc163c3973309a4e6640112c8b38256091 |
+| evidence, report_earlier | d2f92449bc7e88321f79f3d896b72ffc163c3973309a4e6640112c8b38256091 |
+| evidence, reduction_running | f70cd4a03cd6bbdee3ac7c5bf2fba4f440a6545fede79f2b8a71adf7b2a836cf |
+| evidence, company_buying | f70cd4a03cd6bbdee3ac7c5bf2fba4f440a6545fede79f2b8a71adf7b2a836cf |
+| evidence, inquiry | f70cd4a03cd6bbdee3ac7c5bf2fba4f440a6545fede79f2b8a71adf7b2a836cf |
+| evidence, investigation | f70cd4a03cd6bbdee3ac7c5bf2fba4f440a6545fede79f2b8a71adf7b2a836cf |
+| evidence, industry_attention | b7f9ef17713a1e3531eeae5bde97ce4b49197773808c5ec0447a0cb18728d704 |
 
 | 台账 | 登记时 |
 |---|---|
 | path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |
+| entries | 60 |
+| last hash | 43d6bc8c3322c08c8971dce5a27606c8d49bfc3144548b45b2beb086e70db148 |
 
 ## 12. 修订记录
 - 2026-12-27 清晨：初稿（`f65e4716`），写于第一轮裁决之前，没有看过任何收益。
@@ -281,6 +327,10 @@
   （2）**全部拟合从头再做一遍，得分逐位相同**（1 月 2 日 00:20 至 1 月 2 日 02:50）：七年、10 种得分，87,070,080 格，没有一格不同。记录 `twice.json` 的 sha256 为 `e953b59ad5d5be43205dd4f8ec88dd9cc913eed055911ee16c2ec90cf4ad75d9`，登记时照存为 `configs/alpha_c37_twice.json`。
   （3）**一次事故，已复原。** 1 月 2 日 02:00:14 至 02:01:25，另一个程序的测试代码经由符号链接把登记的输入 `u0/pit/corporate_actions.parquet` 写成了空表。随即由存下的原始答复（5,773 份，57,632 行）重建，sha256 与登记的相同（`4ddf92bb…`）。
     本轮的程序只核对这个文件的哈希，不读它的内容；逐次重做当时正在拟合 2024 年，不读任何原始表。同日起，登记过的输入与结果文件都去掉了写权限。
+- 2027-01-02，**登记**。输入、程序、校准、预演、“两遍”与两方审阅见上面各条；§1–§10 一字不改。
+  （1）§11 的 42 个输入由 `check` 逐一列出后填入，台账当时 60 条。`pin` 记下第一轮的 103 个文件；单独做的对照①读过的 94 个逐一相同。
+  （2）登记时更正 §7 的两个举例，§1–§9 一字不改，规则不变：台账当时的累计数为 321，因为 ALPHA_C35 问题二按它 §5 的表没有运行；本轮 11 次，之后为 332（不是 339）。同理，“至少一次碰巧有效”的上限按三轮计为 7.5%（不是 10%）。
+  （3）从分支 `cycle33/hybrid-run` 的检出运行：程序文件与提交 ac11da5e 逐一相同，只多登记的文字与三个设置文件（第一轮的哈希、校准、“两遍”的记录）。运行时另设环境变量 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`：只改显存的分配方式，`versions` 不记，所以写在这里。
 
 ## 13. 出处
 每一处由文献调查的七名读者打开原文摘录，另两名核对者把 229 处引文重新打开：200 处属实，27 处说得过头，1 处说错，1 处打不开；下表已照他们的更正写。设计没有因此改动。
