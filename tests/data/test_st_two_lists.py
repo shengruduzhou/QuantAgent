@@ -1,0 +1,378 @@
+"""ENG_ST36: the ST state of a session from two vendors' name lists, on a made-up market.
+
+The register was last read on 2026-12-22 05:00 China time; every list and capture is invented.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from quantagent.data.ashare import st_sz_backup as backup
+from quantagent.data.ashare import st_two_lists as rule
+from quantagent.data.ashare.st_announcements import Calendar
+from quantagent.data.providers.st_pit import HistoricalSTCoverageError
+from tests.data.test_st_sz_backup import NAMES, Market
+
+CAL = Calendar.from_dates(pd.bdate_range("2026-11-02", "2027-12-31").difference([pd.Timestamp("2027-01-01")]))
+DAY = pd.Timestamp("2026-12-22")                                     # a Tuesday
+
+
+def _list(taken: str, evening=False, **names) -> pd.DataFrame:
+    return pd.DataFrame({"symbol": [f"{s[1:]}.SZ" for s in names], "name": list(names.values()),
+                         "taken": pd.Timestamp(taken), "evening": evening})
+
+
+# --- which list speaks for which session ---------------------------------------
+
+@pytest.mark.parametrize(("session", "taken", "speaks"), [
+    ("2026-12-22", "2026-12-23 05:01", True),
+    ("2026-12-22", "2026-12-22 05:01", False),       # the morning of the session still shows the day before
+    ("2026-12-22", "2026-12-22 14:59", False),
+    ("2026-12-22", "2026-12-22 16:06", True),
+    ("2026-12-22", "2026-12-23 05:59", True),
+    ("2026-12-22", "2026-12-23 06:00", False),       # may already show the names of 12-23
+    ("2026-12-25", "2026-12-26 11:00", True),        # a Saturday speaks for its Friday
+    ("2026-12-25", "2026-12-28 05:01", True),
+    ("2026-12-31", "2027-01-01 05:01", True),        # a holiday
+    ("2026-12-31", "2027-01-05 05:01", False)])
+def test_a_morning_list_speaks_for_the_session_that_closed_before_it(session, taken, speaks):
+    assert len(rule.morning_list(_list(taken, s1="a"), session, CAL)) == speaks
+
+
+def test_the_first_list_counts_so_that_a_later_one_changes_no_published_row():
+    lists = pd.concat([_list("2026-12-23 05:31", s1="ST甲"), _list("2026-12-23 05:01", s1="甲", s2="乙"),
+                       _list("2026-12-22 05:01", s1="ST甲")])
+    assert rule.morning_list(lists, DAY, CAL)["name"].tolist() == ["甲", "乙"]
+    assert rule.morning_list(lists, CAL.sessions[-1], CAL).empty              # no next session: nothing is known
+
+
+@pytest.mark.parametrize(("taken", "good"), [
+    ("2026-12-22 15:00", True), ("2026-12-22 23:59", True), ("2026-12-22 14:59", False),
+    ("2026-12-23 00:01", False)])                    # a capture made the day after is not of that evening
+def test_a_capture_counts_only_from_the_evening_itself(taken, good):
+    assert rule.of_the_evening(_list(taken, True, s1="a"), DAY) is good
+
+
+# --- what two names show ---------------------------------------------------------
+
+def _shown(evening, morning) -> bool | None:
+    """The state of one stock; None: no row. A second stock keeps both lists in existence."""
+    lists = [_list("2026-12-22 17:13", True, s9="其他", **({} if evening is None else {"s1": evening})),
+             _list("2026-12-23 05:01", s9="其他", **({} if morning is None else {"s1": morning}))]
+    marks = rule.shown(pd.concat(lists, ignore_index=True), DAY, CAL)
+    assert marks["9.SZ"] == False  # noqa: E712
+    return bool(marks["1.SZ"]) if "1.SZ" in marks.index else None
+
+
+@pytest.mark.parametrize(("evening", "morning", "state"), [
+    ("甲", "甲", False), ("ST甲", "ST甲", True), ("*ST甲", "ST甲", True), ("SST甲", "S*ST甲", True),
+    ("ST甲", "甲", None), ("甲", "*ST甲", None),                       # they differ: no row, whoever is right
+    (None, "甲", None), ("甲", None, None), (" ", "甲", None), ("甲", "", None), ("甲", None, None),
+    ("XDST甲", "ST甲", True), ("ＸＤ＊ＳＴ甲", "* S T 甲", True), ("DR*ST甲", "XR*ST甲", True),
+    ("NST甲", "CST甲", True), ("XD中国平", "中国平安", False), ("N甲", "甲", False),
+    ("甲退", "退市甲", False), ("甲ST", "甲ST", False)])
+def test_a_row_needs_both_lists_to_show_the_same_state(evening, morning, state):
+    assert _shown(evening, morning) is state
+
+
+def test_a_stock_shown_twice_with_different_states_gets_no_row():
+    lists = pd.concat([_list("2026-12-22 17:13", True, s1="甲"), _list("2026-12-23 05:01", s1="甲"),
+                       _list("2026-12-23 05:01", s1="ST甲")], ignore_index=True)
+    assert rule.shown(lists, DAY, CAL).empty
+
+
+def test_only_stocks_of_the_last_complete_read_are_carried():
+    table = pd.DataFrame({"symbol": ["old", "gone", "late"], "start_date": ["2026-01-05", "2026-01-05", "2026-12-23"],
+                          "end_date": ["2026-12-22", "2026-12-01", "2026-12-31"]})
+    assert rule.covered_on(table, DAY) == {"old"}
+
+
+# --- the commands ----------------------------------------------------------------
+
+class TwoLists(Market):
+    def __init__(self, root: Path, monkeypatch) -> None:
+        self.answers = True                                           # up to the last complete read
+        super().__init__(root, monkeypatch)
+        self.answers = False
+        for path in (self.pit / "_st_forward/instrument_snapshots").iterdir():
+            path.unlink()                                             # every test takes its own lists
+        self.names = importlib.import_module("u0_st_two_lists")
+        monkeypatch.setattr(self.names, "CONFIG", root / "two_lists.json")
+        monkeypatch.setattr(self.names, "PREREG", root / "registration.md")
+        self.switch(False)                                            # ENG_ST33 is off
+        self.allow()
+        self.verdict("PASS")
+
+    def allow(self, **changes) -> None:
+        self.names.CONFIG.write_text(json.dumps({"registration": "ENG_ST36", "enabled": True,
+                                                 "decision": "owner, test", **changes}))
+
+    def verdict(self, text: str) -> None:
+        self.cmd.HOME.mkdir(parents=True, exist_ok=True)
+        self.names.result_path().write_text(json.dumps({"verdict": text}))
+
+    def publish(self) -> int:
+        return self.names.cmd_publish(None)
+
+    def morning(self, day: str, names=None, clock="05:01:15", as_of=None) -> None:
+        """The refresh of ``day``: the name list is taken, then the sites refuse."""
+        instant = pd.Timestamp(f"{day} {clock}", tz="Asia/Shanghai").tz_convert("UTC")
+        self.run_at(instant.isoformat(), as_of=as_of or str((pd.Timestamp(day) - pd.Timedelta(days=1)).date()),
+                    names=names)
+
+    def crawl(self) -> None:
+        """cninfo refuses after the last read: the rule must not need a single announcement."""
+        if self.answers:
+            super().crawl()
+
+
+    def cninfo_answers(self) -> None:
+        """Once it does, ENG_ST31 reads that 000002.SZ is under a warning from 12-23 on."""
+        self.answers = True
+        self.notice("000002.SZ", "2026-12-22", "关于公司股票被实施其他风险警示的公告")
+
+
+@pytest.fixture()
+def market(tmp_path, monkeypatch):
+    return TwoLists(tmp_path, monkeypatch)
+
+
+def _refused(market, words: str) -> None:
+    assert market.publish() == 3 and market.files() == market.last_read
+    assert market.status()["state"] == "REFUSED" and market.status()["registration"] == "ENG_ST36"
+    assert any(words in r for r in market.status()["reasons"]), market.status()["reasons"]
+
+
+def _no_row(market, symbol, day) -> None:
+    with pytest.raises(HistoricalSTCoverageError):
+        market.st(symbol, day)
+
+
+ST = {"600001.SH": "ST邯钢"}
+
+
+def test_a_change_is_in_force_from_its_own_session_on_every_exchange(market):
+    """New names from 12-23: the list of that morning still shows the old ones, the evening the new ones."""
+    new = {"000002.SZ": "*ST万科", "600001.SH": "ST邯钢", "920001.BJ": "ST北一", "600002.SH": "齐鲁"}
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    market.capture("2026-12-23", new)
+    market.morning("2026-12-24", new)
+    assert market.publish() == 0
+    for symbol, name in new.items():
+        assert [market.st(symbol, d) for d in ("2026-12-22", "2026-12-23")] == [symbol == "600002.SH", "ST" in name]
+    table, book = pd.read_parquet(market.cmd.EVIDENCE), market.journal()
+    own = table[table["evidence_id"].eq("two_lists_ENG_ST36")]
+    assert set(own["symbol"]) == set(NAMES) and set(own["source"]) == {rule.SOURCE}
+    assert len(book) == 12 and set(book["registration"]) == {"ENG_ST36"} and set(book["quality_status"]) == {"UNCOMPARED"}
+    first = book[book["trade_date"].eq(DAY)].iloc[0]
+    assert first["name_list"].startswith("instruments_20261223T050115.parquet ") and "eod_snapshots/2026-12-22 " in first["name_list"]
+    assert first["retrieved_at"] == "2026-12-22T21:01:15+00:00" and "qt.gtimg.cn" in first["source_endpoint"]
+    manifest = json.loads(market.cmd.MANIFEST.read_text())["sz_backup"]
+    assert manifest["registration"] == "ENG_ST36" and manifest["rows"] == 12 and manifest["decision"] == "owner, test"
+
+
+def test_without_one_of_its_lists_a_session_has_no_row_and_the_others_keep_theirs(market):
+    market.capture("2026-12-22")
+    market.morning("2026-12-23", clock="16:06:52", as_of="2026-12-23")        # too late for 12-22
+    market.capture("2026-12-23")
+    market.morning("2026-12-24")                                              # and no capture of 12-24
+    market.morning("2026-12-25")
+    assert market.publish() == 0
+    assert market.status()["sessions_without_both_lists"] == ["2026-12-22", "2026-12-24"]
+    assert market.st("000004.SZ", "2026-12-23") is True
+    for day in ("2026-12-22", "2026-12-24"):
+        _no_row(market, "000004.SZ", day)
+    assert set(market.journal()["trade_date"]) == {pd.Timestamp("2026-12-23")}
+
+
+def test_a_stock_on_which_the_lists_differ_has_no_row_that_day_only(market):
+    market.capture("2026-12-22", ST)                                          # one day too early
+    market.morning("2026-12-23")
+    market.capture("2026-12-23", ST)
+    market.morning("2026-12-24", ST)
+    assert market.publish() == 0 and market.status()["unknown_securities"] == ["600001.SH"]
+    _no_row(market, "600001.SH", "2026-12-22")
+    assert market.st("600001.SH", "2026-12-23") is True and market.st("000001.SZ", "2026-12-22") is False
+
+
+def test_it_is_refused_when_switched_off_untested_or_without_a_session(market):
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    for change in ({"enabled": False}, {"decision": " "}, {"registration": "ENG_ST33"}):
+        market.allow(**change)
+        assert market.names.cmd_enabled(None) == 1 and market.publish() == 3 and market.files() == market.last_read
+    market.allow()
+    assert market.names.cmd_enabled(None) == 0
+    market.verdict("CANNOT_TELL")
+    _refused(market, "did not pass: CANNOT_TELL")
+    market.names.result_path().unlink()
+    _refused(market, "did not pass: NOT_RUN")
+    market.verdict("PASS")
+    market.read_register("20261223", "2026-12-22T21:02:30+00:00")             # the register was read after all
+    _refused(market, "already covers every session")
+
+
+def test_the_shipped_switch_is_off():
+    config = json.loads((Path(__file__).resolve().parents[2] / "configs/st_two_lists.json").read_text())
+    assert config == {"registration": "ENG_ST36", "enabled": False, "decision": ""}
+
+
+def test_a_damaged_capture_and_a_session_without_lists_refuse(market):
+    market.morning("2026-12-23")
+    _refused(market, "no session after the last complete read has both")
+    folder = market.capture("2026-12-22")
+    (folder / "security_evidence.parquet").write_bytes(b"damaged")
+    _refused(market, "2026-12-22 fails its hashes")
+
+
+def test_the_next_morning_starts_from_the_table_of_the_last_read_and_keeps_what_was_published(market):
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    assert market.publish() == 0
+    first = market.journal()
+    market.morning("2026-12-23", ST, clock="05:31:50")                        # a second attempt, another list
+    assert market.files() == market.last_read and market.publish() == 0       # `begin` took the rows out
+    pd.testing.assert_frame_equal(market.journal(), first)
+    market.capture("2026-12-23", ST)
+    market.morning("2026-12-24", ST)
+    assert market.publish() == 0 and len(market.journal()) == 12
+    (market.pit / "_st_forward/instrument_snapshots/instruments_20261223T050115.parquet").unlink()
+    market.morning("2026-12-24", ST, clock="05:31:50")
+    _refused(market, "was published as")                                      # the files no longer say so
+
+
+def test_one_wrong_row_ends_the_rule_and_is_left_to_the_correction(market):
+    """Both vendors showed the new name a day late; the register says so when it answers."""
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    market.capture("2026-12-23")
+    market.morning("2026-12-24")
+    assert market.publish() == 0
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00", extra=[("000002", "2026-12-23", "万科", "ST万科")])
+    market.morning("2026-12-25", {"000002.SZ": "ST万科"})
+    market.cninfo_answers()
+    # in a market of six the late list also makes ENG_ST31 withhold Shanghai and Beijing: uncompared
+    assert market.reconcile() == 3 and len(market.status()["wrong"]) == 1
+    status = market.status()
+    assert status["state"] == "ENDED" and status["registration"] == "ENG_ST36"
+    assert [w["symbol"] for w in status["wrong"]] == ["000002.SZ"] and market.st("000002.SZ", "2026-12-23") is True
+    book = market.journal()
+    assert len(backup.wrong_rows(book)) == len(backup.wrong_rows(book, "ENG_ST36")) == 1
+    assert backup.wrong_rows(book, "ENG_ST33").empty                          # a later registration may start anew
+    market.capture("2026-12-25", {"000002.SZ": "ST万科"})
+    market.morning("2026-12-28", {"000002.SZ": "ST万科"})
+    _refused(market, "ENG_ST36 ended: 1 published rows were wrong")
+
+
+def test_the_register_confirms_the_rows_and_the_table_is_the_registers_again(market):
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    assert market.publish() == 0
+    market.read_register("20261224", "2026-12-23T21:00:30+00:00")
+    market.morning("2026-12-24")
+    assert market.reconcile() == 0
+    assert set(market.journal()["quality_status"]) == {"CONFIRMED"} and market.status()["state"] == "NOT_IN_USE"
+    assert not pd.read_parquet(market.cmd.EVIDENCE)["evidence_id"].eq(rule.EVIDENCE_ID).any()
+
+
+def test_the_health_record_says_that_it_is_in_use_and_names_no_limit(market, monkeypatch, tmp_path):
+    health = importlib.import_module("fresh_blind_healthcheck")
+    (tmp_path / "configs").mkdir()
+    for name in ("st_two_lists", "st_sz_backup"):
+        (tmp_path / f"configs/{name}.json").write_text('{"enabled": true}')
+    panel = tmp_path / "panel.parquet"
+    pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [DAY], "is_st": [False]}).to_parquet(panel)
+    for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
+        monkeypatch.setattr(health, name, value)
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    assert market.publish() == 0
+    seen = health.st_register_check(pd.Timestamp("2026-12-23 08:00", tz="Asia/Shanghai"))
+    assert seen["status"] == "WARN" and "ST_TWO_LISTS_IN_USE 1 sessions" in seen["detail"]
+    assert seen["evidence"]["limit"] is None and "backup_ends" not in seen["evidence"]
+
+
+# --- the replay --------------------------------------------------------------------
+
+def _truth(*states, symbol="1.SZ") -> pd.DataFrame:
+    days = CAL.sessions[CAL.sessions >= "2026-12-21"][:len(states)]
+    return pd.DataFrame({"symbol": symbol, "trade_date": days, "truth": states})
+
+
+def _marks(*states, symbol="1.SZ") -> dict:
+    """From 12-22 on; None: no row."""
+    days = CAL.sessions[CAL.sessions >= "2026-12-22"]
+    return {d: pd.Series({symbol: s} if s is not None else {}, dtype=object) for d, s in zip(days, states)}
+
+
+@pytest.mark.parametrize(("marks", "wrong", "no_row", "changes", "late"), [
+    ((False, True, True), 0, 0, 1, 0),
+    ((False, False, True), 1, 0, 1, 0),              # both a day late
+    ((False, None, True), 0, 1, 1, 1),
+    ((True, True, True), 1, 0, 1, 0)])               # both a day early
+def test_the_replay_counts_wrong_rows_gaps_and_changes(marks, wrong, no_row, changes, late):
+    got = rule.score(_truth(False, False, True, True), _marks(*marks))
+    assert (got["sessions"], got["rows"]) == (3, 3)
+    assert (got["wrong"], got["no_row"], got["changes"], got["changes_without_row"]) == (wrong, no_row, changes, late)
+    assert got["by_exchange"]["SZ"]["wrong"] == wrong == len(got["wrong_rows"])
+
+
+def _parts(both=None, morning=None) -> dict:
+    good = {"wrong": 0, "no_row": 0, "changes_without_row": 0}
+    return {"both_lists": good | {"sessions": 4, "rows": 1000, "changes": 3} | (both or {}),
+            "morning_list": good | {"sessions": 24, "rows": 6000, "changes": 12} | (morning or {})}
+
+
+@pytest.mark.parametrize(("both", "morning", "said"), [
+    ({}, {}, "PASS"), ({"wrong": 1}, {}, "FAIL"), ({}, {"wrong": 1}, "FAIL"),
+    ({"wrong": 1, "sessions": 1}, {"sessions": 1}, "FAIL"),                   # an error is an error, however few days
+    ({"sessions": 2}, {}, "CANNOT_TELL"), ({"changes": 0}, {}, "CANNOT_TELL"),
+    ({}, {"sessions": 14}, "CANNOT_TELL"), ({}, {"changes": 9}, "CANNOT_TELL"),
+    ({"no_row": 5}, {"no_row": 30}, "PASS"), ({"no_row": 6}, {}, "FAIL"), ({}, {"no_row": 31}, "FAIL"),
+    ({"changes_without_row": 1}, {}, "FAIL"), ({}, {"changes_without_row": 1}, "PASS"),
+    ({}, {"changes_without_row": 2}, "FAIL")])
+def test_the_verdict(both, morning, said):
+    assert rule.verdict(_parts(both, morning)) == said
+
+
+def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be_published(market, monkeypatch, tmp_path):
+    """Dry run on invented lists: 12-22 to 12-24, one change on 12-23, one list that is late with it."""
+    cu = importlib.import_module("catchup_panel_chunked")
+    panel = tmp_path / "panel.parquet"
+    pd.DataFrame({"symbol": ["600001.SH"], "trade_date": [pd.Timestamp("2026-12-23")]}).to_parquet(panel)
+    monkeypatch.setattr(cu, "PANEL", panel)
+    monkeypatch.setattr(rule, "REPLAY_FROM", DAY)
+    monkeypatch.setattr(market.st31, "_git", lambda *args: "")
+    new = {"000002.SZ": "ST万科"}
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    market.capture("2026-12-23", {**new, **ST})                               # 600001.SH only in the evening list
+    market.morning("2026-12-24", new)
+    market.morning("2026-12-25", new)                                         # no capture of 12-24
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00", extra=[("000002", "2026-12-23", "万科", "ST万科")])
+    market.cninfo_answers()
+    market.st31.cmd_publish(argparse.Namespace(as_of=None))
+    market.names.result_path().unlink()
+    market.names.PREREG.write_text("状态：**草案，未登记**", encoding="utf-8")
+    with pytest.raises(SystemExit, match="is a draft"):
+        market.names.cmd_replay(None)
+    market.names.PREREG.write_text("状态：已登记", encoding="utf-8")
+    monkeypatch.setattr(market.st31, "_git", lambda *args: " M changed.py")
+    with pytest.raises(SystemExit, match="commit the code"):
+        market.names.cmd_replay(None)
+    monkeypatch.setattr(market.st31, "_git", lambda *args: "")
+    assert market.names.cmd_replay(None) == 3                                 # too few sessions to tell
+    report = json.loads(market.names.result_path().read_text())
+    both, morning = report["parts"]["both_lists"], report["parts"]["morning_list"]
+    assert report["verdict"] == "CANNOT_TELL" and report["sessions"] == ["2026-12-22", "2026-12-23", "2026-12-24"]
+    assert (both["sessions"], both["rows"], both["wrong"], both["changes"]) == (2, 12, 0, 1)
+    assert both["without_row"] == both["without_row_in_price_table"] == [["600001.SH", "2026-12-23", "UNKNOWN"]]
+    assert (morning["sessions"], morning["rows"], morning["wrong"], morning["no_row"]) == (3, 18, 0, 0)
+    with pytest.raises(SystemExit, match="runs once"):
+        market.names.cmd_replay(None)
