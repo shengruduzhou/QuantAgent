@@ -87,7 +87,7 @@ def test_every_reading_on_r29_made_with_a_wrong_input_says_which(quant_ui_settin
     overview = _overview(quant_ui_settings)
     void = {name for names in READS_AVERAGE_PRICE.values() for name in names}
     doubtful = {name for names in READS_VOLUME.values() for name in names} - void
-    assert (len(void), len(doubtful), len(rows)) == (43, 69, 241)
+    assert (len(void), len(doubtful), len(rows)) == (43, 73, 241)
     assert set(_of(overview, "average_price")) == void and set(_of(overview, "volume")) == doubtful
     assert set(_of(overview, None)) == {row["factor_name"] for row in rows} - void - doubtful
     assert {item["note"] for item in overview["factors"] if item["fault"] == "average_price"} == {
@@ -99,17 +99,15 @@ def test_every_reading_on_r29_made_with_a_wrong_input_says_which(quant_ui_settin
     assert measured == sorted(measured, key=[None, "volume", "average_price"].index)
 
 
-def test_on_a_later_panel_only_the_libraries_that_are_still_wrong_are_marked(quant_ui_settings, certified_panel, monkeypatch) -> None:
-    """From r33 on the factor files have both inputs on the scale of the prices; the CICC libraries take them from the traded shares."""
+def test_on_a_later_panel_no_reading_is_marked(quant_ui_settings, certified_panel, monkeypatch) -> None:
+    """From r33 on every library has both inputs on the scale of the prices."""
     later = CERTIFIED_DATASET.with_name("full_universe_r33")
     monkeypatch.setattr("services.quant_api.adapters.factors.CERTIFIED_DATASET", later)
     certified_panel.rename(certified_panel.with_name(later.name))
     _evaluate(quant_ui_settings, _every_factor(dataset=f"runtime/{later.as_posix()}/dataset.parquet"))
     overview = _overview(quant_ui_settings)
-    cicc = ("cicc_ashare80", "cicc_high_freq")
-    assert set(_of(overview, "average_price")) == {name for library in cicc for name in READS_AVERAGE_PRICE[library]}
-    assert set(_of(overview, "volume")) == {name for library in cicc for name in READS_VOLUME[library]}
-    assert {"alpha005", "alpha040", "gtja016"} < set(_of(overview, None))
+    assert _of(overview, "average_price") == [] and _of(overview, "volume") == []
+    assert {"alpha005", "alpha040", "gtja016", "cicc_mmt_vwap_gap", "cicc_close_volume_corr"} < set(_of(overview, None))
 
 
 def test_without_a_reading_the_reason_is_another(quant_ui_settings, certified_panel) -> None:

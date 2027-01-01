@@ -203,7 +203,7 @@
 | 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板：全市场的数字来自当天已发布的收盘快照 `eod_snapshots/published/<日期>`（只认用日期命名的文件夹），走势、行业和成交额榜来自本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件，不产生数据的两个也列出 |
 | 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
 | 市场情报 `/market-intelligence` | `/market/*` | 市场概况同首页；行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
-| 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 定义、公式和“越高表示什么”来自 `factor_notes.json`，由 `tests/quant_ui/test_factor_notes.py` 逐个和代码对，公式里相乘、相加或当条件的每一项都要提到；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
+| 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/factors/model-inputs`、`/jobs/factor-discovery`、`/register` | 定义、公式和“越高表示什么”来自 `factor_notes.json`，由 `tests/quant_ui/test_factor_notes.py` 逐个和代码对，公式里相乘、相加或当条件的每一项都要提到；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估。第二个视图 `?view=model` 是混合模型（ALPHA_C37）的输入：逐项和列数来自 `configs/alpha_c37_catalogue.csv`、`alpha_c37_own_columns.csv` 和 `scripts/e1_econ_test.py` 的名单，白话说明在 `model_input_notes.json`，数据表的状态读自各表旁的清单和检查文件，模型状态读自 `configs/register.json`；不放任何业绩数字 |
 | 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
 | 策略实验室 `/strategy` | `/strategies*`、`/jobs` | `runtime/strategies/<id>`，每次保存一个版本；预计时间取自以前跑完的任务 |
 | 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |

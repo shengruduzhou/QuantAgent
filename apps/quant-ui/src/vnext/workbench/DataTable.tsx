@@ -98,7 +98,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
     "data-selected": key === selected || undefined,
     "data-withdrawn": withdrawn?.(row) || undefined,
     onClick: onSelect ? (event: MouseEvent) => {
-      if ((event.target as Element).closest("a[href]")) return;
+      if ((event.target as Element).closest("a[href], details")) return; // a link leads elsewhere, a fold only opens
       onSelect(key);
       pressed(key, event.currentTarget);
     } : undefined,

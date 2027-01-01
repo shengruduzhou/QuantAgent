@@ -5,6 +5,13 @@ the volume and the turnover of a minute are used, because a live source serves t
 the price before it. "Continuous trading" is 09:31 to 14:57: Shenzhen closes with an auction, Shanghai since 2018-08-20.
 Returns inside the day start at the end of the first minute with a trade, mostly the opening auction: the step from
 yesterday's close is not part of them.
+
+The four hourly bars of ALPHA_C38 also use open, high and low. In each, the open is that of the first minute with a
+trade, the close that of the last, high and low are over the minutes with a trade; a bar without one has volume and
+amount 0 and no price. The source keeps prices in single precision: they are rounded to the third decimal here.
+A day on which any of these opens, highs, lows or closes is more than one fen outside the daily panel's low and high
+is not used at all (``outside_range``): the source has wrong numbers there. The panel's price never replaces one.
+Wrong numbers inside the panel's range cannot be found this way, nor can minutes that fall short of it.
 """
 from __future__ import annotations
 
@@ -15,6 +22,12 @@ MINUTES = 241
 #: number of a bar on that grid
 FIRST_HALF_HOUR, BEFORE_LAST_HALF_HOUR, LAST_CONTINUOUS = 30, 210, 237
 BUSIEST = 24                                     # a tenth of the minutes
+#: places of the four hourly bars on that grid: 09:30-10:30 with the opening auction, 10:31-11:30, 13:01-14:00, 14:01-15:00
+HOURS = ((0, 61), (61, 121), (121, 181), (181, MINUTES))
+BAR = ("open", "high", "low", "close", "volume", "amount")
+HOURLY = tuple(f"h{number}_{name}" for number in range(1, len(HOURS) + 1) for name in BAR)
+HOURLY_PRICES = tuple(name for name in HOURLY if name.split("_")[1] in ("open", "high", "low", "close"))
+RANGE_TOL = 0.0101                               # yuan, unadjusted: one fen and what a float adds to it
 SMART_SHARE = 0.2
 STATISTICS = {
     "auction_amount": "turnover of the opening auction",
@@ -58,28 +71,60 @@ def place(timestamp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return day, np.select([(m >= 570) & (m <= 690), (m >= 781) & (m <= 900)], [m - 570, m - 660], -1)
 
 
+def _grid(timestamp: np.ndarray):
+    """The days of the labels, the day of each, whether it is inside the hours, its cell, and how to fill days x MINUTES."""
+    day, at = place(timestamp)
+    days, row = np.unique(day, return_inverse=True)
+    inside, shape = at >= 0, (len(days), MINUTES)
+    cell = row[inside] * MINUTES + at[inside]
+
+    def put(values: pd.Series, empty: float) -> np.ndarray:
+        out = np.full(shape, empty)
+        out.flat[cell] = values.to_numpy(dtype=float)[inside]
+        return out
+    return days, row, inside, cell, put
+
+
 def sessions(bars: pd.DataFrame) -> dict[str, np.ndarray]:
     """``bars`` (timestamp, close, volume, turnover) of one stock as matrices, sessions x 241.
 
     A session without any trade is left out. ``complete``: every label once, one may be absent; no impossible number.
     """
-    day, at = place(bars["timestamp"].to_numpy())
-    days, row = np.unique(day, return_inverse=True)
-    inside, shape = at >= 0, (len(days), MINUTES)
-    cell = row[inside] * MINUTES + at[inside]
-    seen = np.bincount(cell, minlength=len(days) * MINUTES).reshape(shape)
-
-    def put(name: str, empty: float) -> np.ndarray:
-        out = np.full(shape, empty)
-        out.flat[cell] = bars[name].to_numpy(dtype=float)[inside]
-        return out
-    volume, turnover, close = put("volume", 0.0), put("turnover", 0.0), put("close", np.nan)
+    days, row, inside, cell, put = _grid(bars["timestamp"].to_numpy())
+    seen = np.bincount(cell, minlength=len(days) * MINUTES).reshape((len(days), MINUTES))
+    volume, turnover, close = put(bars["volume"], 0.0), put(bars["turnover"], 0.0), put(bars["close"], np.nan)
     traded = volume > 0
     possible = (volume >= 0).all(1) & (turnover >= 0).all(1) & (np.where(traded, close, 1.0) > 0).all(1)
     complete = possible & (np.bincount(row[~inside], minlength=len(days)) == 0) & (seen <= 1).all(1) & ((seen == 0).sum(1) <= 1)
     last = np.maximum.accumulate(np.where(traded, np.arange(MINUTES), traded.argmax(1)[:, None]), axis=1)
     price, some = np.take_along_axis(close, last, 1), traded.any(1)
     return {"day": days[some], "price": price[some].round(3), "volume": volume[some], "turnover": turnover[some], "complete": complete[some]}
+
+
+def hour_bars(bars: pd.DataFrame) -> pd.DataFrame:
+    """``bars`` (timestamp, open, high, low, close, volume, turnover) of one stock as one row per day: trade_date and ``HOURLY``.
+
+    Days without any trade are left out, as in ``sessions``. Whether a day may be used is not decided here.
+    """
+    days, _, _, _, put = _grid(bars["timestamp"].to_numpy())
+    volume, turnover = put(bars["volume"], 0.0), put(bars["turnover"], 0.0)
+    price = {name: put(bars[name], np.nan).round(3) for name in ("open", "high", "low", "close")}
+    traded, row = volume > 0, np.arange(len(days))
+    out = {"trade_date": days.astype("datetime64[ns]")}
+    for number, (start, stop) in enumerate(HOURS, 1):
+        mine = traded[:, start:stop]
+        some, first, last = mine.any(1), start + mine.argmax(1), stop - 1 - mine[:, ::-1].argmax(1)
+        values = (price["open"][row, first], np.where(mine, price["high"][:, start:stop], -np.inf).max(1),
+                  np.where(mine, price["low"][:, start:stop], np.inf).min(1), price["close"][row, last])
+        out |= {f"h{number}_{name}": np.where(some, value, np.nan) for name, value in zip(BAR, values)}
+        out |= {f"h{number}_volume": volume[:, start:stop].sum(1), f"h{number}_amount": turnover[:, start:stop].sum(1)}
+    return pd.DataFrame(out)[traded.any(1)].reset_index(drop=True)
+
+
+def outside_range(hours: pd.DataFrame, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+    """Which rows of hourly bars have an open, high, low or close more than one fen outside ``low`` to ``high``."""
+    prices = hours[list(HOURLY_PRICES)].to_numpy(dtype=float)
+    return (np.fmax.reduce(prices, axis=1) > high + RANGE_TOL) | (np.fmin.reduce(prices, axis=1) < low - RANGE_TOL)
 
 
 def live_bars(days: list[dict]) -> pd.DataFrame:
@@ -195,4 +240,5 @@ def compare(rows: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
         ["NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER"], "OK"), index=rows.index)
 
 
-__all__ = ["MINUTES", "STATISTICS", "comovement", "compare", "live_bars", "place", "sessions", "statistics", "stock_days"]
+__all__ = ["BAR", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "hour_bars", "live_bars",
+           "outside_range", "place", "sessions", "statistics", "stock_days"]

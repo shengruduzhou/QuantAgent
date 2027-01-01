@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import polars as pl
 
+from services.quant_api.adapters.model_result import published_result
 from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
 from services.quant_api.config import safe_project_path
@@ -528,6 +529,19 @@ def create_council_override(request: Request, body: CouncilOverrideRequest) -> d
 @router.get("/factors")
 def list_factors(request: Request) -> dict:
     return response(services(request).factors.overview())
+
+
+@router.get("/factors/model-inputs")
+def model_inputs(request: Request) -> dict:
+    """What goes into the hybrid model, item by item, and how far the data tables are."""
+    data, issues = services(request).model_inputs.view()
+    return response(data, issues=issues, status="partial" if issues else "ready")
+
+
+@router.get("/factors/model-result")
+def model_result(request: Request) -> dict:
+    """The one real test of the hybrid model; null while nothing is published."""
+    return response(published_result(services(request).backtests))
 
 
 @router.get("/factors/discoveries")

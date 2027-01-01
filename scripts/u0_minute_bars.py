@@ -11,15 +11,34 @@ verified by its sha256, and a session counts only where its volume and prices ar
 
     AI_quant_venv/bin/python3 scripts/u0_minute_bars.py build --start 2012-01-04 --end 2025-08-29 --out runtime/data/u0/minute_1m/v1
 
+With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 sections 2 and 3), to hourly_v2:
+
+    build   open, high, low, close (raw), volume (shares) and amount (CNY) of each; the days that the daily table did not accept
+            have no value, nor have those with an open, high, low or close of a bar more than one fen outside the daily
+            panel's low and high (status OTHER_RANGE, listed in OUT/set_aside.csv). Sorted by stock and day, written stock by stock
+    check   the data gates: OUT/checks.json and OUT/gates.json, the rows rebuilt for the cut days as OUT/cut_<day>.parquet,
+            the extreme values as OUT/extremes.json, and OUT/hourly_manifest.json when the first three gates pass. Gate 4 is
+            left unread (null): gates.json and checks.json say not passed, and the manifest's quality_status is unknown (failed
+            when another gate failed)
+    gates   when somebody has read the extreme values: gate 4 and the verdict of all gates into OUT/gates.json. --causes is
+            {"table_sha256": of the table, "extremes_sha256": of extremes.json, "values": [{"list": "price" or "share",
+            "symbol", "trade_date", "cause": why the value is that far out, "explained": false when no cause was found}]},
+            one for every value of the two lists. One value that is not explained fails gate 4. A check is read once. The same
+            verdict is then put into checks.json and the manifest; gates.json is the file that decides
+
 Rows of a quarantined window are not built. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
+import contextlib
+import fcntl
 import gzip
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -30,15 +49,18 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
 from quantagent.data.ashare import minute_bars  # noqa: E402
 from quantagent.data.ashare.flow_checks import A_SHARE, MIN_DELISTED_NAMES, PERIODS  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
-from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
+from quantagent.factors.fields import MINUTES, PANELS, SEASONING, panel_hashes, panel_rows  # noqa: E402
 
 REPO = "neigezhu/china-a-share-1min-ohlcv"
 REVISION = "ba589a11534825044fe5a6b84838f50ba8d8d188"
@@ -46,12 +68,31 @@ HOST = "https://huggingface.co"
 EXCHANGES = ("SH", "SZ")                         # Beijing: a tenth of the sessions is missing, and no test uses it
 FILE = re.compile(r"data/stock_1m/(SH|SZ)/(\d{6})\.parquet")
 MINUTE = ["timestamp", "close", "volume", "turnover"]
+HOUR_MINUTE = ["timestamp", "open", "high", "low", "close", "volume", "turnover"]
 RAW, OUT, DATA = (ROOT / "runtime/data" / part for part in ("u0/minute_1m/raw", "u0/minute_1m/v1", ""))
 LIVE = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
 MAX_FAILURES = 5                                 # in a row: the host has had enough of us
 #: share of the panel's traded stock-days with a usable row, in every year of an exchange and of the stocks delisted later in a period;
 #: share of these rows with the panel's turnover, where that was measured
 MIN_COVERED, MIN_SAME_TURNOVER = 0.98, 0.999
+
+HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v2"
+SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outside the panel's range, and the list of them
+#: the two lists of gate 4 that somebody reads, the file that holds them, and the count of bars the source contradicts itself in
+LISTS = {"price": "price of a bar to the day's close", "share": "share of a bar in the day's volume, one stock a date"}
+LIST_FILE, GATE_FOUR, OWN_RANGE = "extremes.json", "4 extreme values", "bars with open or close outside high and low"
+UNREAD, UNEXPLAINED = "gate_4_extreme_values_not_read", "gate_4_extreme_values_not_explained"
+#: the days of the cut-day proof and the sessions up to each that must not change (ALPHA_C38 section 3)
+CUT_DAYS, CUT_SESSIONS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"), 60
+STOCKS_PER_GROUP = 100                           # stocks in a row group of the hourly table
+#: lowest share of the scoring universe with hourly bars in any year from 2016; tolerance of sums of one source and of prices
+MIN_UNIVERSE, SUM_TOL, PRICE_TOL, EXTREMES = 0.60, 1e-9, 1e-6, 20
+#: what a row of the hourly table takes from the daily table. Its values are float64: a day's volume passes the 2**24 that
+#: single precision counts exactly, so that four bars would not add up, and a price would not be the minute file's
+DAILY = ["symbol", "trade_date", "quality_status", "available_at", "source", "source_endpoint", "retrieved_at"]
+TEXT = [name for name in DAILY if name not in ("trade_date", "available_at")]
+SCHEMA = pa.schema([("symbol", pa.string()), ("trade_date", pa.timestamp("ns")), *[(name, pa.float64()) for name in minute_bars.HOURLY],
+                    ("quality_status", pa.string()), ("available_at", pa.timestamp("ns")), *[(name, pa.string()) for name in TEXT[2:]]])
 
 
 def _open(url: str, timeout: float = 120):
@@ -189,6 +230,493 @@ def check(data: Path, out: Path, start: str, end: str) -> int:
     return 0 if passed else 4
 
 
+def daily_rows(data: Path, raw: Path, start: str, end: str, more: tuple[str, ...] = ()) -> pd.DataFrame:
+    """The daily table's rows of the range; refuses a quarantined one and a table that was not built from these minute files."""
+    if hit := check_window(start, end):
+        raise ValueError(violation_message(start, end, hit))
+    path = data / MINUTES
+    said = json.loads(path.with_name("intraday_manifest.json").read_text())["extra"]
+    if said["file_sha256"] != hash_file(path) or said["raw_manifest_sha256"] != hash_file(raw / "manifest.json"):
+        raise SystemExit(f"{path} is not the table its manifest describes, or was not built from the files of {raw}")
+    return pq.read_table(path, columns=[*DAILY, *more], read_dictionary=TEXT, filters=[("trade_date", ">=", pd.Timestamp(start)),
+                                                                                       ("trade_date", "<=", pd.Timestamp(end))]).to_pandas()
+
+
+def with_panel_range(daily: pd.DataFrame, data: Path, start, end) -> pd.DataFrame:
+    """The daily table's rows with the panel's low and high of the day, by which the range rule sets days aside."""
+    panel = panel_rows(data, f"{pd.Timestamp(start):%Y-%m-%d}", f"{pd.Timestamp(end):%Y-%m-%d}", ["symbol", "trade_date", "low", "high"])
+    panel = panel.assign(symbol=pd.Categorical(panel["symbol"], categories=daily["symbol"].cat.categories)).dropna(subset=["symbol"])
+    return daily.merge(panel.rename(columns={"low": "panel_low", "high": "panel_high"}), on=["symbol", "trade_date"], how="left", validate="one_to_one")
+
+
+def minutes_of(raw: Path, symbol: str, start, known: pd.Timestamp) -> pd.DataFrame:
+    """One stock's minutes from the day ``start`` that were known at ``known``."""
+    return pd.read_parquet(raw / symbol[-2:] / f"{symbol[:6]}.parquet", columns=HOUR_MINUTE,
+                           filters=[("timestamp", ">=", pd.Timestamp(start)), ("timestamp", "<=", known)])
+
+
+def one_hourly(job: tuple[str, pd.DataFrame], raw: Path, start, known: pd.Timestamp) -> pd.DataFrame:
+    symbol, days = job
+    found = minute_bars.hour_bars(minutes_of(raw, symbol, start, known)).set_index("trade_date")
+    accepted = days["quality_status"].eq("OK").to_numpy()
+    if not days.loc[accepted, "trade_date"].isin(found.index).all():
+        raise ValueError(f"{symbol}: an accepted day without a trade in the minutes of {raw}")
+    if days.loc[accepted, ["panel_low", "panel_high"]].isna().any(axis=None):
+        raise ValueError(f"{symbol}: an accepted day without a low and a high in the panel")
+    found = found.reindex(days["trade_date"])[list(minute_bars.HOURLY)]
+    aside = accepted & minute_bars.outside_range(found, days["panel_low"].to_numpy(), days["panel_high"].to_numpy())
+    values = found.to_numpy(copy=True)
+    values[~accepted | aside] = np.nan           # the panel's price never takes the place of one
+    rows = days[DAILY].astype(dict.fromkeys(TEXT, str)).reset_index(drop=True)
+    rows.loc[aside, "quality_status"] = SET_ASIDE
+    return pd.concat([rows, pd.DataFrame(values, columns=list(minute_bars.HOURLY))], axis=1)[SCHEMA.names]
+
+
+def write_hourly(raw: Path, daily: pd.DataFrame, target: Path, start, end, workers: int) -> None:
+    """The hourly rows of ``daily``'s stock-days from the minutes known at 22:00 of ``end``, sorted by stock and day."""
+    jobs = sorted(((str(symbol), days.sort_values("trade_date")) for symbol, days in daily.groupby("symbol", observed=True)), key=lambda job: job[0])
+    one = partial(one_hourly, raw=raw, start=start, known=pd.Timestamp(end) + pd.Timedelta(hours=22))
+    part, held = target.with_suffix(f".{os.getpid()}.part"), []
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool, pq.ParquetWriter(part, SCHEMA) as writer:
+        for number, frame in enumerate(pool.map(one, jobs), 1):
+            held.append(frame)
+            if number % STOCKS_PER_GROUP == 0 or number == len(jobs):
+                writer.write_table(pa.Table.from_pandas(pd.concat(held, ignore_index=True), schema=SCHEMA, preserve_index=False))
+                held = []
+    part.replace(target)
+
+
+def set_aside_days(table: Path) -> pd.DataFrame:
+    days = pq.read_table(table, columns=["symbol", "trade_date"], filters=[("quality_status", "=", SET_ASIDE)]).to_pandas()
+    return days.sort_values(["trade_date", "symbol"], ignore_index=True)
+
+
+def build_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
+    if out.exists():
+        raise SystemExit(f"{out} exists, and a table is never written over. If a stopped build left it (a .part file and no "
+                         f"hourly.parquet), delete {out} and start again; otherwise give another --out")
+    daily = with_panel_range(daily_rows(data, raw, start, end), data, start, end)
+    out.mkdir(parents=True)
+    table = out / "hourly.parquet"
+    write_hourly(raw, daily, table, start, end, workers)
+    set_aside_days(table).to_csv(out / ASIDE_FILE, index=False, date_format="%Y-%m-%d")
+    status = pq.read_table(table, columns=["quality_status"]).column("quality_status").to_pandas().value_counts().to_dict()
+    print(f"{len(daily)} rows of {daily['symbol'].nunique()} stocks -> {table}\n{status}")
+    return 0
+
+
+def add_up(job: tuple[int, pd.DataFrame, dict], raw: Path, table: Path, start: str, known: pd.Timestamp) -> collections.Counter:
+    """Gate 1 for the stocks of one row group, whose days are recomputed from the minutes by grouping them. Each file of
+    minutes is compared with the sha256 that the raw manifest gives for it."""
+    group, daily, hashes = job
+    found = collections.Counter()
+    for symbol, mine in pq.ParquetFile(table).read_row_group(group).to_pandas().groupby("symbol"):
+        found["raw files hashed"] += 1
+        found["raw files that are not the raw manifest's"] += int(hash_file(raw / symbol[-2:] / f"{symbol[:6]}.parquet") != hashes.get(symbol))
+        bars = minutes_of(raw, symbol, start, known).sort_values("timestamp", kind="stable")
+        bars = bars.assign(day=bars["timestamp"].dt.normalize())
+        total, trades = bars.groupby("day")[["volume", "turnover"]].sum(), bars[bars["volume"] > 0].groupby("day")
+        minutes = pd.DataFrame({"open": trades.head(1).set_index("day")["open"], "close": trades.tail(1).set_index("day")["close"],
+                                "high": trades["high"].max(), "low": trades["low"].min()})
+        days, mine = daily[daily["symbol"].eq(symbol)].set_index("trade_date"), mine.set_index("trade_date")
+        found["rows"] += len(mine)
+        found["rows twice"] += int(mine.index.duplicated().sum())
+        found["days of the daily table without a row"] += len(days.index.difference(mine.index))
+        found["rows without a day in the daily table"] += len(mine.index.difference(days.index))
+        found["days with a trade in the minutes and without a row"] += len(total.index[total["volume"] > 0].difference(mine.index))
+        mine = mine[~mine.index.duplicated()]
+        both = mine.index.intersection(days.index)
+        mine, days = mine.loc[both], days.loc[both]
+        aside = (mine["quality_status"].eq(SET_ASIDE) & days["quality_status"].eq("OK")).to_numpy()
+        differs = mine[DAILY[2:]].astype(str) != days[DAILY[2:]].astype(str)
+        differs.loc[aside, "quality_status"] = False
+        found["status or provenance not the daily table's"] += int(differs.any(axis=1).sum())
+        found["days set aside"] += int(aside.sum())
+        found["values that are infinite"] += int(np.isinf(mine[list(minute_bars.HOURLY)].to_numpy()).sum())
+        accepted = mine["quality_status"].eq("OK").to_numpy()
+        found["days not accepted"] += int((~accepted).sum())
+        found["days not accepted with a value"] += int(mine.loc[~accepted, list(minute_bars.HOURLY)].notna().any(axis=1).sum())
+        mine, days = mine[accepted], days[accepted]
+        found["accepted days"] += len(mine)
+        o, h, low, c, v, a = (mine[[f"h{k}_{name}" for k in (1, 2, 3, 4)]].to_numpy() for name in minute_bars.BAR)
+        minutes, total, every = minutes.reindex(mine.index), total.reindex(mine.index), np.arange(len(mine))
+        for name, value, wanted, tolerance in (
+                ("volume not the minutes'", v.sum(1), total["volume"], 0.0), ("amount not the minutes'", a.sum(1), total["turnover"], SUM_TOL),
+                ("volume not the daily table's", v.sum(1), days["volume"], SUM_TOL), ("amount not the daily table's", a.sum(1), days["amount"], SUM_TOL),
+                ("first open not the minutes'", o[every, np.isfinite(o).argmax(1)], minutes["open"], PRICE_TOL),
+                ("last close not the minutes'", c[every, 3 - np.isfinite(c[:, ::-1]).argmax(1)], minutes["close"], PRICE_TOL),
+                ("highest price not the minutes'", np.fmax.reduce(h, axis=1), minutes["high"], PRICE_TOL),
+                ("lowest price not the minutes'", np.fmin.reduce(low, axis=1), minutes["low"], PRICE_TOL)):
+            found[name] += int((~np.isclose(value, wanted.to_numpy(dtype=float), rtol=tolerance, atol=0.0)).sum())
+        found["bars"] += v.size
+        found["bars without a trade"] += int((v == 0).sum())
+        found["bars whose prices are there without a trade, or missing with one"] += int(((np.stack([o, h, low, c]) > 0) != (v > 0)).any(0).sum())
+        found["bars without volume and with amount"] += int(((v == 0) & (a != 0)).sum())
+        own = (np.fmin(o, c) < low) | (np.fmax(o, c) > h)
+        found[OWN_RANGE] += int(own.sum())
+        for year, number in zip(*np.unique(mine.index.year.to_numpy()[np.nonzero(own)[0]], return_counts=True)):
+            found[OWN_RANGE, int(year)] += int(number)
+    return found
+
+
+#: counts of gate 1 that say how much was looked at, or what the source holds; every other one must be zero
+COUNTED = ("rows", "accepted days", "days not accepted", "days set aside", "raw files hashed", "bars", "bars without a trade",
+           OWN_RANGE)
+
+
+def sum_gate(raw: Path, table: Path, daily: pd.DataFrame, start: str, end: str, workers: int) -> dict:
+    groups = [pq.ParquetFile(table).read_row_group(i, columns=["symbol"]).column("symbol").unique().to_pylist()
+              for i in range(pq.ParquetFile(table).num_row_groups)]
+    files = json.loads((raw / "manifest.json").read_text())["files"]
+    hashes = {f"{m[2]}.{m[1]}": entry.get("sha256") for name, entry in files.items() if (m := FILE.fullmatch(name))}
+    jobs = [(i, daily[daily["symbol"].isin(names)], {name: hashes.get(name) for name in names}) for i, names in enumerate(groups)]
+    one = partial(add_up, raw=raw, table=table, start=start, known=pd.Timestamp(end) + pd.Timedelta(hours=22))
+    found = collections.Counter()
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        for counts in pool.map(one, jobs):
+            found.update(counts)                 # keeps the counts that are zero
+    held = [name for names in groups for name in names]
+    found["stocks in two row groups"] = len(held) - len(set(held))
+    found["days of the daily table without a row"] += int((~daily["symbol"].isin(held)).sum())
+    out = {name: int(found[name]) for name in found if isinstance(name, str)}
+    years = {str(name[1]): int(found[name]) for name in sorted(found.keys() - out.keys(), key=str)}
+    return {"passed": out.get("accepted days", 0) > 0 and all(value == 0 for name, value in out.items() if name not in COUNTED), **out,
+            f"{OWN_RANGE}, by year": years}
+
+
+def bit_differences(one: pd.DataFrame, other: pd.DataFrame) -> dict:
+    """Columns that are not equal bit for bit, with the number of cells."""
+    one, other = (x.sort_values(["symbol", "trade_date"], ignore_index=True) for x in (one, other))
+    if len(one) != len(other) or list(one.columns) != list(other.columns):
+        return {"rows": [len(one), len(other)]}
+    out = {}
+    for name in one.columns:
+        x, y = one[name].to_numpy(), other[name].to_numpy()
+        differ = x.view(np.int64) != y.view(np.int64) if x.dtype == np.float64 == y.dtype else x != y
+        if differ.any():
+            out[name] = int(differ.sum())
+    return out
+
+
+def cut_gate(raw: Path, data: Path, daily: pd.DataFrame, table: Path, out: Path, start: str, end: str, workers: int) -> dict:
+    """Gate 3: the sessions up to each cut day, rebuilt from the rows known by 22:00 of that day, are those of the table."""
+    sessions, result = pd.DatetimeIndex(daily["trade_date"].unique()).sort_values(), {}
+    for day in CUT_DAYS:
+        cut = pd.Timestamp(day)
+        if not pd.Timestamp(start) <= cut <= pd.Timestamp(end):
+            result[day] = {"passed": False, "reason": "not in the built range"}
+            continue
+        window = sessions[sessions <= cut][-CUT_SESSIONS:]
+        known = daily[daily["trade_date"].ge(window[0]) & daily["available_at"].le(cut + pd.Timedelta(hours=22))]
+        path = out / f"cut_{day}.parquet"
+        write_hourly(raw, with_panel_range(known, data, window[0], cut), path, window[0], cut, workers)
+        rebuilt = pd.read_parquet(path)
+        differ = bit_differences(rebuilt, pd.read_parquet(table, filters=[("trade_date", ">=", window[0]), ("trade_date", "<=", cut)]))
+        result[day] = {"passed": not differ and len(window) == CUT_SESSIONS, "sessions": len(window), "rows": len(rebuilt),
+                       "differences": differ, "sha256": hash_file(path)}
+    return {"passed": all(one["passed"] for one in result.values()), **result}
+
+
+def universe_rows(data: Path, start: str, end: str) -> pd.DataFrame:
+    """The panel's rows, and which of them are in the scoring universe: the rule of ``factors.fields.build``."""
+    flags = ["is_st", "is_suspended", "buy_excluded"]
+    panel = panel_rows(data, start, end, ["symbol", "trade_date", "low", "high", "close", "volume", *flags, "delisting_writeoff"])
+    master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date", "delisting_date"])
+    master = master.drop_duplicates("symbol").set_index("symbol").reindex(panel["symbol"])
+    days = pd.read_parquet(data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
+    calendar, listed = pd.DatetimeIndex(days).sort_values().unique(), pd.to_datetime(master["listing_date"]).to_numpy(dtype="datetime64[ns]")
+    age = calendar.get_indexer(panel["trade_date"]) - calendar.searchsorted(listed)
+    inside = panel["volume"].gt(0).to_numpy() & (age >= SEASONING) & ~np.isnat(listed)
+    inside &= ~panel["delisting_writeoff"].fillna(False).astype(bool).to_numpy()
+    for name in flags:                           # unknown is not "no"
+        inside &= panel[name].astype(float).eq(0).to_numpy()
+    return panel[["symbol", "trade_date", "low", "high", "close", "volume"]].assign(age=age, inside=inside, later=master["delisting_date"].notna().to_numpy())
+
+
+def farthest(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Of accepted rows: each day's bar price farthest from its close, its bar with most of the volume, and the dates of
+    the days whose whole volume is in one bar."""
+    c, v = (rows[[f"h{k}_{name}" for k in (1, 2, 3, 4)]].to_numpy() for name in ("close", "volume"))
+    close = c[np.arange(len(rows)), 3 - np.isfinite(c[:, ::-1]).argmax(1)]
+    names = np.array([f"h{k}_{name}" for k in (1, 2, 3, 4) for name in ("open", "high", "low", "close")])
+    prices = rows[list(names)].to_numpy()
+    ratio = prices / close[:, None] - 1
+    most, share = np.nan_to_num(np.abs(ratio), nan=-1.0).argmax(1), v / v.sum(1, keepdims=True)
+    every, hour = np.arange(len(rows)), share.argmax(1)
+    keys = rows[["symbol", "trade_date"]].reset_index(drop=True)
+    price = keys.assign(column=names[most], value=prices[every, most], day_close=close, ratio=ratio[every, most])
+    volume = keys.assign(bar=hour + 1, share=share[every, hour], day_volume=v.sum(1))
+    return price, volume, keys.loc[share[every, hour] == 1, "trade_date"]
+
+
+def reason(raw: Path, row: dict, panel: pd.Series | None, bar: int, column: str | None) -> dict:
+    """What the minutes of an extreme day say about it."""
+    day = minutes_of(raw, row["symbol"], row["trade_date"], row["trade_date"] + pd.Timedelta(hours=22)).sort_values("timestamp", kind="stable")
+    place, traded = minute_bars.place(day["timestamp"].to_numpy())[1], day["volume"].to_numpy() > 0
+    first, stop = minute_bars.HOURS[bar - 1]
+    mine = day[traded & (place >= first) & (place < stop)]
+    said = {**row, "trade_date": f"{row['trade_date']:%Y-%m-%d}", "minutes with a trade": int(traded.sum()), "of them in the bar": len(mine)}
+    if panel is not None:
+        said |= {"panel low": float(panel["low"]), "panel high": float(panel["high"]), "sessions since listing": int(panel["age"])}
+    if not len(mine):                            # only a faulty table has a value here
+        return said | {"reason": "the table holds a value of a bar in which no minute traded"}
+    if column is None:
+        largest = mine.loc[mine["volume"].idxmax()]
+        said |= {"largest minute": f"{largest['timestamp']:%H:%M}", "its share of the day": float(largest["volume"] / day["volume"].sum())}
+        said["reason"] = ("the only hour with a trade" if len(mine) == traded.sum() else
+                          "one minute holds half of the day or more" if said["its share of the day"] >= 0.5 else "trading is crowded into this hour")
+        return said
+    name = column.split("_")[1]
+    at = mine.iloc[0] if name == "open" else mine.iloc[-1] if name == "close" else mine.loc[mine[name].idxmax() if name == "high" else mine[name].idxmin()]
+    said |= {"minute": f"{at['timestamp']:%H:%M}", "shares in that minute": int(at["volume"])}
+    inside = panel is not None and panel["low"] - minute_bars.TICK <= row["value"] <= panel["high"] + minute_bars.TICK
+    said["reason"] = ("a price of the day: inside the panel's low and high" if inside else
+                      "outside the panel's low and high, or no panel row: this minute price is not confirmed")
+    return said
+
+
+def short_of_the_panel(gaps: pd.DataFrame) -> dict:
+    """By exchange and year: on what share of the accepted days the minutes' highest price is below the daily panel's by
+    more than a tick, or their lowest above it, and by how much of the close. It describes the source; it is not a gate."""
+    out = {}
+    for (shenzhen, year), part in gaps.groupby(["shenzhen", "year"]):
+        one = {"accepted days": len(part)}
+        for side in ("highest", "lowest"):
+            hit = part[side].dropna()
+            one[side] = {"days": len(hit), "share": round(len(hit) / len(part), 4),
+                         "median bp": round(float(hit.median()), 1) if len(hit) else None, "largest bp": round(float(hit.max()), 1) if len(hit) else None}
+        out[f"{'SZ' if shenzhen else 'SH'} {year}"] = one
+    return out
+
+
+def required_years(end: str) -> range:
+    """The years that gate 5 must find covered."""
+    return range(2016, pd.Timestamp(end).year + 1)
+
+
+def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tuple[dict, dict, dict, dict]:
+    """Gate 4, the most extreme values with what the minutes say; gate 5, the coverage of the scoring universe; gate 6,
+    what no row may be; and how the highest and lowest prices of the minutes stand against the daily panel's."""
+    panel = universe_rows(data, start, end)
+    wanted = panel[panel["inside"] & panel["trade_date"].dt.year.ge(2016)]
+    years = [wanted["trade_date"].dt.year, wanted["later"]]
+    total, covered = wanted.groupby(years).size(), collections.Counter()
+    gaps, price, volume, whole = [], None, None, collections.Counter()
+    wrong, aside = collections.Counter(), []
+    held = pq.ParquetFile(table)
+    for group in range(held.num_row_groups):
+        rows = held.read_row_group(group).to_pandas()
+        late = (rows["available_at"] < rows["trade_date"] + pd.Timedelta(hours=15)) | (rows["available_at"] > rows["trade_date"] + pd.Timedelta(hours=22))
+        wrong["rows not available between the close and 22:00"] += int(late.sum())
+        aside.append(rows.loc[rows["quality_status"].eq(SET_ASIDE), ["symbol", "trade_date"]])
+        rows = rows[rows["quality_status"].eq("OK")]
+        if not len(rows):
+            continue
+        same = panel[panel["symbol"].isin(rows["symbol"].unique())]
+        hit = same[same["inside"] & same["trade_date"].dt.year.ge(2016)].merge(rows[["symbol", "trade_date"]], on=["symbol", "trade_date"])
+        covered.update(hit.groupby([hit["trade_date"].dt.year, hit["later"]]).size().to_dict())
+        both = rows.merge(same[same["volume"] > 0], on=["symbol", "trade_date"])
+        high = np.fmax.reduce(both[[f"h{k}_high" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
+        low = np.fmin.reduce(both[[f"h{k}_low" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
+        prices = both[list(minute_bars.HOURLY_PRICES)].to_numpy()
+        wrong["accepted days with a price more than one fen outside the panel's range"] += int(
+            ((np.fmax.reduce(prices, axis=1) > both["high"] + minute_bars.RANGE_TOL) | (np.fmin.reduce(prices, axis=1) < both["low"] - minute_bars.RANGE_TOL)).sum())
+        wrong["accepted days without a panel row"] += len(rows) - len(both)
+        gaps.append(pd.DataFrame({
+            "shenzhen": both["symbol"].str.endswith(".SZ"), "year": both["trade_date"].dt.year,
+            "highest": np.where(both["high"] - high > minute_bars.TICK, (both["high"] - high) / both["close"] * 1e4, np.nan),
+            "lowest": np.where(low - both["low"] > minute_bars.TICK, (low - both["low"]) / both["close"] * 1e4, np.nan)}))
+        one, other, dates = farthest(rows)
+        whole.update(f"{day:%Y-%m-%d}" for day in dates)
+        price = pd.concat([price, one]).sort_values("ratio", key=np.abs, ascending=False, kind="stable").head(EXTREMES)
+        volume = pd.concat([volume, other]).sort_values(["share", "day_volume"], ascending=False, kind="stable")
+        volume = volume.drop_duplicates("trade_date").head(EXTREMES)     # a halt of the market puts every stock at 1
+    listed = [part for part in (price, volume) if part is not None]
+    rows_of = panel[panel["symbol"].isin(pd.concat(listed)["symbol"] if listed else [])].set_index(["symbol", "trade_date"])
+
+    def look(row: dict, bar: int, column: str | None) -> dict:
+        key = (row["symbol"], row["trade_date"])
+        return reason(raw, row, rows_of.loc[key] if key in rows_of.index else None, bar, column)
+    price, volume = ([] if part is None else part.to_dict("records") for part in (price, volume))
+    extremes = {"price of a bar to the day's close": [look(row, int(row["column"][1]), row["column"]) for row in price],
+                "share of a bar in the day's volume, one stock a date": [look(row, int(row["bar"]), None) for row in volume],
+                "stock-days with all volume in one bar": {"count": sum(whole.values()), "dates with most": dict(whole.most_common(10))}}
+    against = {"by exchange and year": short_of_the_panel(pd.concat(gaps, ignore_index=True)) if gaps else {}}
+
+    def share(chosen) -> dict:
+        number, seen = int(total[chosen].sum()), sum(covered[key] for key in total[chosen].index)
+        return {"rows": number, "covered": round(seen / number, 4) if number else None}
+    by_year = {int(year): share(total.index.get_level_values(0) == year) for year in sorted(total.index.get_level_values(0).unique())}
+    later = {year: share((total.index.get_level_values(0) == year) & total.index.get_level_values(1).to_numpy(dtype=bool)) for year in by_year}
+    missing = [year for year in required_years(end) if year not in by_year]
+    coverage = {"passed": not missing and all(by_year[year]["covered"] >= MIN_UNIVERSE for year in required_years(end)),
+                "lowest allowed": MIN_UNIVERSE, "years without a row": missing, "by year": by_year, "stocks delisted later, by year": later,
+                "stocks delisted later": share(total.index.get_level_values(1).to_numpy(dtype=bool))}
+    aside = pd.concat(aside, ignore_index=True).sort_values(["trade_date", "symbol"], ignore_index=True)
+    listed = pd.read_csv(table.with_name(ASIDE_FILE), parse_dates=["trade_date"])
+    pairs = [set(zip(part["symbol"], part["trade_date"])) for part in (aside, listed)]
+    wrong["set aside in the table and not in the list, or the reverse"] = len(pairs[0] ^ pairs[1]) + abs(len(listed) - len(aside))
+    what = {"passed": all(value == 0 for value in wrong.values()), **{name: int(value) for name, value in wrong.items()},
+            "days set aside": len(aside), "their dates with most": {f"{day:%Y-%m-%d}": int(n) for day, n in aside["trade_date"].value_counts().head(10).items()}}
+    return extremes, coverage, what, against
+
+
+@contextlib.contextmanager
+def locked(out: Path):
+    """One check or reading of a table at a time."""
+    with (out / "check.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another check of {out} is running") from None
+        yield
+
+
+def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
+    """What an earlier check said is put aside before anything is read."""
+    if not ((out / "hourly.parquet").exists() and (out / ASIDE_FILE).exists()):
+        raise SystemExit(f"{out} holds no table of this program (hourly.parquet and {ASIDE_FILE}); nothing is touched")
+    with locked(out):
+        for name in ("hourly_manifest.json", "gates.json", "checks.json", LIST_FILE):
+            if (out / name).exists():            # a check that stops halfway leaves no verdict
+                (out / name).replace(out / f"{Path(name).stem}.superseded_{time.time_ns()}.json")
+        return run_gates(raw, data, out, start, end, workers)
+
+
+def put(path: Path, text: str) -> None:
+    """The file is either the old one or the new one, never a part."""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(path)
+
+
+def repeat_verdict(out: Path, said: dict) -> None:
+    """The verdict of the reading in checks.json and, when the first three gates passed, in the manifest."""
+    checks = json.loads((out / "checks.json").read_text())
+    checks["gates"][GATE_FOUR], checks["passed"] = said["gates"][GATE_FOUR], said["passed"]
+    put(out / "checks.json", json.dumps(checks, indent=1))
+    path = out / "hourly_manifest.json"
+    if not path.exists():
+        return
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    four = said["gates"][GATE_FOUR]["passed"]
+    manifest["warnings"] = [w for w in manifest["warnings"] if w != UNREAD] + ([] if four else [UNEXPLAINED])
+    manifest["quality_status"] = manifest["extra"]["quality_status_once_read"] if said["passed"] else "failed"
+    manifest["extra"]["gates"][GATE_FOUR], manifest["extra"]["checks_sha256"] = four, hash_file(out / "checks.json")
+    put(path, json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def sign_gates(out: Path, causes: Path) -> int:
+    """Gate 4, from one written cause for each extreme value of the lists of the last check, and the verdict of all gates."""
+    if not ((out / "gates.json").exists() and (out / LIST_FILE).exists()):
+        raise SystemExit(f"{out} holds no check of this program (gates.json and {LIST_FILE}); nothing is touched")
+    with locked(out):
+        said = json.loads((out / "gates.json").read_text())
+        four = said["gates"][GATE_FOUR]
+        if four["passed"] is not None:
+            raise SystemExit(f"gate 4 of {out} has been read; a new reading needs a new check")
+        table, listed = hash_file(out / said["table"]["file"]), hash_file(out / LIST_FILE)
+        if table != said["table"]["sha256"] or listed != four["list"]["sha256"]:
+            raise SystemExit(f"the table or the list of {out} is not the one that gates.json names")
+        read = json.loads(causes.read_text(encoding="utf-8"))
+        if read.get("table_sha256") != table or read.get("extremes_sha256") != listed:
+            raise SystemExit("the causes were written for another table or another list of extreme values")
+        lists = json.loads((out / LIST_FILE).read_text())
+        wanted = collections.Counter((kind, row["symbol"], row["trade_date"]) for kind, name in LISTS.items() for row in lists[name])
+        given = collections.Counter((x.get("list"), x.get("symbol"), x.get("trade_date")) for x in read["values"])
+        if wanted != given:
+            raise SystemExit(f"one cause for each value: missing {sorted(wanted - given)[:5]}, not in the lists {sorted(given - wanted, key=str)[:5]}")
+        if unread := [(x["list"], x["symbol"], x["trade_date"]) for x in read["values"]
+                      if not str(x.get("cause") or "").strip() or not isinstance(x.get("explained"), bool)]:
+            raise SystemExit(f"a cause and explained true or false are wanted for {unread[:5]}")
+        unexplained = [x for x in read["values"] if not x["explained"]]
+        said["gates"][GATE_FOUR] = {**{name: value for name, value in four.items() if name != "note"}, "passed": bool(wanted) and not unexplained,
+                                    "values_read": sum(given.values()), "unexplained": unexplained, "causes": read["values"],
+                                    "causes_sha256": hash_file(causes)}
+        said["passed"] = all(gate["passed"] is True for gate in said["gates"].values())
+        put(out / "gates.json", json.dumps(said, indent=1))      # first: the others never say more than the file that decides
+        repeat_verdict(out, said)
+    print("gates.json", "passed" if said["passed"] else "FAILED", {name[0]: gate["passed"] for name, gate in said["gates"].items()})
+    return 0 if said["passed"] else 4
+
+
+def run_gates(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
+    import u0_hourly_second                       # the second program: it imports nothing of this one
+
+    table = out / "hourly.parquet"
+    digest = hash_file(table)                     # of the table that the gates read, taken before the first of them
+    daily = daily_rows(data, raw, start, end, more=("volume", "amount"))
+    gates = {"1 the bars add up to the minutes": sum_gate(raw, table, daily, start, end, workers),
+             "2 a second program": u0_hourly_second.compare(raw, table, data / MINUTES, data / "u0/security_master.parquet", start, end,
+                                                            {day: data / path for day, path in PANELS.items()}),
+             "3 cut days": cut_gate(raw, data, daily[DAILY], table, out, start, end, workers)}
+    del daily
+    extremes, coverage, what, against = panel_gates(raw, data, table, start, end)
+    if hash_file(table) != digest:
+        raise SystemExit(f"{table} changed while the gates ran: no verdict is written")
+    listed = out / LIST_FILE
+    listed.write_text(json.dumps({name: extremes[name] for name in LISTS.values()}, indent=1, default=str))
+    gates |= {GATE_FOUR: {"passed": None, "note": "listed with what the minutes say; the command gates takes what a reader found",
+                          "list": {"file": listed.name, "sha256": hash_file(listed)}, **extremes},
+              "5 coverage of the scoring universe": coverage,
+              "6 no accepted day leaves the panel's range, no row is late": what}
+    built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
+    passed = all(gate["passed"] for name, gate in gates.items() if name[0] in "12356")
+    said = {"passed": False, "all gates but the one that is read": passed, "tables": {"hourly bars": digest}, "panels": panel_hashes(data),
+            "gates": gates, "minutes against the daily panel": against}
+    (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
+    (out / "gates.json").write_text(json.dumps({"passed": False, "table": {"file": table.name, "sha256": digest}, "gates": gates}, indent=1, default=str))
+    for name, gate in gates.items():
+        print({True: "PASS", False: "FAIL", None: "READ"}[gate["passed"]], name)
+    if built:
+        write_hourly_manifest(raw, data, table, out / "hourly_manifest.json", start, end, said)
+    return 0 if passed else 4
+
+
+def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, start: str, end: str, checks: dict) -> None:
+    held = json.loads((raw / "manifest.json").read_text())
+    keys = pq.read_table(table, columns=["symbol", "trade_date", "available_at", "quality_status"], read_dictionary=["symbol", "quality_status"]).to_pandas()
+    early = keys["available_at"] < keys["trade_date"] + pd.Timedelta(hours=15)
+    late = keys["available_at"] > keys["trade_date"] + pd.Timedelta(hours=22)
+    gates, daily = checks["gates"], hash_file(data / MINUTES)
+    second = gates["2 a second program"]
+    warnings = [] if gates["5 coverage of the scoring universe"]["passed"] else ["coverage_of_the_scoring_universe_too_low"]
+    aside = gates["6 no accepted day leaves the panel's range, no row is late"]["days set aside"]
+    reason = "an open, high, low or close of an hourly bar more than one fen outside the daily panel's low and high (unadjusted); all values missing"
+    if aside:
+        warnings.append(f"days_set_aside {SET_ASIDE}: {aside} stock-days with {reason}; listed in {ASIDE_FILE}")
+    one = gates["1 the bars add up to the minutes"]
+    own = {"bars": one.get(OWN_RANGE, 0), "by_year": one[f"{OWN_RANGE}, by year"]}
+    if own["bars"]:
+        warnings.append(f"{OWN_RANGE.replace(' ', '_')}: {own['bars']} accepted bars, by year {own['by_year']}; the minute file holds them so")
+    for key, one in checks["minutes against the daily panel"]["by exchange and year"].items():
+        high, low = one["highest"], one["lowest"]
+        if high["days"] or low["days"]:
+            warnings.append(f"minute_prices_short_of_the_daily_panel {key}, {one['accepted days']} accepted days: " + "; ".join(
+                f"{side} on {x['share']:.2%} ({x['days']} days, median {x['median bp']} bp of the close, largest {x['largest bp']} bp)"
+                for side, x in (("highest", high), ("lowest", low))))
+    manifest = build_manifest_for_frame(
+        dataset_name="hourly_bars", vendor=REPO, frame=keys, output_paths=[table], start_date=start, end_date=end,
+        symbols=sorted(map(str, keys["symbol"].unique())), pit_violation_count=int((early | late).sum()),
+        warnings=warnings,
+        extra={"file_sha256": checks["tables"]["hourly bars"], "revision": REVISION, "license": held["license"], "providers": held["providers"],
+               "rows_by_status": {str(k): int(v) for k, v in keys["quality_status"].value_counts().items() if v}, "raw_manifest_sha256": hash_file(raw / "manifest.json"),
+               "daily_table_sha256": daily, "panels": checks["panels"],
+               "second_program": {"stock_days": second["stock-days"], "seed": second["seed"], "drawing": second["drawing"]},
+               "bars_outside_own_high_and_low": own,
+               "set_aside": {"status": SET_ASIDE, "days": aside, "reason": reason, "file": ASIDE_FILE,
+                             "sha256": hash_file(table.with_name(ASIDE_FILE))},
+               "cut_days": "rebuilt from the minutes known by 22:00 of the day; which stock-days were accepted is taken from the daily "
+                           f"table (sha256 {daily}) and not rebuilt here",
+               "gates": {name: gate["passed"] for name, gate in gates.items()}, "checks_sha256": hash_file(target.with_name("checks.json")),
+               "cut_sha256": {day: gates["3 cut days"][day]["sha256"] for day in CUT_DAYS}})
+    manifest.column_count = len(SCHEMA.names)    # the frame above holds the keys only
+    manifest.extra["quality_status_once_read"] = manifest.quality_status
+    manifest.quality_status = "unknown" if checks["all gates but the one that is read"] else "failed"
+    manifest.warnings = (*manifest.warnings, UNREAD)
+    manifest.write(target)
+
+
 def capture(data: Path, out: Path, client: HttpClient) -> int:
     """Tencent's answer for every stock of the last five published sessions, saved as given, and how many of their
     traded days it repeats. A session in the answers without a published close is named as not compared. Run again, it
@@ -232,15 +760,27 @@ def capture(data: Path, out: Path, client: HttpClient) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["fetch", "build", "check", "capture"])
+    parser.add_argument("command", choices=["fetch", "build", "check", "gates", "capture"])
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument("--data", type=Path, default=DATA)
-    parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--out", type=Path, help=f"default: v1, or {HOURLY_OUT.name} with --hourly")
+    parser.add_argument("--hourly", action="store_true", help="the hourly bars instead of the daily statistics (build, check)")
     parser.add_argument("--start", default="2012-01-04")
     parser.add_argument("--end", default="2025-08-29")
     parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--causes", type=Path, help="gates: why the extreme values are what they are, see above")
     parser.add_argument("--allow-network", action="store_true")
     options = parser.parse_args(argv)
+    options.out = options.out or (HOURLY_OUT if options.hourly else OUT)
+    if options.command == "gates" and (not options.hourly or options.causes is None):
+        parser.error("gates goes with --hourly and needs --causes")
+    if options.hourly:
+        if options.command == "gates":
+            return sign_gates(options.out, options.causes)
+        if options.command not in ("build", "check"):
+            parser.error("--hourly goes with build, check and gates")
+        hourly = build_hourly if options.command == "build" else check_hourly
+        return hourly(options.raw, options.data, options.out, options.start, options.end, options.workers)
     if options.command == "build":
         return build(options.raw, options.data, options.out, options.start, options.end, options.workers)
     if options.command == "check":

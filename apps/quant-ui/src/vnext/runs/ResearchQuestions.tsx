@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useRegister, type QuestionStatus } from "../../api/register";
 import type { Tone } from "../operations/labels";
 import { INCONCLUSIVE, STANDING } from "../research/standing";
@@ -33,12 +33,13 @@ export function Limits({ limits }: { limits: string[] | undefined }): JSX.Elemen
 export function ResearchQuestions(): JSX.Element {
   const register = useRegister();
   const questions = register.data?.data.questions;
+  const [search] = useSearchParams();
   return (
     <section id="questions" className="atlas-surface" aria-labelledby="questions-title">
       <header className="atlas-surface-header"><h2 id="questions-title">{t("研究问题")}</h2><small>{t("先登记标准，再看结果")}</small></header>
       {questions?.length ? (
         <DataTable
-          label={t("研究问题")} rows={questions} rowKey={({ id }) => id}
+          label={t("研究问题")} rows={questions} rowKey={({ id }) => id} selected={search.get("question") ?? undefined}
           note={({ kind, id }) => <>{kind === "edge" ? t("收益") : t("工程")} <code>{id}</code></>}
           columns={[
             { header: t("问题"), cell: ({ id, backtestId, question }) => <span id={id}>{backtestId ? <Link to={`/backtests?run=${backtestId}`}>{question}</Link> : question}</span> },

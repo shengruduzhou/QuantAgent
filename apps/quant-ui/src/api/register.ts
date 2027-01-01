@@ -31,6 +31,8 @@ export interface ResearchQuestion {
   /** edge = does it earn more than the benchmark; engineering = does a method or data source hold. */
   kind: "edge" | "engineering";
   question: string;
+  /** A short name of the study, where a figure of it is shown. */
+  title?: string | null;
   status: QuestionStatus;
   /** The day a verdict is expected, on a question that runs by the calendar or right now. */
   expected?: string;

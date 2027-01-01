@@ -5,6 +5,7 @@ from threading import Thread
 
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.factors import FactorAdapter
+from services.quant_api.adapters.model_inputs import ModelInputsAdapter
 from services.quant_api.adapters.fusion import FusionAdapter
 from services.quant_api.adapters.models import ModelAdapter
 from services.quant_api.adapters.securities import SecurityDirectory
@@ -45,6 +46,7 @@ class ServiceContainer:
     indexer: RuntimeIndexer
     backtests: BacktestAdapter
     factors: FactorAdapter
+    model_inputs: ModelInputsAdapter
     fusion: FusionAdapter
     models: ModelAdapter
     securities: SecurityDirectory
@@ -105,6 +107,7 @@ class ServiceContainer:
             indexer=indexer,
             backtests=backtests,
             factors=factors,
+            model_inputs=ModelInputsAdapter(resolved),
             fusion=fusion,
             models=ModelAdapter(resolved),
             securities=securities,

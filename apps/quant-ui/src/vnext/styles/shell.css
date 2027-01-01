@@ -1020,3 +1020,15 @@
   .vnext-module-rail { position: sticky; top: 0; height: 100vh; }
   .vnext-operations-dock.open { position: sticky; bottom: 0; z-index: 70; }
 }
+
+/* Paper: the whole page, one block under the other, without what only a hand can use. usePrint.ts opens the folds. */
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root { height: auto; }
+  body { overflow: visible; }
+  .vnext-shell, .vnext-shell.rail-collapsed { display: block; width: auto; height: auto; overflow: visible; background: none; }
+  .vnext-shell :is(.vnext-skip, .vnext-rail-slot, .vnext-module-rail, .vnext-commandbar, .vnext-workspace-tabs, .vnext-operations-dock, .vnext-dock-resizer, .vnext-split-header button, .atlas-action, .vnext-icon-button, .iw-segmented-tabs, input, select, details[data-print="leave"]:not([open])) { display: none; }
+  .vnext-shell :is(.vnext-workspace, .vnext-workspace-pane) { display: block; height: auto; overflow: visible; }
+  .vnext-shell .data-table { overflow: visible; mask-image: none; }
+  .vnext-shell .data-table :is(th, td) { white-space: normal; overflow-wrap: anywhere; padding: var(--vnx-space-1) var(--vnx-space-2); font-size: var(--vnx-text-small); }
+}

@@ -3,8 +3,9 @@ import { useState, type ReactNode } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useOperationsHealth, type OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { locale, t } from "../../i18n";
-import { CouncilCard, Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
+import { CouncilCard, HybridModel, Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
 import { DatasetFreshness, Deadlines } from "./DataTimeliness";
+import { HybridLine } from "./HybridLine";
 import { KpiRow } from "./KpiRow";
 import { useLayout, type Column } from "./layout";
 import { MarketToday } from "./MarketToday";
@@ -20,6 +21,7 @@ const PANELS: PanelSpec[] = [
   { id: "data", column: "main", title: t("数据新鲜度"), show: ({ health }) => (health ? <DatasetFreshness datasets={health.datasets} findings={health.pipeline.healthcheck.findings} /> : null) },
   { id: "council", column: "main", title: t("决策议事会的智能体"), show: () => <CouncilCard /> },
   { id: "decisions", column: "side", title: t("等你决定"), show: () => <OpenDecisions /> },
+  { id: "model", column: "side", title: t("混合模型"), show: () => <HybridModel /> },
   { id: "blind", column: "side", title: t("盲测"), show: () => <BlindTestBrief /> },
   { id: "deadlines", column: "side", title: t("硬性截止日"), show: ({ health }) => (health ? <Deadlines deadlines={health.deadlines} /> : null) },
   { id: "schedule", column: "side", title: t("定时任务"), show: () => <Schedule /> },
@@ -65,6 +67,7 @@ export function VNextDashboard(): JSX.Element {
         </section>
       ) : null}
       <PipelineHealthPanel view={operations} show={show} />
+      <HybridLine />
       <KpiRow operations={operations} show={show} />
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (

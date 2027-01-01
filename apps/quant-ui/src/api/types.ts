@@ -854,3 +854,128 @@ export interface CouncilReview {
   };
   overrides: CouncilOverride[];
 }
+
+/** A list an input of the hybrid model comes from: the two published catalogues (the second in two parts) or our own. */
+export type InputList = "HQZ" | "LWZ" | "GHZ" | "own";
+export interface InputItem {
+  id: string;
+  list: InputList;
+  /** The number of the item in its list; empty for our own columns. */
+  number: string;
+  /** A to F; empty for an item that is not taken in. */
+  group: string;
+  verdict: "in" | "same" | "out";
+  columns: string[];
+  titleZh: string;
+  titleEn: string;
+  /** What it measures, or why it is not used. Empty where nobody has written it. */
+  textZh: string;
+  textEn: string;
+  /** Word for word from the item-by-item table, in English, as are `change` and `reason`. */
+  formula: string;
+  change: string;
+  reason: string;
+  /** Names that the factor lab explains one by one. */
+  factors: string[];
+  /** Words a reader may search for, in both languages, and the other items of the same kind. */
+  words: string;
+  related: string[];
+  /** The Chinese name in the catalogue, where it lists more quantities than the column is. */
+  fileName: string;
+  fileNameEn: string;
+  /** Where a column that goes in by design stands today; null for one that does not go in. */
+  now: InputNow | null;
+  /** Columns of this item that their coverage takes out. */
+  gone: string[];
+  /** Why this round does not use it, in Chinese and English. */
+  whyZh: string;
+  whyEn: string;
+  /** The code of the programme the second list takes its formulas from. */
+  code: string;
+  /** Chinese and English: what goes in instead of a measure that does not. */
+  instead: string[];
+  /** What a column that is a mean is a mean of, in the words of the code. */
+  daily: string;
+}
+export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "cannotRead" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesFail";
+export type InputNow = "in" | "coverage" | "unchecked" | "waiting" | "verifying" | "out" | "unknown";
+export interface InputTable {
+  id: string;
+  path: string;
+  state: TableState;
+  /** The last day the table holds, as its manifest says. */
+  through: string | null;
+  /** Columns that its gates take out, and years of reports they leave out. */
+  dropped: string[];
+  leftOutYears: string[];
+  columns: number | null;
+  least: number | null;
+  newer: "" | "building" | "failed";
+  proofDays: number | null;
+  proofFactors: number | null;
+  sameBuild: boolean;
+  /** The condition of the daily panel that does not hold: certificate, manifest, build, hash or file. */
+  unmet: string;
+  /** Measures of the table that take part and are counted apart from the items. */
+  aside: number;
+  passedItems: number | null;
+}
+/** An estimate with its 95% interval, in points a year. */
+export interface Interval { id: string; point: number; low: number; high: number }
+
+/** The one real test of the hybrid model, from its published run. Nothing here is computed by the page. */
+export type ModelResult =
+  | { state: "unreadable"; sourcePath: string }
+  | {
+    state: "published";
+    verdict: string;
+    inconclusive: boolean;
+    excess: { point: number; low: number; high: number };
+    measure: string | null;
+    /** The smallest difference the registration calls worth having. */
+    least: number;
+    conditions: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+    /** The registered goal condition, beside the fourteen. */
+    /** The correction for the price steps on which two sources differ; null while that check is still open. */
+    priceSteps: null | { state: "unreadable" } | { state: "checked"; correction: number | null; worse: "EFFECTIVE" | "CANNOT TELL" | "CLOSED (this configuration)" | null };
+    /** The study's own difference of the two yearly growth rates, in points. */
+    growthGap: number | null;
+    model: { growth: number | null; fall: number | null };
+    comparison: { growth: number | null; fall: number | null };
+    worstYear: { value: number | null; passed: boolean | null };
+    limitsKept: boolean | null | "not recorded";
+    earlier: Array<{ title: string; said: string }> | null;
+    lessNewestRound: Interval | null;
+    goal: { label: string; passed: boolean | null; measured: string | null } | null;
+    /** The main model less the model without a part; the order is fixed. */
+    contributions: Interval[];
+    lessFirstRound: Interval | null;
+    /** null while it is not computed. */
+    whereFrom: null | { state: "unreadable"; sourcePath: string } | {
+      state: "published"; sourcePath: string; left: Interval; explained: number;
+      main: string | null;
+      /** The book leaned against that style: it gained from the opposite side. */
+      against: boolean;
+      styles: Array<{ id: string; explains: number; slopeLow: number; slopeHigh: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
+    };
+    standing: ResultStanding;
+    standingReasons: string[];
+    trustClass: string;
+    start: string | null;
+    end: string | null;
+    backtestId: string;
+    sourcePath: string;
+  };
+
+export interface ModelInputs {
+  count: (Record<InputNow | "designed", number>) | null;
+  items: InputItem[];
+  /** By group, A to F. `columns` is null where a table that names them is missing. */
+  groups: Record<string, { columns: number | null; taking: number | null; unchecked?: number; verifying?: number; tables: InputTable[] }>;
+  /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
+  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean; verifying?: number };
+  /** Words for things that are in neither list, and what to answer. */
+  absent: Array<{ words: string; zh: string; en: string }>;
+  blindFrom: string | null;
+  sources: { catalogue: string; own: string; library: string };
+}
