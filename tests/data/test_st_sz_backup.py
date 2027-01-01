@@ -315,14 +315,14 @@ class Market:
             / f"instruments_{china:%Y%m%dT%H%M%S}.parquet")
         self.crawl()
 
-    def capture(self, session: str, names=None) -> Path:
+    def capture(self, session: str, names=None, at=None) -> Path:
         """The evening price capture of ``session``, published as the collector does."""
         folder = self.eod._root() / "published" / session
         folder.mkdir(parents=True)
         shown = {**NAMES, **(names or {})}
         pd.DataFrame({"symbol": list(shown)}).to_parquet(folder / "daily_bars.parquet")
         pd.DataFrame({"symbol": list(shown), "security_name": list(shown.values()), "quality_status": "OK",
-                      "retrieved_at": f"{session}T08:40:00+00:00"}).to_parquet(folder / "security_evidence.parquet")
+                      "retrieved_at": at or f"{session}T08:40:00+00:00"}).to_parquet(folder / "security_evidence.parquet")
         (folder / "manifest.json").write_text(json.dumps(
             {"files": {name: {"sha256": self.eod._sha(folder / name)} for name in self.eod.FILES}}))
         return folder

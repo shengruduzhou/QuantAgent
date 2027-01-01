@@ -160,6 +160,20 @@ def test_an_attempt_that_ends_at_cninfo_still_asks_shenzhen_once(tmp_path, step,
     assert ("WARN: the Shenzhen register was not read either" in done.stdout) == bool(answers)
 
 
+def test_the_question_to_shenzhen_has_five_minutes_and_ends_with_the_attempt(tmp_path):
+    """A silent exchange must not use up the morning; without --foreground the download would outlive the script."""
+    command, env = _refresh(tmp_path, 'case " $* " in *" crawl "*) exit 77 ;; esac\n')
+    (tmp_path / "bin").mkdir()
+    cap = tmp_path / "bin/timeout"
+    cap.write_text(f'#!/bin/bash\necho "$*" >> {tmp_path}/capped\nexit 124\n')
+    cap.chmod(0o755)
+    done = subprocess.run(command, env=env | {"PATH": f"{tmp_path}/bin:{env['PATH']}"}, timeout=60, check=False,
+                          capture_output=True, text=True)
+    capped, = (tmp_path / "capped").read_text().splitlines()
+    assert capped.startswith("--foreground 300 ") and " refresh-szse --alone " in capped
+    assert done.returncode == 77 and "WARN: the Shenzhen register was not read either" in done.stdout
+
+
 def test_an_attempt_ended_from_outside_is_on_record_too(tmp_path):
     command, env = _refresh(tmp_path, 'case "$*" in *crawl*) echo asking; sleep 30 ;; esac\n')
     with (tmp_path / "log").open("w") as log:

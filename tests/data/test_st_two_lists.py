@@ -296,6 +296,28 @@ def test_the_last_session_of_the_rule_is_the_31st_of_march(market, monkeypatch):
     _refused(market, "covers sessions up to 2026-12-22")
 
 
+@pytest.mark.parametrize("at", ["2026-12-22T06:30:00+00:00", "2026-12-22T16:30:00+00:00"])   # 14:30, and 00:30 the day after
+def test_a_published_capture_of_another_hour_is_none(market, at):
+    market.capture("2026-12-22", at=at)
+    market.morning("2026-12-23")
+    _refused(market, "no session after the last complete read has both")
+    market.capture("2026-12-23")
+    market.morning("2026-12-24")
+    assert market.publish() == 0 and market.status()["sessions_without_both_lists"] == ["2026-12-22"]
+    _no_row(market, "000001.SZ", "2026-12-22")
+
+
+def test_a_wrong_row_of_the_other_rule_does_not_end_this_one(market):
+    _two_days(market)
+    assert market.publish() == 0
+    book = market.journal()
+    other = book.iloc[:1].assign(trade_date=pd.Timestamp("2026-12-15"), registration="ENG_ST33",
+                                 quality_status="CONTRADICTED", register_is_st=True)
+    pd.concat([other, book]).to_parquet(market.cmd.JOURNAL)
+    market.morning("2026-12-24", NEW, clock="05:31:50")
+    assert market.publish() == 0, market.status()["reasons"]
+
+
 def test_a_damaged_capture_and_a_session_without_lists_refuse(market):
     market.morning("2026-12-23")
     _refused(market, "no session after the last complete read has both")
@@ -465,6 +487,36 @@ def test_one_contradiction_stops_all_exchanges_and_ends_the_rule(market, publish
         assert not market.cmd.JOURNAL.exists()
     (market.cache / market.st30.SZSE_ALONE / "szse_register_20261225.parquet").unlink()
     _refused(market, "ENG_ST36 ended")                                        # for good, whatever is read later
+
+
+def test_a_published_row_is_judged_even_if_its_lists_are_gone(market):
+    """The files no longer give the wrong row; that it was published still ends the rule."""
+    _two_days(market, {})
+    assert market.publish() == 0
+    (market.pit / "_st_forward/instrument_snapshots/instruments_20261224T050115.parquet").unlink()
+    market.capture("2026-12-24", NEW)
+    market.morning("2026-12-25", NEW)
+    market.alone("20261225", "2026-12-24T21:05:00+00:00", [VANKE])
+    _refused(market, "contradicts 1 rows of the two lists, e.g. 000002.SZ 2026-12-23")
+    assert market.names.ended_path().exists() and len(backup.wrong_rows(market.journal(), "ENG_ST36")) == 1
+
+
+def test_the_health_record_tells_that_the_rule_has_ended_though_no_row_was_published(market, health):
+    _two_days(market, {})
+    market.alone("20261224", "2026-12-23T21:05:00+00:00", [("000002", "2026-12-22", "万科", "ST万科")])
+    assert not any("ST_BACKUP_ENDED" in line for line in health("2026-12-24 08:00")["detail"])
+    _refused(market, "contradicts 2 rows")
+    assert not market.cmd.JOURNAL.exists()
+    assert "ST_BACKUP_ENDED ENG_ST36: a new registration is needed" in health("2026-12-24 08:00")["detail"]
+
+
+def test_the_other_rule_is_no_matter_while_this_one_is_on(market, health, tmp_path):
+    """Nor is a damaged switch of ENG_ST33, which the job does not read then."""
+    (tmp_path / "configs/st_sz_backup.json").write_text("{")
+    seen = health("2026-12-23 18:00")
+    assert seen["status"] == "WARN" and seen["detail"] == ["SZSE_REGISTER_NOT_READ since 2026-12-22"]
+    health.switch("st_two_lists", enabled=False)
+    assert health("2026-12-23 18:00")["status"] == "FAIL"
 
 
 def test_a_register_that_lost_changes_is_no_register_and_stops_only_the_day_on_which_it_was_read(market):
@@ -670,6 +722,21 @@ def test_a_corrected_row_names_the_file_that_gives_its_state(market, monkeypatch
     market.morning("2026-12-28", NEW, as_of="2026-12-25")
     market.reconcile()
     assert corrected("three.parquet") == {("000002.SZ", "2026-12-23"): sha256_file(market.cmd.EVIDENCE)}
+
+
+def test_a_stored_register_always_has_its_history_beside_it(market, exchange, monkeypatch):
+    """Without it no later read can show that it lacks nothing, and every reader stops."""
+    store = market.st30._store
+
+    def full(frame, target):
+        if "name_history" in target.name:
+            raise OSError("no space left")
+        store(frame, target)
+    monkeypatch.setattr(market.st30, "_store", full)
+    for alone in (True, False):
+        with pytest.raises(OSError, match="no space"):
+            exchange.run("2026-12-30 05:06", alone=alone)
+    assert not list(exchange.alone.iterdir()) and not (exchange.cache / "szse_register_20261230.parquet").exists()
 
 
 # --- what the catch-up asks for ------------------------------------------------------
