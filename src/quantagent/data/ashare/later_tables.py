@@ -27,6 +27,8 @@ CLOSED = pd.Timedelta(hours=15, minutes=30)
 LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
 #: rule (7): from which difference on a previous close has moved, how near the terms must come to it, and after how many sessions a page that still shows nothing is an answer
 MOVED, NEAR, SESSIONS_TO_ANSWER = 0.005, 0.05, 5
+#: third supplement, point (2): how a step says that the vendor has it on another day than the exchange
+DATED = "VENDOR_DATE "
 #: second supplement, point (1): rows of A shares by exchange on the day of the study that had fewest; below it a day counts as not published until it is read again on the fifth session after
 LOWEST = {"block_trades": {"SH": 0, "SZ": 3}, "unusual": {"SH": 7, "SZ": 17}, "institutions": {"SH": 0, "SZ": 2}}
 #: of so many sessions an event table says which it lacks; a zero that the study has is believed from this hour of the next day on
@@ -363,6 +365,15 @@ def _no_level(page: pd.DataFrame, own: pd.DataFrame, join: pd.Timestamp) -> str:
     return "the page has no level at the join" if len(page) and not own["source"].isin([ERRATA, NOTICES]).all() and not (page["effective_date"] <= join).any() else ""
 
 
+def _dated(page: pd.DataFrame, days: Mapping[pd.Timestamp, pd.Timestamp]) -> pd.DataFrame:
+    """The page with some of its steps on the exchange's ex-day instead of the vendor's. The row keeps the day that the vendor gives: a later reading of the page is still the same then."""
+    if not days:
+        return page
+    status = [f"{DATED}{d.date()}" if d in days else old for d, old in zip(page["effective_date"], page["quality_status"] if "quality_status" in page else [None] * len(page))]
+    told = {"available_at": [str(days[d].date()) if d in days else old for d, old in zip(page["effective_date"], page["available_at"])]} if "available_at" in page else {}
+    return page.assign(effective_date=page["effective_date"].replace(dict(days)), quality_status=status, **told).sort_values("effective_date", kind="mergesort")
+
+
 def _agrees(step: float, close: float, published: float) -> bool:
     """Whether the exchange can have had this step on the day: a previous close that did not move belongs to a step of less than a fen. Without both prices nobody can tell."""
     return pd.isna(close) or pd.isna(published) or abs(close - published) >= MOVED - 1e-9 or close * abs(1 - 1 / step) < 2 * MOVED
@@ -420,6 +431,9 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
     unmoved = not here["moved"] and pd.notna(here["prev_close"])
 
     # third supplement, point (2): a step that the page shows on a day on which the exchange had none
+    if "quality_status" in own:                                                   # steps that are on the exchange's day already
+        was = {pd.Timestamp(x.removeprefix(DATED)): d for d, x in zip(own["effective_date"], own["quality_status"]) if str(x).startswith(DATED)}
+        page = _dated(page, {d: e for d, e in was.items() if d in set(page["effective_date"]) and e not in set(page["effective_date"])})
     shown, rows_open = _real(steps_in(page)), {row["ex_date"]: row for row in ex.to_dict("records")}
     marks = [e for e, row in rows_open.items() if pd.isna(row["cash_per_share"]) and pd.isna(row["step_exchange"]) and row["treated"] == UNRESOLVED]          # no ex-day, but the evening from which on the page was not clear
     loose = [d for d, x in shown.items() if d <= day and d not in have.index and d not in set(given["effective_date"])
@@ -435,10 +449,12 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
         fit = [d for d in near if size is not None and abs(shown[d] / size - 1) < NEAR and d not in in_table and not incomplete]
         if len(fit) == 1:
             dated[fit[0]] = e
+            loose = [d for d in loose if d != fit[0]]
         elif seen := [d for d in near if d <= day]:
             other[e] = f"the vendor shows a step of {' and '.join(str(d.date()) for d in seen)}, {'which is not the same' if size is not None else 'and there is no stand-in to compare it with'}"
+    page = _dated(page, dated)
     page = page[page["effective_date"] <= day]
-    theirs, apart = steps_in(page), {d for e in other for d in beside(e)} | set(dated)
+    theirs, apart = steps_in(page), {d for e in other for d in beside(e)}
     notes["the vendor has the step on another day"] |= {f"{s} {e.date()}": str(d.date()) for d, e in dated.items()}
     notes["the vendor has another step on a neighbouring day"] |= {f"{s} {e.date()}": x for e, x in other.items()}
     unclear = [d for d in loose if d not in apart and d in (day, *marks)]
@@ -488,6 +504,8 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
                "first_seen": day, "retrieved_at": read}
     if shows and here["moved"]:
         notes["vendor and exchange"].append(abs(here["close"] / here["prev_close"] / chain[day] - 1))
+    if shows and day in dated.values():
+        rows.append(tonight | {"treated": KNOWN, "reason": f"the vendor has the step on {next(d for d, e in dated.items() if e == day).date()}"})
     if not shows and (here["moved"] or (told and pd.notna(here["close"]))):
         no = f"announced, and the previous close moved by less than {MOVED} yuan" if unmoved else why or no
         rows.append(tonight | {"treated": UNRESOLVED if day in other else UNMOVED if unmoved else UNRESOLVED if no else STAND_IN, "reason": other.get(day) or no or "the vendor shows no step yet"})
