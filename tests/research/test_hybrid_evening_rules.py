@@ -42,6 +42,24 @@ def test_torn_flags_are_counted_one_by_one_and_together(each, flags, score):
     assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
 
 
+def test_share_numbers_that_still_differ_are_told_with_the_first_five():
+    found = _say(still_different=[f"60000{n}.SH" for n in range(7)])
+    assert found.score and not found.marks and "7 只" in found.told[0].zh and "600004.SH 等。" in found.told[0].zh and "600005" not in found.told[0].zh + found.told[0].en and "7 stocks" in found.told[0].en
+    assert "等" not in _say(still_different=["600000.SH"]).told[0].zh
+
+
+@pytest.mark.parametrize(("limit", "far"), [(None, 0), (0.01, 1), (0.5, 0)])
+def test_a_disputed_size_is_told_until_there_is_a_limit(monkeypatch, limit, far):
+    monkeypatch.setattr(rules, "SIZES_MAY_DIFFER", limit)
+    found = _say(size_disputed=[["600000.SH", "2027-01-05", 1.0123, 1.0119], ["600001.SH", "2027-01-06", 1.25, 1.0]])
+    assert len(found.against) == far == (not found.score) and len(found.told) == 1 and f"{2 - far} 处，照用供应商的" in found.told[0].zh and "600000.SH (2027-01-05: 1.0123 / 1.0119)" in found.told[0].en
+    assert not far or "相差超过上限 1.00%：600001.SH" in found.against[0].zh
+
+
+def test_there_is_no_limit_for_a_disputed_size_yet():
+    assert rules.SIZES_MAY_DIFFER is None
+
+
 def test_an_unresolved_stock_counts_once():
     """Two ex-days of one stock are one of "such stocks"."""
     rows = [f"s{n} (2027-01-0{k})" for n in range(50) for k in (5, 6)]

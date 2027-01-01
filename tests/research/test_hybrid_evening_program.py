@@ -980,6 +980,8 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     more["ex_days"].update(hybrid_cut.ex_days(s.tmp / "ex.parquet", [(names[1], days[16], "stand-in", 1.25), (names[2], days[20], "unresolved"), (names[3], days[19], "known since")]))
     more["margin"].update({"fetched up to": hybrid_cut.at(days[19] + pd.Timedelta(hours=8)), "checked whole": hybrid_cut.at(days[18] + pd.Timedelta(hours=8))})
     more["unusual"]["missing sessions"] = [str(days[17].date())]
+    more["shares"]["still different"] = ["600002.SH"]
+    more["adjust_factors"]["size disputed"] = [{"symbol": names[1], "ex_date": str(days[16].date()), "vendor": 1.25, "exchange": 1.24}]
     more["shares"]["fetched up to"] = hybrid_cut.at(days[15] + pd.Timedelta(hours=22))
     s.prepare(s.day, more)
     s.inputs()
@@ -990,6 +992,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     assert said["tables last read whole"] == {"shares": str(days[15].date()), "industry": s.day, "margin": str(days[18].date())}
     assert said["read completely up to, China time"] == {name: str(pd.Timestamp(one["fetched up to"][:19])) for name, one in more.items()}
     assert said["newest session of the later tables"] == s.day == said["day"]
+    assert said["share numbers that still differ"] == ["600002.SH"] and said["sizes of ex-days that are disputed"] == [[names[1], str(days[16].date()), 1.25, 1.24]]
     assert panel in said["inputs"].values() and hash_file(program.DAILY) in said["inputs"].values() and said["parts"]["library"]["inputs"]["raw"] == "library" and panel in said["parts"]["library"]["inputs"].values()
     assert program.OURS not in {p.name for p in s.evening.iterdir()}
     with np.load(s.evening / "inputs.npz") as day:
@@ -999,7 +1002,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
         program.main(["ask", "--inputs", str(s.evening), "--rehearse", "--say", str(s.tmp / "say.json")])
     assert ended.value.code == 3
     told = " ".join(x["zh"] for part in ("against", "marks", "told") for x in program.read_json(s.tmp / "say.json")[part])
-    assert f"龙虎榜缺 {days[17].date()}" in told and f"{names[1]} ({days[16].date()})" in told and f"{names[2]} ({days[20].date()})" in told and f"融资融券只取到 {days[17].date()}" in told, told
+    assert f"龙虎榜缺 {days[17].date()}" in told and f"{names[1]} ({days[16].date()})" in told and f"{names[2]} ({days[20].date()})" in told and "照用股本表：600002.SH" in told and "1.25 / 1.24" in told and f"融资融券只取到 {days[17].date()}" in told, told
 
 
 def test_an_ex_day_of_the_fourth_kind_and_a_day_before_the_newest(after):

@@ -120,11 +120,18 @@ TREATED = (*STANDS, UNRESOLVED, KNOWN)
 class Later:
     """What goes on with one table: its files with their sha256, and the time in China up to which the source has been read completely: that at which the last complete fetch began, or an earlier one if
     it asked for earlier days only. For a table that is read whole once a month, that of the whole reading. ``missing``: of an event table the sessions that its source had not published, or not wholly.
-    ``checked``: of the margin numbers when the last seventy days were last held against a new reading."""
+    ``checked``: of the margin numbers when the last seventy days were last held against a new reading. ``different``: of the share capital the stocks whose number in the evening's closing list is
+    still another one. ``disputed``: of the adjustment factors the ex-days on which the vendor's step and the exchange's have not the same size: stock, day, the vendor's and the exchange's."""
     files: Mapping[Path, str]
     up_to: pd.Timestamp
     missing: tuple[pd.Timestamp, ...] = ()
     checked: pd.Timestamp | None = None
+    different: tuple[str, ...] = ()
+    disputed: tuple[tuple[str, pd.Timestamp, float, float], ...] = ()
+
+
+#: what may stand beside a table and need not: without it there is nothing to say
+MAY_STAND = {"shares": "still different", "adjust_factors": "size disputed"}
 
 
 def _own_keys(name: str) -> set[str]:
@@ -135,6 +142,20 @@ def _some_days(x: object) -> tuple[pd.Timestamp, ...] | None:
     """Calendar days in their order, none of them twice."""
     days = [_a_day(one) for one in x] if isinstance(x, list) else [None]
     return tuple(days) if None not in days and days == sorted(set(days)) else None
+
+
+def _some_stocks(x: object) -> tuple[str, ...] | None:
+    """Codes of stocks, none of them twice."""
+    return tuple(x) if isinstance(x, list) and all(isinstance(s, str) and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s) for s in x) and len(set(x)) == len(x) else None
+
+
+def _some_sizes(x: object) -> tuple[tuple[str, pd.Timestamp, float, float], ...] | None:
+    """Ex-days with two sizes of their step, each stock and day once."""
+    if not isinstance(x, list) or not all(isinstance(one, Mapping) and set(one) == {"symbol", "ex_date", "vendor", "exchange"} for one in x):
+        return None
+    sizes = all(type(one[who]) in (int, float) and 0 < one[who] < float("inf") for one in x for who in ("vendor", "exchange"))
+    rows = [(one["symbol"], _a_day(one["ex_date"]), one["vendor"], one["exchange"]) for one in x]
+    return tuple((s, d, float(a), float(b)) for s, d, a, b in rows) if sizes and all(_some_stocks([s]) and d is not None for s, d, *_ in rows) and len({row[:2] for row in rows}) == len(rows) else None
 
 
 def a_time(x: object) -> pd.Timestamp | None:
@@ -152,11 +173,13 @@ def read_more(said: Mapping) -> dict[str, Later]:
         one = said[name] if isinstance(said[name], Mapping) else {}
         listed, up_to = one.get("files"), a_time(one.get("fetched up to"))
         missing, checked = _some_days(one.get("missing sessions", [])), a_time(one.get("checked whole"))
-        if missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) != _own_keys(name):
+        different, disputed = _some_stocks(one.get("still different", [])), _some_sizes(one.get("size disputed", []))
+        if different is None or disputed is None or missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) - {MAY_STAND.get(name)} != _own_keys(name):
             own = {"missing sessions": ', "missing sessions": ["2027-01-05"]', "checked whole": ', "checked whole": "2027-01-02T10:20:00+08:00"'}
-            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}')
+            may = {"shares": ' and perhaps "still different": ["600001.SH"]', "adjust_factors": ' and perhaps "size disputed": [{"symbol": "600001.SH", "ex_date": "2027-01-05", "vendor": 1.0123, "exchange": 1.0119}]'}
+            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
-        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked)
+        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
     if wrong:
@@ -303,6 +326,14 @@ class Raw:
         if day <= self.end:
             return {}
         return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} | {name: one.checked.normalize() for name, one in self.more.items() if one.checked is not None}
+
+    def still_different(self, day: pd.Timestamp) -> list[str]:
+        """The stocks whose number of shares in the monthly table is not that of the evening's closing list."""
+        return sorted(self.more["shares"].different) if day > self.end and "shares" in self.more else []
+
+    def size_disputed(self, day: pd.Timestamp) -> list[list]:
+        """The ex-days up to ``day`` on which the vendor and the exchange name two sizes: stock, day, the vendor's, the exchange's. The vendor's stands in the tables."""
+        return [[s, str(d.date()), a, b] for s, d, a, b in sorted(self.more["adjust_factors"].disputed, key=lambda x: (x[1], x[0])) if d <= day] if day > self.end and "adjust_factors" in self.more else []
 
     def missing_days(self, day: pd.Timestamp) -> list[tuple[str, pd.Timestamp]]:
         """Each event table with each of the last ``EVENT_SESSIONS`` sessions, ``day`` the last, of which it says nothing."""

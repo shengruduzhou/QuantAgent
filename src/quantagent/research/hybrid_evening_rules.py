@@ -20,6 +20,8 @@ LIST_BACK = 5                                    # sessions back to which the la
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
+SIZES_MAY_DIFFER: float | None = None                     # how far the vendor's and the exchange's size of a step may lie apart, as a share of the exchange's; None: there is no limit, and it is only told
+FIRST_NAMES = 5                                           # so many are named of what is only told and may be long
 OF_THE_REPORTS = ("reports", "readings", "rests")         # the figures of the company reports lie in three tables, and the oldest of them counts
 DECISION = pd.Timedelta(hours=22)
 
@@ -48,6 +50,8 @@ class Seen:
     ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
     missing_days: Sequence[tuple[str, pd.Timestamp]] = ()
     absent_before: Sequence[str] = ()            # the same on the four sessions before, each with the day
+    still_different: Sequence[str] = ()          # stocks whose number of shares in the monthly table is not that of the closing list
+    size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
 
 
@@ -82,6 +86,10 @@ WHOLE = {"margin": ("融资融券的最近 70 天，", "last 70 days of margin t
 
 def _share(x: float) -> str:
     return f"{100 * x:.2f}%"
+
+
+def _first(x: Sequence[str], between: str, more: str) -> str:
+    return between.join(x[:FIRST_NAMES]) + (f" {more}" if len(x) > FIRST_NAMES else "")
 
 
 def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
@@ -152,6 +160,17 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         share = len({x.split(" ")[0] for x in who}) / seen.universe              # a stock counts once, however many ex-days it has
         (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 处（股票占 {_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
                                                                               f"Steps of ex-days, {en}: {len(who)} ex-days ({_share(share)} of the stocks{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
+
+    if who := seen.still_different:
+        told.append(Reason(f"股本数与当晚收盘清单仍不一致的股票 {len(who)} 只，照用股本表：{_first(who, '、', '等')}。", f"For {len(who)} stocks the number of shares is still not that of the evening's closing list; the table of share capital is used: {_first(who, ', ', 'and others')}."))
+
+    if rows := seen.size_disputed:
+        far = [x for x in rows if SIZES_MAY_DIFFER is not None and abs(x[2] / x[3] - 1) > SIZES_MAY_DIFFER]
+        for some, where in ((far, against), ([x for x in rows if x not in far], told)):
+            if some:
+                each = [f"{s} ({d}: {a:g} / {b:g})" for s, d, a, b in some]
+                zh, en = (f"，相差超过上限 {_share(SIZES_MAY_DIFFER)}", f", further apart than {_share(SIZES_MAY_DIFFER)}") if where is against else ("，照用供应商的", "; the vendor's is used")
+                where.append(Reason(f"除权日的复权变动，供应商与交易所的大小不一致（供应商 / 交易所）{len(some)} 处{zh}：{_first(each, '、', '等')}。", f"Steps of ex-days whose size is not the same with the vendor and the exchange (vendor / exchange): {len(some)}{en}: {_first(each, ', ', 'and others')}."))
 
     if seen.missing_days:
         zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))

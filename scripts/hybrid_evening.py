@@ -8,7 +8,8 @@
   inputs   --day 2025-08-29 (--model KEPT | --study FOLDER --year 2025) --out NEW [--more FILE]
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
            the other, each in a process of its own; one that has finished is not run again after a stop if its raw files and its code are still the same. For a day after the end
-           of the registered files --more names what goes on with each raw table (``hybrid_evening_tables``); the day is refused if a table is not named or does not reach it
+           of the registered files --more names what goes on with each raw table (``hybrid_evening_tables``); the day is refused if a table is not named or does not reach it.
+           Such a day takes no --study, and as --model only the one that configs/hybrid_evening_model.json names; with --book a refusal is written down
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
@@ -33,12 +34,15 @@ How inputs, ask, score and list end, for the command that runs the evening:
   1  an error: nothing is known of the evening but that the program did not do what it should; the traceback or the last line says why
   2  the command line is wrong
   3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
-  4  refused for now: the tables do not go on to the evening, or it is not yet 22:00; the same again later
+  4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile, or it is not yet 22:00; the same again later
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
-  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; other reference figures, other
-     inputs than those that were scored, other scores from the same inputs; a folder that may not be a book, or no book
+  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; other reference figures, rules or
+     model than those of the first list, or than those that were committed; another machine than that of the model; other registered files than those of its study; other inputs than those that were
+     scored, other scores from the same inputs; a time that is later than now; no book, another folder than <runtime>/paper/hybrid_evening, or one of whose folders and lines one is missing
+
+Every refusal of an evening after the study is a line in the ledger of its book, but for one: a folder that may not be the book gets none.
 
 Days after 2025-08-29 are refused unless the owner has decided (configs/hybrid_evening.json). Nothing of the study is written to, and no file of its registration is changed.
 """
@@ -349,6 +353,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
                                  "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day),
+                                 "share numbers that still differ": raw.still_different(day), "sizes of ex-days that are disputed": raw.size_disputed(day),
                                  "missing sessions": [[name, str(d.date())] for name, d in raw.missing_days(day)],
                                  "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
                                  "newest session of the later tables": None if (newest := raw.newest()) is None else str(newest.date()),
@@ -480,7 +485,8 @@ def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if some := [behind[name] for name in rules.OF_THE_REPORTS if name in behind]:                                         # a report whose figures were not read has not been read
         behind[rules.REPORTS] = min(some)
     late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind and not rules.a_year(behind[name], when)}
-    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], missing_days=[(name, pd.Timestamp(d)) for name, d in said["missing sessions"]],
+    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], still_different=said["share numbers that still differ"], size_disputed=said["sizes of ex-days that are disputed"],
+                        missing_days=[(name, pd.Timestamp(d)) for name, d in said["missing sessions"]],
                         last_read={name: pd.Timestamp(moment) for name, moment in said["read completely up to, China time"].items()}, may_lack=may_lack(figures, late, when) if late else {})
     if absent := sorted(set(seen.coverage) - set(figures["lowest coverage"])):
         raise evening.Refused(f"{args.reference} was made from a study with other columns, it lacks {absent[:3]}{' ...' if absent[3:] else ''}: make it again with the command reference")
