@@ -498,10 +498,10 @@ def tonight(script, tmp_path, monkeypatch):
                 return super().get_json(url, params)
         vendor = Tonight([], serve)
         clock = type("Clock", (pd.Timestamp,), {"now": staticmethod(lambda tz=None: pd.Timestamp(at, tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))})
-        monkeypatch.setattr(script.pd, "Timestamp", clock)
-        code = script.run("evening", "--allow-network", "--day", day, "--out", str(tmp_path / "out"),
-                          *(word for name in table for word in ("--table", name)), vendor=vendor)
-        monkeypatch.undo()
+        with monkeypatch.context() as tonight_only:
+            tonight_only.setattr(script.pd, "Timestamp", clock)
+            code = script.run("evening", "--allow-network", "--day", day, "--out", str(tmp_path / "out"),
+                              *(word for name in table for word in ("--table", name)), vendor=vendor)
         newest = max((tmp_path / "out").rglob("*_status_*.json"), key=lambda path: path.name)
         return code, json.loads(newest.read_text()), vendor
     return run
