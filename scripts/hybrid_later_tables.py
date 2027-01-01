@@ -549,7 +549,7 @@ def public(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
     """Every row of a table that was there on the evening of ``day``. Some tables keep their times as text."""
     may_read(day, raw.decision)
     whole = pd.read_parquet(raw.path(name))
-    return pd.concat([x for x in (whole[later.moments(whole[TABLES[name].when]) <= raw.until(day)], *raw.later(name, day)) if len(x)], ignore_index=True)
+    return pd.concat([x for x in (whole[later.moments(whole[TABLES[name].when]) <= raw.until(day)], *raw.later(name, day)) if len(x)] or [whole.iloc[:0]], ignore_index=True)
 
 
 def session_rows(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
