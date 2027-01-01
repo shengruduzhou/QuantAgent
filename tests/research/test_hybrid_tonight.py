@@ -1,6 +1,8 @@
 """scripts/hybrid_tonight.py with small stand-ins for the programs it calls, and a clock in a file that they move. No network, no card, nothing of the real runtime."""
 from __future__ import annotations
 
+import gzip
+import hashlib
 import importlib.util
 import json
 import os
@@ -9,6 +11,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -30,6 +33,7 @@ SECRET = "not-for-anybodys-eyes-4711"
 HEARTBEAT = tonight.HEARTBEAT
 
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
+#: a step may also print "lines"; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
 import datetime as dt, json, os, sys, time                # few and early: this starts some hundred times
@@ -67,7 +71,7 @@ if step in ("day", "inputs"):
     if out.exists():
         sys.exit(f"{out} is there")
     half = out.with_name(f".{out.name}.abcd" if step == "day" else f"{out.name}.unfinished")
-    half.mkdir(parents=True)
+    half.mkdir(parents=True, exist_ok=step == "inputs")          # that one goes on with its finished parts
     (half / "part").write_text("x")
 if do.get("stubborn"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -97,6 +101,7 @@ def say(answer):
     if target.exists():
         sys.exit("refusing to write")
     write(target, {"day": day, "rehearsal": "--rehearse" in argv, "score": not answer, "against": answer, "marks": [], "told": []})
+print(*do.get("lines", []), sep="\n")
 if "words" in do:
     print("first something else")
     print(do["words"], file=sys.stderr)
@@ -107,10 +112,21 @@ if code == 1 or (code == 2 and step == "day"):
 if do.get("nothing"):
     sys.exit(0)
 if step == "capture" and not code:
-    write(data / f"u0/eod_snapshots/published/{now().date()}/manifest.json", {})
+    folder = data / f"u0/eod_snapshots/published/{now().date()}"
+    folder.mkdir(parents=True)
+    (folder / "daily_bars.parquet").write_bytes((world / "bars.parquet").read_bytes())
+    write(folder / "manifest.json", {})
 if step == "minutes":
+    import gzip
     five = sorted(p.parent.name for p in (data / "u0/eod_snapshots/published").glob("*/manifest.json"))[-5:]
-    write(data / f"u0/minute_1m/live/{(now() + dt.timedelta(hours=1)).date()}/checks.json", {"covered": dict.fromkeys(five, 1.0)})
+    folder, lacking = data / f"u0/minute_1m/live/{(now() + dt.timedelta(hours=1)).date()}", plan.get("lacking", {})
+    for symbol in json.loads((world / "stocks.json").read_text()):
+        path = folder / symbol[-2:] / f"{symbol[:6]}.json.gz"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(json.dumps({"retrieved_at": now().astimezone(dt.timezone.utc).isoformat(), "data": []}).encode(), 1))
+    others = [[x, five[-1], "INCOMPLETE"] for place, n in lacking.items() for x in [y for y in json.loads((world / "stocks.json").read_text()) if y.endswith(place)][:n]]
+    write(folder / "checks.json", {"covered": dict.fromkeys(five, 1.0), "others": others})
 if step == "register" and not code:
     write(data / "u0/pit/delisting_fresh/delisting_manifest.json", {"accepted_at": now().astimezone(dt.timezone.utc).isoformat()})
 if step == "flows" and code in (0, 4):
@@ -121,7 +137,7 @@ if step == "day":
         sys.exit(2)
     status()
     write(half / "more.json", {"holders": {"fetched up to": plan.get("holders", now().isoformat())}})
-    refuses = "panel does not reach it" if day in plan.get("cannot stand", []) and out.name == day else None
+    refuses = "panel does not reach it" if out.name in plan.get("cannot stand", []) else None
     write(half / "manifest.json", {"kind": "day", "day": day, "made at": now().astimezone(dt.timezone.utc).isoformat(), "the evening's program refuses": refuses})
     os.rename(half, out)
 if step == "inputs":
@@ -136,15 +152,27 @@ if step == "ask":
 if step in ("list", "late"):
     book = Path(given("book"))
     day = json.loads((Path(given("inputs")) / "manifest.json").read_text())["day"]
-if step == "list" and code in (0, 7):
-    kept = {"zh": "没有名单能满足限制", "en": "no list is within the limits"}
-    write(book / f"lists/{day}/list.json", {"verdict": "NO LIST WITHIN THE LIMITS" if code else "LIST", "why there is no list": kept if code else None})
-if step == "late":
-    import importlib.util
+if step in ("list", "late") and (code in (0, 7) or do.get("void")):
+    import hashlib, importlib.util
     spec = importlib.util.spec_from_file_location("trial_ledger", os.environ["TONIGHT_LEDGER"])
     sys.modules["trial_ledger"] = module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_tries", "late", "late", "abc", "def", {"signal": day}, {}, "LATE ENTRIES", trials=0)
+    ledger = module.TrialLedger(book / "ledger.jsonl")
+    inputs = json.loads((Path(given("inputs")) / "manifest.json").read_text())["files"]["inputs.npz"]
+    def line(family, verdict, **said):
+        ledger.record_trial("hybrid_evening_" + family, f"{family} {before}", step, "abc", "def", {"signal": day}, {"inputs": inputs, **said}, verdict, trials=0)
+    file = book / f"lists/{day}/list.json"
+    if step == "late":
+        line("tries", "LATE ENTRIES")
+    elif do.get("void"):
+        why = {"zh": "这一晚作废", "en": "the evening is void"}
+        line("lists" if file.exists() else "tries", "VOID", why=why, **({"sha256": {"list.json": hashlib.sha256(file.read_bytes()).hexdigest()}} if file.exists() else {}))
+        say([why])
+    elif file.exists():
+        line("tries", "THE SAME AGAIN")
+    else:
+        write(file, {"verdict": "NO LIST WITHIN THE LIMITS" if code else "LIST", "why there is no list": {"zh": "没有名单能满足限制", "en": "no list is within the limits"} if code else None})
+        line("lists", "NO LIST WITHIN THE LIMITS" if code else "LIST", sha256={"list.json": hashlib.sha256(file.read_bytes()).hexdigest()})
 sys.exit(code)
 '''
 
@@ -169,13 +197,19 @@ class World:
         for name in ("u0_eod_snapshot", "u0_minute_bars", "u0_pit_intervals", "u0_flow_tables", "hybrid_later_tables", "hybrid_evening"):
             (scripts / f"{name}.py").write_text(STAND_IN, encoding="utf-8")
         self.write(at / "checkout/configs/hybrid_evening.json", {"decision": "yes", "decided_by": "the owner", "decided_on": "2027-01-02", "up_to": "2027-12-31"})
-        self.write(at / "model/manifest.json", {})
+        self.stocks = [*(f"60{n:04d}.SH" for n in range(10)), *(f"00{n:04d}.SZ" for n in range(50))]
+        self.write(at / "stocks.json", self.stocks)
+        pd.DataFrame({"symbol": [*self.stocks, "000999.SZ", "920001.BJ"], "volume": [*[1.0] * len(self.stocks), 0.0, 1.0]}).to_parquet(at / "bars.parquet")
+        digest = hashlib.sha256(b"{}").hexdigest()
+        self.model = self.data / f"u0/hybrid_evening/kept/{digest[:12]}"
+        self.write(self.model / "manifest.json", {})
+        self.name_the_model(digest)
         everyday = pd.date_range(self.sessions[0], self.sessions[-1])
         pd.DataFrame({"trade_date": everyday, "is_open": everyday.isin(self.sessions)}).to_parquet(pit / "trading_calendar.parquet")
         past = [str(d.date()) for d in self.sessions[self.sessions <= newest][-8:]]
         for day in past:
             self.publish(day)
-        self.write(self.data / "u0/minute_1m/live/2027-01-02/checks.json", {"covered": dict.fromkeys(past, 1.0)})
+        self.minutes("2027-01-02", past)
         self.folder(newest)
         self.clock(now)
         self.plan()
@@ -191,8 +225,21 @@ class World:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(what), encoding="utf-8")
 
+    def name_the_model(self, digest: str | None) -> None:
+        self.write(self.at / "checkout/configs/hybrid_evening_model.json", {"sha256 of its manifest.json": digest})
+
+    def minutes(self, folder: str, covered: list[str], given: str = "2027-02-01T00:00:00+00:00", others: Sequence[list] = ()) -> None:
+        """A finished minute capture, all of whose answers were given at one moment."""
+        place = self.data / "u0/minute_1m/live" / folder
+        for symbol in self.stocks:
+            path = place / symbol[-2:] / f"{symbol[:6]}.json.gz"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.compress(json.dumps({"retrieved_at": given, "data": []}).encode(), 1))
+        self.write(place / "checks.json", {"covered": dict.fromkeys(covered, 1.0), "others": list(others)})
+
     def publish(self, day: str) -> None:
         self.write(self.data / f"u0/eod_snapshots/published/{day}/manifest.json", {})
+        (self.data / f"u0/eod_snapshots/published/{day}/daily_bars.parquet").write_bytes((self.at / "bars.parquet").read_bytes())
 
     def folder(self, day: str, kind: str = "base") -> None:
         place = self.data / f"u0/hybrid_evening/{'base_' if kind == 'base' else ''}{day}"
@@ -206,7 +253,7 @@ class World:
         self.write(self.at / "plan.json", {name.replace("_", " "): one for name, one in what.items()})
 
     def argv(self, *more: str) -> list[str]:
-        return ["--model", str(self.at / "model"), "--allow-network", "--data", str(self.data), "--book", str(self.book), "--work", str(self.work), "--now", str(self.at / "clock"), *more]
+        return ["--allow-network", "--data", str(self.data), "--book", str(self.book), "--work", str(self.work), "--now", str(self.at / "clock"), *more]
 
     def run(self, *more: str) -> int:
         return tonight.main(self.argv(*more))
@@ -309,9 +356,9 @@ def test_a_quiet_list_day_from_half_past_four_to_the_list_made_twice(world):
     assert argv["flows"][-2:] == ["--allow-quarantined", "the owner's decision of 2027-01-02 that the hybrid may be given days up to 2027-12-31"]
     assert argv["day"] == ["--day", LIST_DAY, "--on", str(chain / f"base_{BEFORE}"), "--out", str(chain / LIST_DAY), "--data", str(world.data), "--present", str(world.at / "checkout"), "--allow-network"]
     inputs, book = str(world.work / LIST_DAY / "inputs_1"), ["--book", str(world.book)]
-    assert argv["inputs"][:10] == ["--day", LIST_DAY, "--model", str(world.at / "model"), "--out", inputs, "--more", str(chain / LIST_DAY / "more.json"), *book] and argv["inputs"][10] == "--say"
+    assert argv["inputs"][:10] == ["--day", LIST_DAY, "--model", str(world.model), "--out", inputs, "--more", str(chain / LIST_DAY / "more.json"), *book] and argv["inputs"][10] == "--say"
     assert argv["ask"][:4] == ["--inputs", inputs, *book] and "--rehearse" not in argv["ask"]
-    assert argv["list"] == ["--model", str(world.at / "model"), "--inputs", inputs, *book]
+    assert argv["list"][:6] == ["--model", str(world.model), "--inputs", inputs, *book] and argv["list"][6] == "--say"
 
 
 @pytest.mark.parametrize("step", ["capture", "register", "flows", "day"])
@@ -345,7 +392,7 @@ def test_a_session_without_a_list(world):
     """No minute bars, unless a session would fall out of the vendor's five; no inputs, no question."""
     world.publish(LIST_DAY)
     world.folder(LIST_DAY)
-    world.write(world.data / "u0/minute_1m/live/2027-01-07/checks.json", {"covered": {LIST_DAY: 1.0}})
+    world.minutes("2027-01-07", [LIST_DAY])
     world.clock("2027-01-08T15:31:00+08:00")
     assert world.run() == 0
     assert world.steps == ["capture", "register", "flows", "day"]
@@ -357,7 +404,7 @@ def test_a_session_without_a_list(world):
 def test_minute_bars_before_a_session_falls_out_of_the_vendors_five(tmp_path, monkeypatch, oldest_is_there):
     world = World(tmp_path, monkeypatch, newest="2027-01-12", now="2027-01-13T16:30:00+08:00")
     covered = ["2027-01-07"] if oldest_is_there else ["2027-01-06", "2027-01-08", "2027-01-11"]
-    world.write(world.data / "u0/minute_1m/live/2027-01-02/checks.json", {"covered": dict.fromkeys(covered, 1.0)})
+    world.minutes("2027-01-02", covered)
     assert world.run() == 0
     assert ("minutes" in world.steps) is not oldest_is_there
 
@@ -380,24 +427,35 @@ def test_shanghai_without_rows_until_the_next_morning(world):
 
 @pytest.mark.parametrize("step", ["ask", "inputs"])
 def test_refused_until_the_end(world, step):
-    """Nobody names an hour: every 45 minutes, the last try so early that it can end by 09:15. Only when rule 3 itself has said no is the evening finished."""
+    """Nobody names an hour: every 45 minutes, six times at most, the last time so early that everything can end by 09:15. Only when rule 3 itself has said no is the evening finished."""
     world.plan(**{step: [{"code": 3 if step == "ask" else 4}]})
     assert world.run() == (0 if step == "ask" else 75)
     assert "list" not in world.steps and world.status["state"] == "no list"
     assert english(world.status) == ("no block trades of today" if step == "ask" else "the tables do not reach the day")
     tries = [pd.Timestamp(one["at"]) for one in world.calls if one["step"] == "day"]
-    latest, ends = pd.Timestamp("2027-01-08T08:32:00+08:00"), pd.Timestamp("2027-01-08T09:15:00+08:00")      # the day's tables took 8 minutes, the inputs need 35
-    assert len(tries) > 5 and tries[-1] <= latest
-    assert all(pd.Timestamp(one["at"]) + pd.Timedelta(minutes=35) <= ends for one in world.calls if one["step"] == "inputs")
-    assert latest < pd.Timestamp((world.at / "clock").read_text()) < ends                                              # no other one would have fitted in
+    ends = pd.Timestamp("2027-01-08T09:15:00+08:00")
+    needs = 8 + (35 + 1 if step == "ask" else 45 + 10) + 45                # what was measured, else half the limit, as for the two computations of the list
+    assert len(tries) == 6 and tries[-1] == ends - pd.Timedelta(minutes=needs)
+    assert all(b - a >= pd.Timedelta(minutes=45) for a, b in zip(tries, tries[1:]))
     n = len(world.calls)
-    assert world.run() == (0 if step == "ask" else 75) and len(world.calls) == n                                       # asked once more on the same morning: nothing else
+    world.clock("2027-01-08T09:14:00+08:00")
+    assert world.run() == (0 if step == "ask" else 75) and len(world.calls) == n                                       # once more on the same morning: nothing else
 
 
 def test_the_last_try_counts_with_the_time_that_the_inputs_took(world):
-    """After the fifth refusal, at 08:10, one of 35 minutes would still fit in, but one of 70 does not."""
+    """After the fifth refusal, at 08:10, one of 35 minutes might still fit in, but one of 70 does not."""
     world.plan(ask=[{"code": 3}], inputs=[{"minutes": 70}])
-    assert world.run() == 0 and world.at_hour("inputs")[-1] == "01-08 06:59" and world.steps.count("inputs") == 5
+    assert world.run() == 0 and world.steps.count("day") == 5 and world.at_hour("inputs")[-1] == "01-08 06:59"
+
+
+def test_a_try_without_time_for_the_question_and_the_list_is_not_begun(world):
+    """Begun at 08:10, the inputs alone would have been ready by 09:15."""
+    world.publish(LIST_DAY)
+    world.minutes("2027-01-07", [LIST_DAY])
+    world.folder(LIST_DAY)
+    world.clock("2027-01-08T08:10:00+08:00")
+    world.plan(flows=[{"minutes": 0}], register=[{"minutes": 0}])
+    assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
 
 
 def test_an_hour_that_is_named_too_late_is_not_waited_for(world):
@@ -431,7 +489,7 @@ def test_a_program_that_says_that_the_evening_is_over(world, step, steps, words)
 
 def test_a_list_without_time_for_the_second_one(world):
     world.plan(list=[{}, {"code": 5}])
-    assert world.run() == 75 and world.status["state"] == "listed" and "no time to compute the list a second time" in english(world.status)
+    assert world.run() == 75 and world.status["state"] == "listed" and "has not been computed a second time yet" in english(world.status)
 
 
 def test_a_step_that_goes_on_past_the_end_is_ended(world):
@@ -440,6 +498,7 @@ def test_a_step_that_goes_on_past_the_end_is_ended(world):
     world.clock("2027-01-11T09:05:00+08:00")
     world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
     world.publish("2027-01-08")
+    world.minutes("2027-01-08", [LIST_DAY, "2027-01-08"])
     world.plan(day=[{"crawl": 99, "status": str(world.book / "status.json")}], register=[{"minutes": 0}], flows=[{"minutes": 0}])
     world.monkeypatch.setattr(tonight, "APART", pd.Timedelta(0))
     assert world.run() == 75
@@ -492,6 +551,22 @@ def test_a_folder_that_the_next_day_cannot_stand_on_is_made_again(tmp_path, monk
     assert Path(last[last.index("--on") + 1]).name == "2027-01-08_2"
 
 
+@pytest.mark.parametrize("day, most", [("2027-01-08", 12), ("2027-01-06", 6)])
+def test_a_folder_that_never_becomes_good(tmp_path, monkeypatch, day, most):
+    """A day without a list: as often as on a list day, over a weekend every six hours after the first morning, the last time as late as it can, and a new start does not begin to count anew."""
+    world = World(tmp_path, monkeypatch, newest=str((pd.Timestamp(day) - pd.Timedelta(days=1)).date()), now=f"{day}T16:30:00+08:00")
+    world.plan(cannot_stand=[day, *(f"{day}_{n}" for n in range(2, 99))])
+    assert world.run() == 4 and world.status["state"] == "stopped" and f"not complete after {most} times" in english(world.status)
+    tries = [pd.Timestamp(one["at"]) for one in world.calls if one["step"] == "day"]
+    ends = pd.Timestamp("2027-01-11T09:15:00+08:00" if most == 12 else "2027-01-07T09:15:00+08:00")
+    assert len(tries) == most and ends - tries[-1] == pd.Timedelta(minutes=18)
+    assert sum(x < pd.Timestamp(f"{day}T00:00:00+08:00") + pd.Timedelta(hours=33) for x in tries) == 6
+    later = [x for x in tries if x > tries[0] + pd.Timedelta(hours=12)]
+    assert all(b - a >= pd.Timedelta(hours=6) for a, b in zip(later, later[1:]))
+    world.clock(f"{ends - pd.Timedelta(hours=1):%Y-%m-%dT%H:%M:%S}+08:00")
+    assert world.run() == 4 and world.steps.count("day") == most
+
+
 def test_a_session_made_up_that_is_still_not_complete_stops_the_evening(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, newest="2027-01-05")
     world.publish("2027-01-06")
@@ -511,7 +586,8 @@ def test_a_program_that_fails_stops_the_evening_with_its_last_words(world, step)
     last = world.status
     assert last["state"] == "stopped" and last["step"] == tonight.pair(tonight.STEPS[step].zh, tonight.STEPS[step].en)
     assert last["why"][0]["en"] == f"The program ended with exit code {code}."
-    assert last["why"][1]["en"] == "In the program's words: REFUSED: x.parquet and y.csv of 2027/01 with [SOME_API_KEY]"
+    words = "the tables do not reach the day" if step == "inputs" else "no block trades of today" if step == "ask" else "In the program's words: REFUSED: x.parquet and y.csv of 2027/01 with [SOME_API_KEY]"
+    assert last["why"][1]["en"] == words                   # where the program has told its reason in both languages, that one
     if step == "capture":
         return                                             # that one has an end in the evening of its own, and is tested above
     assert world.run() == 0 and sorted(world.steps) == sorted([*QUIET, step])
@@ -532,10 +608,182 @@ def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     assert pd.Timedelta(minutes=limit) < took <= pd.Timedelta(minutes=limit + 10)
 
 
-def test_the_second_list_is_another_one(world):
-    world.plan(list=[{}, {"code": 8, "words": "REFUSED: the same inputs gave another one"}])
-    assert world.run() == 4 and world.steps == QUIET
-    assert world.status["state"] == "stopped" and world.status["step"]["en"] == "computing the list again to check it"
+# -- void, and computed twice ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("scored_only", [False, True])
+def test_a_void_evening_stays_void(world, scored_only):
+    """The ledger's own sentence, no third computation at any later start, never exit code 0."""
+    world.plan(list=[{"code": 8, "void": True}] if scored_only else [{}, {"code": 8, "void": True}])
+    whole = QUIET[:8] if scored_only else QUIET
+    for now in (None, "2027-01-08T01:00:00+08:00", "2027-01-08T09:15:00+08:00", "2027-01-08T11:00:00+08:00"):
+        if now:
+            world.clock(now)
+        assert world.run() == 75 and world.steps == whole and world.status["state"] == "no list" and english(world.status) == "the evening is void"
+
+
+def test_no_late_entries_of_a_void_list(world):
+    world.plan(list=[{}, {"code": 8, "void": True}])
+    world.run()
+    world.plan()
+    world.clock("2027-01-08T16:30:00+08:00")
+    assert world.run() == 0 and "late" not in world.steps and world.status["state"] == "waiting"
+
+
+def test_another_refusal_of_the_second_list_stops_the_evening(world):
+    world.plan(list=[{}, {"code": 8, "words": "REFUSED: another card"}, {}])
+    assert world.run() == 4 and world.steps == QUIET and world.status["state"] == "stopped" and world.status["step"]["en"] == "computing the list again to check it"
+    assert world.run() == 0 and world.status["state"] == "listed"
+
+
+def test_only_the_ledger_proves_the_second_computation(world):
+    """That the program has ended well, and a note of this command about it, are not enough."""
+    world.plan(list=[{}, {"nothing": True}, {}])
+    assert world.run() == 4 and (world.work / LIST_DAY / "steps/again.json").is_file() and "does not say what came of the second computation" in english(world.status)
+    assert world.run() == 0 and world.steps == [*QUIET, "list"]
+
+
+@pytest.mark.parametrize("now", ["2027-01-08T09:20:00+08:00", "2027-01-08T16:00:00+08:00"])
+def test_killed_during_the_second_computation_and_started_after_the_end(world, now):
+    """What the code says and what the status says are decided in one place: not finished until it has been computed twice."""
+    world.plan(list=[{}, {"hang": True}, {"code": 5}])
+    pid = world.start()
+    world.until("list", 2)
+    assert world.status["state"] == "collecting" and "has not been computed a second time yet" in english(world.status)
+    os.kill(pid, signal.SIGKILL)
+    ended(pid)
+    world.clock(now)
+    for _ in range(2):
+        assert world.run("--day", LIST_DAY) == 75 and world.status["state"] == "listed" and "has not been computed a second time yet" in english(world.status)
+    assert world.steps == [*QUIET, "list"]                 # once it was begun after the end, and the program has said no
+
+
+@pytest.mark.parametrize("may", [True, False])
+def test_whether_the_second_computation_may_end_after_the_evening_stands_in_one_place(world, may):
+    world.monkeypatch.setattr(tonight, "SECOND_AFTER_THE_END", may)
+    world.publish(LIST_DAY)
+    world.minutes("2027-01-07", [LIST_DAY])
+    world.folder(LIST_DAY)
+    world.clock("2027-01-08T07:00:00+08:00")
+    world.plan(inputs=[{"minutes": 80}], list=[{"minutes": 44}, {"minutes": 20, "crawl": 4, "status": str(world.book / "status.json")}])
+    world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
+    assert world.run() == (0 if may else 75) and world.status["state"] == "listed" and ("second time yet" in english(world.status)) is not may
+
+
+def test_a_hard_stop_before_the_list_and_a_start_after_the_end(world):
+    """The status does not go on saying that somebody is at work; also without --day, at eleven in the morning."""
+    world.plan(inputs=[{"hang": True}])
+    pid = world.start()
+    world.until("inputs")
+    os.kill(pid, signal.SIGKILL)
+    ended(pid)
+    assert world.status["state"] == "collecting"
+    world.clock("2027-01-08T11:00:00+08:00")
+    assert world.run() == 75 and world.status["state"] == "no list" and world.steps == QUIET[:6]
+
+
+def test_a_past_evening_does_not_take_the_status_of_a_later_one(world):
+    world.run()
+    world.clock("2027-01-08T16:30:00+08:00")
+    world.run()
+    assert world.status["day"] == "2027-01-08"
+    before = world.status
+    assert world.run("--day", LIST_DAY) == 0 and world.status == before
+
+
+# -- who has refused ---------------------------------------------------------------------------------------------------
+
+def test_a_site_that_has_refused_is_left_alone_until_the_morning(world):
+    """Over starts of the command; and then everything still goes on."""
+    world.plan(day=[{"lines": ["finance.sina.com.cn is not asked any more after HTTP 456"]}, {}], ask=[{"code": 3}, {}])
+    world.monkeypatch.setattr(tonight.Evening, "wait", until_refused := stop_at_a_refusal(tonight.Evening.wait))
+    with pytest.raises(KeyboardInterrupt):
+        world.run()
+    world.monkeypatch.setattr(tonight.Evening, "wait", until_refused.real)
+    assert json.loads((world.work / "refused.json").read_text())["finance.sina.com.cn"]["not before"] == "2027-01-08T07:30:00+08:00"
+    world.clock("2027-01-08T01:00:00+08:00")
+    seen = world.watch()
+    assert world.run() == 0 and world.at_hour("day") == ["01-07 22:35", "01-08 07:30"] and world.status["state"] == "listed"
+    assert any("finance.sina.com.cn has refused this computer and is not asked again before 07:30 on 01-08." in english(one) for one in seen)
+
+
+def stop_at_a_refusal(real):
+    def wait(self, until, state="collecting", **how):
+        if state == "refused for now":
+            raise KeyboardInterrupt
+        real(self, until, state, **how)
+    wait.real = real
+    return wait
+
+
+def test_who_refused_one_command_is_not_asked_by_another(world):
+    """The flow tables and the folder of the day ask the same site."""
+    world.plan(flows=[{"code": 4, "lines": ["margin 2027-01-06: stopped after 1 failures in a row, the last one: HTTP 403"]}])
+    assert world.run() == 75 and world.at_hour("day") == ["01-08 07:30"] and world.status["state"] == "no list"                 # too late for what nobody has measured, but the next evening can go on from it
+
+
+@pytest.mark.parametrize("step, line", [("register", "stock_info_sz_delist failed: HTTPError: 403 Client Error: Forbidden for url"), ("capture", "  - 60 codes from sh600000: HTTP 501")])
+def test_a_refused_step_is_not_repeated_the_same_evening(world, step, line):
+    world.plan(**{step: [{"code": {"register": 3, "capture": 4}[step], "lines": [line]}, {}]})
+    if step == "register":
+        assert world.run() == 75 and world.at_hour("register") == ["01-07 18:06", "01-08 07:30"]
+        assert "www.szse.cn" in json.loads((world.work / "refused.json").read_text())
+    else:
+        assert world.run() == 4 and world.run() == 4 and world.steps == ["capture"] and "qt.gtimg.cn has refused" in english(world.status)
+
+
+def test_minute_bars_whose_site_refuses(world):
+    world.plan(minutes=[{"code": 1, "lines": ["600000.SH HTTP 501"]}])
+    assert world.run() == 0 and world.steps == QUIET and "web.ifzq.gtimg.cn has refused" in english(world.status)
+
+
+# -- the end of the calendar, and the model ----------------------------------------------------------------------------
+
+def test_the_last_session_of_the_calendar(tmp_path, monkeypatch):
+    """The prices and the minute bars of the day are taken, then somebody has to do something; after it, every start says so."""
+    world = World(tmp_path, monkeypatch, list_day="2027-03-31", newest="2027-03-30", now="2027-03-31T16:30:00+08:00")
+    for now in (None, "2027-04-01T12:00:00+08:00", "2027-04-05T16:30:00+08:00"):
+        if now:
+            world.clock(now)
+        assert world.run() == 4 and world.steps == QUIET[:2] and world.status["state"] == "stopped" and "nobody knows when this evening is over" in english(world.status)
+
+
+@pytest.mark.parametrize("day, before, warns", [("2027-03-01", "2027-02-26", True), ("2027-02-26", "2027-02-25", False)])
+def test_thirty_days_before_the_calendar_ends(tmp_path, monkeypatch, day, before, warns):
+    world = World(tmp_path, monkeypatch, newest=before, now=f"{day}T16:30:00+08:00")
+    seen = world.watch()
+    assert world.run() == 0 and all(("The trading calendar ends on 2027-03-31" in english(one)) is warns for one in seen)
+
+
+@pytest.mark.parametrize("what", ["nobody has named", "is not where it should be", "is not the one", "cannot be read"])
+def test_without_a_model_everything_is_collected_and_the_reason_is_said_from_the_start(world, what):
+    more = []
+    if what == "nobody has named":
+        world.name_the_model(None)
+    elif what == "is not where it should be":
+        more = ["--model", str(world.at / "nowhere")]
+    elif what == "is not the one":
+        world.write(world.at / "other/manifest.json", {"another": 1})
+        more = ["--model", str(world.at / "other")]
+    else:
+        (world.at / "checkout/configs/hybrid_evening_model.json").unlink()
+    seen = world.watch()
+    assert world.run(*more) == 0 and world.steps == QUIET[:5] and world.status["state"] == "no list"
+    assert all("There will be no list on a list day" in english(one) and what in english(one) for one in seen)
+
+
+def test_a_model_that_is_named_in_the_evening_is_used(world):
+    digest = hashlib.sha256(b"{}").hexdigest()
+    world.name_the_model(None)
+    real = tonight.Evening.first_reading
+    world.monkeypatch.setattr(tonight.Evening, "first_reading", lambda self: (world.name_the_model(digest), real(self))[1])
+    assert world.run() == 0 and world.steps == QUIET and world.status["state"] == "listed" and world.status["why"] == []
+
+
+def test_the_closing_prices_come_before_everything_that_can_fail(world):
+    world.write(world.at / "checkout/configs/hybrid_evening.json", {"decision": "no"})
+    world.name_the_model(None)
+    world.monkeypatch.setattr(tonight, "free_disk", lambda path: 2e9)
+    assert world.run() == 4 and world.steps == ["capture"] and "owner" in english(world.status)
 
 
 @pytest.mark.parametrize("step, code", [("capture", 4), ("capture", 73), ("register", 3), ("flows", 73), ("day", 2), ("minutes", 1)])
@@ -555,19 +803,47 @@ def test_minute_bars_that_never_come_are_said_and_rule_3_is_asked_all_the_same(w
     world.plan(minutes=[{"code": 1, "minutes": 20}])
     seen = world.watch()
     assert world.run() == 0 and world.steps == [*QUIET[:1], *["minutes"] * 4, *QUIET[2:]]
-    words = "The minute bars of the day were not fetched completely."
+    words = "The minute bars of the day were not fetched completely: 0.0% of the stocks in Shanghai and 0.0% in Shenzhen, and each has to be 98%."
     assert english(world.status) == words and all(words in english(one) for one in seen if one["step"] and one["step"]["en"] == tonight.STEPS["ask"].en)
 
 
-def test_no_new_minute_capture_after_midnight_in_tokyo(world):
+@pytest.mark.parametrize("now, fetched", [("2027-01-07T23:05:00+08:00", True), ("2027-01-08T04:40:00+08:00", True), ("2027-01-08T04:50:00+08:00", False)])
+def test_minute_bars_late_in_the_night(world, now, fetched):
+    """As long as their 150 minutes and a whole try still fit in before 09:15: 45, 45, 10 and 22 and a half for what nobody has measured."""
     world.publish(LIST_DAY)
-    world.clock("2027-01-07T23:05:00+08:00")
-    assert world.run() == 0 and "minutes" not in world.steps and "too late to begin anew" in english(world.status)
+    world.clock(now)
+    world.run()
+    assert ("minutes" in world.steps) is fetched
+    assert ("would not be ready by 09:15" in english(world.status)) is not fetched
+
+
+@pytest.mark.parametrize("lacking, enough", [({"SZ": 1}, True), ({"SZ": 2}, False), ({"SH": 1}, False)])
+def test_how_many_stocks_the_minute_bars_need(world, lacking, enough):
+    """98 in a hundred on each exchange: of 50 one may be missing, of 10 none. What was fetched is not fetched once more the same evening, and the shares are said."""
+    world.plan(lacking=lacking)
+    for _ in range(2):
+        assert world.run() == 0 and world.steps == QUIET and ("were not fetched completely" in english(world.status)) is not enough
+    if "SH" in lacking:
+        assert "90.0% of the stocks in Shanghai and 100.0% in Shenzhen" in english(world.status)
+
+
+@pytest.mark.parametrize("folder", ["2027-01-07", "2027-01-06"])
+def test_minute_bars_taken_by_hand_during_the_session_do_not_count(world, folder):
+    """Every stock has an answer, and the check names the day; the answers are of 15:34. The next capture finds no such answer in its folder."""
+    world.minutes(folder, [LIST_DAY], given="2027-01-07T07:34:59+00:00")
+    assert world.run() == 0 and world.steps == QUIET and world.status["why"] == []
+    place = world.data / "u0/minute_1m/live"
+    assert (place / "2027-01-07_before1").is_dir() is (folder == "2027-01-07") and (place / "2027-01-07/checks.json").is_file()
+
+
+def test_minute_bars_that_say_nothing_of_the_day(world):
+    world.minutes("2027-01-07", [LIST_DAY], given="2027-01-07T08:00:00+00:00", others=[[x, LIST_DAY, "absent"] for x in world.stocks])
+    assert world.run() == 0 and world.steps == QUIET
 
 
 def test_too_little_disk_stops_before_the_step(world):
     world.monkeypatch.setattr(tonight, "free_disk", lambda path: 7.9e9 if path == world.data else 20e9)
-    assert world.run() == 4 and world.steps == [] and "at least 8 GB" in english(world.status)
+    assert world.run() == 4 and world.steps == ["capture"] and "at least 8 GB" in english(world.status)
 
 
 def test_too_little_memory_waits_before_the_inputs(world):
@@ -651,7 +927,7 @@ def test_killed_during_every_step(world, step, how):
     assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed")
     assert sorted(world.steps) == sorted([*whole, name])
     aside = sorted(path.name for path in (world.work / "aside").glob("*"))
-    assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"], "inputs": ["inputs_1.unfinished"]}.get(step, [])
+    assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"]}.get(step, [])             # the program of the inputs goes on with what it has finished
 
 
 def test_ended_while_it_waits(world):
@@ -700,8 +976,8 @@ def test_the_turn_of_the_year_and_a_holiday(tmp_path, monkeypatch):
     assert world.run() == 0 and world.status["state"] == "no list" and world.status["day"] == "2026-12-31" and world.status["next list day"] == "2027-01-08"
     tries = [pd.Timestamp(one["at"]) for one in world.calls if one["step"] == "day"]
     late = [x for x in tries if x > pd.Timestamp("2027-01-01T10:00:00+08:00")]
-    assert all(b - a >= pd.Timedelta(hours=6) for a, b in zip(late, late[1:-1])) and len(late) > 8
-    assert pd.Timestamp("2027-01-04T08:20:00+08:00") < tries[-1] <= pd.Timestamp("2027-01-04T08:32:00+08:00")
+    assert all(b - a >= pd.Timedelta(hours=6) for a, b in zip(late, late[1:-1])) and len(late) >= 8 and len(tries) <= 12
+    assert tries[-1] == pd.Timestamp("2027-01-04T07:46:00+08:00")                                            # 8 minutes, 35, 1, and 45 for the two computations of the list
 
 
 def test_the_list_of_a_holiday_evening_is_made_after_midnight(tmp_path, monkeypatch):
@@ -711,7 +987,7 @@ def test_the_list_of_a_holiday_evening_is_made_after_midnight(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("now, day", [("2027-01-07T15:29:00", None), ("2027-01-07T15:30:00", "2027-01-07"), ("2027-01-08T00:10:00", "2027-01-07"), ("2027-01-08T09:14:00", "2027-01-07"), ("2027-01-08T09:15:00", None),
-                                      ("2027-01-10T12:00:00", "2027-01-08"), ("2027-01-03T12:00:00", "2026-12-31"), ("2027-01-04T09:15:00", None)])
+                                      ("2027-01-10T12:00:00", "2027-01-08"), ("2027-01-03T12:00:00", "2026-12-31"), ("2027-01-04T09:15:00", None), ("2027-04-20T12:00:00", "2027-03-31")])
 def test_whose_evening_it_is(now, day):
     assert tonight.evening_of(pd.Timestamp(now), sessions_with(LIST_DAY, {"2027-01-01"})) == (None if day is None else pd.Timestamp(day))
 
@@ -721,13 +997,13 @@ def test_during_a_session_there_is_nothing_to_do(world, capsys):
     assert world.run() == 0 and world.steps == [] and "nothing to do" in capsys.readouterr().out and not world.book.exists()
 
 
-def test_an_evening_that_is_over(world, capsys):
+def test_an_evening_that_is_over(world):
     world.clock("2027-01-08T09:15:00+08:00")
-    assert world.run("--day", LIST_DAY) == 75 and world.steps == [] and "it was not finished" in capsys.readouterr().out
+    assert world.run("--day", LIST_DAY) == 75 and world.steps == [] and world.status["state"] == "no list"
     world.clock("2027-01-07T16:30:00+08:00")
     world.run()
     world.clock("2027-01-08T09:15:00+08:00")
-    assert world.run("--day", LIST_DAY) == 0
+    assert world.run("--day", LIST_DAY) == 0 and world.status["state"] == "listed"
 
 
 # -- after a list, and the rehearsal ------------------------------------------------------------------------------------------
@@ -735,8 +1011,6 @@ def test_an_evening_that_is_over(world, capsys):
 def with_a_list(world: World) -> None:
     """The evening of the list day is done, and the book says what the real program would have written."""
     world.run()
-    inputs = json.loads((world.work / LIST_DAY / "inputs_1/manifest.json").read_text())["files"]["inputs.npz"]
-    TrialLedger(world.book / "ledger.jsonl").record_trial(lists.FAMILY, "one", "list", "abc", "def", {"signal": LIST_DAY}, {"inputs": inputs}, lists.MADE, trials=0)
     world.clock("2027-01-08T16:30:00+08:00")
     (world.at / "calls.jsonl").unlink()
 
@@ -758,6 +1032,17 @@ def test_late_entries_wait_for_a_complete_reading(world):
     world.plan()
     world.clock("2027-01-11T16:30:00+08:00")
     assert world.run() == 0 and world.steps[-1] == "late"
+
+
+def test_late_entries_that_were_never_looked_at_are_named_on_the_next_list_day(world):
+    with_a_list(world)
+    world.plan(holders="2027-01-07T22:31:00+08:00")
+    for day in ("08", "11", "12", "13"):
+        world.clock(f"2027-01-{day}T16:30:00+08:00")
+        world.run()
+    world.plan()
+    world.clock("2027-01-14T16:30:00+08:00")
+    assert world.run() == 0 and "late" not in world.steps and world.status["state"] == "listed" and "entered late after the list of 2027-01-07 were never looked at" in english(world.status)
 
 
 def test_a_rehearsal_writes_nothing_into_the_book(world):
@@ -782,7 +1067,7 @@ def test_a_rehearsal_of_any_session_even_one_that_is_over(tmp_path, monkeypatch)
 # -- wrong calls -----------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("change, words", [(lambda a: [x for x in a if x != "--allow-network"], "--allow-network"), (lambda a: [*a, "--day", "2027-01-09"], "no session"), (lambda a: [*a, "--day", "tonight"], "is no day"),
-                                           (lambda a: [*a, "--day", "2027-01-08"], "still to come"), (lambda a: [*a, "--model", "/nowhere"], "no kept model"), (lambda a: [*a, "--day", "2027-03-31"], "last one of the calendar")])
+                                           (lambda a: [*a, "--day", "2027-01-08"], "still to come"), (lambda a: [*a, "--day", "2027-03-31"], "still to come")])
 def test_wrong_calls(world, capsys, change, words):
     with pytest.raises(SystemExit) as no:
         tonight.main(change(world.argv()))
@@ -800,7 +1085,7 @@ def test_the_clock_of_the_tests_never_goes_with_the_real_folders(world, capsys, 
 
 def test_without_the_owners_decision_nothing_is_read(world):
     world.write(world.at / "checkout/configs/hybrid_evening.json", {"decision": "no"})
-    assert world.run() == 4 and world.steps == [] and "owner" in english(world.status)
+    assert world.run() == 4 and world.steps == ["capture"] and "owner" in english(world.status)
 
 
 def test_a_program_that_is_not_there(world):
