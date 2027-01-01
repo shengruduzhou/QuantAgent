@@ -898,7 +898,7 @@ export interface InputItem {
   daily: string;
 }
 export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "cannotRead" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesFail";
-export type InputNow = "in" | "coverage" | "waiting" | "verifying" | "out" | "unknown";
+export type InputNow = "in" | "coverage" | "unchecked" | "waiting" | "verifying" | "out" | "unknown";
 export interface InputTable {
   id: string;
   path: string;
@@ -920,13 +920,60 @@ export interface InputTable {
   aside: number;
   passedItems: number | null;
 }
+/** An estimate with its 95% interval, in points a year. */
+export interface Interval { id: string; point: number; low: number; high: number }
+
+/** The one real test of the hybrid model, from its published run. Nothing here is computed by the page. */
+export type ModelResult =
+  | { state: "unreadable"; sourcePath: string }
+  | {
+    state: "published";
+    verdict: string;
+    inconclusive: boolean;
+    excess: { point: number; low: number; high: number };
+    measure: string | null;
+    /** The smallest difference the registration calls worth having. */
+    least: number;
+    conditions: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+    /** The registered goal condition, beside the fourteen. */
+    /** The correction for the price steps on which two sources differ; null while that check is still open. */
+    priceSteps: null | { state: "unreadable" } | { state: "checked"; correction: number | null; worse: "EFFECTIVE" | "CANNOT TELL" | "CLOSED (this configuration)" | null };
+    /** The study's own difference of the two yearly growth rates, in points. */
+    growthGap: number | null;
+    model: { growth: number | null; fall: number | null };
+    comparison: { growth: number | null; fall: number | null };
+    worstYear: { value: number | null; passed: boolean | null };
+    limitsKept: boolean | null | "not recorded";
+    earlier: Array<{ title: string; said: string }> | null;
+    lessNewestRound: Interval | null;
+    goal: { label: string; passed: boolean | null; measured: string | null } | null;
+    /** The main model less the model without a part; the order is fixed. */
+    contributions: Interval[];
+    lessFirstRound: Interval | null;
+    /** null while it is not computed. */
+    whereFrom: null | { state: "unreadable"; sourcePath: string } | {
+      state: "published"; sourcePath: string; left: Interval; explained: number;
+      main: string | null;
+      /** The book leaned against that style: it gained from the opposite side. */
+      against: boolean;
+      styles: Array<{ id: string; explains: number; slopeLow: number; slopeHigh: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
+    };
+    standing: ResultStanding;
+    standingReasons: string[];
+    trustClass: string;
+    start: string | null;
+    end: string | null;
+    backtestId: string;
+    sourcePath: string;
+  };
+
 export interface ModelInputs {
   count: (Record<InputNow | "designed", number>) | null;
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
-  groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
+  groups: Record<string, { columns: number | null; taking: number | null; unchecked?: number; verifying?: number; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
-  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
+  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean; verifying?: number };
   /** Words for things that are in neither list, and what to answer. */
   absent: Array<{ words: string; zh: string; en: string }>;
   blindFrom: string | null;

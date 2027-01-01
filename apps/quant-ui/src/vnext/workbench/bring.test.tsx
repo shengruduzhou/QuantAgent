@@ -93,7 +93,7 @@ test("the detail that was open before the press is not taken for the new one", a
   press("b");
   expect(scrolled).not.toHaveBeenCalled(); // still "a"
   await waitFor(() => expect(detail()).toHaveTextContent("b"));
-  expect(detail()).toHaveFocus();
+  await waitFor(() => expect(detail()).toHaveFocus()); // an effect runs a moment after the page shows what it belongs to
 });
 
 test("content that arrives late is brought back into view, until the reader acts", async () => {

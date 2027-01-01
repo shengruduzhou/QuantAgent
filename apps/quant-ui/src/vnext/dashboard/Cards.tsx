@@ -12,7 +12,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { gap, t } from "../../i18n";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
-import { MODEL, programLine, tablesLine, testedLine, untilVerified } from "../factors/modelState";
+import { MODEL, programLine, tablesLine, testedLine, untilVerified, useModelResult } from "../factors/modelState";
 import { BY_HAND, accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
@@ -161,13 +161,14 @@ export function HybridModel(): JSX.Element {
   const register = useRegister();
   const progress = inputs.data?.data?.progress;
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
+  const published = useModelResult().data?.data?.state === "published";
   return (
-    <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("模型的输入")]}>
+    <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("输入与结果")]}>
       {!progress ? <Waiting pending={inputs.isPending} error={inputs.error} what={t("混合模型")} /> : (
         <>
           <p className="ops-body">{tablesLine(progress)}</p>
-          <p className="ops-body">{programLine(progress)}</p>
-          <p className="ops-body">{register.isPending ? t("读研究登记中") : testedLine(status)}</p>
+          <p className="ops-body">{programLine(progress, status)}</p>
+          <p className="ops-body">{register.isPending ? t("读研究登记中") : testedLine(status, published)}</p>
         </>
       )}
     </Panel>

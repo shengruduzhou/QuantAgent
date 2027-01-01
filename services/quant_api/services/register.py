@@ -38,7 +38,8 @@ class RegisterService:
                 "open": sorted((row for row in decisions if not row["answered"]), key=lambda row: (row.get("neededBy", "9999"), row["asked"])),
                 "answered": sorted((row for row in decisions if row["answered"]),
                                    key=lambda row: row["answered"], reverse=True)},
-            "questions": None if questions is None else [{**row, "backtestId": judged.get(row["id"])} for row in questions],
+            # "name" is a field the translation leaves as it is (language.py), so the short name of a study goes out as its title.
+            "questions": None if questions is None else [{**row, "title": row.get("name"), "backtestId": judged.get(row["id"])} for row in questions],
             "deviations": self._deviations(record.get("deviations") or []),
             "sourcePath": REGISTER.as_posix(),
             "deviationsPath": LEDGER.as_posix(),

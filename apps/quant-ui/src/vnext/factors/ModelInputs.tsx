@@ -7,8 +7,8 @@ import { useApi } from "../../hooks/useApi";
 import { formatNumber, formatPercent } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
-import { QUESTION } from "../runs/ResearchQuestions";
-import { BEFORE_A_RESULT, MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified } from "./modelState";
+import { ModelResultSection } from "./ModelResult";
+import { MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified, useModelResult } from "./modelState";
 import { DataTable } from "../workbench/DataTable";
 import { SegmentedTabs, TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
@@ -90,10 +90,13 @@ const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label
 
 /** An item that goes in by design but not today says which of these holds it back. */
 const NOW: Record<InputNow, { label: string; tone: Tone }> = {
-  in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
+  in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, unchecked: { label: t("覆盖还没核对"), tone: "warning" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
   verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("本轮不用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
-const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
+/** After the verdict nothing is "not counted yet": what the run used stands in its settings, and where those cannot be read, that is said. */
+const verdictOf = ({ verdict, now }: InputItem, published = false): { label: string; tone: Tone } => (
+  published && verdict === "in" && now === "unchecked" ? { label: t("读不到本轮用没用"), tone: "warning" } : verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
+const usePublished = (): boolean => useModelResult().data?.data?.state === "published";
 /** Taken by the model today, as far as the files say. */
 const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && now === "in";
 const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in";
@@ -116,19 +119,22 @@ const matches = (sought: string): ((words: string) => boolean) => {
 /** The one-minute answer: what the design takes in and what of it takes part today. Left out while a file that names columns is missing. */
 function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   const { count, items } = data;
+  const published = usePublished();
   if (!count) return null;
   const listed = new Set(items.filter(({ list, verdict }) => verdict === "in" && list !== "own").flatMap(({ columns }) => columns)).size;
   const apart = [
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
+    !count.unchecked ? "" : published ? t("{0} 列（日内成交和资金两组）本轮用没用，定参结果读不到，这里说不了", count.unchecked) : t("{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进", count.unchecked),
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
-    count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
     count.out ? t("{0} 列本轮不用", count.out) : "",
     count.unknown ? t("{0} 列还不能说参加（没有检查能确认它的数据文件，或读不到记录）", count.unknown) : "",
   ].filter(Boolean);
   return (
     <>
       <p><strong>{t("设计里最多 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", count.designed, listed, count.designed - listed)}</strong></p>
-      <p><strong>{t("按现在的文件，{0} 列参加。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
+      {/* while files are still being checked a count would be too low: none is given */}
+      {count.verifying ? <p><strong>{t("有多少列参加：核对中。有数据文件还在核对指纹，核对完再给数。")}</strong></p>
+        : <p><strong>{!published ? t("按现在的文件，{0} 列参加。", count.in) : count.unchecked ? t("本轮用了多少列：定参结果读不全，这里说不了。") : t("本轮用了 {0} 列。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>}
       <p>{t("另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
     </>
   );
@@ -137,6 +143,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
 function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
   const register = useRegister();
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
+  const published = usePublished();
   return (
     <section className="atlas-surface" aria-labelledby="model-title">
       <header className="atlas-surface-header">
@@ -145,20 +152,12 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
       <div className="atlas-surface-body">
         {data ? (
           <p className="model-progress">
-            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress), register.isPending ? t("读研究登记中") : testedLine(status)].join(t("；"))}{t("。")}{" "}
+            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress, status), register.isPending ? t("读研究登记中") : testedLine(status, published)].join(t("；"))}{t("。")}{" "}
             <Link className="ops-link" to={MODEL_QUESTION}>{t("在研究问题里看这一项")}</Link>
           </p>
         ) : null}
         <p>{t("这个模型把六组信息合起来给股票打分，四种学习方法各占四分之一，每 5 个交易日选一次股。指标进不进来只看我们的数据算不算得出，不看它过去灵不灵。")}</p>
         {data ? <Total data={data} /> : null}
-        <p>
-          {t("研究登记（检验前写下问题和标准的清单）里的状态：")}{" "}
-          {status ? <span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span>
-            : <span className="atlas-chip" data-tone="neutral">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</span>}
-        </p>
-        <p><strong>{!status ? t("读不到状态，不能说它检验过没有。本页只列输入，不放任何业绩数字。")
-          : status === "blocked" ? t("检验没有跑成，没有结论。本页只列输入，不放任何业绩数字。")
-            : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。") : t("结论见研究问题。本页只列输入，不放任何业绩数字。")}</strong></p>
         {data?.items.length ? <p><button type="button" className="atlas-action" onClick={() => document.querySelector<HTMLInputElement>('#model-items input[type="search"]')?.focus()}>{t("跳到逐项清单")}</button></p> : null}
         <details><summary>{t("设计全文在哪个文件")}</summary><small><Path>{DESIGN}</Path></small></details>
       </div>
@@ -184,7 +183,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
     <>
       {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, newer, passedItems, proofDays, proofFactors, sameBuild, aside, unmet }) => {
         // The notice items are out for this round: the table is kept, and two sentences say why.
-        const dropped_ = id === "notices" && noticeOut > 0;
+        const dropped_ = id === "notices" && state === "noticesFail" && noticeOut > 0;   // only a table whose checks really failed
         const chip = dropped_ ? UNUSED : STATES[state];
         return (
         <div key={id} className="model-table">
@@ -192,12 +191,12 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
           {TABLES[id]}
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
-          {columns !== null ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
+          {columns !== null && state !== "verifying" ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
           {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", listed(dropped.map(named)))
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
           {sameBuild ? <small>{t("证书按同一次构建签发，文件指纹与清单相同。")}</small> : null}
-          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("对照里没找到的公告，表里其实都有，只是写法不同；真正缺的是几家北交所公司在交易所开市以前的公告。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
+          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("和第二个来源对照时没找到的公告，表里其实都有，只是写法不同；对照里真正缺的是几家北交所公司在交易所开市以前的公告。另外，网站当时列明的公告，表里还缺 187 条（涉及 122 个“公司×日”，都在 4 月底）。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
           {unmet ? <small>{UNMET[unmet]}</small> : null}
           {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
           {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
@@ -214,6 +213,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
 
 function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group | undefined; onSelect: (group: Group) => void }): JSX.Element {
   const { groups, items, blindFrom } = data;
+  const published = usePublished();
   const named = (column: string): string => {
     const item = items.find((one) => one.columns.includes(column));
     return item ? title(item) : column;
@@ -231,8 +231,9 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
         columns={[
           { header: t("组"), cell: (group) => `${group} ${GROUPS[group].name}` },
           { header: t("列数"), numeric: true, fact: true, cell: (group) => {
-            const { columns = null, taking = null } = groups[group] ?? {};
-            return <>{counted(columns)}{taking !== null && taking !== columns ? <small>{t("现在 {0}", taking)}</small> : null}</>;
+            const { columns = null, taking = null, unchecked = 0, verifying = 0 } = groups[group] ?? {};
+            if (verifying) return <>{counted(columns)}<small>{t("核对中")}</small></>;
+            return <>{counted(columns)}{taking !== null && taking !== columns && (taking > 0 || !unchecked) ? <small>{published ? t("本轮用了 {0}", taking) : t("现在 {0}", taking)}</small> : null}{unchecked ? <small>{published ? t("{0} 列本轮用没用读不到", unchecked) : t("{0} 列覆盖还没核对", unchecked)}</small> : null}</>;
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
@@ -307,6 +308,8 @@ function Meaning({ item, known }: { item: InputItem; known: Map<string, InputIte
 }
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {
+  const published = usePublished();
+  const checking = items.some(({ now }) => now === "verifying");
   const [needle, setNeedle] = useState("");
   const [verdict, setVerdict] = useState<"all" | "in" | "not">("all");
   const [list, setList] = useState<ListFilter | "all">("all");
@@ -328,11 +331,11 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
         <SegmentedTabs label={t("按组筛选")} active={group} onChange={onGroup}
           items={(["all", ...LETTERS] as const).map((id) => ({ id, label: id === "all" ? t("全部组") : `${id} ${GROUPS[id].name}`, count: found.filter((item) => inGroup(item, id) && stands(item, verdict)).length }))} />
         <SegmentedTabs label={t("按进不进模型筛选")} active={verdict} onChange={setVerdict}
-          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不在内")]] as const).map(([id, label]) => ({ id, label, count: found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
+          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不在内")]] as const).map(([id, label]) => ({ id, label, count: checking && id !== "all" ? undefined : found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
         <SegmentedTabs label={t("按目录筛选")} active={list} onChange={setList}
           items={([["all", t("全部目录")], ["first", LISTS.HQZ.label], ["second", LISTS.LWZ.label], ["own", LISTS.own.label]] as const).map(([id, label]) => ({ id, label }))} />
-        <p role="status" aria-label={t("筛选结果")}>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count(goesIn), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}
-          {count(held) ? <>{" "}{t("另有 {0} 项设计里有、现在不在内。", count(held))}</> : null}</p>
+        <p role="status" aria-label={t("筛选结果")}>{checking ? t("显示 {0} 项。进不进模型的项数和列数：核对中。", shown.length) : <>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count(goesIn), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}
+          {count(held) ? <>{" "}{t("另有 {0} 项设计里有、现在不在内。", count(held))}</> : null}</>}</p>
       </div>
       {elsewhere ? <div className="atlas-surface-body"><p>{language === "en" ? elsewhere.en : elsewhere.zh}</p></div> : null}
       {shown.length ? (
@@ -342,7 +345,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
             { header: t("指标"), cell: (item) => <>{title(item)}{item.factors.length ? <><small>{t("这一套里用了 {0} 个，各算一列", item.factors.length)}</small><small><Link className="ops-link" to="/factors">{t("在单因子读数里看")}</Link></small></> : item.columns.length ? <small><Path>{item.columns.join(" ")}</Path></small> : null}</> },
             { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} known={known} /> },
             { header: t("出处"), cell: (item) => <>{LISTS[item.list].label}{item.number ? <small>{[...new Set([item.number, item.code].filter(Boolean))].join(" · ")}</small> : null}</> },
-            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item).tone}>{verdictOf(item).label}</span>{item.now === "in" && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
+            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item, published).tone}>{verdictOf(item, published).label}</span>{(item.now === "in" || item.now === "unchecked") && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
           ]}
         />
       ) : <div className="atlas-surface-body"><p className="atlas-note">{t("没有匹配的项。")}</p></div>}
@@ -357,13 +360,17 @@ export function ModelInputsView(): JSX.Element {
   const data = inputs.data?.data;
   return (
     <>
+      <ModelResultSection />
       <Head data={data} />
       {inputs.error ? <StateView state="error" title={t("读不到模型的输入")} detail={inputs.error.message} />
         : !data ? <StateView state="loading" detail={t("正在读取定义表和数据表的状态。")} />
           : (
             <>
-              {inputs.data?.issues.length ? (
-                <TruthNotice tone="warning">{t("有文件读不到，下面缺的部分写作未知，不是零：")}{inputs.data.issues.map(({ path }) => <span key={path}>{" "}<Path>{path ?? ""}</Path></span>)}</TruthNotice>
+              {inputs.data?.issues.filter(({ code }) => code === "left_out_unknown").map((issue) => (
+                <TruthNotice key={issue.code} tone="warning">{t("定参结果里有本页不认识的列名，日内成交和资金两组的覆盖按没有核对算：{0}", (issue as { names?: string[] }).names?.join(t("、")) ?? "")}</TruthNotice>
+              ))}
+              {inputs.data?.issues.some(({ code }) => code !== "left_out_unknown") ? (
+                <TruthNotice tone="warning">{t("有文件读不到，下面缺的部分写作未知，不是零：")}{inputs.data.issues.filter(({ code }) => code !== "left_out_unknown").map(({ path }) => <span key={path}>{" "}<Path>{path ?? ""}</Path></span>)}</TruthNotice>
               ) : null}
               <Groups data={data} chosen={group === "all" ? undefined : group} onSelect={setGroup} />
               <Learners noStates={data.groups.F?.taking === 0} />

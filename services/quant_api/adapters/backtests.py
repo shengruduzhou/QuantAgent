@@ -246,6 +246,7 @@ class BacktestAdapter:
                 verdict=verdict["verdict"] if verdict else None,
                 control=reference,
                 changed=altered,
+                criteria=verdict["criteria"] if verdict else None,
             ),
             "preregistration": verdict,
             "againstIndexes": beside,

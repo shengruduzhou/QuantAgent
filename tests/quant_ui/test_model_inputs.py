@@ -18,7 +18,7 @@ import pytest
 from scripts.build_u0_full_universe_gold import FEATURE_COLUMNS, build_features
 
 from services.quant_api.adapters import model_inputs
-from services.quant_api.adapters.model_inputs import BASE_FORMULAS, CATALOGUE, LIBRARY, MINUTE_BARS, NOTES, OWN_COLUMNS, TAKES_PART, ModelInputsAdapter
+from services.quant_api.adapters.model_inputs import BASE_FORMULAS, CATALOGUE, LIBRARY, MINUTE_BARS, NOTES, OWN_COLUMNS, SETTINGS, TAKES_PART, ModelInputsAdapter
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from tests.quant_ui.test_api import request
@@ -42,6 +42,12 @@ def _states(data: dict) -> dict[str, str]:
 
 COMPANY, MINUTE = "data/u0/fundamentals/company_items_v1", "data/u0/minute_1m/v1"
 HOLDERS, FLOWS, PUBLISHED = "data/u0/fundamentals/holders_v5", "data/u0/flows/v1", "data/u0/published_items_v2"
+
+
+def _calibrated(settings: ApiSettings, *left_out: str) -> None:
+    """The settings file of the calibration, as far as the page reads it."""
+    (settings.project_root / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
+    (settings.project_root / SETTINGS).write_text(json.dumps({"left out": list(left_out)}))
 
 
 def _sha(data: bytes) -> str:
@@ -224,9 +230,10 @@ def test_no_column_takes_part_while_its_table_has_not_passed(empty_quant_ui_sett
     data = ModelInputsAdapter(settings).view()[0]
     assert data["count"]["in"] == 0 and data["groups"]["C"]["taking"] == 0 and data["groups"]["A"]["taking"] == 0
     (settings.runtime_root / MINUTE / "checks.json").write_text(json.dumps(checks | {"passed": True}))
+    _calibrated(settings)
     data = ModelInputsAdapter(settings).view()[0]
     assert data["count"]["in"] == data["groups"]["C"]["taking"] == data["groups"]["C"]["columns"] > 0
-    assert sum(data["count"][key] for key in ("in", "coverage", "waiting", "out", "unknown")) == data["count"]["designed"]
+    assert sum(data["count"][key] for key in ("in", "coverage", "unchecked", "waiting", "out", "unknown")) == data["count"]["designed"]
 
 
 def test_published_arrays_are_read_and_a_newer_failed_build_is_said(empty_quant_ui_settings, monkeypatch) -> None:
@@ -291,7 +298,7 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "ab5a5691970a726a5a7994d453cb18c261860a48aa599e3598add928e3dc4982"
+SENTENCES = "c15b33fdc05baa918f70fa09d7d5cbe53031954568957f26b5d6a86256b40fb8"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
@@ -420,9 +427,10 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
 
     data, items = view()
     count = data["count"]
-    assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "waiting", "out", "unknown"))
+    assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "unchecked", "waiting", "out", "unknown"))
     assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 11, 0), "no table is there; the six of the daily panel and the four of the notices are unknown"
     assert items["own:value_per_holder"]["now"] == "waiting" and items["own:industry_attention"]["now"] == "unknown"
+    _calibrated(settings)
 
     holders = settings.runtime_root / HOLDERS
     holders.mkdir(parents=True)
@@ -473,6 +481,24 @@ def _wait(ready) -> None:
             return
         time.sleep(0.02)
     raise AssertionError("not within four seconds")
+
+
+def test_a_large_table_is_hashed_by_the_worker_and_not_inside_the_request(empty_quant_ui_settings, monkeypatch) -> None:
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    threads: set[str] = set()
+    read = model_inputs._hash_one
+
+    def watched(key) -> None:
+        threads.add(threading.current_thread().name)
+        read(key)
+
+    monkeypatch.setattr(model_inputs, "_hash_one", watched)
+    settings = empty_quant_ui_settings
+    _table(settings, MINUTE, "intraday.parquet", "intraday_manifest.json", {"passed": True, "tables": {"minute bars": _sha(b"m")}}, b"m")
+    assert _tables(settings)["intraday"]["state"] == "verifying"
+    _wait(lambda: _tables(settings)["intraday"]["state"] == "checked")
+    assert threading.current_thread().name not in threads
 
 
 def test_large_files_are_read_by_one_worker_and_a_path_is_not_begun_twice(tmp_path, monkeypatch) -> None:
@@ -600,6 +626,33 @@ def test_the_list_of_the_largest_holders_is_found_in_english(empty_quant_ui_sett
     assert "top ten" in item["words"] and any("top ten shareholders" in entry["words"] for entry in data["absent"])
 
 
+def test_the_coverage_of_the_intraday_and_flow_columns_is_the_calibration_list_or_not_checked(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    _table(settings, MINUTE, "intraday.parquet", "intraday_manifest.json", {"passed": True, "tables": {"minute bars": _sha(b"m")}}, b"m")
+
+    def view() -> tuple[dict, dict, list]:
+        data, issues = ModelInputsAdapter(settings).view()
+        return data, data["groups"]["C"], issues
+
+    data, group, issues = view()
+    assert group["taking"] == 0 and group["unchecked"] == group["columns"] == data["count"]["unchecked"] > 0 and not [one for one in issues if "calibration" in one["path"]]
+    column = next(item for item in data["items"] if item["group"] == "C" and item["columns"])["columns"][0]
+    _calibrated(settings, column)
+    data, group, issues = view()
+    assert (group["unchecked"], group["taking"], data["count"]["coverage"]) == (0, group["columns"] - 1, 1)
+    assert next(item for item in data["items"] if column in item["columns"])["gone"] == [column]
+    _calibrated(settings, column, "no_such_column")
+    data, group, issues = view()
+    assert group["taking"] == 0 and group["unchecked"] == group["columns"] - 1 and data["count"]["coverage"] == 1
+    assert [(one["code"], one["names"]) for one in issues if one["code"] == "left_out_unknown"] == [("left_out_unknown", ["no_such_column"])]
+    for broken in ('{"left out": ["', "{}", '{"left out": "sue"}'):
+        (settings.project_root / SETTINGS).write_text(broken)
+        data, group, issues = view()
+        assert group["taking"] == 0 and group["unchecked"] == group["columns"], broken
+        assert any(one["code"] == "input_table_unreadable" and one["path"].endswith("calibration.json") for one in issues), broken
+
+
 def _switched(settings, **items: dict) -> None:
     (settings.project_root / model_inputs.TAKES_PART).parent.mkdir(parents=True, exist_ok=True)
     (settings.project_root / model_inputs.TAKES_PART).write_text(json.dumps({"items": items}))
@@ -640,6 +693,7 @@ def test_the_switch_decides_for_a_holder_item_too(empty_quant_ui_settings) -> No
     evidence = settings.runtime_root / "data/u0/alpha_c37/holder_items_gates.json"
     evidence.parent.mkdir(parents=True)
     evidence.write_text(json.dumps({"table": {"sha256": _sha(b"h")}, "items": {"report_earlier": {"passed": True}}}))
+    _calibrated(settings)
     for one, said in (({"on": True}, "in"), ({"on": False, "evidence": None}, "waiting"), ({"on": False, "evidence": "u0/x.json"}, "out")):
         _switched(settings, report_earlier=one)
         assert _own(settings)[1]["report_earlier"]["now"] == said, one
@@ -691,4 +745,14 @@ def test_the_table_of_notices_says_from_its_files_whether_it_passed(empty_quant_
     (root / "v2/verdict.json").write_text(json.dumps({"verdict": "FAIL", "gates_file": "gates_abc.json"}))
     assert state() == "noticesFail"
     (root / "v2/gates_def.json").write_text('{"verdict": "BLO')
+    assert state() == "unreadable"
+    (root / "v2/gates_def.json").unlink()
+    for name in ("gates_abc.json", "verdict.json"):  # half written: not "nothing said", and not the older build
+        whole = (root / "v2" / name).read_text()
+        (root / "v2" / name).write_text(whole[:10])
+        assert state() == "unreadable", name
+        (root / "v2" / name).write_text(whole)
+    (root / "v2/gates_abc.json").unlink()
+    (root / "v2/verdict.json").unlink()
+    (root / "v2/gates.json").write_text('{"verd')
     assert state() == "unreadable"
