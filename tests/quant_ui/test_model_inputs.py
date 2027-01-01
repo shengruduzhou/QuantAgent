@@ -317,7 +317,7 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "5990d5a5888503b51e230a43fe263a031ec761ad1877f03b91b4563621f8ee74"
+SENTENCES = "86acf287dc96c16cc128b1dfef8041297777971158ed7e09b04dd347752c130b"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
@@ -611,3 +611,37 @@ def test_the_sampled_library_is_not_counted_among_the_passed_tables(empty_quant_
     proof.write_text(json.dumps({"passed": True, "days": ["d"], "columns": {"a": {}}, "outputs": {name: _sha(b"x") for name in names}}))
     progress = _view(empty_quant_ui_settings)["data"]["progress"]
     assert (progress["ready"], progress["sampled"], progress["open"]) == (0, 1, 7)
+
+
+def test_the_newest_run_of_the_notice_checks_is_read_alone(empty_quant_ui_settings) -> None:
+    folder = empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2"
+    folder.mkdir(parents=True)
+
+    def gates(name: str, failed: str, stated: int, **more: str) -> None:
+        (folder / name).write_text(json.dumps({"verdict": "BLOCKED", "status": {failed: "FAIL"}, "gates": {"1_windows": {"stated": stated}}, **more}))
+
+    gates("gates.json", "3_delisted", 1)
+    assert _tables(empty_quant_ui_settings)["notices"]["failedChecks"] == ["3_delisted"]
+    (folder / "verdict.json").write_text(json.dumps({"verdict": "PASS", "status": {}}))
+    gates("gates_zzz.json", "2b_company_months", 2, gated_at="2026-12-31T10:00:00")
+    gates("gates_aaa.json", "8_code_names", 3, gated_at="2027-01-01T10:00:00")
+    said = _tables(empty_quant_ui_settings)["notices"]
+    assert (said["state"], said["failedChecks"], said["notice"]["stated"], said["notice"]["samplesPending"]) == ("blocked", ["8_code_names"], 3, True)
+    (folder / "verdict.json").write_text(json.dumps({"verdict": "BLOCKED", "status": {"2c_vendor": "FAIL"}, "gates_file": "gates_aaa.json"}))
+    said = _tables(empty_quant_ui_settings)["notices"]
+    assert (said["failedChecks"], said["notice"]["stated"], said["notice"]["samplesPending"]) == (["2c_vendor"], 3, False)
+
+
+def test_columns_whose_files_are_still_being_read_are_counted_apart(empty_quant_ui_settings, monkeypatch) -> None:
+    _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    monkeypatch.setattr(model_inputs, "_library_state", lambda *_: ("verifying", {}), raising=True)
+    data = _view(empty_quant_ui_settings)["data"]
+    assert data["count"]["verifying"] == data["groups"]["E"]["columns"] > 0
+    assert {item["now"] for item in data["items"] if item["group"] == "E" and item["verdict"] == "in"} <= {"verifying"}
+
+
+def test_the_list_of_the_largest_holders_is_found_in_english(empty_quant_ui_settings) -> None:
+    _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    data = _view(empty_quant_ui_settings)["data"]
+    item = next(item for item in data["items"] if item["id"] == "LWZ:90")
+    assert "top ten" in item["words"] and any("top ten shareholders" in entry["words"] for entry in data["absent"])

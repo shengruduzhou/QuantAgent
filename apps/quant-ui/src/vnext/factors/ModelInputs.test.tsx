@@ -109,7 +109,7 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 });
 
 test("the total says what the design takes in and what takes part today, and why not the rest", async () => {
-  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, out: 1, unknown: 0 } } });
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, verifying: 0, out: 1, unknown: 0 } } });
   expect(await screen.findByText("设计里最多 12 列：3 列来自两份公开目录，9 列是我们自己的。")).toBeTruthy();
   expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票×交易日太少退出；2 列在等数据核对；1 列不再使用。");
 });
@@ -270,4 +270,15 @@ test("the signs of a formula are said in Chinese", async () => {
   open({ inputs: { ...INPUTS, items: [{ ...size, formula: "turn_k = mean of turnover_d over the usable days || turnover_d = raw volume_d / listed A shares_d" }, ...rest] } });
   const text = (await items()).textContent;
   for (const said of ["当天换手率：成交股数除以流通 A 股", "当天成交股数", "窗口有几个交易日", "有数可用的交易日"]) expect(text).toContain(said);
+});
+
+test("columns whose files are being checked are counted apart, and every open check of the notices is explained", async () => {
+  const notice = { stated: 10, notDelivered: 1, shortWindows: 1, allApril: false, belowHeld: false, samplesPending: true, deadline: null };
+  const notices = { ...INPUTS.groups.D!.tables[1], state: "blocked" as const, failedChecks: ["3_delisted", "8_code_names"], notice };
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, waiting: 0, verifying: 7, out: 0, unknown: 0 },
+    groups: { ...INPUTS.groups, D: { columns: 30, taking: 25, tables: [notices] } } } });
+  expect((await screen.findByText("按现在的文件，5 列参加。")).closest("p")!.textContent).toContain("7 列的文件还在核对指纹");
+  const row = within(screen.getByRole("table", { name: "六组信息" })).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
+  for (const said of ["两个人互不商量", "退市前最后一个月有没有公告", "分类代号，常见的每一个"]) expect(row).toContain(said);
+  expect(row).not.toContain("盲读");
 });

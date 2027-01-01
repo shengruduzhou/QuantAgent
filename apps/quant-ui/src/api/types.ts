@@ -895,7 +895,7 @@ export interface InputItem {
   daily: string;
 }
 export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
-export type InputNow = "in" | "coverage" | "waiting" | "out" | "unknown";
+export type InputNow = "in" | "coverage" | "waiting" | "verifying" | "out" | "unknown";
 export interface InputTable {
   id: string;
   path: string;

@@ -108,7 +108,7 @@ class ModelInputsAdapter:
         count = None
         if all(found is not None for files in needs.values() for found in files):
             every = list(state.values())
-            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "out", "unknown")}}
+            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "verifying", "out", "unknown")}}
         states = [table["state"] for group in groups.values() for table in group["tables"]]
         sampled = states.count("cutChecked")
         ready = sum(state in _PASSED for state in states) - sampled
@@ -200,7 +200,7 @@ class ModelInputsAdapter:
             else:
                 table = by_id.get(_TABLE_OF.get(item["group"], ""), {})
                 # A table without a check of its own says nothing either way; any other that has not passed is waited for.
-                now = "in" if table.get("state") in _PASSED else "unknown" if table.get("state") == "built" else "waiting"
+                now = {"built": "unknown", "verifying": "verifying"}.get(table.get("state"), "in" if table.get("state") in _PASSED else "waiting")
             dropped = by_id.get(_TABLE_OF.get(item["group"], ""), {}).get("dropped", []) if now == "in" else []
             item["gone"] = [column for column in item["columns"] if column in dropped]
             item["now"] = "coverage" if item["columns"] and len(item["gone"]) == len(item["columns"]) else now
@@ -511,23 +511,34 @@ def _published(folder: Path) -> tuple[str, dict[str, Any]]:
     return ("failed" if of_this_table and _a_check_failed(checks) else "awaitingGates"), {}
 
 
-def _notice_said(build: Path) -> tuple[str, list[str]] | None:
-    """The verdict on one build and the checks that did not pass; None while nothing has been said about it.
-    verdict.json is the builder's last word. Before it there is gates.json, which can refuse a table and never pass it."""
+def _newest_gates(build: Path) -> Path:
+    """The builder leaves gates.json as it was and writes gates_<commit>.json for every later run of the checks: the one
+    with the latest ``gated_at`` counts, and gates.json while there is none."""
+    later = [(str(said["gated_at"]), path.name, path) for path in build.glob("gates_*.json") if "gated_at" in (said := _json(path))]
+    return max(later)[2] if later else build / "gates.json"
+
+
+def _notice_said(build: Path) -> tuple[str, list[str], Path, dict[str, Any]] | None:
+    """The verdict on one build, the checks that did not pass, and the one file of gates all figures are read from; None
+    while nothing has been said about it. verdict.json is the builder's last word, on the run of gates that it names: one
+    about an earlier run says nothing any more. Gates alone can refuse a table and never pass it."""
+    gates = _newest_gates(build)
     final = _json(build / "verdict.json")
-    said = final or _json(build / "gates.json")
+    if final.get("gates_file", "gates.json") != gates.name:
+        final = {}
+    said = final or _json(gates)
     verdict = said.get("verdict")
     state = {"PASS": "noticesPass" if final else "awaitingGates", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(verdict if isinstance(verdict, str) else "")
     if state is None:
-        return ("awaitingGates", []) if final else None
+        return ("awaitingGates", [], gates, final) if final else None
     status = said.get("status")
-    return state, sorted(name for name, one in (status.items() if isinstance(status, dict) else []) if one != "PASS")
+    return state, sorted(name for name, one in (status.items() if isinstance(status, dict) else []) if one != "PASS"), gates, final
 
 
-def _notice_figures(build: Path, deadline: str | None) -> dict[str, Any]:
+def _notice_figures(source: Path, sampled: bool, deadline: str | None) -> dict[str, Any]:
     """What the open checks are about, in figures: what the site stated and did not deliver, and whether the builder has
     said its last word (before it, the sample checks have not been made)."""
-    gates = _json(build / "gates.json").get("gates")
+    gates = _json(source).get("gates")
     gates = gates if isinstance(gates, dict) else {}
     windows, months = (gates.get(name) if isinstance(gates.get(name), dict) else {} for name in ("1_windows", "2b_company_months"))
     short = windows.get("short_windows")
@@ -535,7 +546,7 @@ def _notice_figures(build: Path, deadline: str | None) -> dict[str, Any]:
     stated, below = windows.get("stated"), months.get("below_documents_held")
     return {"stated": stated if isinstance(stated, int) else None, "notDelivered": sum(short.values()) if short else None, "shortWindows": len(short),
             "allApril": bool(short) and all(name.endswith("04") for name in short), "belowHeld": isinstance(below, int) and below > 0,
-            "samplesPending": not (build / "verdict.json").is_file(), "deadline": deadline}
+            "samplesPending": not sampled, "deadline": deadline}
 
 
 def _notice_table(table, folder: Path, deadline: str | None) -> dict[str, Any]:
@@ -543,15 +554,16 @@ def _notice_table(table, folder: Path, deadline: str | None) -> dict[str, Any]:
     builds = _numbered(folder, "v")
     if not builds:
         return table("notices", folder, "building" if folder.is_dir() else "absent")
-    build, said = next(((build, said) for build in builds if (said := _notice_said(build))), (builds[0], ("awaitingGates", [])))
-    state, failed = said
+    build, said = next(((build, said) for build in builds if (said := _notice_said(build))),
+                       (builds[0], ("awaitingGates", [], builds[0] / "gates.json", {})))
+    state, failed, gates, final = said
     if state == "noticesPass":
         recorded = _json(build / "notices.manifest.json").get("content_sha256")
         whole = (build / "notices.parquet").is_file() and recorded == _digest(build / "notices.parquet")
-        gates = _json(build / "verdict.json").get("gates_sha256")
-        state = state if whole and (gates is None or gates == _digest(build / "gates.json")) else "otherVersion"
+        named = final.get("gates_sha256")
+        state = state if whole and (named is None or named == _digest(gates)) else "otherVersion"
     return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building",
-                 notice=None if state == "noticesPass" else _notice_figures(build, deadline))
+                 notice=None if state == "noticesPass" else _notice_figures(gates, bool(final), deadline))
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:

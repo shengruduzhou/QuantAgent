@@ -2410,12 +2410,11 @@
  "已知公告找不找得到": "known notices are found",
  "公司按月有没有公告": "companies have notices month by month",
  "和第二个来源对照": "comparison with a second source",
- "退市公司是否齐全": "delisted companies are covered",
+ "退市公司是否齐全": "Delisted companies complete",
  "上市日期对照": "listing dates agree",
  "公告时间是否可信": "publication times can be trusted",
  "重复记录": "duplicate records",
  "截断重算": "recomputed with the end cut off",
- "股票代码都有名称": "every stock code has a name",
  "投资者关系栏目": "the investor relations section",
  "覆盖不足，不进": "Left out: too little data",
  "在等它的数据核对": "Waiting for its data checks",
@@ -2463,7 +2462,6 @@
  "网站称有 {0} 条公告，其中 {1} 条没有给出（{2} 个拥挤时段）。": "The site stated {0} notices and did not deliver {1} of them ({2} crowded {2:span|spans}). ",
  "这些时段都在每年 4 月。": "All of these are in April. ",
  "因此有一项核对要等网站能重新查询才能通过。": "So one check can only pass once the site can be asked again.",
- "两项抽样核对还没做：和第二个来源对照、公告分类的盲读。": "Two sample checks have not been made: the comparison with a second source and the blind reading of the notice classes.",
  "全部通过后，等它的 4 列自动加入。": "When all have passed, the 4 columns waiting for them join by themselves. ",
  "到 {0} 还没全部通过，这 4 列本轮不用。": "If not all have passed by {0}, these 4 columns stay out of this round.",
  "还不能用": "Not usable yet",
@@ -2472,5 +2470,10 @@
  "研究登记（检验前写下问题和标准的清单）里的状态：": "State in the research register (the list where question and criteria are written down before a test):",
  "跳到逐项清单": "Jump to the item list",
  "数据表 {0} 张：{1} 张通过了自己的检查，{2} 张只抽查过是否用到未来，{3} 张还没有": "{0} data tables: {1} passed their own checks, {2} only sampled for look-ahead, {3} have not",
- "模型程序在这份代码里；开始检验前还差：公司公告的数据、用人造数据做最后一次定参、两项独立审计和登记": "the model's program is in this code; before a test can start there are still to come: the company-notice data, the final tuning on made-up data, two independent audits and the registration"
+ "模型程序在这份代码里；开始检验前还差：公司公告的数据、用人造数据做最后一次定参、两项独立审计和登记": "the model's program is in this code; before a test can start there are still to come: the company-notice data, the final tuning on made-up data, two independent audits and the registration",
+ "{0} 列的文件还在核对指纹": "the files of {0} {0:column|columns} are still being checked",
+ "两项抽样核对还没做：和第二个来源对照；让两个人互不商量、只看标题给公告归类，再和程序的归类对照。": "Two sample checks have not been made: the comparison with a second source; and two people, without consulting each other, sorting notices by title alone, compared with the program's sorting.",
+ "“退市公司是否齐全”查的是：已退市的公司，退市前最后一个月有没有公告。": "“Delisted companies complete” asks whether each delisted company has a notice in its last month before delisting.",
+ "“网站的分类代号都有名称”查的是：网站给公告打的分类代号，常见的每一个都要查得到名称。": "“Every site code has a name” asks whether each frequent code the site puts on notices can be given a name.",
+ "网站的分类代号都有名称": "Every site code has a name"
 }

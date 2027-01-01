@@ -297,11 +297,12 @@
   {"words": "大宗交易 block trade", "items": ["own:blocks", "own:blocks_institutions_net", "own:block_discount_60"]},
   {"words": "股东户数 筹码 持股集中 shareholders holders concentration", "items": ["own:holders_number_change", "own:value_per_holder", "own:holders_trades", "LWZ:89", "LWZ:90"]},
   {"words": "国企 央企 state-owned SOE", "items": ["HQZ:B.2.4.35", "LWZ:91"]},
-  {"words": "涨停 跌停 price limit", "items": ["own:market_limit_up", "own:market_limit_down"]}
+  {"words": "涨停 跌停 price limit", "items": ["own:market_limit_up", "own:market_limit_down"]},
+  {"words": "前十大股东 top ten holders top ten shareholders ten largest shareholders", "items": ["LWZ:90"]}
  ],
  "absent": [
   {"words": "业绩预告 业绩快报 快报 earnings preview forecast express", "zh": "业绩预告和业绩快报：原来计划用，数字的读取没有通过盲读核对，本轮不用。", "en": "Earnings previews and express reports: they were planned, the reading of their figures failed its blind check, and they are not used in this round."},
-  {"words": "前十大股东 十大股东 前十名股东 top ten holders largest holders", "zh": "前十大股东的变化：原来计划用，读取没有通过盲读核对，本轮不用。", "en": "Changes among the ten largest holders: they were planned, the reading failed its blind check, and they are not used in this round."},
+  {"words": "前十大股东 十大股东 前十名股东 top ten holders largest holders top ten shareholders ten largest shareholders", "zh": "前十大股东的变化：原来计划用，读取没有通过盲读核对，本轮不用。", "en": "Changes among the ten largest holders: they were planned, the reading failed its blind check, and they are not used in this round."},
   {"words": "北向 北向资金 北上资金 沪股通 深股通 northbound stock connect", "zh": "北向资金不在两份目录里，也不在我们自己的列里，模型不读它。", "en": "Northbound (Stock Connect) flows are in neither published list and in none of our own columns: the model does not read them."}
  ],
  "instead": {

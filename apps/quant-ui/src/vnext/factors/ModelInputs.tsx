@@ -66,7 +66,7 @@ const LISTS: Record<InputList, { label: string; source: string; links: Array<[st
 const NOTICE_CHECKS: Record<string, string> = {
   "1_windows": t("时间段是否下全"), "2_known_notices": t("已知公告找不找得到"), "2b_company_months": t("公司按月有没有公告"), "2c_vendor": t("和第二个来源对照"),
   "3_delisted": t("退市公司是否齐全"), "4_listing": t("上市日期对照"), "5_times": t("公告时间是否可信"), "6_duplicates": t("重复记录"), "7_cut": t("截断重算"),
-  "8_code_names": t("股票代码都有名称"), "9_relation_tab": t("投资者关系栏目"),
+  "8_code_names": t("网站的分类代号都有名称"), "9_relation_tab": t("投资者关系栏目"),
 };
 
 /** The letters that the audited formulas are written in. A line is shown where its sign occurs. */
@@ -99,7 +99,7 @@ const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label
 /** An item that goes in by design but not today says which of these holds it back. */
 const NOW: Record<InputNow, { label: string; tone: Tone }> = {
   in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
-  out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
+  verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
 const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
 /** Taken by the model today, as far as the files say. */
@@ -130,6 +130,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   const apart = [
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
+    count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
     count.out ? t("{0} 列不再使用", count.out) : "",
     count.unknown ? t("{0} 列还不能说参加（数据表没有自己的检查，或读不到记录）", count.unknown) : "",
   ].filter(Boolean);
@@ -179,7 +180,7 @@ const listed = (names: string[]): string => [...new Set(names)]
   .map((name) => { const times = names.filter((one) => one === name).length; return times > 1 ? t("{0}（{1} 列）", name, times) : name; }).join(t("、"));
 
 /** What is open at the notices and what happens next. */
-function Notices({ notice }: { notice: NonNullable<InputTable["notice"]> }): JSX.Element {
+function Notices({ notice, failed }: { notice: NonNullable<InputTable["notice"]>; failed: string[] }): JSX.Element {
   const { stated, notDelivered, shortWindows, allApril, belowHeld, samplesPending, deadline } = notice;
   return (
     <>
@@ -187,7 +188,9 @@ function Notices({ notice }: { notice: NonNullable<InputTable["notice"]> }): JSX
         <small>{t("网站称有 {0} 条公告，其中 {1} 条没有给出（{2} 个拥挤时段）。", formatNumber(stated, 0), formatNumber(notDelivered, 0), shortWindows)}
           {allApril ? t("这些时段都在每年 4 月。") : null}{belowHeld ? t("因此有一项核对要等网站能重新查询才能通过。") : null}</small>
       ) : null}
-      {samplesPending ? <small>{t("两项抽样核对还没做：和第二个来源对照、公告分类的盲读。")}</small> : null}
+      {samplesPending ? <small>{t("两项抽样核对还没做：和第二个来源对照；让两个人互不商量、只看标题给公告归类，再和程序的归类对照。")}</small> : null}
+      {failed.includes("3_delisted") ? <small>{t("“退市公司是否齐全”查的是：已退市的公司，退市前最后一个月有没有公告。")}</small> : null}
+      {failed.includes("8_code_names") ? <small>{t("“网站的分类代号都有名称”查的是：网站给公告打的分类代号，常见的每一个都要查得到名称。")}</small> : null}
       <small>{t("全部通过后，等它的 4 列自动加入。")}{deadline ? t("到 {0} 还没全部通过，这 4 列本轮不用。", deadline) : null}</small>
     </>
   );
@@ -207,7 +210,7 @@ function Tables({ tables, named }: { tables: InputTable[]; named: (column: strin
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
           {sameBuild ? <small>{t("证书按同一次构建签发，文件指纹与清单相同。")}</small> : null}
-          {notice ? <Notices notice={notice} /> : null}
+          {notice ? <Notices notice={notice} failed={failedChecks} /> : null}
           {failedChecks.length ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
           {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
           {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
