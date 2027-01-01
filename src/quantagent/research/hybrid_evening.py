@@ -208,11 +208,27 @@ def unlike(a: np.ndarray, b: np.ndarray, names: Sequence[str]) -> dict:
             "by name": {name: int(n) for name, n in zip(names, other) if n}}
 
 
+class Among(model.Plain):
+    """The store of the study with some of its stocks only, as if nobody had stored the others."""
+
+    def __init__(self, store: model.Plain, row: np.ndarray):
+        super().__init__(store.folder, store.more)
+        self.whole, self.row, self.symbols = store, row, store.symbols[row]
+
+    def __getitem__(self, name: str) -> np.ndarray:
+        x = self.whole[name]
+        return x[self.row] if len(x) == len(self.whole.symbols) else x
+
+    def library(self, days: np.ndarray) -> np.ndarray:
+        return self.whole.library(days)[:, self.row]
+
+
 def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plain, columns: inputs.Inputs, wanted: Wanted, device: str = "cpu") -> dict[str, dict]:
     """The inputs of an evening against what the study has stored for that day. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
 
     The study stores no value of a formula. They are computed here from its store: in one array with the sessions of their year, as its scores were made from them (``in the year``), and for
-    the day alone on the stocks of the study (``the day alone``). What is another number only against the first follows from the length of the arrays, against the second from who stands in them."""
+    the day alone on the stocks of the study (``the day alone``) and on those of the evening (``the day and its stocks alone``). A number that is another only against the first comes from the
+    sessions beside it in the arrays, one that is another against the second too from the stocks beside it; one that is another against the third has another cause."""
     at, row = int(store.sessions.get_loc(when)), store.symbols.get_indexer(pd.Index(day["symbols"]))
     if (row < 0).any():
         raise ValueError("the evening has a stock that the study lacks")
@@ -226,9 +242,9 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
            "bars of sixty days": unlike(np.stack([x[row] for x in model.bars(store, at, at)[0].values()]), day["bars"], nets.BARS)}
     if wanted.texts:
         days = np.flatnonzero(store.sessions.year == when.year)
-        for name, first, last in (("formulas, in the year", days[0], days[-1]), ("formulas, the day alone", at, at)):
-            x = model.own_features(store, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
-            out[name] = unlike(x[:, row], day["own"][factors:], wanted.texts)
+        for name, of, its, first, last in (("formulas, in the year", store, row, days[0], days[-1]), ("formulas, the day alone", store, row, at, at), ("formulas, the day and its stocks alone", Among(store, row), slice(None), at, at)):
+            x = model.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
+            out[name] = unlike(x[:, its], day["own"][factors:], wanted.texts)
     there = int(universe[later].sum()) + int(np.isfinite(np.asarray(store["close"][:, at])[later]).sum())
     return {**out, "stocks the evening does not know": {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}}
 

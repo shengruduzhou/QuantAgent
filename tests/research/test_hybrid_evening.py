@@ -118,7 +118,7 @@ def test_the_inputs_of_an_evening_are_those_of_the_study(made, day):
     wrong["bars"][0, 0, 0] *= 2
     wrong["own"][world.FACTORS, 0] += 0.5
     told = evening.compare(wrong, store.sessions[at], store, columns, wanted)
-    assert {name: one["different"] for name, one in told.items() if one["different"]} == {"columns of 甲 to 丁 and flags": 1, "bars of sixty days": 1, "formulas, in the year": 1, "formulas, the day alone": 1}
+    assert {name: one["different"] for name, one in told.items() if one["different"]} == {"columns of 甲 to 丁 and flags": 1, "bars of sixty days": 1, "formulas, in the year": 1, "formulas, the day alone": 1, "formulas, the day and its stocks alone": 1}
     assert list(told["columns of 甲 to 丁 and flags"]["by name"]) == [list(columns.place)[3]]
 
 
@@ -134,6 +134,7 @@ def test_a_stock_that_is_not_there_yet_is_looked_up_in_the_study(made, day):
     given = evening.day_of(known, path, cut, world.known(sources, store.sessions[at]), world.ON, wanted)
     found = evening.compare(given, store.sessions[at], store, columns, wanted)
     assert len(given["symbols"]) == world.STOCKS - 1 and found["stocks the evening does not know"]["different"] == 2                    # in the universe of the study, and with a price
+    assert found["formulas, the day alone"]["different"] > 0 == found["formulas, the day and its stocks alone"]["different"]           # which names the cause
     assert found["library"]["different"] > 0 and found["fields of the day"]["different"] == 0                                          # its rank is missing among the others
 
 
