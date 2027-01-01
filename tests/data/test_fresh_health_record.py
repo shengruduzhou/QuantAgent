@@ -180,8 +180,8 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
 
 
-def test_a_reset_connection_to_the_register_is_asked_again_and_an_answer_is_not(tmp_path, monkeypatch) -> None:
-    """On three mornings from 2026-12-30 on the exchange reset the first connection, and its delistings stayed unread."""
+def test_a_cut_connection_to_the_register_is_asked_again_and_a_refusal_or_an_answer_is_not(tmp_path, monkeypatch, capsys) -> None:
+    """On three mornings from 2026-12-30 on the exchange cut the first connection, and its delistings stayed unread."""
     import argparse
     import types
 
@@ -201,14 +201,18 @@ def test_a_reset_connection_to_the_register_is_asked_again_and_an_answer_is_not(
         stock_info_sh_delist=lambda symbol: pd.DataFrame({"公司代码": ["600001"], "暂停上市日期": "2020-01-02"}),
         stock_info_sz_delist=shenzhen))
     monkeypatch.setattr(pit.time, "sleep", waited.append)
-    args, reset = argparse.Namespace(out_dir=str(tmp_path)), requests.exceptions.ConnectionError("reset")
-    answers[:] = [reset, reset, rows]
+    args, below = argparse.Namespace(out_dir=str(tmp_path)), requests.packages.urllib3.exceptions
+    cut = requests.exceptions.ConnectionError(below.ProtocolError("Connection aborted.", ConnectionResetError(104, "reset")))
+    refused = requests.exceptions.ConnectionError(below.MaxRetryError(None, "/", "refused"))   # as on 2026-12-23 and 24
+    answers[:] = [cut, cut, rows]
     assert pit.cmd_delistings(args) == 0 and waited == [3, 8]
+    assert capsys.readouterr().out.count("asked again in") == 2
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
-    answers[:] = [reset, reset, reset, rows]
+    answers[:] = [cut, cut, cut, rows]
     assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
-    answers[:] = [ValueError("a page that says no"), rows]
-    assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
+    for no in (refused, requests.exceptions.ConnectionError(), ValueError("a page that says no")):
+        answers[:] = [no, rows]
+        assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
 
 
 def test_a_known_delisting_may_not_vanish_or_move() -> None:

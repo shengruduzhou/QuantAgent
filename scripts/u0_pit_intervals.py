@@ -677,12 +677,15 @@ def delisting_changes(existing: pd.DataFrame, new: pd.DataFrame) -> list[dict]:
 
 
 def _asked_again(call):
-    """www.szse.cn now and then resets the first connection (three mornings from 2026-12-30 on)
-    and answers the next. Only that is asked again, twice at most, never an answer."""
+    """www.szse.cn now and then cuts the first connection (three mornings from 2026-12-30 on) and answers
+    the next. Only a cut is asked again, twice at most: a connection refused, or an answer, never is."""
     for pause in (3, 8):
         try:
             return call()
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.ConnectionError as exc:
+            if not isinstance(next(iter(exc.args), None), requests.packages.urllib3.exceptions.ProtocolError):
+                raise
+            print(f"the connection was cut, asked again in {pause} s: {str(exc)[:120]}")
             time.sleep(pause)
     return call()
 
@@ -965,7 +968,7 @@ def main() -> int:
     if not args.allow_network:
         print("refusing to run: --allow-network was not confirmed")
         return 2
-    if args.cmd in ("factors", "dividends"):
+    if args.cmd in ("factors", "dividends") and not args.held:
         import u0_extend_panel  # noqa: F401 - its folder is fixed here; the credentials below may name another one
     load_repo_env()
     OUT.mkdir(parents=True, exist_ok=True)
