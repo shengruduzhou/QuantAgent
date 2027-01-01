@@ -1,6 +1,7 @@
 """scripts/hybrid_tonight.py with small stand-ins for the programs it calls, and a clock in a file that they move. No network, no card, nothing of the real runtime."""
 from __future__ import annotations
 
+import ctypes
 import gzip
 import hashlib
 import importlib.util
@@ -148,7 +149,7 @@ if step == "inputs":
         os.rename(half, out)
 if step == "ask":
     code = code or (3 if closed else 0)
-    say([{"zh": "大宗交易缺当天", "en": "no block trades of today"}] if code else [])
+    say(do.get("says", [{"zh": "大宗交易缺当天", "en": "no block trades of today"}]) if code else [])
 if step in ("list", "late"):
     book = Path(given("book"))
     day = json.loads((Path(given("inputs")) / "manifest.json").read_text())["day"]
@@ -197,6 +198,7 @@ class World:
         for name in ("u0_eod_snapshot", "u0_minute_bars", "u0_pit_intervals", "u0_flow_tables", "hybrid_later_tables", "hybrid_evening"):
             (scripts / f"{name}.py").write_text(STAND_IN, encoding="utf-8")
         self.write(at / "checkout/configs/hybrid_evening.json", {"decision": "yes", "decided_by": "the owner", "decided_on": "2027-01-02", "up_to": "2027-12-31"})
+        self.started: list[int] = []
         self.stocks = [*(f"60{n:04d}.SH" for n in range(10)), *(f"00{n:04d}.SZ" for n in range(50))]
         self.write(at / "stocks.json", self.stocks)
         pd.DataFrame({"symbol": [*self.stocks, "000999.SZ", "920001.BJ"], "volume": [*[1.0] * len(self.stocks), 0.0, 1.0]}).to_parquet(at / "bars.parquet")
@@ -286,18 +288,29 @@ class World:
         return seen
 
     def start(self, *more: str) -> int:
-        """The command in a process of its own, which can be killed."""
+        """The command in a process of its own, which can be killed. It never outlives its test, nor pytest when that is killed."""
         pid = os.fork()
         if pid == 0:
             code = 99
             try:
+                ctypes.CDLL(None).prctl(1, signal.SIGKILL)               # PR_SET_PDEATHSIG
                 quiet = os.open(os.devnull, os.O_WRONLY)
                 os.dup2(quiet, 1)
                 os.dup2(quiet, 2)
                 code = self.run(*more)
             finally:
                 os._exit(code)
+        self.started.append(pid)
         return pid
+
+    def end_all(self) -> None:
+        for pid in self.started:
+            try:
+                if os.waitpid(pid, os.WNOHANG) == (0, 0):                 # not waited for yet, so the number is still that of this child
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
 
     def until(self, step: str, number: int = 1) -> dict:
         """Waits for the beginning of a step, or for its second one; its line in the calls."""
@@ -310,7 +323,9 @@ class World:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    return World(tmp_path, monkeypatch)
+    world = World(tmp_path, monkeypatch)
+    yield world
+    world.end_all()
 
 
 def gone(pid: int) -> bool:
@@ -928,6 +943,27 @@ def test_killed_during_every_step(world, step, how):
     assert sorted(world.steps) == sorted([*whole, name])
     aside = sorted(path.name for path in (world.work / "aside").glob("*"))
     assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"]}.get(step, [])             # the program of the inputs goes on with what it has finished
+
+
+def test_a_hangup_that_was_closed_off_stays_closed_off(world):
+    """As under nohup. What the command finds open it takes, and gives back at its end."""
+    real, during = tonight.Evening.capture, []
+    world.monkeypatch.setattr(tonight.Evening, "capture", lambda self: (during.append(signal.getsignal(signal.SIGHUP)), real(self))[1])
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        world.run()
+        assert during == [signal.SIG_IGN] and signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        world.run()
+        assert callable(during[1]) and signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+def test_reasons_of_a_refusal_are_told_without_folders(world):
+    long = "x" * 900
+    world.plan(ask=[{"code": 3, "says": [{"zh": f"缺 {world.at}/a/b.parquet", "en": f"{long} lacks {world.at}/a/b.parquet"}]}])
+    assert world.run() == 0 and english(world.status) == f"{long} lacks b.parquet" and world.status["why"][0]["zh"] == "缺 b.parquet"
 
 
 def test_ended_while_it_waits(world):
