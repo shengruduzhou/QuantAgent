@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -46,7 +47,7 @@ from quantagent.data.ashare import flow_checks, http  # noqa: E402
 from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
-    SHANGHAI_FILE, TABLES, difference, fetch, fill_gap, normalise, published, shanghai_rows, windows)
+    SHANGHAI_FILE, TABLES, days_outside, difference, fetch, fill_gap, final_from, normalise, published, shanghai_rows, windows)
 from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
@@ -60,6 +61,8 @@ MAX_FAILURES = 3
 REFUSED = re.compile(r"HTTP (401|403|429|501|555)\b")      # an answer that means: go away
 PACE, AFTER_A_FAILURE = 1.0, 5.0                 # seconds between two requests to the vendor, and before the same question again
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
+#: one process at a time asks the vendor, whatever folder it writes to
+HOST_LOCK = Path(tempfile.gettempdir()) / "quantagent-datacenter-web.eastmoney.com.lock"
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
 #: sessions of margin that ``again`` asks for, and the sessions before the day that ``evening`` asks for once more
@@ -234,6 +237,11 @@ def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, 
         answer = stored(path, name)
         if not answer["rows"]:                             # every month and session asked for has some
             raise SystemExit(f"{path} is an answer without rows")
+        window = (path.name.removesuffix(".json.gz").split("_") * 2)[:2]
+        if other := days_outside(table, answer["rows"], *window):
+            raise SystemExit(f"{path} holds rows of other days, e.g. {other[0]}")
+        if pd.Timestamp(answer["retrieved_at"]) < final_from(table, window[1], sessions):
+            raise SystemExit(f"{path} was given before its last day was over: fetch it again into another folder")
         parts.append(normalise(table, answer["rows"], sessions, answer["retrieved_at"]))
     frame = pd.concat(parts, ignore_index=True)
     filled = shanghai_days(sessions, start, end)[0] if name == "margin" else []
@@ -297,7 +305,7 @@ def main() -> int:
     parser.add_argument("--end", help="last day, for all but evening")
     parser.add_argument("--day", help="evening: the session")
     parser.add_argument("--allow-network", action="store_true")
-    parser.add_argument("--raw", type=Path, default=RAW)
+    parser.add_argument("--raw", type=Path, help=f"folder of the answers; default: {RAW.relative_to(REPO)}, never for days of a quarantined window")
     parser.add_argument("--calendar", type=Path, default=CALENDAR)
     parser.add_argument("--out", type=Path, help="new folder for the built tables, or the folder for the answers of again and evening")
     parser.add_argument("--data", type=Path, default=REPO / "runtime/data")
@@ -318,12 +326,17 @@ def main() -> int:
     hit, reason = check_window(start, end), (args.allow_quarantined or "").strip()
     if hit and not reason:
         parser.error(violation_message(start, end, hit))
+    if hit and args.raw is None and args.what != "evening":
+        parser.error("days of a quarantined window need --raw: the default folder is the input of a registered study")
+    args.raw = args.raw or RAW
+    if args.what in ("fetch", "again") and pd.Timestamp(end) >= pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize():
+        parser.error(f"{end} is not over: an answer that is stored is taken as final")
     if args.what in ("fetch", "again", "evening") and not args.allow_network:
         parser.error("refusing to touch the network without --allow-network")
     if args.what in ("again", "evening") and args.out is None:
         parser.error(f"{args.what} needs --out, the folder for its answers")
-    if args.what == "again" and args.out.resolve() == args.raw.resolve():
-        parser.error("again compares two folders: --out is the one that it reads")
+    if args.what == "again" and args.out.exists():
+        parser.error("again needs --out, a folder that does not exist yet: answers that are there would not be asked for again")
     if args.what == "check" and (args.out is None or not args.out.is_dir()):
         parser.error("check needs --out, the folder of the built tables")
     if args.what == "check" and hit and not args.panel:
@@ -347,11 +360,11 @@ def main() -> int:
         return 0
     target = args.raw if args.what == "fetch" else args.out
     target.mkdir(parents=True, exist_ok=True)
-    with (target / ".lock").open("w") as lock:
+    with HOST_LOCK.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("another run is fetching")
+            print("another run is asking the vendor")
             return 73
         if args.what == "evening":
             return evening(names, sessions, pd.Timestamp(end), args.out)

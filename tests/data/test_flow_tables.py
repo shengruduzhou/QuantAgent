@@ -182,12 +182,13 @@ def script(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "AFTER_A_FAILURE", 0)
+    monkeypatch.setattr(module, "HOST_LOCK", tmp_path / "host.lock")
     days = SESSIONS.append(pd.DatetimeIndex(["2025-12-31"]))
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
 
     def run(*words, vendor=None):
         monkeypatch.setattr(module, "HttpClient", lambda **how: vendor)
-        monkeypatch.setattr(sys, "argv", ["u0_flow_tables.py", *words, "--raw", str(tmp_path / "raw"),
+        monkeypatch.setattr(sys, "argv", ["u0_flow_tables.py", *words, *(() if "--raw" in words else ("--raw", str(tmp_path / "raw"))),
                                           "--calendar", str(tmp_path / "calendar.parquet")])
         return module.main()
     module.run = run
@@ -407,14 +408,18 @@ def test_asked_again_the_rows_that_came_went_or_changed_are_counted(script, tmp_
     assert script.run("fetch", "--allow-network", *period, vendor=Vendor(then)) == 0
     now = [then[0], {**then[2], "HOLD_RATIO": 4.0}, _notice("2024-10-09", "000002"), _notice("2024-10-10", "000002")]
     held = {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.gz")}
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as refused:
         script.run("again", "--allow-network", *period, "--out", str(tmp_path / "raw"), vendor=Vendor(now))
+    assert refused.value.code == 2
     assert script.run("again", "--allow-network", *period, "--out", str(tmp_path / "later"), vendor=Vendor(now)) == 0
     said = json.loads(next((tmp_path / "later").glob("differences_*.json")).read_text())["holders"]
     assert {name: said[name] for name in ("answers", "rows then", "rows now", "added", "removed", "changed")} == {
         "answers": 2, "rows then": 3, "rows now": 4, "added": 2, "removed": 1, "changed": 1}
     assert said["changed by column"] == {"HOLD_RATIO": 1} and {"HOLD_RATIO": [5.0, 4.0]}.items() <= said["examples"][-1].items()
     assert held == {path: path.read_bytes() for path in (tmp_path / "raw").rglob("*.gz")}
+    with pytest.raises(SystemExit) as refused:                                       # those answers are there: it would compare them once more
+        script.run("again", "--allow-network", *period, "--out", str(tmp_path / "later"), vendor=Vendor(then))
+    assert refused.value.code == 2
 
 
 def test_of_margin_the_same_twenty_sessions_are_asked_again(script, monkeypatch, tmp_path):
@@ -599,3 +604,62 @@ def test_a_lost_connection_is_asked_again_and_a_wrong_answer_is_not(script, tmp_
     vendor = Shaky([_notice("2024-09-10"), _notice("2024-10-09")])
     assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-09-01", "--end", "2024-10-31", vendor=vendor) == 0
     assert len(vendor.asked) == 5 and len(list((tmp_path / "raw/holders").glob("*.gz"))) == 2              # never three in a row
+
+
+def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeypatch):
+    clock = type("Clock", (pd.Timestamp,), {"now": staticmethod(lambda tz=None: pd.Timestamp("2024-10-10 23:59", tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))})
+    monkeypatch.setattr(script.pd, "Timestamp", clock)
+    vendor = Vendor([_notice("2024-10-08")])
+    for what in ("fetch", "again"):
+        with pytest.raises(SystemExit) as refused:                                   # in Tokyo it is the next day already
+            script.run(what, "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-10", "--out", str(tmp_path / "x"), vendor=vendor)
+        assert refused.value.code == 2 and not vendor.asked
+    assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09", vendor=vendor) == 0
+
+
+@pytest.mark.parametrize(("name", "row", "retrieved", "good"), [
+    ("holders", _notice("2024-10-08"), "2024-10-09T15:59:00+00:00", False), ("holders", _notice("2024-10-08"), "2024-10-09T16:00:00+00:00", True),
+    ("margin", None, "2024-10-10T00:59:00+00:00", False), ("margin", None, "2024-10-10T01:00:00+00:00", True)])
+def test_an_answer_from_before_its_last_day_was_over_is_not_built(script, tmp_path, monkeypatch, name, row, retrieved, good):
+    monkeypatch.setattr(script, "utc_now", lambda: retrieved)
+    day = ("2024-10-01", "2024-10-09") if name == "holders" else ("2024-10-09",) * 2
+    script.store(script.answer_path(tmp_path / "raw", name, day), [row] if row else _margin(CODES[:1], day[0]), name)
+    words = ("build", "--table", name, "--start", day[0], "--end", day[1], "--out", str(tmp_path / "v1"))
+    if good:
+        assert script.run(*words) == 0
+    else:
+        with pytest.raises(SystemExit, match="before its last day was over"):
+            script.run(*words)
+
+
+def test_rows_of_days_that_were_not_asked_for_are_refused(script, tmp_path):
+    rows = [_notice("2024-10-08"), _notice("2024-10-10")]
+    deaf = Vendor(rows, lambda answer, asked: {"code": 0, "result": {"count": 2, "data": [{name: row[name] for name in TABLES["holders"].columns} for row in rows]}})
+    with pytest.raises(DatacenterError, match="rows of other days, e.g. 2024-10-10"):
+        flow_tables.fetch(deaf, TABLES["holders"], "2024-10-01", "2024-10-09")
+    script.store(script.answer_path(tmp_path / "raw", "holders", ("2024-10-01", "2024-10-09")), rows, "holders")
+    with pytest.raises(SystemExit, match="rows of other days, e.g. 2024-10-10"):
+        script.run("build", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09", "--out", str(tmp_path / "v1"))
+
+
+@pytest.mark.parametrize("what", ["fetch", "build", "check", "again"])
+def test_closed_days_never_go_to_the_folder_of_the_registered_study(script, closed, tmp_path, monkeypatch, what):
+    vendor = Vendor([])
+    monkeypatch.setattr(script, "RAW", script.REPO / "runtime/nowhere")
+    monkeypatch.setattr(script, "HttpClient", lambda **how: vendor)
+    monkeypatch.setattr(sys, "argv", ["x", what, "--allow-network", *PERIOD, "--allow-quarantined", "inputs", "--calendar", str(tmp_path / "calendar.parquet"),
+                                      "--out", str(tmp_path / "out")])
+    with pytest.raises(SystemExit) as refused:
+        script.main()
+    assert refused.value.code == 2 and not vendor.asked and not closed
+
+
+def test_one_process_at_a_time_asks_the_vendor_whatever_it_writes_to(script, tmp_path):
+    import fcntl
+    vendor = Vendor([_notice("2024-10-08")])
+    words = ("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09", "--raw")
+    with (tmp_path / "host.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert script.run(*words, str(tmp_path / "a"), vendor=vendor) == 73 and script.run(*words, str(tmp_path / "b"), vendor=vendor) == 73
+        assert not vendor.asked
+    assert script.run(*words, str(tmp_path / "b"), vendor=vendor) == 0

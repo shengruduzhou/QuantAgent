@@ -101,8 +101,23 @@ def fetch(client: HttpClient, table: Table, start: str, end: str, *, empty_ok: b
     """All rows dated ``start`` to ``end`` as the vendor serves them. A session of a table that has rows on every one may be
     empty only where ``empty_ok`` says so: on the evening of a day whose figures come the next morning."""
     dated = f"({table.date}='{start}')" if table.by_session else f"({table.date}>='{start}')({table.date}<='{end}')"
-    return fetch_rows(client, table.report, table.columns, table.where + dated, table.key,
+    rows = fetch_rows(client, table.report, table.columns, table.where + dated, table.key,
                       empty_ok=not table.by_session if empty_ok is None else empty_ok)
+    if other := days_outside(table, rows, start, end):
+        raise DatacenterError(f"{table.report} {start} to {end}: rows of other days, e.g. {other[0]}")
+    return rows
+
+
+def days_outside(table: Table, rows: list[dict[str, Any]], start: str, end: str) -> list[str]:
+    """Days of ``rows`` that were not asked for."""
+    return sorted({str(row[table.date])[:10] for row in rows if not start <= str(row[table.date])[:10] <= end})
+
+
+def final_from(table: Table, end: str, sessions: pd.DatetimeIndex) -> pd.Timestamp:
+    """When all rows dated up to ``end`` were public: the next day, of margin the next session at 09:00, in Beijing."""
+    day = pd.Timestamp(end)
+    at = sessions[sessions.searchsorted(day, side="right")] + pd.Timedelta(hours=9) if table.by_session else day + pd.Timedelta(days=1)
+    return at.tz_localize("Asia/Shanghai")
 
 
 def normalise(table: Table, rows: list[dict[str, Any]], sessions: pd.DatetimeIndex, retrieved_at: str) -> pd.DataFrame:
@@ -240,4 +255,5 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["ENTERED_LATE", "SHANGHAI_FILE", "TABLES", "WHOLE", "Table", "difference", "fetch", "fill_gap", "normalise", "published", "shanghai_rows", "windows"]
+__all__ = ["ENTERED_LATE", "SHANGHAI_FILE", "TABLES", "WHOLE", "Table", "days_outside", "difference", "fetch", "fill_gap",
+           "final_from", "normalise", "published", "shanghai_rows", "windows"]
