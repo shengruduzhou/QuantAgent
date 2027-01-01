@@ -10,23 +10,31 @@ Every session: first the closing capture (from 16:20, when that program allows i
 that the vendor keeps; begun as long as their 150 minutes and everything behind them fit in before 09:15), the register of delistings, the sessions that the chain of day folders still lacks, from 22:00 the first reading of
 the money-flow tables, and half an hour after it ended the folder of the day, whose program reads them again by itself. On a list day then the inputs, the question of rule 3, and the list, which is computed twice: the second
 time confirms it, bit for bit, or makes the evening void, and that is final. When the answer is no, everything from the folder of the day on is made anew at the hour that the flow tables' own status names, or else after 45
-minutes, or after six hours once the first morning is over, as long as a try with everything behind it can still end by 09:15: six times on one evening at most, twelve when days without a session follow. On the sessions after
+minutes, or after six hours once the first morning is over, as long as a try with everything behind it can still end by 09:15, by the longest times of the last five evenings: six times on one evening at most, twelve when days without a session follow. On the sessions after
 a list day: how the trades of large shareholders that were entered late change the columns of the last list, once.
 
-A site that has refused a question is asked nothing more before 07:30 of the next morning, by no step and by no later start: <work>/refused.json names it. Without the one model that configs/hybrid_evening_model.json names,
+A site that has refused a question is asked nothing more before 07:30 of the next morning, by no step and by no later start: <work>/refused.json names it. Only the closing capture, which cannot wait for the morning, is asked
+for again every half hour, six times at most and until 23:30, when the answer was "not now" (too fast, a server error, a cut or silent connection); after a plain refusal (401, 403, 451) the chain ends there. www.szse.cn is asked
+six questions on one evening at most, as the log of the register shows them, counted over all starts in <work>/counts. Without the one model that configs/hybrid_evening_model.json names,
 everything is collected and the status says from the start that there will be no list.
 
---rehearse does the same on any session as on a list day, asks with `ask --rehearse`, once, and ends. It writes its status beside its own work and nothing into the book. An evening that is over can be rehearsed too.
+Every status also says when the tables that are read whole once a month were last read so, and by when they have to be again. This command does not start those readings (hybrid_later_tables.py monthly, u0_flow_tables.py margin).
+
+--rehearse does the same on any session as on a list day, asks with `ask --rehearse`, once, and ends. Each rehearsal has a number and a folder of its own, <work>/D_rehearsal_n, whose rehearsal.json names the sha256 of the model and
+of the programs; its status lies there too, and nothing goes into the book. An evening that is over can be rehearsed too.
+
+Limits are measured by a clock that stands still while the computer sleeps, the end of the evening by the one on the wall. If this command and the keeper of its child are both killed, the next start ends what still lives in the
+session that was written down in <work>/running, if it is certainly of this command; anything else it names, and stops after the closing capture.
 
 What is finished is not done again after a stop; what was left half done is moved to <work>/aside and made anew, but for the inputs, whose program proves and uses its own finished parts. This proves that a step is finished
 (<data> is runtime/data, <work> <data>/u0/hybrid_evening/tonight, <book> runtime/paper/hybrid_evening, <chain> <data>/u0/hybrid_evening, D the session, n the number of the try):
 
   step      program                             proof                                                                       ends well with                      at most
-  capture   u0_eod_snapshot.py capture          <data>/u0/eod_snapshots/published/D/manifest.json                           0; 4 and 73 again, until midnight   15 minutes
+  capture   u0_eod_snapshot.py capture          <data>/u0/eod_snapshots/published/D/manifest.json                           0; 4 and 73 again, see above        15 minutes
   minutes   u0_minute_bars.py capture           in finished folders <data>/u0/minute_1m/live/* whole answers of D, given    0, 4; 1 again, three times          150 minutes
                                                 after 15:35, for 98% of the stocks that traded, in Shanghai and in Shenzhen;
                                                 or it has ended well once tonight: what is missing then is said
-  register  u0_pit_intervals.py delistings      "accepted_at" in <data>/u0/pit/delisting_fresh/delisting_manifest.json      0; 3 again, three times             30 minutes
+  register  u0_pit_intervals.py delistings      "accepted_at" in <data>/u0/pit/delisting_fresh/delisting_manifest.json      0; 3 again, see above               30 minutes
                                                 on the session or later
   flows     u0_flow_tables.py evening           a <data>/u0/flows/evenings/*/D_status_*.json written from 22:00 on          0, 4; 73 again, twelve times        60 minutes
   day       hybrid_later_tables.py day          <chain>/D or <chain>/D_2, _3 ... with a manifest.json of that day, for      0, 4 with the folder                90 minutes
