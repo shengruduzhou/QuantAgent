@@ -30,17 +30,11 @@ def calendar(runtime: Path) -> None:
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(path, index=False)
 
 
-def industries(runtime: Path) -> None:
-    path = runtime / "data/u0/pit/industry_sw/industry_sw.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"industry": ["SW2021:银行", "SW2021:电子", "SW2014:化工"], "industry_code": ["480301", "270101", "220501"], "system": ["SW2021", "SW2021", "SW2014"]}).to_parquet(path, index=False)
-
-
 def symbol(at: int) -> str:
     return f"{600000 + at:06d}.SH"
 
 
-def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None) -> Path:
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None) -> Path:
     """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
     book = runtime / "paper/hybrid_evening"
     folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
@@ -51,20 +45,22 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
             "symbol": [symbol(i) for i in at], "score": [0.4 - 0.05 * i for i in at], "place": [i + 1 for i in at],
             "rank_ridge": [0.49 - 0.1 * i for i in at], "rank_trees": [0.3] * names, "rank_small": [-0.2] * names, "rank_gru": [0.5] + [0.0] * (names - 1),
             "on_the_last_list": [before is not None and i % 2 == 0 for i in at],
-            "industry": ["480000" if i % 3 else "270101" for i in at], "size_third": [("small", "middle", "large")[i % 3] for i in at],
+            "industry": ["801780" if i % 3 else "801080" for i in at], "size_third": [("small", "middle", "large")[i % 3] for i in at],
             # a column the page must never pass on
             "close_price": [12.34] * names,
         })
         table = change(table) if change else table
         table.to_parquet(folder / "list.parquet", index=False)
         table[["symbol", "score"]].to_parquet(folder / "scores.parquet", index=False)
-        pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}
+        parts = pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}
                       for i in at for learner in LEARNERS[:3] for group in GROUPS]
-                     + [{"symbol": symbol(i), "learner": "gru", "group": "the price path of sixty days", "contribution": -0.002} for i in at]).to_parquet(folder / "contributions.parquet", index=False)
-    (folder / "list.json").write_text(json.dumps({
+                     + [{"symbol": symbol(i), "learner": "gru", "group": "the price path of sixty days", "contribution": -0.002} for i in at])
+        (change_parts(parts) if change_parts else parts).to_parquet(folder / "contributions.parquet", index=False)
+    said = {
         "day": day, "verdict": verdict, "why there is no list": None if verdict == "LIST" else "no selection", "names": names, "the list before": before,
         "last session of its training": "2025-08-22", "to be said": SAID, "rule 3": {"score": True, "against": [], "marks": list(marks), "told": list(told)},
-        "made at": f"{day}T14:30:00+00:00"}, ensure_ascii=False), encoding="utf-8")
+        "made at": f"{day}T14:30:00+00:00"}
+    (folder / "list.json").write_text(json.dumps(change_said(said) if change_said else said, ensure_ascii=False), encoding="utf-8")
     TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
                                                     {"sha256": {p.name: hash_file(p) for p in sorted(folder.glob("*"))}}, verdict, trials=0)
     return folder

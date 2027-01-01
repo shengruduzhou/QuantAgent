@@ -5,10 +5,11 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from services.quant_api.adapters.evening_list import EveningListAdapter
+from services.quant_api.adapters.evening_list import EveningListAdapter, NoResult
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -18,6 +19,13 @@ CHINA = ZoneInfo("Asia/Shanghai")
 MARK = books.pair("分钟线不全。", "Minute bars incomplete.")
 
 
+PUBLISHED = {"state": "published", "standing": "effective", "verdict": "EFFECTIVE"}
+
+
+def adapter(home: ApiSettings, result: dict | None = PUBLISHED) -> EveningListAdapter:
+    return EveningListAdapter(home, SecurityDirectory(home), lambda: result)
+
+
 def at(text: str) -> datetime:
     return datetime.fromisoformat(text).replace(tzinfo=CHINA)
 
@@ -25,12 +33,11 @@ def at(text: str) -> datetime:
 @pytest.fixture
 def home(empty_quant_ui_settings: ApiSettings):
     books.calendar(empty_quant_ui_settings.runtime_root)
-    books.industries(empty_quant_ui_settings.runtime_root)
     return empty_quant_ui_settings
 
 
 def view(home: ApiSettings, now: str = "2027-01-13T12:00", day: str | None = None) -> dict:
-    return EveningListAdapter(home, SecurityDirectory(home)).view(day, at(now))
+    return adapter(home).view(day, at(now))
 
 
 def test_before_the_first_list_there_is_nothing_and_the_next_day_comes_from_the_calendar(home: ApiSettings) -> None:
@@ -44,7 +51,7 @@ def test_a_list_gives_its_rows_and_only_the_fields_the_rules_allow(home: ApiSett
     books.evening(home.runtime_root, "2027-01-05", marks=[MARK])
     books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
     found = view(home)
-    assert (found["state"], found["days"], found["newest"]) == ("listed", ["2027-01-12", "2027-01-05"], {"day": "2027-01-12", "verdict": "list"})
+    assert (found["state"], found["days"], found["newest"]) == ("listed", ["2027-01-12", "2027-01-05"], {"day": "2027-01-12", "verdict": "list", "holds": True})
     shown = found["list"]
     assert (shown["day"], shown["before"], shown["lastTraining"], shown["scored"]) == ("2027-01-12", "2027-01-05", "2025-08-22", 6)
     assert set(shown["rows"][0]) == {"symbol", "name", "industry", "sizeThird", "place", "score", "ranks", "isNew"}
@@ -61,7 +68,7 @@ def test_a_changed_file_gives_no_row(home: ApiSettings) -> None:
     folder = books.evening(home.runtime_root, "2027-01-05")
     (folder / "list.json").write_text((folder / "list.json").read_text().replace("2025-08-22", "2026-08-22"))
     found = view(home, "2027-01-06T12:00")
-    assert (found["state"], found["broken"], found["list"], found["days"]) == ("unreadable", "files", None, ["2027-01-05"])
+    assert (found["state"], found["broken"], found["list"], found["days"]) == ("unreadable", "hash", None, ["2027-01-05"])
 
 
 @pytest.mark.parametrize("damage", ["extra", "gone"])
@@ -93,7 +100,7 @@ def test_an_evening_without_a_list_within_the_limits_leaves_the_last_one_and_say
     books.evening(home.runtime_root, "2027-01-05")
     books.evening(home.runtime_root, "2027-01-12", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05")
     found = view(home)
-    assert (found["newest"], found["list"]["day"], found["days"]) == ({"day": "2027-01-12", "verdict": "kept"}, "2027-01-05", ["2027-01-05"])
+    assert (found["newest"], found["list"]["day"], found["days"]) == ({"day": "2027-01-12", "verdict": "kept", "holds": True}, "2027-01-05", ["2027-01-05"])
 
 
 @pytest.mark.parametrize("text", ["", "{\"day\": \"2027-01-12\", \"sta", "{}", json.dumps({"day": "2027-01-12", "state": "dreaming", "step": None, "why": [], "next try": None, "next list day": None, "at": "2027-01-12T22:00:00+08:00"})])
@@ -129,18 +136,19 @@ def test_a_status_older_than_the_newest_list_is_stale_and_an_evening_going_on_is
 
 def test_contributions_are_of_one_listed_stock_and_of_files_that_hold(home: ApiSettings) -> None:
     folder = books.evening(home.runtime_root, "2027-01-05")
-    adapter = EveningListAdapter(home, SecurityDirectory(home))
-    rows = adapter.contributions("2027-01-05", books.symbol(1))
+    one = adapter(home)
+    rows = one.contributions("2027-01-05", books.symbol(1))
     assert len(rows) == 3 * 7 + 1 and {row["learner"] for row in rows} == set(books.LEARNERS) and set(rows[0]) == {"learner", "groupId", "contribution"}
     for day, name in (("2027-01-05", books.symbol(99)), ("2027-01-12", books.symbol(1))):
         with pytest.raises(KeyError):
-            adapter.contributions(day, name)
+            one.contributions(day, name)
     (folder / "contributions.parquet").write_bytes(b"PAR1")
     with pytest.raises(ValueError):
-        adapter.contributions("2027-01-05", books.symbol(1))
+        one.contributions("2027-01-05", books.symbol(1))
 
 
-def test_the_server_answers_in_both_languages_and_leaves_the_pairs_alone(home: ApiSettings) -> None:
+def test_the_server_answers_in_both_languages_and_leaves_the_pairs_alone(home: ApiSettings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("services.quant_api.services.container.published_result", lambda _backtests: PUBLISHED)
     books.evening(home.runtime_root, "2027-01-05", marks=[MARK])
     client = TestClient(create_app(home))
     for language, industry in (("zh", "电子"), ("en", "Electronics")):
@@ -153,3 +161,198 @@ def test_the_server_answers_in_both_languages_and_leaves_the_pairs_alone(home: A
     assert client.get("/api/factors/evening-list", params={"day": "2027-01-06"}).status_code == 404
     assert client.get("/api/factors/evening-list", params={"day": "../.."}).status_code == 422
     assert client.get("/api/factors/evening-list/contributions", params={"day": "2027-01-05", "symbol": "000000.SZ"}).status_code == 404
+
+
+@pytest.mark.parametrize("result", [None, {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"},
+                                    {**PUBLISHED, "standing": "withdrawn"}, {**PUBLISHED, "verdict": "BLOCKED", "standing": "unverified"}])
+def test_without_a_published_result_nothing_of_any_evening_leaves(home: ApiSettings, result: dict | None) -> None:
+    books.evening(home.runtime_root, "2027-01-05", marks=[MARK])
+    books.status(home.runtime_root, "listed", "2027-01-05")
+    for day in (None, "2027-01-05", "2027-01-06"):
+        found = adapter(home, result).view(day, at("2027-01-06T12:00"))
+        assert (found["state"], found["days"], found["newest"], found["list"], found["status"]["state"], found["nextListDay"]) == ("noResult", [], None, None, "missing", None)
+        assert books.symbol(0) not in json.dumps(found)
+    with pytest.raises(NoResult):
+        adapter(home, result).contributions("2027-01-05", books.symbol(0))
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "EFFECTIVE", "FAIL"])
+def test_each_published_verdict_of_rule_4_shows_the_list(home: ApiSettings, verdict: str) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    assert adapter(home, {**PUBLISHED, "verdict": verdict}).view(None, at("2027-01-06T12:00"))["state"] == "listed"
+
+
+def test_the_server_without_a_result_sends_no_row(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    client = TestClient(create_app(home))                                          # nothing is published in this runtime
+    assert client.get("/api/factors/evening-list").json()["data"]["state"] == "noResult"
+    assert client.get("/api/factors/evening-list/contributions", params={"day": "2027-01-05", "symbol": books.symbol(0)}).status_code == 409
+
+
+def unchanged(found: dict, kind: str = "files") -> None:
+    assert (found["state"], found["broken"], found["list"]) == ("unreadable", kind, None)
+    assert found["wrong"]
+
+
+def test_a_broken_ledger_says_only_that_with_a_day_asked_for_too(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    (home.runtime_root / "paper/hybrid_evening/ledger.jsonl").write_text("[1]\n")        # a line that is no object
+    for day in (None, "2027-01-05", "2027-01-12"):
+        found = view(home, day=day)
+        assert (found["state"], found["broken"], found["days"], found["newest"], found["nextListDay"]) == ("unreadable", "ledger", [], None, None)
+
+
+@pytest.mark.parametrize("damage", ["folder without a line", "ledger gone", "ledger and head gone", "listed day unknown", "kept day unknown", "unknown verdict", "deep line"])
+def test_records_that_do_not_hold_together(home: ApiSettings, damage: str) -> None:
+    book = home.runtime_root / "paper/hybrid_evening"
+    books.evening(home.runtime_root, "2027-01-05")
+    if damage == "folder without a line":
+        (book / "lists/2027-01-12").mkdir()
+    elif damage == "ledger gone":
+        (book / "ledger.jsonl").unlink()
+    elif damage == "ledger and head gone":
+        (book / "ledger.jsonl").unlink()
+        (book / "ledger.head.json").unlink()
+    elif damage == "deep line":
+        (book / "ledger.jsonl").write_text("[" * 20000 + "]" * 20000 + "\n")
+    elif damage == "unknown verdict":
+        books.evening(home.runtime_root, "2027-01-12", verdict="PERHAPS")
+    else:
+        books.status(home.runtime_root, damage.split()[0], "2027-01-12")
+    found = view(home)
+    assert (found["state"], found["broken"], found["list"], found["days"]) == ("unreadable", "ledger", None, [])
+
+
+def test_a_half_written_first_evening_is_not_broken_records(home: ApiSettings) -> None:
+    (home.runtime_root / "paper/hybrid_evening/lists/.2027-01-05.unfinished").mkdir(parents=True)
+    assert view(home, "2027-01-05T23:00")["state"] == "none"
+
+
+def said_with(**changes):
+    return lambda said: {**said, **changes}
+
+
+def column(name: str, value, row: int = 0):
+    def change(table):
+        table.loc[row, name] = value
+        return table
+    return change
+
+
+@pytest.mark.parametrize("hook", [
+    {"change_said": said_with(day="2027-01-12")},
+    {"change_said": said_with(verdict="NO LIST WITHIN THE LIMITS")},
+    {"change_said": said_with(names=7)},
+    {"change": column("rank_gru", 0.51)},
+    {"change": column("rank_ridge", -0.51)},
+    {"change": column("symbol", books.symbol(1))},
+    {"change": column("score", float("nan"))},
+    {"change": column("industry", "SW2021:银行")},
+    {"change": column("industry", "480301")},
+], ids=["another day", "another verdict", "row count", "rank above", "rank below", "a stock twice", "not finite", "industry with its system", "industry of another code"])
+def test_a_file_that_is_not_as_it_should_be_gives_no_row_and_says_what_is_wrong(home: ApiSettings, hook: dict) -> None:
+    books.evening(home.runtime_root, "2027-01-05", **hook)
+    unchanged(view(home, "2027-01-06T12:00"))
+
+
+def test_an_empty_industry_is_not_known_and_the_rest_is_named(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", change=column("industry", ""))
+    rows = view(home, "2027-01-06T12:00")["list"]["rows"]
+    assert [row["industry"] for row in rows[:3]] == [None, "银行", "银行"]
+
+
+def test_only_a_differing_hash_is_called_one(home: ApiSettings) -> None:
+    folder = books.evening(home.runtime_root, "2027-01-05")
+    (folder / "scores.parquet").write_bytes(b"PAR1")
+    unchanged(view(home, "2027-01-06T12:00"), "hash")
+    (folder / "scores.parquet").unlink()
+    unchanged(view(home, "2027-01-06T12:00"))
+
+
+@pytest.mark.parametrize("what", ["folder", "file"])
+def test_a_link_below_lists_is_not_followed(home: ApiSettings, tmp_path, what: str) -> None:
+    folder = books.evening(home.runtime_root, "2027-01-05")
+    moved = folder if what == "folder" else folder / "list.parquet"
+    outside = tmp_path / "outside"
+    moved.rename(outside)
+    moved.symlink_to(outside, target_is_directory=what == "folder")
+    unchanged(view(home, "2027-01-06T12:00"))
+
+
+def test_contributions_of_a_changed_file_that_still_reads_are_refused(home: ApiSettings) -> None:
+    folder = books.evening(home.runtime_root, "2027-01-05")
+    table = pd.read_parquet(folder / "contributions.parquet")
+    table["contribution"] = 9.0
+    table.to_parquet(folder / "contributions.parquet", index=False)
+    with pytest.raises(ValueError):
+        adapter(home).contributions("2027-01-05", books.symbol(1))
+
+
+def test_contributions_of_a_learner_the_page_does_not_know_are_refused(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", change_parts=column("learner", "forest"))
+    with pytest.raises(ValueError):
+        adapter(home).contributions("2027-01-05", books.symbol(0))
+
+
+@pytest.mark.parametrize("damage", ["changed", "gone"])
+def test_the_files_of_a_kept_evening_are_checked_and_the_earlier_list_stays(home: ApiSettings, damage: str) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    folder = books.evening(home.runtime_root, "2027-01-12", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05")
+    assert view(home)["newest"]["holds"] is True
+    (folder / "list.json").write_text("{}") if damage == "changed" else (folder / "list.json").unlink()
+    found = view(home)
+    assert (found["state"], found["list"]["day"], found["newest"]) == ("listed", "2027-01-05", {"day": "2027-01-12", "verdict": "kept", "holds": False})
+
+
+@pytest.mark.parametrize("now, named", [
+    ("2027-01-05T21:59", "2027-01-05"), ("2027-01-06T00:10", "2027-01-05"), ("2027-01-06T09:14", "2027-01-05"), ("2027-01-06T09:16", "2027-01-12"),
+])
+def test_an_evening_ends_when_the_next_session_is_about_to_open(home: ApiSettings, now: str, named: str) -> None:
+    assert view(home, now)["nextListDay"] == named
+
+
+def test_an_evening_that_is_made_is_no_longer_the_next(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    assert view(home, "2027-01-05T23:00")["nextListDay"] == "2027-01-12"
+
+
+def test_at_the_end_of_the_calendar_no_day_is_named_and_an_old_collecting_is_stale(home: ApiSettings) -> None:
+    assert view(home, "2028-01-10T12:00")["calendar"] == "ends"
+    books.status(home.runtime_root, "collecting", "2027-12-31")
+    found = view(home, "2028-01-03T12:00")
+    assert (found["nextListDay"], found["calendar"], found["status"]["state"]) == (None, "ends", "stale")
+
+
+def test_a_calendar_that_cannot_be_read_is_not_one_that_ends(home: ApiSettings) -> None:
+    (home.runtime_root / "data/u0/pit/trading_calendar.parquet").unlink()
+    assert view(home)["calendar"] == "unreadable"
+
+
+def test_the_status_says_whether_its_day_is_a_list_day(home: ApiSettings) -> None:
+    books.status(home.runtime_root, "collecting", "2027-01-08")
+    found = view(home, "2027-01-08T23:00")
+    assert (found["status"]["listDay"], found["nextListDay"]) == (False, "2027-01-12")
+    books.status(home.runtime_root, "collecting", "2027-01-12")
+    assert view(home, "2027-01-12T23:00")["status"]["listDay"] is True
+
+
+def test_a_list_made_after_the_status_was_written_makes_it_stale(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-12")
+    books.status(home.runtime_root, "waiting", "2027-01-11")                       # no list day has passed since but the one that is listed
+    assert view(home, "2027-01-12T23:00")["status"]["state"] == "stale"
+
+
+@pytest.mark.parametrize("changes", [{"at": "2027-01-12T22:05:00"}, {"next try": "2027-01-13T07:00:00"}, {"why": "a" * 70000}, None], ids=["time", "next try", "huge", "deep"])
+def test_a_status_without_zones_or_too_large_or_deep_is_torn(home: ApiSettings, changes: dict | None) -> None:
+    path = books.status(home.runtime_root, "waiting", "2027-01-12")
+    if changes is None:
+        path.write_text("[" * 20000 + "]" * 20000)
+    else:
+        path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+    assert view(home)["status"]["state"] == "torn"
+
+
+def test_unreadable_is_not_answered_as_ready(home: ApiSettings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("services.quant_api.services.container.published_result", lambda _backtests: PUBLISHED)
+    (books.evening(home.runtime_root, "2027-01-05") / "list.json").write_text("{}")
+    assert TestClient(create_app(home)).get("/api/factors/evening-list").json()["status"] == "partial"

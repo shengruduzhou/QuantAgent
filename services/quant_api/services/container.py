@@ -6,6 +6,7 @@ from threading import Thread
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.evening_list import EveningListAdapter
 from services.quant_api.adapters.factors import FactorAdapter
+from services.quant_api.adapters.model_result import published_result
 from services.quant_api.adapters.model_inputs import ModelInputsAdapter
 from services.quant_api.adapters.fusion import FusionAdapter
 from services.quant_api.adapters.models import ModelAdapter
@@ -110,7 +111,7 @@ class ServiceContainer:
             backtests=backtests,
             factors=factors,
             model_inputs=ModelInputsAdapter(resolved),
-            evening_list=EveningListAdapter(resolved, securities),
+            evening_list=EveningListAdapter(resolved, securities, lambda: published_result(backtests)),
             fusion=fusion,
             models=ModelAdapter(resolved),
             securities=securities,

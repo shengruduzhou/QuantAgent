@@ -12,6 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import polars as pl
 
+from services.quant_api.adapters.evening_list import NoResult
 from services.quant_api.adapters.model_result import published_result
 from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
@@ -551,7 +552,7 @@ def evening_list(request: Request, day: str | None = Query(None, pattern=r"^\d{4
         data = services(request).evening_list.view(day)
     except KeyError as exc:
         raise HTTPException(404, f"no list of {day}") from exc
-    return response(data, status="empty" if data["state"] == "none" else "partial" if data["state"] == "unreadable" else "ready")
+    return response(data, status="empty" if data["state"] in ("none", "noResult") else "partial" if data["state"] == "unreadable" else "ready")
 
 
 @router.get("/factors/evening-list/contributions")
@@ -561,6 +562,8 @@ def evening_list_contributions(request: Request, day: str = Query(pattern=r"^\d{
         return response(services(request).evening_list.contributions(day, symbol))
     except KeyError as exc:
         raise HTTPException(404, f"{symbol} is not on a list of {day}") from exc
+    except NoResult as exc:
+        raise HTTPException(409, "no list is shown: the registered test has no published result") from exc
     except ValueError as exc:
         raise HTTPException(409, "the files of that evening do not hold") from exc
 
