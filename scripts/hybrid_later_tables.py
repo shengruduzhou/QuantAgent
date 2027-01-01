@@ -890,10 +890,21 @@ def cmd_proof(args) -> int:
     return cmd_against(argparse.Namespace(**{**vars(args), "on": place / "day", "report": place / "against.json"}))
 
 
+def moves(pair: pd.DataFrame) -> dict[str, int]:
+    """How often a state is another one in the second table."""
+    out = {}
+    for c in ("st_status", "buy_excluded_reason"):
+        a, b = (pair[x].astype(object).where(pair[x].notna(), "none").astype(str) for x in (c, f"{c}_there"))
+        out |= {f"{c}: {k}": int(n) for k, n in (a + " > " + b)[a != b].value_counts().items()}
+    return out
+
+
 def cmd_evenings(args) -> int:
     """Captures of real evenings against the forward panel: how many cells differ, in which columns, for which stocks. No price, no row and no figure of a day is written."""
     import u0_eod_snapshot as captures
 
+    if args.forward is None:
+        raise Refused("evenings needs --forward, the panel to compare with")
     days = pd.DatetimeIndex(args.days)
     about = json.loads((args.before / forward.MANIFEST_FILE).read_text())
     right = json.loads((args.forward / forward.MANIFEST_FILE).read_text())
@@ -931,7 +942,7 @@ def cmd_evenings(args) -> int:
         report[str(day.date())] = {**said, "volume": {"differ": int(off.gt(0).sum()), "of them STAR": int((off.gt(0) & volume["symbol"].str.startswith("68")).sum()), "largest difference in shares": float(off.max())},
                                    "amount": {"differ": int(money.gt(0).sum()), "largest difference in yuan": float(money.max())},
                                    "ex-days": {k: v for k, v in made["said"]["ex-days"].items()}, "open": made["open"], "checks": {k: v for k, v in made["said"]["checks"].items() if k != "differences"},
-                                   "stocks that differ from the exchange": sorted({x.split(" ")[0] + " " + x.split(" ")[1].rstrip(":") for x in made["said"]["checks"]["differences"]}), "seconds": round(time.perf_counter() - begun, 1)}
+                                   "risk warning and exclusion, here > there": moves(volume), "stocks that differ from the exchange": sorted({x.split(" ")[0] + " " + x.split(" ")[1].rstrip(":") for x in made["said"]["checks"]["differences"]}), "seconds": round(time.perf_counter() - begun, 1)}
         rows, still_open = made["panel"], dict.fromkeys(made["open"], str(day.date())) | still_open
         factors = pd.concat([x for x in (factors, made["steps"]) if len(x)], ignore_index=True)
         dividends = pd.concat([dividends[dividends["ex_date"] <= previous], made["dividends"]], ignore_index=True)

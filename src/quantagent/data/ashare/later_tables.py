@@ -205,7 +205,12 @@ def steps_of_tonight(before: Before, pages: pd.DataFrame, pair: pd.DataFrame, as
     open_now |= {s: f"open since {since}" for s, since in before.open.items()}
     known = pd.Series(day, index=pd.Index(pair["symbol"]), dtype="datetime64[ns]")
     known[known.index.isin(list(open_now))] = before.session
-    return late.reset_index(drop=True), known, {"open": open_now, "level of the vendor moved": {str(s): float(v) for s, v in moved.items()},
+    price = pair.set_index("symbol")
+    ratio = (price["close"] / price["prev_close"]).reindex(steps["symbol"]).to_numpy(float)
+    step = (steps["hfq_factor"] / steps["symbol"].map(level).astype(float).fillna(1.0)).to_numpy(float)
+    apart = np.abs(ratio / step - 1)[np.isfinite(ratio) & steps["effective_date"].eq(day).to_numpy()]
+    return late.reset_index(drop=True), known, {"open": open_now, "steps against the exchange's price": {"compared": len(apart), "largest relative difference": float(apart.max()) if len(apart) else None,
+                                                                                                          "over one in a thousand": int((apart > 1e-3).sum())}, "level of the vendor moved": {str(s): float(v) for s, v in moved.items()},
                                                  "page not joined": {str(s): str(why) for s, why in doubtful.items() if s not in open_now}}
 
 
