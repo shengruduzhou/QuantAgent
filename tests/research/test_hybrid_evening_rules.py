@@ -44,6 +44,8 @@ def test_daily_bars_may_lack_for_one_stock_in_a_hundred(absent, score):
 def test_minute_bars_may_lack_one_session_and_not_the_day(minutes, score, marks):
     found = _say(minutes=minutes)
     assert (found.score, len(found.marks)) == (score, marks)
+    if marks:                                    # the one that is missing is never the day itself, and the sentence says so
+        assert "此前 4 个交易日里缺 1 天，当天的有" in found.marks[0].zh and "today's are there" in found.marks[0].en
 
 
 @pytest.mark.parametrize("name", ["reports", "holder_counts"])

@@ -84,7 +84,7 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
     elif lost > MINUTES_MAY_LACK:
         against.append(Reason(f"最近 5 个交易日里有 {lost} 天没有分钟线，最多只能缺 1 天。", f"{lost} of the last 5 sessions have no minute bars; only 1 may be missing."))
     elif lost:
-        marks.append(Reason("分钟线不全：最近 5 个交易日里缺 1 天。", "Minute bars incomplete: 1 of the last 5 sessions is missing."))
+        marks.append(Reason("分钟线不全：此前 4 个交易日里缺 1 天，当天的有。", "Minute bars incomplete: 1 of the 4 sessions before today is missing; today's are there."))
 
     few = {name: x for name, x in seen.coverage.items() if x < COVERED and x < lowest[name]}
     if few:
