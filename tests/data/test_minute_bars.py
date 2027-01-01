@@ -644,8 +644,9 @@ def test_a_cut_daily_table_does_not_make_a_comparison_hold(week, tmp_path, cut) 
     assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "a", daily=("cut.parquet",)) == 4
 
 
+@pytest.mark.parametrize("side", ["one", "other"])
 @pytest.mark.parametrize("holed", ["collection", "capture", "second"])
-def test_the_cover_is_asked_of_the_collection_and_the_live_source_and_not_of_the_second(week, tmp_path, holed) -> None:
+def test_the_cover_is_asked_of_the_collection_and_the_live_source_and_not_of_the_second(week, tmp_path, holed, side) -> None:
     run, bars, _ = week
     if holed == "second":
         _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
@@ -656,10 +657,24 @@ def test_the_cover_is_asked_of_the_collection_and_the_live_source_and_not_of_the
         pd.concat(bars["688001.SH"].values()).query("turnover < 0").to_parquet(tmp_path / "raw/SH/688001.parquet")
     other = {"collection": "capture", "capture": "second", "second": "collection"}[holed]
     folder = {"collection": "raw", "capture": "live", "second": "second"}
-    assert run("sources", *RANGE, "--against", other, "--against-raw", tmp_path / folder[other], "--report", tmp_path / "said.json", source=holed, raw=(folder[holed],)) == 4
+    first, then = (holed, other) if side == "one" else (other, holed)
+    assert run("sources", *RANGE, "--against", then, "--against-raw", tmp_path / folder[then], "--report", tmp_path / "said.json", source=first, raw=(folder[first],)) == 4
+    said, rest = _report(tmp_path / "said.json"), {"one": "other", "other": "one"}[side]
+    assert not said["covered"][side]["passed"] and said["covered"][rest]["passed"] and not said["statistics that fail"]
+    assert said["covered"][side]["counts"] is (holed != "second") and said["numbers hold"] is (holed == "second")
+
+
+@pytest.mark.parametrize(("share", "enough"), [(0.98, True), (0.979, False)])
+def test_ninety_eight_of_a_hundred_stocks_have_to_be_there(script, week, tmp_path, monkeypatch, share, enough) -> None:
+    run, *_ = week
+
+    def covered(*what, kept=script.minute_bars.covered):
+        said = kept(*what)
+        return {**said, "accepted": said["accepted"].clip(upper=share)}
+    monkeypatch.setattr(script.minute_bars, "covered", covered)
+    run("sources", *RANGE, "--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json", source="collection", raw=("raw",))
     said = _report(tmp_path / "said.json")
-    assert not said["covered"]["one"]["passed"] and said["covered"]["other"]["passed"] and not said["statistics that fail"]
-    assert said["covered"]["one"]["counts"] is (holed != "second") and said["numbers hold"] is (holed == "second")
+    assert said["numbers hold"] is enough and said["rule"]["covered"] == 0.98
 
 
 def test_the_study_and_an_evening_take_the_market_from_the_same_stocks(script, week, tmp_path, monkeypatch) -> None:
