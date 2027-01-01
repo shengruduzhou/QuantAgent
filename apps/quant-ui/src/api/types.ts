@@ -887,6 +887,9 @@ export interface InputItem {
   now: InputNow | null;
   /** Columns of this item that their coverage takes out. */
   gone: string[];
+  /** Why this round does not use it, in Chinese and English. */
+  whyZh: string;
+  whyEn: string;
   /** The code of the programme the second list takes its formulas from. */
   code: string;
   /** Chinese and English: what goes in instead of a measure that does not. */
@@ -912,7 +915,7 @@ export interface InputTable {
   proofDays: number | null;
   proofFactors: number | null;
   sameBuild: boolean;
-  /** The condition of the daily panel that does not hold: certificate, build, hash or file. */
+  /** The condition of the daily panel that does not hold: certificate, manifest, build, hash or file. */
   unmet: string;
   /** Measures of the table that take part and are counted apart from the items. */
   aside: number;
@@ -925,7 +928,7 @@ export interface ModelInputs {
   /** By group, A to F. `columns` is null where a table that names them is missing. */
   groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
-  progress: { noticeTable: boolean; noticeItems: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
+  progress: { noticeTable: boolean; noticeItems: number; noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
   /** Words for things that are in neither list, and what to answer. */
   absent: Array<{ words: string; zh: string; en: string }>;
   blindFrom: string | null;

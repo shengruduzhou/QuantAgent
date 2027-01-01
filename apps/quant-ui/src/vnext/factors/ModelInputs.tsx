@@ -100,13 +100,12 @@ const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label
 /** An item that goes in by design but not today says which of these holds it back. */
 const NOW: Record<InputNow, { label: string; tone: Tone }> = {
   in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
-  verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
+  verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("本轮不用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
 const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
 /** Taken by the model today, as far as the files say. */
 const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && now === "in";
 const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in";
-const NEWS_STOPPED = t("读法三次没有照事先写好的规则做，按规则停止，这一列不再用。");
 
 type ListFilter = "first" | "second" | "own";
 const listOf = ({ list }: InputItem): ListFilter => (list === "HQZ" ? "first" : list === "own" ? "own" : "second");
@@ -132,7 +131,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
     count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
-    count.out ? t("{0} 列不再使用", count.out) : "",
+    count.out ? t("{0} 列本轮不用", count.out) : "",
     count.unknown ? t("{0} 列还不能说参加（没有检查能确认它的数据文件，或读不到记录）", count.unknown) : "",
   ].filter(Boolean);
   return (
@@ -182,9 +181,12 @@ const listed = (names: string[]): string => [...new Set(names)]
 
 /** The three conditions of the daily panel: the one that does not hold. */
 const UNMET: Record<string, string> = {
-  certificate: t("没过的条件：质量证书没有签发，或还没有证书。"), build: t("没过的条件：证书和文件清单不是同一次构建。"),
+  certificate: t("没过的条件：质量证书没有签发，或还没有证书。"), build: t("没过的条件：证书和文件清单不是同一次构建。"), manifest: t("没过的条件：日行情总表的文件清单不在，或读不全。"),
   hash: t("没过的条件：日行情总表的指纹和清单写的不一样，或读不出文件。"), file: t("没过的条件：日行情总表的文件不在。"),
 };
+
+/** A table that is kept and that no item of this round reads. */
+const UNUSED: { label: string; tone: Tone } = { label: t("本轮研究不用"), tone: "neutral" };
 
 /** What is open at the notices and what happens next. */
 function Notices({ notice, failed }: { notice: NonNullable<InputTable["notice"]>; failed: string[] }): JSX.Element {
@@ -198,17 +200,22 @@ function Notices({ notice, failed }: { notice: NonNullable<InputTable["notice"]>
       {samplesPending ? <small>{t("两项抽样核对还没做：和第二个来源对照；让两个人互不商量、只看标题给公告归类，再和程序的归类对照。")}</small> : null}
       {failed.includes("3_delisted") ? <small>{t("“退市公司是否齐全”查的是：已退市的公司，退市前最后一个月有没有公告。")}</small> : null}
       {failed.includes("8_code_names") ? <small>{t("“网站的分类代号都有名称”查的是：网站给公告打的分类代号，常见的每一个都要查得到名称。")}</small> : null}
-      <small>{t("这张表通过以后，4 项公告指标还要各自过一次核对，过了的在研究登记里逐项打开。")}{deadline ? t("到 {0} 还没走到这一步的项，本轮不用。", deadline) : null}</small>
+      <small>{t("这张表通过以后，4 项公告指标还要各自过一次核对，过了的在本轮的参加名单里逐项打开。")}{deadline ? t("到 {0} 还没走到这一步的项，本轮不用。", deadline) : null}</small>
     </>
   );
 }
 
-function Tables({ tables, named, noticeItems }: { tables: InputTable[]; named: (column: string) => string; noticeItems: number }): JSX.Element {
+function Tables({ tables, named, progress }: { tables: InputTable[]; named: (column: string) => string; progress: ModelInputs["progress"] }): JSX.Element {
+  const { noticeItems, noticeOut } = progress;
   return (
     <>
-      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems, proofDays, proofFactors, sameBuild, aside, notice, unmet }) => (
+      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems, proofDays, proofFactors, sameBuild, aside, notice, unmet }) => {
+        // The notice items are out for this round: what was still awaited no longer holds, and two sentences say why.
+        const dropped_ = id === "notices" && noticeOut > 0 && noticeItems === 0;
+        const chip = dropped_ ? UNUSED : STATES[state];
+        return (
         <div key={id} className="model-table">
-          <span className="atlas-chip" data-tone={STATES[state].tone}><StateIcon tone={STATES[state].tone} />{STATES[state].label}</span>{" "}
+          <span className="atlas-chip" data-tone={chip.tone}><StateIcon tone={chip.tone} />{chip.label}</span>{" "}
           {TABLES[id]}
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
@@ -217,10 +224,11 @@ function Tables({ tables, named, noticeItems }: { tables: InputTable[]; named: (
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
           {sameBuild ? <small>{t("证书按同一次构建签发，文件指纹与清单相同。")}</small> : null}
-          {notice ? <Notices notice={notice} failed={failedChecks} /> : null}
-          {id === "notices" && state === "noticesPass" && noticeItems ? <small>{t("这张表通过了。4 项公告指标里还有 {0} 项要过自己的核对、再在研究登记里打开。", noticeItems)}</small> : null}
+          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("并没有发现表里缺公告，但事先答应的两项证明（和第二个来源对照、两个人只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
+          {notice && !dropped_ ? <Notices notice={notice} failed={failedChecks} /> : null}
+          {id === "notices" && state === "noticesPass" && noticeItems ? <small>{t("这张表通过了。4 项公告指标里还有 {0} 项要过自己的核对、再在本轮的参加名单里打开。", noticeItems)}</small> : null}
           {unmet ? <small>{UNMET[unmet]}</small> : null}
-          {failedChecks.length ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
+          {failedChecks.length && !dropped_ ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
           {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
           {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
           {proofDays !== null && proofFactors !== null ? <small>{t("抽查了 {0} 天：{1} 个因子重算后和存档逐位相同。只说明没有偷看未来，不说明行情历史没被改过。", proofDays, proofFactors)}</small> : null}
@@ -228,7 +236,8 @@ function Tables({ tables, named, noticeItems }: { tables: InputTable[]; named: (
           {leftOutYears.length ? <small>{t("没通过核对、不用的财报年份：{0}", leftOutYears.join(t("、")))}</small> : null}
           <details><summary aria-label={t("{0}：{1}", TABLES[id] ?? id, t("文件位置"))}>{t("文件位置")}</summary><small><Path>{path}</Path></small></details>
         </div>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -257,7 +266,7 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
-          { header: t("数据表"), cell: (group) => <Tables tables={groups[group]?.tables ?? []} named={named} noticeItems={data.progress.noticeItems} /> },
+          { header: t("数据表"), cell: (group) => <Tables tables={groups[group]?.tables ?? []} named={named} progress={data.progress} /> },
         ]}
       />
       <div className="atlas-surface-body"><p className="atlas-note">{t("这里说的是每一组要读的数据表到了哪一步，状态读自它们旁边的说明和核对结果文件。模型的输入还要按定义表从这些表算出来。")}</p>
@@ -324,7 +333,7 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
 }
 
 function Meaning({ item, known }: { item: InputItem; known: Map<string, InputItem> }): JSX.Element {
-  return <>{text(item) || (item.reason ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}{item.now === "coverage" && item.instead.length ? <small>{language === "en" ? item.instead[1] : item.instead[0]}</small> : null}{item.now === "out" && item.id === "own:industry_attention" ? <small>{NEWS_STOPPED}</small> : null}<Detail item={item} known={known} /></>;
+  return <>{text(item) || (item.reason ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}{item.now === "coverage" && item.instead.length ? <small>{language === "en" ? item.instead[1] : item.instead[0]}</small> : null}{item.now === "out" && item.whyZh ? <small>{(language === "en" && item.whyEn) || item.whyZh}</small> : null}<Detail item={item} known={known} /></>;
 }
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {

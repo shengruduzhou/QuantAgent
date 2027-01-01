@@ -737,7 +737,7 @@ def test_a_site_that_refuses_is_named_with_its_first_day_and_the_tries(service: 
     cause = _stopped_for_st(service, _refresh("2026-12-18", _ANSWERED) + _refresh("2026-12-21", _REFUSED_LINE)
                             + _refresh("2026-12-22", _REFUSED_LINE.replace("555", "429")))
     assert cause["code"] == "st_site_refused"
-    assert "巨潮资讯网）自 2026-12-21 起拒绝本机" in cause["summary"] and "连续 2 天" in cause["summary"]
+    assert "巨潮资讯网）自 2026-12-21 起拒绝本机" in cause["summary"] and "已有 2 天" in cause["summary"]
     assert "http" not in cause["summary"] + cause["todo"] + cause["action"]
     assert "试得越多" in cause["todo"] and "自己补齐" in cause["todo"]
     english = [translate(cause[field]) for field in ("summary", "todo", "action")]
@@ -764,7 +764,7 @@ def test_without_a_refusal_that_still_holds_the_cause_stays_as_it_was(service: O
 ])
 def test_a_half_written_last_refresh_changes_nothing(service: OperationsHealthService, tail: str) -> None:
     cause = _stopped_for_st(service, _refresh("2026-12-21", _REFUSED_LINE) + tail)
-    assert cause["code"] == "st_site_refused" and "连续 1 天" in cause["summary"]
+    assert cause["code"] == "st_site_refused" and "已有 1 天" in cause["summary"]
 
 
 def test_a_row_that_begins_before_what_is_read_says_at_least(service: OperationsHealthService) -> None:
@@ -782,7 +782,7 @@ _NEW_LINE = "cninfo refused this machine, asked once: HTTPError: 555"
 
 def test_the_closing_line_says_whether_the_site_refused_and_days_are_counted(service: OperationsHealthService) -> None:
     log = _closed("2026-12-18", 75) + _closed("2026-12-21", 77, _NEW_LINE) + _closed("2026-12-22", 77) + _closed("2026-12-22", 77, at="07:00:00")
-    assert "自 2026-12-21 起" in _stopped_for_st(service, log)["summary"] and "连续 2 天" in _stopped_for_st(service, log)["summary"]
+    assert "自 2026-12-21 起" in _stopped_for_st(service, log)["summary"] and "已有 2 天" in _stopped_for_st(service, log)["summary"]
 
 
 @pytest.mark.parametrize("newer", [
@@ -807,3 +807,32 @@ def test_two_silent_refreshes_end_the_row(service: OperationsHealthService) -> N
 def test_a_date_out_of_range_does_not_break_the_page(service: OperationsHealthService) -> None:
     log = _closed("2026-12-21", 77).replace("2026-12-21T06:00:03+09:00 end", "0001-01-01T00:00:00+14:00 end")
     assert _stopped_for_st(service, log)["code"] == "st_evidence_behind"
+
+
+def test_a_morning_without_an_answer_between_two_refusals_is_counted_across(service: OperationsHealthService) -> None:
+    log = _closed("2026-12-18", 77) + _closed("2026-12-19", 75) + _closed("2026-12-21", 143) + _closed("2026-12-22", 77)
+    summary = _stopped_for_st(service, log)["summary"]
+    assert "自 2026-12-18 起" in summary and "已有 2 天" in summary and "至少" not in summary
+
+
+def test_an_old_record_that_does_not_say_how_it_ended_leaves_the_row_open_at_its_start(service: OperationsHealthService) -> None:
+    summary = _stopped_for_st(service, _refresh("2026-12-21", _TIMED_OUT) + _closed("2026-12-22", 77))["summary"]
+    assert "至少自 2026-12-22 起" in summary
+
+
+@pytest.mark.parametrize("status", [500, 503])
+def test_a_server_failure_is_not_a_refusal(service: OperationsHealthService, status: int) -> None:
+    assert _stopped_for_st(service, _refresh("2026-12-22", _REFUSED_LINE.replace("555", str(status))))["code"] == "st_evidence_behind"
+
+
+def test_an_answered_refresh_ends_the_row_it_is_in(service: OperationsHealthService) -> None:
+    log = _closed("2026-12-18", 77) + _closed("2026-12-21", 77, "crawl complete: 3 new windows") + _closed("2026-12-22", 77)
+    assert "自 2026-12-21 起" in _stopped_for_st(service, log)["summary"]
+
+
+def test_a_refusal_in_the_record_does_not_replace_another_cause(service: OperationsHealthService) -> None:
+    path = service.settings.runtime_root / "data/u0/pit/_st_announcements/refresh.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_closed("2026-12-22", 77), encoding="utf-8")
+    _failed(service, "2026-12-22", "boom")
+    assert service.view(NOW)["pipeline"]["cause"]["code"] == "unclassified"

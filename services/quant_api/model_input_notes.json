@@ -308,6 +308,10 @@
  "instead": {
   "HQZ:B.2.1.5": ["进模型的相近指标是第二份目录的“单季净利润同比增量 ÷ 市值”和“单季营收环比增量 ÷ 市值”。它们除的是市值，不是历史波动，不是标准化的意外。", "The related measures that go in are the second list's “Quarterly net profit, change on a year before ÷ market value” and “Quarterly revenue, change on the quarter before ÷ market value”. They are divided by market value, not by past volatility, so they are no standardised surprise."]
  },
+ "why": {
+  "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等": ["公告表和第二个来源的对照、两个人的盲读归类，最后一次都没有通过；按事先定好的规则去掉，不再等。", "The notice table failed both its last outside checks, the comparison with a second source and the blind sorting by two readers; by the rule fixed beforehand the measure is dropped and not waited for."],
+  "一名读者三次没有照事先写好的次序作答，照 POLICY_C33 §10 停止，信息门没有结果": ["读法三次没有照事先写好的规则做，按规则停止，这一列不再用。", "The reading broke the order written down in advance three times and was stopped by rule; this column is not used."]
+ },
  "rows": {
   "HQZ:B.2.1.23": ["和第一份目录 B.2.1.22 是同一列。用最新一季的资产负债表时，单季和年度两个比率是同一个数。", "It is the same column as list 1 B.2.1.22. With the latest balance sheet the quarterly and the annual ratio are the same number."],
   "HQZ:B.2.2.2": ["和第一份目录 B.2.2.1 是同一列。原文两者只差市值的取值日期；这里都用当天市值。", "It is the same column as list 1 B.2.2.1. The paper tells them apart only by the date of the market value; here both use the value of the day."],
