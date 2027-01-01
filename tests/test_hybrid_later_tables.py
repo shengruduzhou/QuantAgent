@@ -152,9 +152,12 @@ def start(world) -> Path:
 
 def evening(world, day: pd.Timestamp, on: Path, name: str | None = None, silent=(), states=None, **more) -> tuple[int, Path, dict]:
     out = world.out / (name or str(day.date()))
-    vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet", silent)
+    vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet", silent)
     place = capture(world.out / f"capture_{out.name}", day, states or EVENINGS[day])
-    code = program.cmd_day(args_of(world, "day", **{"day": str(day.date()), "on": on, "out": out, "capture": place} | more), vendor)
+    whole = world.later / "whole.parquet"                                         # the last whole reading of the share register is older than the evenings
+    if not whole.exists():
+        put(whole, share_rows(*((s, "2020-01-01", 1e8) for s in STOCKS)).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+    code = program.cmd_day(args_of(world, "day", **{"day": str(day.date()), "on": on, "out": out, "capture": place, "shares": whole} | more), vendor)
     return code, out, json.loads((out / "manifest.json").read_text())
 
 
@@ -239,7 +242,7 @@ class Forgetful(program.Stored):
 def test_a_table_is_complete_only_when_what_was_stored_is_still_there(world, first, second, complete, gone):
     """A row of the last weeks that the vendor no longer has is asked for again: missing twice it counts as gone and is named; a page that failed, or two readings that differ, and the table stays where it was."""
     day = SECOND
-    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
     vendor.lacks = {"dividends": [first, second]}
     reading, none = program.whole_pages(vendor, "dividends", [CHAIN, HALT, QUIET], VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["ex_date"] <= FIRST], "ex_date", day)
     assert (not reading.why, list(reading.gone)) == (complete, gone)
@@ -250,7 +253,7 @@ def test_a_table_is_complete_only_when_what_was_stored_is_still_there(world, fir
 
 
 def test_an_evening_with_an_unread_page_does_not_count(world):
-    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
     vendor.lacks = {"adjust_factors": [[(CHAIN, None)]]}
     base, place = start(world), capture(world.out / "c", FIRST, EVENINGS[FIRST])
     assert program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=base, out=world.out / "x", capture=place), vendor) == 4
@@ -298,7 +301,7 @@ def test_a_folder_that_does_not_reach_its_day_carries_no_evening(world):
 
 def test_a_capture_made_too_late_or_with_an_unknown_old_stock_is_refused(world):
     base = start(world)
-    vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
+    vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet")
     place = capture(world.out / "late", FIRST, EVENINGS[FIRST])
     frame = pd.read_parquet(place / "daily_bars.parquet")
     frame.assign(available_at="2025-06-06 09:16:00").to_parquet(place / "daily_bars.parquet")
@@ -625,13 +628,98 @@ def test_the_network_counts_its_questions_and_names_a_page_that_was_not_read(mon
     assert len(asked) == 2 and '"600050.SH"' in asked[1] and vendor.asked["datacenter-web.eastmoney.com"] == 2
 
 
-def test_a_shorter_list_of_industries_is_refused(tmp_path, monkeypatch):
-    (tmp_path / "_raw").mkdir()
-    (tmp_path / "_raw" / program.industry_sw.FILES["history"]).write_bytes(b"333")
-    monkeypatch.setattr(program.industry_sw, "parse_history", lambda content: pd.DataFrame({"industry_code": list(content)}))
-    monkeypatch.setattr(program.industry_sw, "download", lambda client, what: (b"22", "now"))
-    with pytest.raises(Refused, match="2 industry rows, fewer than the 3"):
-        program.Network().industry(tmp_path / "industry.parquet", pd.Series([OPEN]))
+# -- once a month -------------------------------------------------------------------------------------------------
+
+@pytest.fixture()
+def registers(world, monkeypatch):
+    """The two registers as a made-up vendor holds them. ``shares``: the entries; ``history``: Shenwan's list; ``fails``: windows that fail so many times."""
+    import types
+    held = types.SimpleNamespace(shares=pd.read_parquet(world.later / "shares.parquet"), history=pd.DataFrame({"code": ["600001", "600001", "600002"], "inclusion": [D("2020-01-01"), D("2025-06-01"), D("2020-01-01")], "industry_code": "110000", "updated": D("2025-06-02")}), fails={}, asked=[])
+    (world.later / "_raw").mkdir()
+    (world.later / "_raw" / program.industry_sw.FILES["history"]).write_bytes(held.history.to_json(date_format="iso").encode())
+
+    def window(client, first, last):
+        held.asked.append(first)
+        if held.fails.get(first, 0):
+            held.fails[first] -= 1
+            raise program.DatacenterError("TRANSIENT timeout")
+        return held.shares[held.shares["effective_date"].between(first, last)]
+
+    def parse(content):
+        frame = pd.read_json(__import__("io").StringIO(content.decode()), dtype={"code": str, "industry_code": str})
+        return frame.assign(inclusion=pd.to_datetime(frame["inclusion"]).dt.tz_localize(None).astype("datetime64[ns]"), updated=pd.to_datetime(frame["updated"]).dt.tz_localize(None).astype("datetime64[ns]"))
+
+    monkeypatch.setattr(program.share_capital, "fetch_window", window)
+    monkeypatch.setattr(program.industry_sw, "download", lambda client, what: held.asked.append(what) or (held.history.to_json(date_format="iso").encode(), "2025-06-20T14:10:00+00:00"))
+    monkeypatch.setattr(program.industry_sw, "parse_history", parse)
+    monkeypatch.setattr(program.industry_sw, "parse_level1", lambda content: {"110000": "i"})
+    monkeypatch.setattr(program.time, "sleep", lambda s: None)
+    monkeypatch.setitem(program.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
+    return held
+
+
+def monthly(world, name="2025-06-20", **more) -> tuple[int, dict]:
+    out = world.data / "u0/hybrid_evening/monthly" / name
+    code = program.cmd_monthly(args_of(world, "monthly", **{"out": out, "until": "2025-06-20", "only": None, "allow_network": True} | more))
+    return code, json.loads((out / "manifest.json").read_text())
+
+
+def test_both_registers_are_read_whole_once_a_month(world, registers):
+    registers.fails = {"1984-01-01": 2}
+    code, said = monthly(world)
+    place = world.data / "u0/hybrid_evening/monthly/2025-06-20"
+    assert code == 0 and len(pd.read_parquet(place / "shares/share_capital.parquet")) == 6 and said["tables"]["shares"]["complete"] and said["tables"]["industry"]["questions"] == 3
+    assert registers.asked.count("1984-01-01") == 3 and registers.asked.count("2024-01-01") == 1 and "2025-01-01" not in registers.asked                         # the last part holds two years
+    assert pd.read_parquet(place / "industry/industry_sw.parquet")["symbol"].tolist()[:1] == [OPEN] and len(list((place / "industry/_raw").iterdir())) == 3
+    assert program.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == program.PAUSE
+    src = program.Sources.newest(world.data, forward=world.out, reports=world.out, lists=world.out, delistings=world.out)                                       # the evenings take it from now on
+    assert src.shares == place / "shares/share_capital.parquet" and src.industry == place / "industry/industry_sw.parquet"
+
+
+def test_a_register_with_holes_is_not_written(world, registers):
+    registers.shares = registers.shares[~registers.shares["effective_date"].eq(FIRST)]                                              # one entry of the last weeks is gone, in both readings
+    put(world.later / "shares.parquet", pd.concat([pd.read_parquet(world.later / "shares.parquet"), share_rows(*((f"A2519{n}.BJ", "2025-06-10", 1e8) for n in range(5)))]))              # and five that only applied for a listing: no stocks
+    registers.history = registers.history.iloc[:1]
+    before = program.industry_sw.parse_history
+    program.industry_sw.parse_history = lambda content: pd.concat([before(content)] + [before(content).iloc[:1].assign(code=f"00000{i}", inclusion=D("2015-01-01")) for i in range(4)] if b"600002" in content else [before(content)])
+    code, said = monthly(world)
+    assert said["tables"]["shares"]["complete"] and said["tables"]["shares"]["the source no longer has"] == ["600001.SH 2025-06-05"] and registers.asked.count("2024-01-01") == 2
+    assert code == 4 and said["tables"]["industry"]["why not"] == "1 rows, before there were 7" and said["tables"]["industry"]["the source no longer has"] == ["600001 2025-06-01"]
+    assert not (world.data / "u0/hybrid_evening/monthly/2025-06-20/industry").exists()
+    registers.fails = {"2003-01-01": 3}
+    code, said = monthly(world, "2025-06-21", only="shares")
+    assert code == 4 and said["tables"] == {"shares": said["tables"]["shares"]} and said["tables"]["shares"]["why not"].startswith("not read: ") and not (world.data / "u0/hybrid_evening/monthly/2025-06-21/shares").exists()
+
+
+def test_a_monthly_reading_needs_the_network_and_the_decision(world, registers, tmp_path, monkeypatch):
+    monkeypatch.setattr(program, "DECISION", put_json(tmp_path / "undecided.json", {"decision": None}))
+    for given, why in (({"until": None}, "owner has not decided"), ({"until": "2025-09-01"}, "owner has not decided"), ({"allow_network": False}, "--allow-network")):
+        with pytest.raises(Refused, match=why):
+            monthly(world, **given)
+    assert registers.asked == []
+
+
+def test_an_evening_takes_the_newest_whole_reading_and_its_time(world):
+    """A reading made since the last evening gives its entries, also one that the register has corrected: the older version is no longer named, and its file stays as it was."""
+    _, first, _ = evening(world, FIRST, start(world))
+    touched = hash_file(first / "shares.parquet")
+    whole = pd.concat([pd.read_parquet(world.later / "shares.parquet"), share_rows((CHAIN, "2025-06-06", 1e8))], ignore_index=True)
+    whole = whole.assign(total_shares=whole["total_shares"].mask(whole["symbol"].eq(OPEN) & whole["effective_date"].eq(FIRST), 2.5e8), retrieved_at="2025-07-02T01:02:03+00:00")
+    put(world.later / "whole.parquet", whole), put(world.later / "shares.parquet", whole)
+    _, second, said = evening(world, SECOND, first)
+    more = json.loads((second / "more.json").read_text())["shares"]
+    held = pd.concat([pd.read_parquet(f["path"]) for f in more["files"]])
+    assert more["fetched up to"] == "2025-07-02T09:02:03+08:00" and not held.duplicated(["symbol", "effective_date"]).any()
+    assert sorted(held["symbol"]) == [NEW, OPEN, CHAIN] and held.set_index("symbol").loc[OPEN, "total_shares"] == 2.5e8 and said["tables"]["shares"]["changed by the source since"] == 1
+    assert said["files of earlier evenings that this one replaces"] == {"shares": [str(first / "shares.parquet")]} and hash_file(first / "shares.parquet") == touched and said["the evening's program refuses"] is None
+
+
+def test_the_other_rows_of_a_replaced_file_stay(world):
+    folder, _ = folder_of(world)
+    older = [{"path": str(put(world.out / f"{n}.parquet", share_rows(*given))), "sha256": "x"} for n, given in enumerate([((OPEN, "2025-06-05", 1e8), (CHAIN, "2025-06-05", 1e8)), ((HALT, "2025-06-06", 1e8),)])]
+    kept = folder.without_rows("shares", older, pd.DataFrame({"symbol": [OPEN], "effective_date": [FIRST]}))
+    assert pd.read_parquet(kept[0]["path"])["symbol"].tolist() == [CHAIN] and kept[1] == older[1] and folder.replaced == {"shares": [older[0]["path"]]}
+    assert folder.without_rows("shares", older, pd.DataFrame({"symbol": [], "effective_date": []})) == older
 
 
 def test_a_stock_without_a_vendor_has_its_step_from_its_notices(monkeypatch):

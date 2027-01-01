@@ -5,6 +5,8 @@
            columns of the registered one, more.json, and manifest.json with the sources, their sha256, counts and holes. Asks nobody
   day      on the evening of --day the rows of that session, on top of the folder --on, which ends on the session before. Files of earlier
            evenings are named again in more.json, not copied. --allow-network asks the vendors; --vendor FOLDER reads stored answers instead
+  monthly  both registers that are read whole once a month, into the new folder --out: the share capital of every stock since 1984 (datacenter-web.eastmoney.com,
+           about 400 questions) and Shenwan's list of industry changes (www.swsresearch.com, 3 files). ``day`` takes the newest of these folders
   against  the files of --on with the registered ones, row by row: counts only. For a folder with a pretended end
   proof    three steps for a session of the study: its certified rows in the form of a closing capture, ``day`` on it, and ``against``
   evenings closing captures against the forward panel, prices and states only: counts and differences, no row is kept
@@ -48,10 +50,10 @@ import u0_extend_panel as extend  # noqa: E402
 
 from quantagent.data.ashare import forward_execution as forward  # noqa: E402
 from quantagent.data.ashare import industry_sw, later_tables as later, notice_distributions, second_source, share_capital  # noqa: E402
-from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError, fetch_rows  # noqa: E402
+from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, PAGE_SIZE, DatacenterError, fetch_rows  # noqa: E402
 from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES, normalise  # noqa: E402
-from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_OK, HttpClient, utc_now  # noqa: E402
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_EMPTY, RETRY_OK, HttpClient, utc_now  # noqa: E402
 from quantagent.data.ashare.panel_states import LIMIT_EXCEPTIONS  # noqa: E402
 from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps  # noqa: E402
 from quantagent.data.ashare.sources import SinaSource  # noqa: E402
@@ -70,7 +72,10 @@ BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amoun
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
 TOO_LATE = pd.Timedelta(hours=9, minutes=15)      # rule (4): on the next session nothing counts for an evening from then on
 NOTICES = "company notices"
+MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
+FIRST_SHARES = "1984-01-01"      # the register has nothing older
 PAUSE = 1.0                      # seconds between two questions to the share register, as in the flow tables
+TRIES, AFTER_A_FAILURE = 3, 30.0      # a part of a monthly reading that failed
 AT_ONCE = 50                     # stocks in one question to it
 
 
@@ -99,7 +104,11 @@ class Sources:
             return found[-1]
 
         chosen = {k: v for k, v in given.items() if v is not None}
-        ways = {"shares": lambda: last("pit_????-??-??*/shares/share_capital.parquet"), "industry": lambda: last("pit_????-??-??*/industry/industry_sw.parquet"),
+        def whole(name: str) -> Path:
+            """The last monthly reading, or before there is one the folder that the study's followers were made from."""
+            return max(u0.glob(f"{MONTHLY}/*/{name}"), default=None) or last(f"pit_????-??-??*/{name}")
+
+        ways = {"shares": lambda: whole(WHOLE["shares"]), "industry": lambda: whole(WHOLE["industry"]),
                 "reports": lambda: last("fundamentals/fwd_*/tables"), "lists": lambda: last("pit/_st_forward/instrument_snapshots/instruments_*.parquet"),
                 "delistings": lambda: u0 / "pit/delisting_fresh/delisting_intervals.parquet", "flow_answers": lambda: u0 / "flows/_raw_present",
                 "forward": lambda: max(u0.glob("panel/extended/????-??-??/execution_v*"), key=lambda p: (p.parent.name, int(p.name.removeprefix("execution_v"))))}
@@ -117,6 +126,7 @@ class Folder:
     sources: dict = field(default_factory=dict)
     spent: dict = field(default_factory=dict)
     incomplete: dict = field(default_factory=dict)
+    replaced: dict = field(default_factory=dict)       # files of earlier evenings that are no longer named, because a row of them has changed
 
     def source(self, path: Path) -> Path:
         self.sources.setdefault(str(path), hash_file(path))
@@ -131,6 +141,22 @@ class Folder:
             files.append({"path": str(path), "sha256": hash_file(path)})
         self.more[name] = {"files": files, "fetched up to": in_china(up_to)}
         self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": in_china(up_to), **said}
+
+    def without_rows(self, name: str, files: Sequence[dict], gone: pd.DataFrame) -> list[dict]:
+        """The files of earlier evenings without the rows that ``gone`` names, which a new version replaces. A file that holds one stays as it is and is no longer named: its other rows go into a file of this evening."""
+        kept, rest = [], []
+        for one in files:
+            hit = pd.MultiIndex.from_frame(pd.read_parquet(one["path"], columns=list(gone))).isin(pd.MultiIndex.from_frame(gone)) if len(gone) else np.zeros(1, dtype=bool)
+            if hit.any():
+                rest.append(pd.read_parquet(one["path"])[~hit])
+                self.replaced.setdefault(name, []).append(one["path"])
+            else:
+                kept.append(one)
+        if rest and len(rows := pd.concat(rest, ignore_index=True)):
+            path = self.at / f"{name}_earlier.parquet"
+            pq.write_table(later.conform(rows, pq.read_schema(self.raw.path(name))), path, compression="zstd")
+            kept.insert(0, {"path": str(path), "sha256": hash_file(path)})
+        return kept
 
     def read(self, name: str, reading: later.Reading) -> dict:
         """What is said of a reading. An incomplete one counts as none: the table keeps its older time."""
@@ -180,7 +206,7 @@ def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> d
         verdict = str(no)
     behind = replace(folder.raw, more=read_more(folder.more)).behind(day) if verdict is None else {}
     manifest = {"kind": kind, "day": str(day.date()), "end of the registered files": str(folder.raw.end.date()), "made at": utc_now(), "commit": gold._source_commit(), "the evening's program refuses": verdict,
-                "behind": {name: str(x.date()) for name, x in behind.items()}, "not read completely": folder.incomplete, "tables": folder.said, **said, "sources": folder.sources,
+                "behind": {name: str(x.date()) for name, x in behind.items()}, "not read completely": folder.incomplete, "files of earlier evenings that this one replaces": folder.replaced, "tables": folder.said, **said, "sources": folder.sources,
                 "seconds": folder.spent, "peak memory in MB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
                 "files": {p.name: hash_file(p) for p in sorted(folder.at.glob("*.parquet"))}}
     (folder.at / "more.json").write_text(json.dumps(more, indent=1), encoding="utf-8")
@@ -536,24 +562,13 @@ class Network(Vendor):
             self.count("datacenter-web.eastmoney.com")
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=share_capital.COLUMNS)
 
-    def industry(self, stored: Path, symbols: pd.Series) -> pd.DataFrame:
-        """Shenwan's list of changes of this evening. The names of the industries are those of the stored workbooks; a code that they lack stops the run."""
-        client = HttpClient(timeout=60, max_attempts=8, follow_redirects=False, max_bytes=industry_sw.MAX_FILE_BYTES)
-        content, read = industry_sw.download(client, "history")
-        self.count("www.swsresearch.com")
-        history, workbooks = industry_sw.parse_history(content), stored.parent / "_raw"
-        before = len(industry_sw.parse_history((workbooks / industry_sw.FILES["history"]).read_bytes()))
-        if len(history) < before:
-            raise Refused(f"the vendor served {len(history)} industry rows, fewer than the {before} it had before")
-        return industry_table(history, read, workbooks, symbols)
-
 
 class Stored(Vendor):
     """Answers that were stored: a later reading of the same pages, cut by the program at the evening. For proofs."""
 
-    def __init__(self, pit: Path, shares: Path, industry: Path, silent: Sequence[str] = ()) -> None:
+    def __init__(self, pit: Path, shares: Path, silent: Sequence[str] = ()) -> None:
         super().__init__()
-        self.pit, self.share_table, self.industry_table, self.silent = pit, shares, industry, set(silent)
+        self.pit, self.share_table, self.silent = pit, shares, set(silent)
 
     def now(self, day: pd.Timestamp) -> pd.Timestamp:
         """They were asked for earlier days, and answer for no later one than that of ``day`` and of their own reading."""
@@ -570,20 +585,10 @@ class Stored(Vendor):
         self.count("stored shares", -(-len(symbols) // AT_ONCE))
         return pd.read_parquet(self.share_table, filters=[("symbol", "in", list(symbols) or [""])])
 
-    def industry(self, stored: Path, symbols: pd.Series) -> pd.DataFrame:
-        self.count("stored industry")
-        return pd.read_parquet(self.industry_table)
 
-
-def industry_table(history: pd.DataFrame, read: str, workbooks: Path, symbols: pd.Series) -> pd.DataFrame:
-    level1 = {k: industry_sw.parse_level1((workbooks / industry_sw.FILES[k]).read_bytes()) for k in ("SW2014", "SW2021")}
-    if unknown := sorted(set(history["industry_code"]) - set(level1["SW2014"]) - set(level1["SW2021"])):
-        known_before = set(industry_sw.parse_history((workbooks / industry_sw.FILES["history"]).read_bytes())["industry_code"])
-        if unknown := [c for c in unknown if c not in known_before]:
-            raise Refused(f"industry codes without a name in the stored workbooks: {unknown[:5]}; fetch all three again")
-    codes = {s[:6]: s for s in symbols}
-    table = industry_sw.build_intervals(history.assign(symbol=history["code"].map(codes)).dropna(subset=["symbol"]), level1)
-    return table.assign(source="swsresearch", source_endpoint=industry_sw.BASE_URL + industry_sw.FILES["history"], retrieved_at=read, quality_status=RETRY_OK)[industry_sw.COLUMNS]
+def together(*parts: pd.DataFrame) -> pd.DataFrame:
+    """The rows of some frames with the same columns; an empty one among them changes no type."""
+    return pd.concat([x for x in parts if len(x)] or [parts[0]], ignore_index=True)
 
 
 def whole_pages(vendor: Vendor, kind: str, symbols: Sequence[str], stored: pd.DataFrame, when: str, day: pd.Timestamp) -> tuple[later.Reading, dict[str, str]]:
@@ -739,7 +744,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
     if vendor is None:
         if not args.allow_network and not args.vendor:
             raise Refused("an evening asks its vendors: --allow-network, or --vendor with stored answers")
-        vendor = Network() if args.allow_network else Stored(args.vendor, src.shares, src.industry)
+        vendor = Network() if args.allow_network else Stored(args.vendor, src.shares)
     left = set(args.without)
     with new_folder(args.out) as work:
         folder = Folder(work, raw)
@@ -767,17 +772,10 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
-            answered = on["tables"].get("shares", {}).get("still different", {})
-            table = public(raw, "shares", previous)
-            names, found = later.share_questions(table, evidence, day, answered)
-            reading = some_shares(vendor, names, table, day)
-            new, had = later.without(later.after(reading.frame, "available_at", raw.end, day), table, TABLES["shares"].keys)
-            still = later.share_questions(pd.concat([table, new], ignore_index=True), evidence, day, {})[1]
-            folder.add("shares", new, raw.more["shares"].up_to, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still}, **folder.read("shares", reading))
+            evening_shares(folder, src, files["shares"], evidence, day, vendor, on["tables"].get("shares", {}).get("still different", {}))
         with folder.timed("industry"):
-            asked_at = vendor.now(day)
-            whole = vendor.industry(src.industry, master["symbol"])
-            folder.add("industry", later.industry_after(whole, raw.end, day), asked_at, [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
+            whole = pd.read_parquet(folder.source(src.industry))
+            folder.add("industry", later.industry_after(whole, raw.end, day), begun(whole["retrieved_at"]), [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
                        closed_otherwise=later.closed_otherwise(pd.read_parquet(raw.path("industry")), whole, raw.end))
         with folder.timed("stored filings"):
             evening_filings(folder, src, files, day, args.workers)
@@ -813,6 +811,24 @@ def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Times
         raise Refused(f"stocks of the capture that no table knows, listed long ago: {bad[:5]}")
     stocks = later.known_stocks(pd.concat([whole, rows], ignore_index=True), day)
     return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
+
+
+def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor, answered: dict) -> None:
+    """The last whole reading of the register, and since it the stocks for which the closing capture shows another number. Where the register now says something else of an entry after the study, that counts."""
+    raw, keys = folder.raw, list(TABLES["shares"].keys)
+    whole, table = pd.read_parquet(folder.source(src.shares)), public(raw, "shares", day)
+    registered = later.moments(table["available_at"]) <= raw.end + later.LATEST
+    read, before = begun(whole["retrieved_at"]), raw.more["shares"].up_to
+    newly = later.without(later.after(whole if read > before else whole.iloc[:0], "available_at", raw.end, day), table[registered], keys)[0]
+    names, found = later.share_questions(together(later.without(table, newly, keys)[0], newly), evidence, day, answered)
+    reading = some_shares(vendor, names, table, day)
+    asked = later.without(later.after(reading.frame, "available_at", raw.end, day), table[registered], keys)[0]
+    now = together(asked, later.without(newly, asked, keys)[0])
+    new, had = later.without(now, table, [*keys, "total_shares", "listed_a_shares"])
+    changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
+    still = later.share_questions(together(later.without(table, new, keys)[0], new), evidence, day, {})[1]
+    folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed),
+               **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "changed by the source since": len(changed), "still different": still}, **folder.read("shares", reading))
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
@@ -893,6 +909,102 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, day: pd.Timestamp
         folder.add("intraday", fresh, reached, files["intraday"], **{"evening": said, "in the table already": had})
         daily.unlink()
         shutil.rmtree(work)
+
+
+# -- once a month ---------------------------------------------------------------------------------------------
+
+def share_windows(until: pd.Timestamp) -> list[tuple[str, str]]:
+    """The register in parts of a year each; the last one holds two, so that it has rows also on the first days of a year."""
+    return [(FIRST_SHARES, "1999-12-31"), *((f"{y}-01-01", f"{y}-12-31") for y in range(2000, until.year - 1)), (f"{until.year - 1}-01-01", f"{until.date()}")]
+
+
+def all_shares(client: HttpClient, stored: pd.DataFrame, until: pd.Timestamp) -> tuple[later.Reading, int]:
+    """(every entry of the share register up to a day, how many questions it took). A part that fails is asked for again, three times in all."""
+    windows, asked, parts = share_windows(until), [0], {}
+
+    def part(window: tuple[str, str]) -> pd.DataFrame:
+        for n in range(TRIES):
+            try:
+                rows = share_capital.fetch_window(client, *window)
+            except DatacenterError as no:
+                print(f"{window[0]}: {no}", flush=True)
+                if n + 1 == TRIES:
+                    raise
+                time.sleep(AFTER_A_FAILURE)
+            else:
+                asked[0] += -(-len(rows) // PAGE_SIZE)
+                return rows
+
+    def again(gone: list[str]) -> pd.DataFrame:
+        for window in {w for w in windows for x in gone if w[0] <= x.split(" ")[1] <= w[1]}:
+            parts[window] = part(window)
+        return pd.concat([parts[w] for w in windows], ignore_index=True)
+
+    for window in windows:
+        parts[window] = part(window)
+        print(f"{window[0]}: {len(parts[window])} entries", flush=True)
+    due = stored[(stored["effective_date"] <= until) & stored["symbol"].str.match(r"\d{6}\.")]                 # a company that only applies for a listing has a number like A25196, which goes when it gets a code
+    due = due.assign(seen=due[["effective_date", "available_at"]].max(axis=1))
+    return later.read_twice(pd.concat([parts[w] for w in windows], ignore_index=True), again, due, TABLES["shares"].keys, "seen", until), asked[0]
+
+
+def all_industries(client: HttpClient, before: Path, symbols: Sequence[str], until: pd.Timestamp) -> tuple[later.Reading, dict[str, bytes], pd.DataFrame]:
+    """(Shenwan's list of changes up to a day, the three workbooks, the intervals made from them). The list only grows: older rows that are gone count as well."""
+    content = {name: industry_sw.download(client, name) for name in industry_sw.FILES}
+    stored = industry_sw.parse_history((before / industry_sw.FILES["history"]).read_bytes())
+
+    def again(gone: list[str]) -> pd.DataFrame:
+        content["history"] = industry_sw.download(client, "history")
+        return industry_sw.parse_history(content["history"][0])
+
+    reading = later.read_twice(industry_sw.parse_history(content["history"][0]), again, stored[stored["inclusion"] <= until], ["code", "inclusion"], "inclusion", until)
+    if not reading.why and len(reading.frame) < len(stored) - later.MAY_BE_GONE:
+        reading = replace(reading, why=f"{len(reading.frame)} rows, before there were {len(stored)}")
+    codes, history = {s[:6]: s for s in symbols}, reading.frame[reading.frame["inclusion"] <= until]
+    table = industry_sw.build_intervals(history.assign(symbol=history["code"].map(codes)).dropna(subset=["symbol"]), {k: industry_sw.parse_level1(content[k][0]) for k in ("SW2014", "SW2021")})
+    table = table.assign(source="swsresearch", source_endpoint=industry_sw.BASE_URL + industry_sw.FILES["history"], retrieved_at=content["history"][1], quality_status=RETRY_OK)[industry_sw.COLUMNS]
+    return reading, {name: one[0] for name, one in content.items()}, table
+
+
+def cmd_monthly(args) -> int:
+    """Both registers as they are now. A register that was not read completely is not written: the older reading goes on, and its age shows."""
+    now = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)
+    until = pd.Timestamp(args.until) if args.until else now.normalize()
+    may_read(until, json.loads(DECISION.read_text(encoding="utf-8")))
+    if not args.allow_network:
+        raise Refused("the two registers are read from their sites: --allow-network")
+    data, about = args.data, {"until": str(until.date()), "began": in_china(now.floor("s")), "commit": gold._source_commit(), "tables": {}}
+    src = Sources.newest(data, **{k: getattr(args, k) for k in ("shares", "industry", "lists", "reports", "delistings")}, forward=data)
+    HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PAUSE
+    with new_folder(args.out) as work:
+        for name, left in (("shares", args.only == "industry"), ("industry", args.only == "shares")):
+            if left:
+                continue
+            begin, target = time.perf_counter(), work / WHOLE[name]
+            try:
+                if name == "shares":
+                    reading, asked = all_shares(HttpClient(timeout=30, max_attempts=3, follow_redirects=False, max_bytes=MAX_PAGE_BYTES), pd.read_parquet(src.shares), until)
+                    table = reading.frame
+                else:
+                    symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
+                    reading, books, table = all_industries(HttpClient(timeout=60, max_attempts=8, follow_redirects=False, max_bytes=industry_sw.MAX_FILE_BYTES), src.industry.parent / "_raw", symbols, until)
+                    asked = len(books) + bool(reading.gone)
+            except (DatacenterError, industry_sw.IndustrySourceError) as no:
+                reading, asked, table = later.Reading(pd.DataFrame(), f"not read: {no}"), None, pd.DataFrame()
+            about["tables"][name] = {"complete": not reading.why, "why not": reading.why, "the source no longer has": list(reading.gone), "rows": len(table), "questions": asked, "minutes": round((time.perf_counter() - begin) / 60, 1),
+                                     "held against": str(getattr(src, name))}
+            if reading.why:
+                continue
+            target.parent.mkdir(parents=True)
+            table.to_parquet(target, index=False)
+            if name == "industry":
+                (target.parent / "_raw").mkdir()
+                for key, content in books.items():
+                    (target.parent / "_raw" / industry_sw.FILES[key]).write_bytes(content)
+            about["tables"][name] |= {"retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}
+        (work / "manifest.json").write_text(json.dumps(about, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    print(json.dumps(about, indent=1, ensure_ascii=False, default=str))
+    return 0 if all(one["complete"] for one in about["tables"].values()) else 4
 
 
 # -- proofs -------------------------------------------------------------------------------------------------
@@ -1006,7 +1118,7 @@ def cmd_evenings(args) -> int:
     bars = as_bars(pl.scan_parquet(used["bars"])).filter(pl.col("trade_date") <= last)
     factors = with_notices(factors[factors["effective_date"] <= last], bars, join, last, list(factors))[0]
     rows, still_open, report = mine[mine["trade_date"].eq(last)], {}, {"read for": args.allow_quarantined, "before": str(args.before), "forward": str(args.forward)}
-    vendor = Stored(newer["adjust_factors"].parent, Path(), Path())
+    vendor = Stored(newer["adjust_factors"].parent, Path())
     for day in days:
         begun = time.perf_counter()
         previous = sessions[sessions < day][-1]
@@ -1039,7 +1151,7 @@ def cmd_evenings(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, run in (("base", cmd_base), ("day", cmd_day), ("against", cmd_against), ("proof", cmd_proof), ("evenings", cmd_evenings)):
+    for name, run in (("base", cmd_base), ("day", cmd_day), ("monthly", cmd_monthly), ("against", cmd_against), ("proof", cmd_proof), ("evenings", cmd_evenings)):
         one = sub.add_parser(name)
         one.set_defaults(run=run)
         one.add_argument("--data", type=Path, default=DATA)
@@ -1057,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
         one.add_argument("--allow-network", action="store_true")
         one.add_argument("--vendor", type=Path, help="day, proof: folder with stored factor and dividend pages instead of the vendor")
         one.add_argument("--capture", type=Path, help="day: folder with daily_bars and security_evidence instead of the published capture")
-        if name in ("base", "day", "proof"):
+        if name in ("base", "day", "proof", "monthly"):
             one.add_argument("--out", type=Path, required=True)
         if name == "base":
             one.add_argument("--to", required=True)
@@ -1066,6 +1178,9 @@ def main(argv: list[str] | None = None) -> int:
             one.add_argument("--day", required=True)
         if name in ("day", "against", "proof"):
             one.add_argument("--on", type=Path, required=name != "proof")
+        if name == "monthly":
+            one.add_argument("--until", help="entries up to this day only; default: today. Up to the end of the study nobody has to have decided")
+            one.add_argument("--only", choices=list(WHOLE))
         if name == "evenings":
             one.add_argument("--before", type=Path, required=True, help="forward panel that ends on the session before the first of --days")
             one.add_argument("--days", nargs="+", required=True)
