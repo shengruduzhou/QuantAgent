@@ -9,6 +9,12 @@ import pytest
 
 from scripts import u0_factor_steps as steps
 
+
+@pytest.fixture
+def torch_is_there() -> None:
+    """The stocks that are scored come from the studies' own module, which loads torch. The file runs whole in the job that has it."""
+    pytest.importorskip("torch")
+
 SESSIONS = pd.bdate_range("2015-12-01", periods=120)
 NAMES = pd.Index(["000001.SZ", "000002.SZ", "600001.SH", "600002.SH"])
 ABOVE, BELOW, LISTED, PAID = range(4)
@@ -159,6 +165,7 @@ def test_the_hash_of_the_second_source_holds_every_file_that_is_read(tmp_path, m
         (folder / name).write_bytes(b"1")
 
 
+@pytest.mark.usefixtures("torch_is_there")
 @pytest.mark.parametrize("which, says", [("an input", "not the pinned"), ("the list", "not that of its manifest"), ("its inputs", "from other inputs")])
 def test_the_counts_belong_to_the_pinned_inputs(tmp_path, monkeypatch, which, says):
     def pinned(data):

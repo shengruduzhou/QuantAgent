@@ -19,6 +19,12 @@ from scripts import u0_published_items as table
 from scripts.u0_published_items import until
 from scripts.u0_published_items_plain import NONE, Everyone, no_flows, same
 
+
+@pytest.fixture
+def torch_is_there() -> None:
+    """The stocks that are scored come from the studies' own module, which loads torch. The file runs whole in the job that has it."""
+    pytest.importorskip("torch")
+
 # -- a made-up market ------------------------------------------------------------------------------
 
 CALENDAR = pd.bdate_range("2009-01-01", "2016-12-30").drop("2016-01-01")
@@ -311,6 +317,7 @@ def test_another_number_of_days_without_a_row_stops_the_run(files, monkeypatch):
     assert not files.out.exists()
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_the_check_too_stops_at_another_number_of_days_without_a_row(files, monkeypatch):
     table.cmd_build(files)
     monkeypatch.setattr(table, "NO_ROWS", (table.NO_ROWS[0], 5))
@@ -511,6 +518,7 @@ def _catalogue(path: Path, names) -> Path:
     return path
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_the_table_is_written_checked_and_loaded(files, world, built, monkeypatch):
     from quantagent.research.alpha_books import eligible
 
@@ -598,6 +606,7 @@ def test_the_industries_of_the_past_do_not_change():
     assert moved > 100 and third > 100
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_a_table_that_fails_a_check_gets_no_manifest(files, monkeypatch):
     table.cmd_build(files)
     path = files.out / "beta_250.npy"
@@ -667,6 +676,7 @@ def _nothing_is_left(files) -> bool:
     return not any((files.out / name).exists() for name in (table.REBUILT, "checks.json", "manifest.json", table.PROOF)) and not [x for x in files.out.iterdir() if x.name.startswith(".")]
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_a_check_that_was_stopped_can_be_done_again(files, monkeypatch):
     table.cmd_build(files)
     honest = table.from_truncated_files
@@ -685,6 +695,7 @@ def test_a_check_that_was_stopped_can_be_done_again(files, monkeypatch):
     assert table.json.loads((files.out / table.PROOF).read_text())["passed"] is True and not (files.out / ".checks.unfinished").exists()
 
 
+@pytest.mark.usefixtures("torch_is_there")
 @pytest.mark.parametrize("command", ["cmd_build", "cmd_check"])
 @pytest.mark.parametrize("what", ["an input", "the code"])
 def test_what_changes_during_a_run_leaves_nothing(files, monkeypatch, command, what):
@@ -710,6 +721,7 @@ def test_what_changes_during_a_run_leaves_nothing(files, monkeypatch, command, w
     assert late and (_nothing_is_left(files) if command == "cmd_check" else not files.out.exists() and list(files.out.parent.glob(".*")) == [])
 
 
+@pytest.mark.usefixtures("torch_is_there")
 @pytest.mark.parametrize("gate", ["same_inputs", "against_the_plain_program"])
 def test_the_proof_does_not_pass_when_another_gate_fails(files, monkeypatch, gate):
     table.cmd_build(files)
@@ -720,6 +732,7 @@ def test_the_proof_does_not_pass_when_another_gate_fails(files, monkeypatch, gat
     assert table.json.loads((files.out / table.PROOF).read_text())["passed"] is False and not (files.out / "manifest.json").exists()
 
 
+@pytest.mark.usefixtures("torch_is_there")
 @pytest.mark.parametrize("reason", ["marked", "moved", "record only", "first row"])
 def test_the_two_programs_must_find_the_same_unknown_days(files, monkeypatch, reason):
     """P1 fails on one day that only the plain program finds, although no value differs."""
@@ -733,6 +746,7 @@ def test_the_two_programs_must_find_the_same_unknown_days(files, monkeypatch, re
     assert not (files.out / "manifest.json").exists()
 
 
+@pytest.mark.usefixtures("torch_is_there")
 @pytest.mark.parametrize("skip", ["an item", "a stock"])
 def test_what_was_not_compared_makes_the_proof_fail(files, monkeypatch, skip):
     """The number of cells to compare is counted on the inputs beforehand, not taken from the comparison."""
@@ -755,6 +769,7 @@ def test_what_was_not_compared_makes_the_proof_fail(files, monkeypatch, skip):
     assert checks["P2"]["passed"] is True and proof["passed"] is False
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_the_coverage_is_that_of_the_stocks_that_are_scored(world, built):
     from quantagent.research.alpha_books import eligible
 
@@ -771,6 +786,7 @@ def test_the_coverage_is_that_of_the_stocks_that_are_scored(world, built):
     assert coverage["dtv_20"]["by_year"][2016] == round(float(np.isfinite(built[1]["dtv_20"])[found].mean()), 4) != round(float(np.isfinite(built[1]["dtv_20"])[p.universe[:, FIRST:]].mean()), 4)
 
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_the_result_of_the_gates(files, built, monkeypatch):
     table.cmd_build(files)
     table.cmd_check(files)
@@ -909,6 +925,7 @@ def test_three_companies_by_hand(items):
 
 # -- the second table against the first ----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("torch_is_there")
 def test_only_cells_with_a_cause_may_differ_from_the_first_table(files, tmp_path, monkeypatch):
     """The first table by the program as it was: no yield for young stocks, no close for a halt without rows, and 750 sums in ``beta_fp``."""
     from scripts import u0_published_items_compare as compare
