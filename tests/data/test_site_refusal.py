@@ -49,7 +49,7 @@ def test_a_refusal_is_asked_about_once(monkeypatch, status):
     site = Site(status)
     monkeypatch.setattr(st30.requests, "post", site)
     # the workstation's page reads these words in the log
-    with pytest.raises(st30.SiteRefused, match=rf"cninfo .*HTTPError: {status}$"):
+    with pytest.raises(st30.SiteRefused, match=rf"cninfo .*HTTPError: {status} for {st30.QUERY_URL}$"):
         st30._post({}, 1.0)
     assert len(site.asked) == 1
 

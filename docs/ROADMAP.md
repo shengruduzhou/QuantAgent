@@ -206,7 +206,7 @@
    行业图改为 PIT（带日期申万一级行业已发布，见 DATA.md；现有消费方尚未切换）。
 5. UI：回测 → 纸面的跳转（纸面账本没有记录订单来自哪次回测，要先由下单方写入）。
 6. cron：删除从未运行的做T 资金流行与空转的回填行（用户 crontab）；决定 stage10 去留：它每天复用 2026-06-30 的概念板块文件，
-   仍记为正常。保留的话，过期的缓存必须记为失败。
+   仍记为正常。保留的话，过期的缓存必须记为失败；核对公告那一步自 2026-07-02 起每天在联网之前就报错退出，修好它会一次向巨潮问约 67 只股票，须先按 DATA.md“下载纪律”限速。
 7. `runtime/` 约 40 GB 可再生/过期数据的清理清单（需用户批准，见归档目录）：`runtime/data/v7/gold/training_dataset/` 里的 5 个旧训练集，
    共 41 GB（工作台按 1024 进位，写作 38 GB）：`training_dataset_alpha181_exec_v89_plus7clean_fund.parquet`、`…_exec_v89_plus8.parquet`、
    `…_exec_v88_rankfix.parquet`、`…_exec_v89.parquet`、`…_full_nosynth.parquet`。它们来自已被证伪的 v7 面板；最后一个仍是

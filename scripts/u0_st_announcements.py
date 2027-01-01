@@ -54,7 +54,7 @@ class SiteRefused(RuntimeError):
 def answered(resp):
     """The response of a request that cninfo served; SiteRefused or HTTPError otherwise."""
     if resp.status_code in REFUSALS:
-        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {resp.status_code}")
+        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {resp.status_code} for {resp.url}")
     resp.raise_for_status()
     return resp
 
