@@ -285,6 +285,20 @@ def look_back(held: pd.Series) -> dict:
 MIN_WITHIN, MIN_RANK = 0.99, 0.999
 #: a value missing on both sides is no agreement: with more of them than this a statistic was not compared
 MAX_MISSING = 0.02
+#: stocks a day whose average both sources are measured against: fewer are no market (ALPHA_C37 section 12, supplement 2, point 4)
+MIN_SHARED = 200
+
+
+def among_shared(one: tuple[pd.DataFrame, np.ndarray], other: tuple[pd.DataFrame, np.ndarray]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The rows that both sources accepted, each with its correlation to the average, in its own source, of just these stocks."""
+    tables = [(rows[good].reset_index(drop=True), five[good]) for rows, five in (one, other) for good in [rows["quality_status"].eq("OK").to_numpy()]]
+    keys = [pd.MultiIndex.from_frame(rows[["symbol", "trade_date"]]) for rows, _ in tables]
+    both, out = keys[0].intersection(keys[1]), []
+    for (rows, five), key in zip(tables, keys):
+        here = key.isin(both)
+        rows = rows[here].reset_index(drop=True)
+        out.append(rows.assign(comovement=comovement(rows["trade_date"].to_numpy(), five[here]).astype(np.float32)))
+    return out[0], out[1]
 
 
 def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict], pd.DataFrame, pd.DataFrame]:
@@ -334,6 +348,6 @@ def minute_difference(one: pd.DataFrame, other: pd.DataFrame) -> dict:
     return said
 
 
-__all__ = ["BAR", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "covered",
+__all__ = ["BAR", "MIN_SHARED", "among_shared", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "covered",
            "difference", "hour_bars", "live_bars", "look_back", "minute_difference", "outside_range", "place", "second_bars", "sessions",
            "sessions_held", "statistics", "stock_days"]

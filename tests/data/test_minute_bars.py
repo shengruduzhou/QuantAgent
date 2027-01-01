@@ -316,8 +316,9 @@ def _answers(folder, name, days, retrieved):
 
 
 @pytest.fixture()
-def week(script, tmp_path):
+def week(script, tmp_path, monkeypatch):
     """The same minutes in all three forms, and the daily rows they belong to."""
+    monkeypatch.setattr(M, "MIN_SHARED", 1)                                          # a market of four stocks
     bars = {name: {day: _bars(day, 10 * k + i) for i, day in enumerate(WEEK)} for k, name in enumerate(STOCKS)}
     for days in bars.values():                                                       # whole fen, as the second collection can hold
         for b in days.values():
@@ -507,21 +508,35 @@ def test_a_difference_is_found_counted_and_traced_to_its_minute(week, tmp_path) 
     assert said["statistics"]["twap"]["within"] == 1 and not said["passed"]
 
 
-def test_a_sample_is_measured_in_the_market_of_the_first_source_and_never_passes_as_a_whole(week, tmp_path) -> None:
+def test_the_movement_is_compared_in_the_market_of_the_stocks_that_both_accepted(script, week, tmp_path, monkeypatch) -> None:
+    """Which stocks a source holds is not the matter: with two of four in the second source all 27 statistics agree."""
     run, bars, _ = week
-    (tmp_path / "second/SZ/202403.parquet").unlink()
-    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+    for name in ("600000.SH", "000001.SZ"):
+        _write_second(tmp_path / f"second/{name[-2:]}/202403.parquet", [_second_lines(name, pd.concat(bars[name].values()))])
     words = (*RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report")
-    assert run("sources", *words, tmp_path / "alone.json") == 4
-    assert _report(tmp_path / "alone.json")["statistics"]["comovement"]["within"] == 0                     # a market of one stock
-    assert run("sources", *words, tmp_path / "drawn.json", "--sample") == 4
-    said = _report(tmp_path / "drawn.json")
-    assert said["stocks compared"] == 1 and said["statistics"]["comovement"]["within"] == 1 and not said["passed"] and not said["statistics that fail"]
-    assert said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 1.0, "SZ": None}                   # of what was drawn
-    _write_second(tmp_path / "second/SZ/202403.parquet", [_second_lines("000001.SZ", pd.concat(bars["000001.SZ"].values()))])
-    assert run("sources", *words, tmp_path / "both.json", "--sample") == 4
-    said = _report(tmp_path / "both.json")
-    assert said["numbers hold"] and said["sample"] and said["passed"] is False                             # nothing that a reader writes makes it pass
+    assert run("sources", *words, tmp_path / "half.json") == 4
+    said = _report(tmp_path / "half.json")
+    assert said["stocks compared"] == 2 and said["statistics"]["comovement"]["within"] == 1 and said["numbers hold"] and said["passed"] is None
+    assert said["stocks a day that both accepted"] == dict.fromkeys(WEEK[1:], 2)
+    monkeypatch.setattr(M, "MIN_SHARED", 3)                                          # two stocks are no market
+    assert run("sources", *words, tmp_path / "few.json") == 4
+    assert _report(tmp_path / "few.json")["passed"] is False and not _report(tmp_path / "few.json")["statistics that fail"]
+
+
+def test_two_hundred_stocks_make_a_market() -> None:
+    assert M.MIN_SHARED == 200
+
+
+@pytest.mark.parametrize("bad", ["one", "other"])
+def test_a_day_that_one_source_did_not_accept_belongs_to_neither_market(bad) -> None:
+    rng = np.random.default_rng(0)
+    rows = pd.DataFrame({"symbol": [f"{600000 + i}.SH" for i in range(5)], "trade_date": pd.Timestamp("2024-03-01"), "quality_status": "OK", "comovement": 9.0})
+    five = rng.normal(size=(5, 48)).astype(np.float32)
+    refused = rows.assign(quality_status=["OK"] * 4 + ["INCOMPLETE"])
+    one, other = M.among_shared((refused if bad == "one" else rows, five), (refused if bad == "other" else rows, five))
+    wanted = [np.corrcoef(five[i], five[:4].mean(0))[0, 1] for i in range(4)]
+    for found in (one, other):
+        assert found["symbol"].tolist() == rows["symbol"].tolist()[:4] and np.allclose(found["comovement"], wanted, atol=1e-6)
 
 
 def test_the_rule_of_a_pass_by_hand() -> None:
@@ -629,18 +644,109 @@ def test_a_cut_daily_table_does_not_make_a_comparison_hold(week, tmp_path, cut) 
     assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "a", daily=("cut.parquet",)) == 4
 
 
-@pytest.mark.parametrize("side", ["one", "other"])
-def test_a_hole_in_either_source_fails_the_cover_alone(week, tmp_path, monkeypatch, side) -> None:
+@pytest.mark.parametrize("holed", ["collection", "capture", "second"])
+def test_the_cover_is_asked_of_the_collection_and_the_live_source_and_not_of_the_second(week, tmp_path, holed) -> None:
     run, bars, _ = week
-    monkeypatch.setattr(M, "MIN_WITHIN", 0.0)                                         # every statistic passes: only the cover is left
-    monkeypatch.setattr(M, "MIN_RANK", -1.0)
-    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines(name, pd.concat(bars[name].values()), hide=[pd.Timestamp("2024-03-05 10:30")] if name == "600000.SH" else [])
-                                                          for name in STOCKS[:2]])
-    folders = ("second", "raw") if side == "one" else ("raw", "second")
-    sources = [("second" if folder == "second" else "collection") for folder in folders]
-    assert run("sources", *RANGE, "--against", sources[1], "--against-raw", tmp_path / folders[1], "--report", tmp_path / "said.json", source=sources[0], raw=folders[:1]) == 4
+    if holed == "second":
+        _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+    elif holed == "capture":
+        (tmp_path / "live/SH/688001.json.gz").unlink()
+    else:
+        (tmp_path / "raw/SH/688001.parquet").write_bytes((tmp_path / "raw/SH/688001.parquet").read_bytes())
+        pd.concat(bars["688001.SH"].values()).query("turnover < 0").to_parquet(tmp_path / "raw/SH/688001.parquet")
+    other = {"collection": "capture", "capture": "second", "second": "collection"}[holed]
+    folder = {"collection": "raw", "capture": "live", "second": "second"}
+    assert run("sources", *RANGE, "--against", other, "--against-raw", tmp_path / folder[other], "--report", tmp_path / "said.json", source=holed, raw=(folder[holed],)) == 4
     said = _report(tmp_path / "said.json")
-    assert said["passed"] is False and not said["statistics that fail"] and {name: one["passed"] for name, one in said["covered"].items()} == {"one": side != "one", "other": side != "other"}
+    assert not said["covered"]["one"]["passed"] and said["covered"]["other"]["passed"] and not said["statistics that fail"]
+    assert said["covered"]["one"]["counts"] is (holed != "second") and said["numbers hold"] is (holed == "second")
+
+
+def _universe(names):
+    return lambda data, start, end: pd.DataFrame({"symbol": names, "trade_date": pd.Timestamp(start), "inside": [name != "600003.SH" for name in names]})
+
+
+def _sha(names):
+    import hashlib
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+def test_the_drawn_months_and_stocks_are_those_of_the_text(script, week, tmp_path, monkeypatch) -> None:
+    names = [f"{600000 + i}.SH" for i in range(700)]
+    asked = []
+    monkeypatch.setattr(script, "universe_rows", lambda data, start, end: asked.append((start, end)) or _universe(names[::-1])(data, start, end))
+    with pytest.raises(SystemExit, match="another list than the text says"):
+        script.drawn(tmp_path / "data")
+    rng = np.random.default_rng(20270103)
+    months = sorted(rng.choice([f"{2024 + (8 + k) // 12}-{(8 + k) % 12 + 1:02d}" for k in range(11)], 3, replace=False))
+    wanted = sorted(rng.choice([name for name in names if name != "600003.SH"], 500, replace=False))
+    monkeypatch.setattr(script, "DRAW_SHA256", _sha(wanted))
+    days, stocks = script.drawn(tmp_path / "data")
+    assert months == ["2024-11", "2025-01", "2025-07"] and sorted(set(days.strftime("%Y-%m"))) == months and len(days) == 21 + 23 + 23      # weekdays
+    assert stocks == wanted and set(asked) == {("2024-11-01", "2024-11-01")}
+
+
+@pytest.fixture()
+def draw(script, week, tmp_path, monkeypatch):
+    """The draw of a small world: the week's days and three of its stocks."""
+    stocks = ["000001.SZ", "300002.SZ", "600000.SH"]
+    monkeypatch.setattr(script, "drawn", lambda data: (pd.DatetimeIndex(WEEK[1:]), stocks))
+    monkeypatch.setattr(script, "DRAW_SHA256", _sha(stocks))
+    return stocks
+
+
+def test_the_drawn_comparison_reads_the_drawn_stocks_alone(week, draw, tmp_path) -> None:
+    run, _, _ = week
+    words = ("--drawn", "--against", "second", "--against-raw", tmp_path / "second", "--report")
+    assert run("sources", *words, tmp_path / "said.json") == 4
+    said = _report(tmp_path / "said.json")
+    assert said["numbers hold"] and said["stocks compared"] == 3 and said["days"] == WEEK[1:] and said["drawn"] == {"stocks": 3, "sha256": _sha(draw)}
+    for more in (("--start", WEEK[1]), RANGE):
+        with pytest.raises(SystemExit):
+            run("sources", *words, tmp_path / "other.json", *more)
+    with pytest.raises(SystemExit):
+        run("days", *RANGE, "--drawn", "--out", tmp_path / "a")
+
+
+def test_the_drawn_part_of_the_second_collection_is_fetched_by_byte_ranges(script, week, draw, tmp_path, monkeypatch) -> None:
+    import contextlib
+    import io
+    run, bars, _ = week
+    there = tmp_path / "host/data/1m/history"
+    monkeypatch.setattr(script, "SECOND_COLUMNS", script.SECOND_COLUMNS[:-1])          # the lines of these tests have no flags
+    for exchange in ("SH", "SZ"):
+        early = [_second_lines(name, pd.concat(bars[name].values())).assign(date=pd.Timestamp("2020-01-02").date()) for name in STOCKS if name.endswith(exchange)]
+        _write_second(there / exchange / "0.parquet", [*early, *(_second_lines(name, pd.concat(bars[name].values())) for name in STOCKS if name.endswith(exchange))])
+    asked = []
+
+    @contextlib.contextmanager
+    def serve(url, timeout=0, **headers):
+        if "/tree/" in url:
+            folder = there / url.split("/history/")[1].split("?")[0]
+            yield io.BytesIO(json.dumps([{"path": f"data/1m/history/{folder.name}/0.parquet", "size": (folder / "0.parquet").stat().st_size}]).encode())
+            return
+        first, last = map(int, headers["Range"].removeprefix("bytes=").split("-"))
+        answer = io.BytesIO((there / url.split("/history/")[1]).read_bytes()[first:last + 1])
+        answer.status = 206
+        asked.append(url)
+        yield answer
+    monkeypatch.setattr(script, "_open", serve)
+    words = ["fetch-drawn", "--data", str(tmp_path / "data"), "--raw", str(tmp_path / "part")]
+    with pytest.raises(SystemExit):
+        script.main(words)
+    assert not asked
+    monkeypatch.setattr(script, "LEFT_FREE", 1e18)
+    with pytest.raises(SystemExit, match="nothing is loaded"):
+        script.main([*words, "--allow-network"])
+    assert not list(tmp_path.glob("part/*/*"))
+    monkeypatch.setattr(script, "LEFT_FREE", 0)
+    assert script.main([*words, "--allow-network"]) == 0
+    about = json.loads((tmp_path / "part/manifest.json").read_text())
+    assert sorted(about["files"]) == ["SH/600000.parquet", "SZ/000001.parquet", "SZ/300002.parquet"] and about["stocks_the_source_lacks"] == []
+    rows = pd.read_parquet(tmp_path / "part/SH/600000.parquet")
+    pd.testing.assert_frame_equal(rows, _second_lines("600000.SH", pd.concat([bars["600000.SH"][day] for day in WEEK[1:]])).reset_index(drop=True), check_dtype=False)
+    assert run("sources", "--drawn", "--against", "second", "--against-raw", tmp_path / "part", "--report", tmp_path / "said.json") == 4
+    assert _report(tmp_path / "said.json")["numbers hold"]
 
 
 def test_the_verdict_waits_for_the_causes(script, week, tmp_path) -> None:
@@ -716,19 +822,10 @@ def test_daily_rows_named_twice_are_refused_and_a_day_that_they_lack_is_missing(
     assert json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["range"]["missing"] == ["2024-03-08"]
 
 
-def test_a_stock_that_one_source_lacks_moves_the_market_of_the_others_and_fails_the_cover(week, tmp_path) -> None:
-    run, bars, _ = week
-    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
-    assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json") == 4
-    said = _report(tmp_path / "said.json")
-    assert said["statistics that fail"] == ["comovement"] and said["comovement over the stocks of both"]["within"] == 1
-    assert said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 0.5, "SZ": 1.0}
-
-
-def test_the_movement_with_the_market_can_fail_a_comparison_alone(script, week, tmp_path, monkeypatch) -> None:
-    run, bars, _ = week
-    monkeypatch.setattr(script, "MIN_COVERED", 0.5)                                   # the cover is not the matter here
-    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+def test_the_movement_with_the_market_can_fail_a_comparison_alone(week, tmp_path, monkeypatch) -> None:
+    run, _, _ = week
+    real = M.among_shared
+    monkeypatch.setattr(M, "among_shared", lambda one, other: (real(one, other)[0], real(one, other)[1].assign(comovement=0.0)))
     assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json") == 4
     said = _report(tmp_path / "said.json")
     assert all(one["passed"] for one in said["covered"].values()) and said["statistics that fail"] == ["comovement"] and not said["numbers hold"]
