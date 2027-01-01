@@ -8,7 +8,9 @@ import { afterEach, expect, test, vi } from "vitest";
 vi.hoisted(() => localStorage.setItem("quantagent.language", "en"));
 vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
 import { MarketToday } from "../vnext/dashboard/MarketToday";
+import { EveningListView } from "../vnext/factors/EveningList";
 import { ModelInputsView } from "../vnext/factors/ModelInputs";
+import { evening, RESULT } from "../test/evening";
 import { INPUTS } from "../test/modelInputs";
 import { REGISTER } from "../test/register";
 
@@ -49,4 +51,13 @@ test("the model's inputs are read in English, with the definitions' own words an
   expect(list.textContent).toContain("We do not hold the data: cash.");
   expect(screen.getByRole("status", { name: "Result of the filters" }).textContent).toBe("Showing 7 items: 3 go in (5 columns), 2 merged into another, 2 left out.");
   expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+test("the evening list takes the English of each pair and translates neither", async () => {
+  show(<EveningListView />, { "/factors/evening-list": evening({}, { state: "stopped", day: "2027-01-19", step: { zh: "取分钟线", en: "minute bars" } }), "/factors/model-result": RESULT });
+  expect(await screen.findByRole("heading", { name: "List of the evening of 2027-01-12" })).toBeInTheDocument();
+  const page = document.body.textContent ?? "";
+  for (const said of ["Minute bars incomplete.", "One notice is missing.", "Late trades are not counted.", "an error stopped the program at: minute bars.", "4 stocks, 2 of them new", "top 1%", "this is not an independent confirmation"]) expect(page).toContain(said);
+  expect(page.split("This is no advice to trade").length).toBe(2);
+  expect(page).not.toContain("分钟线不全");
 });
