@@ -36,6 +36,7 @@
 `www.szse.cn` 拒绝连接时深市 ST 登记刷新不成，当天不合并新行情（限时后备见下）。
 
 **巨潮拒绝本机（HTTP 403、429、555）**：2026-12-30 起它对本机的每个请求都答 555，前几天的批量下载很可能是原因。晨链的 ST 刷新问一次就停（退出码 77），当天本机任何程序都不再问（DATA.md“下载纪律”），限时后备也不用（它同样要读巨潮），下一个工作日再问；链的其余步骤照走，补数因缺 ST 证据而停。
+三条命令（`PYTHONPATH=src AI_quant_venv/bin/python3 -m quantagent.data.ashare.cninfo_door …`，都不联网）：`status` 看标记、状态、当天次数和谁可以问；`close --reason "…"` 写下标记，此后只有晨链可问；`open` 在有人看过之后删去标记。这道门第一次上线的当天，若巨潮仍在拒绝，先 `close --reason "HTTP 555 since 2026-12-30"`，再用 `status` 确认 `other` 不可问、`morning` 可问，让晨链先去探。
 行情和打分停在最后一天，网站恢复后由下一次晨链补齐。手工至多一天问一次；不换地址、不换浏览器名称、不借别的工具去取。恢复之后的速度见 DATA.md“下载纪律”。
 每次刷新在 `runtime/data/u0/pit/_st_announcements/refresh.log` 里以 `end <时间>` 或 `stopped <时间> rc=<码>` 结尾：77 = 被拒绝，75 = 某个网站没有应答，143 = 到了时限。
 到最后取公司简称时才被拒绝的，照旧用旧名单发布。被拒绝的若只是一份公告（日志写明地址，网站其余照常），查过之后在 `pdf_text/` 为它写一条带 `error` 的记录，就不再问它。
@@ -237,7 +238,7 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 ```bash
 PY=AI_quant_venv/bin/python3
 $PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
-$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
+$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，平常月份约 40 分钟（巨潮每秒 1 次，至多约 2,350 次）；其他日子只说明无事并以 0 退出
 $PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
 $PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
 $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的价值，约 10 分钟、约 15 GB 内存，不联网：先补齐当月离市股票的结果表、当月 `pit_<日期>` 与续接执行面板（须含月末后一个交易日）；所有者没有同意时拒绝（登记文件 §11）。全程占着本账的锁：月末当晚不得运行，否则 `list` 与 `month-end` 以 73 退出
@@ -247,7 +248,9 @@ $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的
 
 - **首个月末之前（12-30 为止）**：把登记好的分支并入 main，在主文件夹运行 `status`，“would stop it now” 须为空。之后直到名单推送：不改 main 的六个程序文件（`fund_forward.py` 两个、`fund_c33.py`、`slow_characteristics.py`、`share_capital.py`、`industry_sw.py`），
   不动 venv，`docs/research`、`src`、`scripts`、`configs` 下不留未提交的文件（一个多余的文件就够拒绝）。
-- **每个月末前几个交易日**：`fund_forward.py inputs --signal <当天> --only listing statements --allow-network`，把新报告提前读掉，也提前看到障碍。4、8、10 月必做（2026 年 4 月有 8,318 份报告、8 月有 5,016 份），而且要分几天：晨链以外每天合计至多 2,500 个请求，到数即停、次日接着读；来不及才用 `cninfo_door allow`（DATA.md“下载纪律”）。
+- **每个月末前几个交易日**：`fund_forward.py inputs --signal <当天> --only listing statements --allow-network`，把新报告提前读掉，也提前看到障碍。4、8、10 月必做（2026 年 4 月有 8,318 份报告、8 月有 5,016 份），而且要分几天：晨链以外每天合计至多 2,500 个请求，到数即停。
+  **没读完就第二天用同一个 `--signal` 重跑，读完（`inputs` 正常结束）才换新的日子**：每个信号日有自己的下载库，没完成的文件夹不会被下一个日子读到，每天换日期等于每天从头来。
+  四月末：2026-04-28、29 两天各来 1,545、1,841 份，每换一个日子另需约 510 页目录。28 日之前把更早的全部读完，29、30 日才能各在一天的次数之内做完；来不及才用 `cninfo_door allow`（DATA.md“下载纪律”）。
 - **信号日当晚**：快照须在次日 01:00 之前取到，**不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝。
 - **第一份**：2026-12-31，需要 12-28、12-29、12-30、12-31 四晚的快照（12-22 → 12-25 已有）；名单截止 2027-01-04 10:15。400 行读数的核对（`scripts/fund_forward_check.py`）已通过：错 1 行，允许 2。
 
@@ -255,7 +258,8 @@ $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的
 
 - **`inputs` 停在某一项**：重跑同一命令，做完的项目保留。股本表中断后从头开始（约 12 分钟）。只缺行业或股本表时，可直接运行 `list --signal <日>`，它会用 35 天内的旧表。
 - **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。只有同一天、同一种文件换了编号才自动算作找到；当天的摘要或更正后的版本不算。程序不记住这个答复：只要那条公告的日期还在重问的 70 天之内，以后每次 `inputs` 和 `month-end` 都要再写一次，否则拒绝。
-- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。看过原因、次日晨链又能问到它之后，人工删去 `status` 指出的文件再重跑（本月文件夹里一个，共用的 `u0/fundamentals/_raw/` 里一个）。“requests to cninfo are used up”不是拒绝：次日重跑即可。
+- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。当天不再问，也没有别的办法。次日早晨的次序：① 晨链的 ST 刷新问到了巨潮（日志以 `ST register refresh end` 结束）；② `cninfo_door status`：`refused` 为空；③ 看过原因，`cninfo_door open`，并删去 `fund_forward.py status` 指出的本月文件夹里的那个 `HOST_REFUSED.json`；④ 用**同一个** `--signal` 重跑 `inputs`；⑤ `list`；⑥ 10:15 之前推送。
+  “requests to cninfo are used up”不是拒绝：次日用同一个 `--signal` 重跑即可。
 - **退出码 73**：另一个 `fund_forward` 正在运行。等它结束，不要删锁文件；锁随进程结束而消失。
 - **“was changed after it was written”**：那个输入文件夹与清单不符。改名移开（不删），重跑 `inputs`。
 - **“the network belongs to the morning job”**：平日 05:45 起到 06:00 链用完巨潮为止不联网。17:00 以后只看它是否还占着锁，早上中途停下的链不再挡住当晚。
