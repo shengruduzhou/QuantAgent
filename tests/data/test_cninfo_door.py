@@ -370,6 +370,29 @@ def test_closing_and_opening_by_hand(clock, as_morning, capsys):
     assert who() == [False, False, False]                 # refused today: opening does not change that
 
 
+@pytest.mark.parametrize("left", ["", '{"at": ', "null", "[]"])
+def test_a_marker_that_cannot_be_read_keeps_the_door_closed_and_can_be_dealt_with(clock, as_morning, capsys, left):
+    def leave() -> None:
+        door.marker().parent.mkdir(parents=True, exist_ok=True)
+        door.marker().write_text(left)
+
+    def shown(*command: str) -> dict:
+        capsys.readouterr()
+        assert door.main([*command]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    leave()
+    assert "cannot be read and still keeps the door closed" in (now := shown("status"))["marker"]["says"]["reason"]
+    assert now["may_ask"]["morning"] == "yes" and "cannot be read" in now["may_ask"]["other"]
+    with pytest.raises(door.NotNow, match="cannot be read") as stopped:
+        door.ask(Site(200))
+    assert stopped.value.refused
+    assert shown("close", "--reason", "looked at")["marker"]["says"]["reason"] == "looked at"
+    leave()
+    assert shown("open")["marker"]["says"] is None and not door.marker().exists()
+    door.ask(Site(200))
+
+
 def test_a_record_that_is_there_is_not_written_over(clock):
     door.marker().parent.mkdir(parents=True)
     door.marker().write_text('{"at": "x", "reason": "five failures"}')

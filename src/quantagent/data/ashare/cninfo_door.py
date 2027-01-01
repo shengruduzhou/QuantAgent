@@ -81,6 +81,18 @@ def marker() -> Path:
     return folder() / "fundamentals/_raw/HOST_REFUSED.json"
 
 
+UNREADABLE = "the marker cannot be read and still keeps the door closed"
+
+
+def _marked() -> dict[str, Any] | None:
+    """What the marker says; None only when there is no file. An empty or broken one closes the door like any other."""
+    try:
+        said = refusal(marker())
+    except ValueError:
+        said = None
+    return said if isinstance(said, dict) else {"at": None, "reason": UNREADABLE} if marker().exists() else None
+
+
 def caller() -> str:
     return "morning" if os.environ.get(CALLER) == "morning" else "other"
 
@@ -134,8 +146,8 @@ def _closed(state: dict, who: str, now: float) -> NotNow | None:
         if 0 <= now - held.get("asking", 0) < ANSWER_WITHIN:
             return NotNow(f"a request of less than {ANSWER_WITHIN / 60:.0f} minutes ago is finding out whether the refusal of {held['at']} "
                           "is over; ask again after that", refused=False)
-    if who == "other" and (known := refusal(marker())):
-        return NotNow(f"cninfo refused this machine at {known.get('at')} ({known.get('reason')}); only the morning chain asks it until "
+    if who == "other" and (known := _marked()):
+        return NotNow(f"cninfo refused this machine at {known.get('at') or 'an unknown time'} ({known.get('reason')}); only the morning chain asks it until "
                       f"{marker()} has been looked at and removed by hand: python -m quantagent.data.ashare.cninfo_door open", refused=True)
     counted = state["days"].get(day, {"morning": 0, "other": 0})
     limit = _limit(state, who, now)
@@ -249,7 +261,7 @@ def close(reason: str) -> None:
     """Leave the marker by hand: only the morning chain asks until somebody runs ``open``."""
     if not reason.strip():
         raise SystemExit("closing needs a reason")
-    if refusal(marker()):
+    if (known := _marked()) and known.get("reason") != UNREADABLE:
         print("it was closed already; the older marker stays", file=sys.stderr)
         return
     marker().parent.mkdir(parents=True, exist_ok=True)
@@ -258,7 +270,7 @@ def close(reason: str) -> None:
 
 def reopen() -> None:
     """Remove the marker; it is printed, and nothing is asked. A refusal of today stays in the state until tomorrow."""
-    print(f"marker removed: {refusal(marker())}" if marker().exists() else "there was no marker", file=sys.stderr)
+    print(f"marker removed: {_marked()}" if marker().exists() else "there was no marker", file=sys.stderr)
     marker().unlink(missing_ok=True)
 
 
@@ -281,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     with _state() as state:
         now = time.time()
         print(json.dumps({"state": str(folder() / "cninfo_door.json"), "begun_anew": state.get("begun_anew"), "refused": state["refused"],
-                          "marker": {"path": str(marker()), "says": refusal(marker())}, "today": state["days"].get(_when(now)[:10]),
+                          "marker": {"path": str(marker()), "says": _marked()}, "today": state["days"].get(_when(now)[:10]),
                           "limits": {who: _limit(state, who, now) for who in LIMITS},
                           "may_ask": {who: str(_closed(state, who, now) or "yes") for who in LIMITS}},
                          ensure_ascii=False, indent=1))
