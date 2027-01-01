@@ -122,7 +122,7 @@ def test_a_list_goes_on_from_the_last_one_that_was_made(tmp_path):
     two = _write(book, "2027-01-14", [], lists.KEPT)
     assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"])
     assert two["previous_hash"] == one["record_hash"] and two["trials"] == 0 and sorted(p.name for p in (tmp_path / "book/lists").iterdir()) == ["2027-01-07", "2027-01-14"]
-    for day in ("2027-01-14", "2027-01-07"):
+    for day in ("2027-01-14", "2027-01-07", "2027-01-12", "2026-12-30"):                # also an older evening that has no line of its own
         with pytest.raises(Refused, match="what is written stays"):
             book.last(pd.Timestamp(day))
 
