@@ -500,6 +500,23 @@ def test_an_errata_step_takes_the_place_of_one_that_the_vendor_has_wrong():
     assert after.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 1.05 * 20 / 19.5]) and not after.since and not len(after.ex_days)
 
 
+def test_five_sessions_do_not_end_what_the_vendor_shows_beside_the_ex_day():
+    """Third supplement, (2), last sentence. Without such a step they do; and when it is gone, or in the errata, the stock goes on."""
+    far = NIGHTS[NIGHTS < TO][-7]
+    for steps, treated, kept, alone in ((factors(("b", D("2020-01-01"), 3.0)), "unresolved", 3.0, "no change after the fifth session"), (factors(("b", D("2020-01-01"), 3.0)), "no change after the fifth session", 3.0, "no change after the fifth session"),
+                                        (factors(("b", D("2020-01-01"), 3.0), ("b", far, 3.3)).assign(source=["x", "exchange previous close"]), "stand-in after the fifth session", 3.3, "stand-in after the fifth session")):
+        before = before_tonight(steps, ex_rows(("b", far, treated)))
+        shown = page_of((NIGHTS[NIGHTS > far][0], 1.2))
+        made = tonight(before, shown, **CALM)
+        assert made.ex_days["treated"].tolist() == ["unresolved"] and made.known["b"] < far and made.factors.empty and not made.since
+        then = before_tonight(steps, made.ex_days)
+        assert tonight(then, page_of(), **CALM).ex_days["treated"].tolist() == [alone] and tonight(then, shown, **CALM).ex_days["treated"].tolist() == ["unresolved"]
+        given = made_up(("b", far, 1.08), source="factor_errata.csv")
+        settled = tonight(then, shown, given=given, settled=[("b", far)], **CALM)
+        assert settled.ex_days["treated"].tolist() == ["known since"] and settled.known["b"] == TO and settled.factors[["effective_date", "source"]].values.tolist() == [[far, "factor_errata.csv"]]
+        assert settled.factors["hfq_factor"].tolist() == pytest.approx([3.24])
+
+
 def test_a_step_that_the_vendor_has_is_not_taken_from_the_errata():
     page = factors(("b", D("2020-01-01"), 1.0), ("b", EX, 1.08), ("b", TO, 1.08 * 20 / 19.5))
     made = tonight(before_tonight(ex_days=ex_rows(("b", EX, "unresolved"))), page, given=made_up(("b", EX, 1.2), source="factor_errata.csv"))

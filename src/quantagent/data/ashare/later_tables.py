@@ -501,7 +501,7 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
         elif e in marks:
             if not why and not unclear:
                 row |= {"treated": KNOWN, "reason": f"the page is what was stored, or the errata say why not, since {day.date()}"}
-        elif not why and e in other and waited < SESSIONS_TO_ANSWER:
+        elif not why and e in other:
             row |= {"treated": UNRESOLVED, "reason": other[e]}
         elif not why:
             if row["treated"] == UNRESOLVED and (e in standing or pd.notna(row["cash_per_share"]) and abs(row["close_before"] - row["reference_price"]) < MOVED - 1e-9):          # nothing stands against it any more
