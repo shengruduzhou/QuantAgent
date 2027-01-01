@@ -93,7 +93,10 @@ const NOW: Record<InputNow, { label: string; tone: Tone }> = {
   in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, unchecked: { label: t("覆盖还没核对"), tone: "warning" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
   verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("本轮不用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
-const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
+/** After the verdict nothing is "not counted yet": what the run used stands in its settings, and where those cannot be read, that is said. */
+const verdictOf = ({ verdict, now }: InputItem, published = false): { label: string; tone: Tone } => (
+  published && verdict === "in" && now === "unchecked" ? { label: t("读不到本轮用没用"), tone: "warning" } : verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
+const usePublished = (): boolean => useModelResult().data?.data?.state === "published";
 /** Taken by the model today, as far as the files say. */
 const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && now === "in";
 const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in";
@@ -116,11 +119,12 @@ const matches = (sought: string): ((words: string) => boolean) => {
 /** The one-minute answer: what the design takes in and what of it takes part today. Left out while a file that names columns is missing. */
 function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   const { count, items } = data;
+  const published = usePublished();
   if (!count) return null;
   const listed = new Set(items.filter(({ list, verdict }) => verdict === "in" && list !== "own").flatMap(({ columns }) => columns)).size;
   const apart = [
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
-    count.unchecked ? t("{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进", count.unchecked) : "",
+    !count.unchecked ? "" : published ? t("{0} 列（日内成交和资金两组）本轮用没用，定参结果读不到，这里说不了", count.unchecked) : t("{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进", count.unchecked),
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
     count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
     count.out ? t("{0} 列本轮不用", count.out) : "",
@@ -129,7 +133,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   return (
     <>
       <p><strong>{t("设计里最多 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", count.designed, listed, count.designed - listed)}</strong></p>
-      <p><strong>{t("按现在的文件，{0} 列参加。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
+      <p><strong>{!published ? t("按现在的文件，{0} 列参加。", count.in) : count.unchecked ? t("本轮至少用了 {0} 列。", count.in) : t("本轮用了 {0} 列。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
       <p>{t("另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
     </>
   );
@@ -138,7 +142,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
 function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
   const register = useRegister();
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
-  const published = useModelResult().data?.data?.state === "published";
+  const published = usePublished();
   return (
     <section className="atlas-surface" aria-labelledby="model-title">
       <header className="atlas-surface-header">
@@ -208,6 +212,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
 
 function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group | undefined; onSelect: (group: Group) => void }): JSX.Element {
   const { groups, items, blindFrom } = data;
+  const published = usePublished();
   const named = (column: string): string => {
     const item = items.find((one) => one.columns.includes(column));
     return item ? title(item) : column;
@@ -226,7 +231,7 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
           { header: t("组"), cell: (group) => `${group} ${GROUPS[group].name}` },
           { header: t("列数"), numeric: true, fact: true, cell: (group) => {
             const { columns = null, taking = null, unchecked = 0 } = groups[group] ?? {};
-            return <>{counted(columns)}{taking !== null && taking !== columns && (taking > 0 || !unchecked) ? <small>{t("现在 {0}", taking)}</small> : null}{unchecked ? <small>{t("{0} 列覆盖还没核对", unchecked)}</small> : null}</>;
+            return <>{counted(columns)}{taking !== null && taking !== columns && (taking > 0 || !unchecked) ? <small>{published ? t("本轮用了 {0}", taking) : t("现在 {0}", taking)}</small> : null}{unchecked ? <small>{published ? t("{0} 列本轮用没用读不到", unchecked) : t("{0} 列覆盖还没核对", unchecked)}</small> : null}</>;
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
@@ -301,6 +306,7 @@ function Meaning({ item, known }: { item: InputItem; known: Map<string, InputIte
 }
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {
+  const published = usePublished();
   const [needle, setNeedle] = useState("");
   const [verdict, setVerdict] = useState<"all" | "in" | "not">("all");
   const [list, setList] = useState<ListFilter | "all">("all");
@@ -336,7 +342,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
             { header: t("指标"), cell: (item) => <>{title(item)}{item.factors.length ? <><small>{t("这一套里用了 {0} 个，各算一列", item.factors.length)}</small><small><Link className="ops-link" to="/factors">{t("在单因子读数里看")}</Link></small></> : item.columns.length ? <small><Path>{item.columns.join(" ")}</Path></small> : null}</> },
             { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} known={known} /> },
             { header: t("出处"), cell: (item) => <>{LISTS[item.list].label}{item.number ? <small>{[...new Set([item.number, item.code].filter(Boolean))].join(" · ")}</small> : null}</> },
-            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item).tone}>{verdictOf(item).label}</span>{(item.now === "in" || item.now === "unchecked") && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
+            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item, published).tone}>{verdictOf(item, published).label}</span>{(item.now === "in" || item.now === "unchecked") && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
           ]}
         />
       ) : <div className="atlas-surface-body"><p className="atlas-note">{t("没有匹配的项。")}</p></div>}

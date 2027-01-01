@@ -149,6 +149,7 @@ export function ModelsPage(): JSX.Element {
         description={t("留下训练记录的模型。没有通过预先登记的检验，就不能用于决策。")}
         actions={<WithdrawnToggle count={counts.withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
+      <p><Link className="ops-link" to="/factors?view=model">{tx("混合模型单独登记检验，输入与结果在这里看 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>
       {missing ? <TruthNotice tone="warning">{t("链接指定的模型 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", typeName(subject)) : "")}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail={t("正在读取模型记录。")} />
         : !models ? <StateView state="error" title={t("读不到模型")} detail={query.error?.message ?? t("接口没有返回内容。")} />

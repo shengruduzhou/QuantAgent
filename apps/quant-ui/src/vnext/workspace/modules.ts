@@ -39,7 +39,7 @@ export const vnextModuleGroups: Array<{ id: VNextModuleGroup; label: string }> =
 export const vnextModules: VNextModule[] = [
   { id: "dashboard", path: "/", label: t("今日总览"), caption: t("流水线与数据状态"), group: "research", icon: ChartLineUp, keywords: t("dashboard overview health pipeline 总览 健康 流水线 数据 截止") },
   { id: "market-intelligence", path: "/market-intelligence", label: t("市场情报"), caption: t("热度 行业 财务 基金"), group: "research", icon: Fire, keywords: t("market fuyao hot stock dragon tiger industry concept financial fund etf reits 行情 热榜 龙虎榜 行业 概念 财务 基金") },
-  { id: "factor", path: "/factors", label: t("因子实验室"), caption: t("单因子读数 模型的输入 因子发现"), group: "research", icon: Atom, keywords: t("factor alpha ic 因子 模型") },
+  { id: "factor", path: "/factors", label: t("因子实验室"), caption: t("单因子读数 混合模型 因子发现"), group: "research", icon: Atom, keywords: t("factor alpha ic 因子 模型") },
   { id: "fusion", path: "/fusion", label: t("因子融合"), caption: t("多因子加权搜索"), group: "research", icon: Sparkle, keywords: t("fusion blend pareto frontier robustness pbo dsr spa 融合 前沿 稳健") },
   { id: "strategy-studio", path: "/strategy", label: t("策略实验室"), caption: t("编写与提交"), group: "research", icon: Strategy, keywords: t("strategy authoring factor model portfolio backtest risk 策略 编写 回测 风控") },
   { id: "runs", path: "/runs", label: t("研究运行"), caption: t("结论与诊断"), group: "research", icon: Gauge, keywords: t("run job conclusion gate diagnosis retry 运行 结论 诊断 重试 闸门") },
@@ -56,7 +56,7 @@ export const vnextModules: VNextModule[] = [
 
 /** A view of a page that is asked for by its own name; the search finds it when something is typed. */
 export const vnextViews = [
-  { id: "model-inputs", path: "/factors?view=model", label: t("混合模型的输入"), caption: t("因子实验室"), keywords: t("混合模型 混合多因子 hybrid model alpha_c37") },
+  { id: "model-inputs", path: "/factors?view=model", label: t("混合模型"), caption: t("因子实验室"), keywords: t("混合模型 混合多因子 hybrid model alpha_c37") },
 ];
 
 /** For an address no page answers to: its tab says so instead of posing as the landing page. */

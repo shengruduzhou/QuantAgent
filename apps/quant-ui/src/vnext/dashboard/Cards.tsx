@@ -163,7 +163,7 @@ export function HybridModel(): JSX.Element {
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
   const published = useModelResult().data?.data?.state === "published";
   return (
-    <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("模型的输入")]}>
+    <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("输入与结果")]}>
       {!progress ? <Waiting pending={inputs.isPending} error={inputs.error} what={t("混合模型")} /> : (
         <>
           <p className="ops-body">{tablesLine(progress)}</p>

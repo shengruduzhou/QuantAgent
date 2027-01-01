@@ -325,7 +325,11 @@
 .vnext-shell .source-tables summary small { margin-left: var(--vnx-space-2); }
 
 /* One estimate with its interval against zero, on the scale of its table. */
-.vnext-shell .model-interval { position: relative; display: block; width: 100%; min-width: 140px; height: 12px; border-radius: 6px; background: var(--vnx-surface-3); }
+.vnext-shell .vnext-shell .model-headline { display: grid; grid-template-columns: minmax(0, 15em) minmax(0, 1fr); gap: var(--vnx-space-2) var(--vnx-space-3); margin: 0; }
+.vnext-shell .model-headline dt { color: var(--vnx-text-soft); }
+.vnext-shell .model-headline dd { margin: 0; }
+@container pane (max-width: 700px) { .vnext-shell .model-headline { grid-template-columns: minmax(0, 1fr); gap: var(--vnx-space-1); } .vnext-shell .model-headline dd { margin-bottom: var(--vnx-space-2); } }
+.model-interval { position: relative; display: block; width: 100%; min-width: 140px; height: 12px; border-radius: 6px; background: var(--vnx-surface-3); }
 .vnext-shell .model-interval i { position: absolute; }
 .vnext-shell .model-interval i[data-zero] { top: -4px; width: 2px; height: 20px; margin-left: -1px; background: var(--vnx-text-soft); }
 .vnext-shell .model-interval i[data-range] { top: 3px; height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--vnx-primary) 45%, var(--vnx-surface-1)); }

@@ -135,6 +135,8 @@
 .vnext-shell .ops-goal[data-least] { padding-bottom: 52px; }
 .vnext-shell .ops-goal-line[data-least] { height: 44px; background: var(--vnx-warning); }
 .vnext-shell .ops-goal-scale span[data-least] { top: 40px; color: var(--vnx-warning); }
+/* Where there is a line for the least difference, its label has the row below to itself, and on a narrow screen zero keeps its own. */
+@container pane (max-width: 480px) { .vnext-shell .ops-goal[data-least] { padding-bottom: 68px; } .vnext-shell .ops-goal-scale span[data-least] { top: 56px; } }
 .vnext-shell .ops-counts { display: flex; flex-wrap: wrap; gap: var(--vnx-space-2); margin: 0; padding: 0; list-style: none; }
 .vnext-shell .ops-counts li { display: flex; align-items: baseline; gap: var(--vnx-space-2); padding: 4px 10px; border: 1px solid var(--vnx-line); border-radius: 99px; font-size: var(--vnx-text-small); }
 .vnext-shell .ops-counts strong { color: var(--vnx-text-bright); font-size: var(--vnx-text-body); }
@@ -221,3 +223,4 @@
   .vnext-shell .ops-stages li::after { content: none; }
   .vnext-shell .ops-stages li span { flex-flow: row wrap; align-items: baseline; gap: 0 var(--vnx-space-2); }
 }
+.vnext-shell .ops-hybrid { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-1) var(--vnx-space-3); margin: 0; padding: var(--vnx-space-2) var(--vnx-space-3); }

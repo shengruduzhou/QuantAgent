@@ -36,7 +36,7 @@ const NEXT: Partial<Record<ResearchQuestion["status"], string>> = {
 const WORSE: Record<string, string> = { EFFECTIVE: t("有效"), "CANNOT TELL": t("无法判定"), "CLOSED (this configuration)": t("关闭（仅本配置）") };
 
 const signed = (value: number): string => points(Math.round(value * 100) / 100);
-const between = ({ low, high }: Interval): string => t("{0} 到 {1}", signed(low), signed(high));
+const between = ({ low, high }: Pick<Interval, "low" | "high">): string => t("{0} 到 {1}", signed(low), signed(high));
 const holdsZero = ({ low, high }: Interval): boolean => low <= 0 && high >= 0;
 
 /** Dots and intervals on one scale with zero; the figures stand beside them. All of one colour: a part is neither good nor bad. */
@@ -64,30 +64,87 @@ function Intervals({ label, rows, names }: { label: string; rows: Interval[]; na
   );
 }
 
+const measuredSaid = (passed: boolean | null, measured: string | null): string =>
+  t("{0}（{1}）", passed === null ? t("无法判定") : passed ? t("达到") : t("没有达到"), measured ?? t("没有记录"));
+
+/** All fourteen, the missed ones first; folded only where every one holds. */
 function Conditions({ conditions }: { conditions: Published["conditions"] }): JSX.Element {
-  const held = conditions.filter(({ passed }) => passed === true).length;
-  const missed = conditions.filter(({ passed }) => passed !== true);
+  const ordered = [...conditions].sort((a, b) => Number(a.passed === true) - Number(b.passed === true));
+  return (
+    <details open={conditions.some(({ passed }) => passed !== true)}>
+      <summary>{t("另外 {0} 项条件逐项", conditions.length)}</summary>
+      <ul className="reason-list">{ordered.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{passed === true ? measuredSaid(passed, measured) : <strong>{measuredSaid(passed, measured)}</strong>}</li>)}</ul>
+    </details>
+  );
+}
+
+const share = (value: number | null): string => (value === null ? t("没有记录") : formatPercent(value));
+
+/** The owner's question first: reached or not, and the figures it turns on, all from the published record. */
+function Headline({ result, goal }: { result: Published; goal: number | null }): JSX.Element {
+  const held = result.conditions.filter(({ passed }) => passed === true).length;
+  const grown = result.goal?.passed ?? null;
+  const all = held === result.conditions.length && result.excess.low > 0;
+  const { model, comparison, worstYear, excess } = result;
   return (
     <>
-      <p><strong>{t("{0} 项附加条件里达到 {1} 项。", conditions.length, held)}</strong>{missed.length ? <>{" "}{t("没达到的：")}</> : null}</p>
-      {missed.length ? <ul className="reason-list">{missed.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{passed === null ? t("无法判定") : measured ?? t("没有记录")}</li>)}</ul> : null}
+      <p className="model-verdict">
+        <strong>{grown === null ? t("目标：记录里判不出来。") : !grown ? t("目标：没有达到。") : all ? t("目标：达到。") : t("目标：没有达到。年增长之差够了，但其他条件没有全部达到。")}</strong>
+        {" "}{t("另外 {0} 项条件达到 {1} 项。", result.conditions.length, held)}
+      </p>
+      <dl className="model-headline">
+        <dt>{t("每年增长")}</dt>
+        <dd>
+          {t("模型 {0}，可交易股票的等权组合 {1}。", share(model.growth), share(comparison.growth))}{" "}
+          <strong>{result.growthGap === null ? t("两者相差多少：没有记录。") : t("相差 {0} 个百分点。", signed(result.growthGap))}</strong>{" "}
+          {goal === null ? t("目标要求相差多少，研究登记里读不到。") : t("目标要求 {0} 个百分点。", points(goal))}
+        </dd>
+        <dt>{t("扣除成本后每年净超额（登记的算法）")}</dt>
+        <dd>{t("每年 {0} 个百分点，95% 区间 {1}。", signed(excess.point), between(excess))}</dd>
+        <dt>{t("整段时间里从高点到低点的最大跌幅")}</dt>
+        <dd>{t("模型 {0}，等权组合 {1}。", share(model.fall), share(comparison.fall))}</dd>
+        <dt>{t("单个自然年之内最差的跌幅")}</dt>
+        <dd>{worstYear ? <>{measuredSaid(worstYear.passed, worstYear.measured)}{t("：")}{worstYear.label}</> : t("没有记录")}</dd>
+        <dt>{t("检验区间")}</dt>
+        <dd>{result.start && result.end ? t("{0} 至 {1}", result.start, result.end) : t("没有记录")}</dd>
+      </dl>
     </>
+  );
+}
+
+/** What the registration has said with every verdict, each from the record: nothing is typed that a record could contradict. */
+function Caveats({ result }: { result: Published }): JSX.Element {
+  const words: Record<string, string> = { goal: t("达到目标"), effective: t("有效"), unknown: t("无法判定"), closed: t("关闭（仅本配置）"), none: t("没有结论") };
+  const earlier = Object.entries(result.earlier ?? {}).map(([word, times]) => t("{0} {1} 次", words[word] ?? word, times));
+  return (
+    <ul className="reason-list">
+      {result.trustClass === "searched_validation" ? <li>{t("这不是独立的证实：检验用的这些年份，以前的研究已经用过。")}</li> : null}
+      <li>{result.earlier === null ? t("此前几次检验的结论：记录里没有这一项。") : t("此前 {0} 次检验的结论：{1}。", Object.values(result.earlier).reduce((sum, times) => sum + times, 0), earlier.join(t("；")))}</li>
+      <li>{result.limitsKept === true ? t("登记里写的机器限制（内存、显卡、时间）：守住了。") : result.limitsKept === false ? t("登记里写的机器限制（内存、显卡、时间）：没有守住。")
+        : result.limitsKept === null ? t("登记里写的机器限制（内存、显卡、时间）：有没有守住，不知道。") : t("登记里写的机器限制（内存、显卡、时间）：记录里没有这一项。")}</li>
+      {result.lessNewestRound ? <li>{t("比之前最新一轮的模型每年多 {0} 个百分点（95% 区间 {1}）。这个数不决定任何事。", signed(result.lessNewestRound.point), between(result.lessNewestRound))}</li> : null}
+    </ul>
   );
 }
 
 function WhereFrom({ found }: { found: Published["whereFrom"] }): JSX.Element {
   if (!found) return <p>{t("收益从哪里来（风格和市值）还没有算出来。")}</p>;
   if (found.state === "unreadable") return <p>{tx("收益来源的文件读不了或被改过，不显示数字：{0}", <Path>{found.sourcePath}</Path>)}</p>;
+  const explained = found.styles.reduce((sum, { explains }) => sum + explains, 0);
+  const rows = [...found.styles, { id: "rest", explains: found.left.point }, { id: "total", explains: explained + found.left.point }];
+  const names: Record<string, string> = { ...STYLES, rest: t("五种风格解释不了的部分"), total: t("合计") };
   return (
     <>
-      <p>{t("多赚的部分里，五种常见风格能解释日收益波动的 {0}；解释不了的部分是每年 {1} 个百分点（95% 区间 {2}）。", formatPercent(found.explained, 0), signed(found.left.point), between(found.left))}</p>
+      <p><strong>{found.main === null ? t("按记录，看不出哪一部分是主要来源。") : found.main === "rest" ? t("多出来的收益，大部分是五种常见风格解释不了的。") : t("多出来的收益，大部分来自这一种风格：{0}。", STYLES[found.main] ?? found.main)}</strong>{" "}{t("这一节只是描述，不决定任何结论，也不能当作证明。")}</p>
       <DataTable
-        label={t("五种风格各解释了多少")} rows={found.styles} rowKey={({ id }) => id} cards={false}
-        columns={[{ header: t("风格"), cell: ({ id }) => STYLES[id] ?? id }, { header: t("百分点 / 年"), numeric: true, cell: ({ explains }) => signed(explains) }]}
+        label={t("多出来的收益按风格拆开")} rows={rows} rowKey={({ id }) => id} cards={false}
+        columns={[{ header: t("风格"), cell: ({ id }) => names[id] ?? id }, { header: t("百分点 / 年"), numeric: true, cell: ({ explains }) => signed(explains) }]}
       />
+      <p>{t("解释不了的部分的 95% 区间是 {0}；五种风格各自的数字没有区间。五种风格能解释每天涨跌起伏的 {1}（说的是起伏，不是收益）。", between(found.left), formatPercent(found.explained, 0))}</p>
       <p><strong>{t("按市值大小分开看")}</strong></p>
+      <p>{t("下面五行加起来就是每年多出来的部分。")}</p>
       <Intervals label={t("按市值大小分开看")} rows={found.size} names={SIZES} />
-      <p>{t("组合的钱平均分布：小市值 {0}，中市值 {1}，大市值 {2}。", formatPercent(found.shares.small, 0), formatPercent(found.shares.middle, 0), formatPercent(found.shares.large, 0))}</p>
+      <p>{t("组合的钱平均下来是：小市值 {0}，中市值 {1}，大市值 {2}。", formatPercent(found.shares.small, 0), formatPercent(found.shares.middle, 0), formatPercent(found.shares.large, 0))}</p>
     </>
   );
 }
@@ -109,18 +166,20 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
   return (
     <>
       {behind ? <p><strong>{t("研究登记还没有更新：下面是已经发布的结果，登记里的状态和说法还是旧的。")}</strong></p> : null}
-      <p className="model-verdict"><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}<strong>{(!behind && question?.result) || sentences(result.standingReasons)}</strong></p>
+      <Headline result={result} goal={goal} />
       <PriceSteps found={result.priceSteps} />
+      <p><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}{(!behind && question?.result) || sentences(result.standingReasons)}</p>
+      {!behind && question?.result ? <p>{sentences(result.standingReasons)}</p> : null}
+      <p>{t("这些数字的性质：{0}。", trustLabel(result.trustClass))}{" "}{t("没有用真钱。")}</p>
+      <Caveats result={result} />
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
-      <p><strong>{t("每年 {0} 个百分点，95% 区间 {1}。", signed(excess.point), t("{0} 到 {1}", signed(excess.low), signed(excess.high)))}</strong></p>
-      <GoalInterval excess={excess} goal={goal} least={result.least} />
-      <p>{sentences(result.standingReasons)}{" "}{t("这些数字的性质：{0}。", trustLabel(result.trustClass))}{" "}{t("没有用真钱。")}</p>
-      {result.measure ? <p className="atlas-note">{t("“每年多”的算法：{0}。", result.measure)}</p> : null}
-      {result.goal ? <p>{t("目标条件“{0}”：{1}（{2}）。", result.goal.label, result.goal.passed === null ? t("无法判定") : result.goal.passed ? t("达到") : t("没有达到"), result.goal.measured ?? t("没有记录"))}</p> : null}
+      <p>{t("目标按两个年化增长率之差判断。下面用的是登记的算法（{0}），数值不一样，所以条上不画目标。", result.measure ?? t("没有记录"))}</p>
+      <GoalInterval excess={excess} goal={null} least={result.least} />
+      <p className="atlas-note">{t("{0} 是事先写下的界线：每年多赚不到 {0} 个百分点，就不值得去做。", String(result.least))}</p>
       <Conditions conditions={result.conditions} />
       <p><Link className="ops-link" to={`/backtests?run=${result.backtestId}`}>{tx("在回测页看完整记录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>
       <h3>{t("每一部分多带来了多少")}</h3>
-      <p>{t("主模型减去去掉这一部分的模型。这五个数只是描述：不改变结论，也不能相加；小于约 1.5 个百分点的差别看不出来。")}</p>
+      <p>{t("主模型减去去掉这一部分的模型。这五个数只是描述：不改变结论，也不能相加；区间里包含零的，看不出它有没有帮助。")}</p>
       <Intervals label={t("每一部分多带来了多少")} rows={contributions} names={WITHOUT} />
       {lessFirstRound ? <p>{t("比第一轮的模型每年多 {0} 个百分点（95% 区间 {1}）。这个数也不决定任何事。", signed(lessFirstRound.point), between(lessFirstRound))}</p> : null}
       <h3>{t("收益从哪里来")}</h3>
@@ -150,12 +209,12 @@ export function ModelResultSection(): JSX.Element {
                   : BEFORE_A_RESULT.has(status) ? (
                     <>
                       <p><strong>{t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")}</strong></p>
-                      <p>{NEXT[status]}{status === "running" ? <>{" "}{NOTHING_TO_DO}</> : null}</p>
-                      <p>{t("事先的估计（检验前写下）：每年比等权组合多赚 0 到 6 个百分点，大约 3 个；最可能的结论是“无法判定”。")}</p>
+                      <p>{NEXT[status]}{status === "running" ? <>{" "}{NOTHING_TO_DO}{" "}{t("本页看不到程序是不是中途停了。")}</> : null}</p>
+                      <p>{t("事先的估计（检验前写下）：每年比等权组合多赚 0 到 6 个百分点，大约 3 个，低于你的目标（10 个百分点）；最可能的结论是“无法判定”。")}</p>
                     </>
                   ) : status === "blocked" ? (
                     <>
-                      <p><strong>{t("检验没有跑成，没有结论，也没有任何数字。")}</strong></p>
+                      <p><strong>{t("检验没有跑完或没有跑成，没有结论，也没有任何数字。")}</strong></p>
                       {question?.result ? <p>{question.result}</p> : null}
                     </>
                   ) : (

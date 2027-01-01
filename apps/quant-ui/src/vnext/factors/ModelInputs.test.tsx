@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ModelInputs, ModelResult } from "../../api/types";
 import { FactorCenterPage } from "../../pages/FactorCenterPage";
 import { HybridModel } from "../dashboard/Cards";
+import { HybridLine } from "../dashboard/HybridLine";
 import { INPUTS } from "../../test/modelInputs";
 import { REGISTER } from "../../test/register";
 
@@ -16,17 +17,17 @@ afterEach(() => {
 const question = { id: "ALPHA_C37", kind: "edge", question: "混合模型能多赚多少？", status: "preparing", result: null, registration: null, backtestId: null };
 const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
 
-function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model", result = null, answer = null }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string; result?: ModelResult | null; answer?: string | null } = {}): void {
+function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model", result = null, answer = null, excess = undefined }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string; result?: ModelResult | null; answer?: string | null; excess?: { point: number; low: number; high: number } } = {}): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status, result: answer }] } : undefined;
+    const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status, result: answer, excess }] } : undefined;
     if (data === undefined) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify({ status: "ready", data, issues: url.includes("model-inputs") ? issues : [] }), { headers: { "Content-Type": "application/json" } });
   }));
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}>{path === "/" ? <HybridModel /> : <FactorCenterPage />}<Address /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}>{path === "/" ? <><HybridLine /><HybridModel /></> : <FactorCenterPage />}<Address /></MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -43,7 +44,7 @@ test("the address names the view, and the view says that nothing has been tested
   expect(screen.queryByText(/进模型的一共/)).toBeNull();
   press("因子视图", /单因子读数/);
   expect(screen.getByLabelText("地址").textContent).toBe("");
-  press("因子视图", /模型的输入/);
+  press("因子视图", /混合模型/);
   expect(screen.getByLabelText("地址").textContent).toBe("?view=model");
 });
 
@@ -205,7 +206,7 @@ test("the linear model reads the five groups of stocks and not the states of the
 
 test("a study that did not run is no verdict", async () => {
   open({ status: "blocked" });
-  expect(await screen.findByText("检验没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
+  expect(await screen.findByText("检验没有跑完或没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
 });
 
 test("the start page says in three lines how far the model is and leads to its inputs", async () => {
@@ -213,7 +214,7 @@ test("the start page says in three lines how far the model is and leads to its i
   expect(await screen.findByText("还没有用任何收益检验过")).toBeTruthy();
   expect(screen.getByText("数据表 7 张：2 张通过了自己的检查，5 张还没有")).toBeTruthy();
   expect(screen.getByText("模型程序还不在这份代码里")).toBeTruthy();
-  expect(screen.getByRole("link", { name: /模型的输入/ }).getAttribute("href")).toBe("/factors?view=model");
+  expect(screen.getByRole("link", { name: "输入与结果" }).getAttribute("href")).toBe("/factors?view=model");
 });
 
 test("the library says exactly what its one check shows, and a table being read is no passed table", async () => {
@@ -319,20 +320,62 @@ const JUDGED: ModelResult = {
   contributions: [part("no_company", -2, -4, 0.5), part("no_published", -1, -3, 1), part("no_flows", 0, -2, 2), part("no_own", 1, -1, 3), part("no_nets", 3, 1, 5)],
   lessFirstRound: part("first", 1.5, -0.5, 3.5), whereFrom: null, priceSteps: null, standing: "effective", standingReasons: ["不能投入资金"], trustClass: "searched_validation",
   start: "2019-01-03", end: "2025-08-28", backtestId: "backtest-1", sourcePath: "runtime/research/ALPHA_C37/verdict.json",
+  growthGap: 6.5, model: { growth: 0.181, fall: 0.412 }, comparison: { growth: 0.116, fall: 0.468 }, worstYear: { label: "最差的一年不超过 30%", passed: false, measured: "回撤 31.4%" },
+  limitsKept: true, earlier: { effective: 2, unknown: 1, none: 3 }, lessNewestRound: part("newest", 0.8, -1.2, 2.8),
 };
 
-test("a published result is said with its interval, its conditions, and what each part added in the fixed order", async () => {
-  open({ status: "effective", result: JUDGED, answer: "有效，但没有全部达标。" });
-  expect(await screen.findByText("有效，但没有全部达标。", { selector: "strong" })).toBeTruthy();
-  expect(screen.getByText("每年 +7 个百分点，95% 区间 +2 到 +12。")).toBeTruthy();
-  expect(screen.getByText("要紧的最小差别 +3")).toBeTruthy();
-  expect(screen.getByText("目标条件“年化收益至少比对照高 10 个百分点”：没有达到（与对照相差 6.50 个百分点）。")).toBeTruthy();
-  expect(screen.getByText("14 项附加条件里达到 12 项。")).toBeTruthy();
-  expect(screen.getByText("条件13：差得远")).toBeTruthy();
+const section = async (result: ModelResult, status = "effective", answer = "有效，但没有全部达标。"): Promise<string> => {
+  open({ status, result, answer });
+  await screen.findByText("检验区间");
+  return screen.getByRole("region", { name: "检验结果" }).textContent!;
+};
+const ALL_HOLD = JUDGED.state === "published" ? JUDGED.conditions.map((one) => ({ ...one, passed: true, measured: "好" })) : [];
+const ALWAYS = ["这不是独立的证实：检验用的这些年份，以前的研究已经用过。", "没有用真钱。", "这五个数只是描述：不改变结论，也不能相加", "逐年检验，但这些年份前面的研究已经用过",
+  "此前 6 次检验的结论：有效 2 次；无法判定 1 次；没有结论 3 次。", "守住了。", "比之前最新一轮的模型每年多 +0.80 个百分点（95% 区间 −1.20 到 +2.80）。", "2019-01-03 至 2025-08-28"];
+
+test("an effective result is read whole: the goal first, both books, the period, the interval, every part with its interval", async () => {
+  const text = await section(JUDGED);
+  for (const said of [...ALWAYS, "目标：没有达到。", "另外 14 项条件达到 12 项。", "模型 18.10%，可交易股票的等权组合 11.60%。", "相差 +6.50 个百分点。", "目标要求 +10 个百分点。",
+    "每年 +7 个百分点，95% 区间 +2 到 +12。", "模型 41.20%，等权组合 46.80%。", "没有达到（回撤 31.4%）：最差的一年不超过 30%", "目标按两个年化增长率之差判断。", "界线 +3", "3 是事先写下的界线",
+    "−4 到 +0.50区间含零：看不出有没有", "+1 到 +5", "收益从哪里来（风格和市值）还没有算出来。", "有效，但没有全部达标。"]) expect(text).toContain(said);
+  expect(screen.getByRole("figure").textContent).not.toContain("目标");
+  expect(screen.getByText("另外 14 项条件逐项").closest("details")!.open).toBe(true);
+  const conditions = within(screen.getByText("另外 14 项条件逐项").closest("details")!).getAllByRole("listitem").map((item) => item.textContent);
+  expect(conditions).toHaveLength(14);
+  expect(conditions.slice(0, 2)).toEqual(["条件13：没有达到（差得远）", "条件14：没有达到（差得远）"]);
   expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交与资金、持有人、公告", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);
-  expect(screen.getByText("收益从哪里来（风格和市值）还没有算出来。")).toBeTruthy();
   expect(screen.getByRole("link", { name: /在回测页看完整记录/ }).getAttribute("href")).toBe("/backtests?run=backtest-1");
-  expect(screen.queryByText("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")).toBeNull();
+  expect(text).not.toContain("还没有用任何收益检验过它");
+});
+
+test.each([
+  ["reached", { verdict: "PASS", goal: { label: "目标", passed: true, measured: "好" }, conditions: ALL_HOLD }, "目标：达到。 另外 14 项条件达到 14 项。"],
+  ["growth enough, a condition missed", { goal: { label: "目标", passed: true, measured: "好" } }, "目标：没有达到。年增长之差够了，但其他条件没有全部达到。"],
+  ["growth enough, interval not above zero", { goal: { label: "目标", passed: true, measured: "好" }, conditions: ALL_HOLD, excess: { point: 7, low: -1, high: 15 } }, "目标：没有达到。年增长之差够了"],
+  ["goal not recorded", { goal: null, growthGap: null }, "目标：记录里判不出来。"],
+  ["goal unknown", { goal: { label: "目标", passed: null, measured: null } }, "目标：记录里判不出来。"],
+  ["cannot tell", { inconclusive: true, verdict: "INCONCLUSIVE", excess: { point: 2, low: -1, high: 5 } }, "无法判定"],
+  ["closed", { verdict: "FAIL", standing: "failed" as const, excess: { point: -1, low: -4, high: 2 } }, "每年 −1 个百分点，95% 区间 −4 到 +2。"],
+])("the verdict %s is said for what it is", async (_name, change, said) => {
+  const text = await section({ ...JUDGED, ...change } as ModelResult);
+  for (const one of [...ALWAYS, said]) expect(text).toContain(one);
+  if (!said.startsWith("目标：达到。 ")) expect(text).not.toContain("目标：达到。");
+});
+
+test("a condition nobody could judge is listed as that, not counted as met; all met are folded", async () => {
+  const conditions = ALL_HOLD.map((one, at) => (at === 3 ? { ...one, passed: null, measured: null } : one));
+  expect(await section({ ...JUDGED, conditions } as ModelResult)).toContain("另外 14 项条件达到 13 项。");
+  expect(screen.getByText("无法判定（没有记录）")).toBeTruthy();
+});
+
+test("with every condition met the fourteen are folded", async () => {
+  await section({ ...JUDGED, conditions: ALL_HOLD } as ModelResult);
+  expect(screen.getByText("另外 14 项条件逐项").closest("details")!.open).toBe(false);
+});
+
+test("what the record lacks is said to be lacking", async () => {
+  const text = await section({ ...JUDGED, growthGap: null, model: { growth: null, fall: null }, worstYear: null, start: null, limitsKept: "not recorded", earlier: null, lessNewestRound: null } as ModelResult);
+  for (const said of ["模型 没有记录，可交易股票的等权组合 11.60%。", "两者相差多少：没有记录。", "模型 没有记录，等权组合 46.80%。", "单个自然年之内最差的跌幅没有记录", "检验区间没有记录", "记录里没有这一项"]) expect(text).toContain(said);
 });
 
 test.each([
@@ -356,13 +399,27 @@ test.each(["preparing", "running"])("a published result while the register still
   expect(line).not.toContain("还没有用任何收益检验过");
 });
 
-test("where the gain came from is shown when it is published", async () => {
-  const one = part("left", 2, -1, 5);
-  open({ status: "effective", result: { ...JUDGED, whereFrom: { state: "published", sourcePath: "runtime/research/ALPHA_C37/where_from.json", left: one, explained: 0.25,
-    styles: ["small size", "low volatility", "low turnover", "reversal", "value"].map((id) => ({ id, explains: 1 })),
-    size: ["small", "middle", "large", "weights", "rest"].map((id) => part(id, 1, -1, 3)), shares: { small: 0.5, middle: 0.3, large: 0.2 } } } });
-  expect(await screen.findByRole("table", { name: "五种风格各解释了多少" })).toBeTruthy();
-  expect(named(screen.getByRole("table", { name: "按市值大小分开看" }))[3]).toBe("三档各放多少钱");
+const STYLE_IDS = ["small size", "low volatility", "low turnover", "reversal", "value"];
+const WHERE = { state: "published" as const, sourcePath: "runtime/research/ALPHA_C37/where_from.json", left: part("left", 2, -1, 5), explained: 0.25, main: "small size" as string | null,
+  styles: STYLE_IDS.map((id, at) => ({ id, explains: [4, 0.5, -0.25, 0.75, 0][at], slopeLow: 0.1, slopeHigh: 0.3 })),
+  size: ["small", "middle", "large", "weights", "rest"].map((id, at) => part(id, at + 1, at, at + 2)), shares: { small: 0.5, middle: 0.3, large: 0.2 } };
+
+test.each([
+  ["small size", "多出来的收益，大部分来自这一种风格：小市值。"],
+  ["rest", "多出来的收益，大部分是五种常见风格解释不了的。"],
+  [null, "按记录，看不出哪一部分是主要来源。"],
+])("where the gain came from is shown with the sentence the record supports: %s", async (main, said) => {
+  const text = await section({ ...JUDGED, whereFrom: { ...WHERE, main } } as ModelResult);
+  for (const one of [said, "这一节只是描述，不决定任何结论", "五种风格各自的数字没有区间", "说的是起伏，不是收益", "−1 到 +5", "小市值 50%，中市值 30%，大市值 20%"]) expect(text).toContain(one);
+  const styles = within(screen.getByRole("table", { name: "多出来的收益按风格拆开" })).getAllByRole("row").slice(1).map((row) => row.textContent);
+  expect(styles).toEqual(["小市值+4", "低波动+0.50", "低换手−0.25", "反转（买近 20 日涨得少的）+0.75", "低估值（账面市值比高）0", "五种风格解释不了的部分+2", "合计+7"]);
+  expect(named(screen.getByRole("table", { name: "按市值大小分开看" }))).toEqual(["在小市值的三分之一里挑股票", "在中市值的三分之一里挑股票", "在大市值的三分之一里挑股票", "三档各放多少钱", "成本和其他"]);
+});
+
+test("a file of the sources that cannot be read is said to be that", async () => {
+  const text = await section({ ...JUDGED, whereFrom: { state: "unreadable", sourcePath: "runtime/research/ALPHA_C37/where_from.json" } } as ModelResult);
+  expect(text).toContain("收益来源的文件读不了或被改过，不显示数字");
+  expect(text).not.toContain("还没有算出来");
 });
 
 test("a published run that cannot be read gives no figure", async () => {
@@ -373,6 +430,28 @@ test("a published run that cannot be read gives no figure", async () => {
 
 test("a study that was closed without a run says why, from the register", async () => {
   open({ status: "blocked", answer: "数据门没有通过，本轮不运行。" });
-  expect(await screen.findByText("检验没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
+  expect(await screen.findByText("检验没有跑完或没有跑成，没有结论，也没有任何数字。")).toBeTruthy();
   expect(screen.getByText("数据门没有通过，本轮不运行。")).toBeTruthy();
+});
+
+test("after the verdict nothing is said to be not counted yet: what the run used, or that it cannot be read", async () => {
+  const inputs = { ...INPUTS, count: { designed: 10, in: 6, coverage: 0, unchecked: 4, waiting: 0, verifying: 0, out: 0, unknown: 0 } };
+  open({ status: "effective", result: JUDGED, inputs });
+  expect(await screen.findByText("本轮至少用了 6 列。")).toBeTruthy();
+  const text = document.body.textContent!;
+  expect(text).toContain("4 列（日内成交和资金两组）本轮用没用，定参结果读不到");
+  expect(text).not.toContain("现在不算进");
+  expect(text).not.toContain("覆盖还没核对");
+});
+
+test.each([
+  ["preparing", undefined, "正在准备，还没有用任何收益检验过。"],
+  ["registered", undefined, "已经登记，等着运行唯一一次检验。"],
+  ["running", undefined, "检验正在运行。"],
+  ["blocked", undefined, "检验没有跑完或没有跑成，没有结论。"],
+  ["effective", { point: 7, low: 2, high: 12 }, "检验结果：有效，但没有全部达标。每年比等权组合多 +7 个百分点，95% 区间 +2 至 +12。"],
+])("the first screen of the start page says from the register that the hybrid is %s", async (status, excess, said) => {
+  open({ path: "/", status, excess });
+  expect(await screen.findByText(said)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "看输入与结果" }).getAttribute("href")).toBe("/factors?view=model");
 });

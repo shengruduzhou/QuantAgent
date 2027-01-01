@@ -938,6 +938,14 @@ export type ModelResult =
     /** The registered goal condition, beside the fourteen. */
     /** The correction for the price steps on which two sources differ; null while that check is still open. */
     priceSteps: null | { state: "unreadable" } | { state: "checked"; correction: number | null; worse: "EFFECTIVE" | "CANNOT TELL" | "CLOSED (this configuration)" | null };
+    /** The study's own difference of the two yearly growth rates, in points. */
+    growthGap: number | null;
+    model: { growth: number | null; fall: number | null };
+    comparison: { growth: number | null; fall: number | null };
+    worstYear: { label: string; passed: boolean | null; measured: string | null } | null;
+    limitsKept: boolean | null | "not recorded";
+    earlier: Partial<Record<"goal" | "effective" | "unknown" | "closed" | "none", number>> | null;
+    lessNewestRound: Interval | null;
     goal: { label: string; passed: boolean | null; measured: string | null } | null;
     /** The main model less the model without a part; the order is fixed. */
     contributions: Interval[];
@@ -945,7 +953,8 @@ export type ModelResult =
     /** null while it is not computed. */
     whereFrom: null | { state: "unreadable"; sourcePath: string } | {
       state: "published"; sourcePath: string; left: Interval; explained: number;
-      styles: Array<{ id: string; explains: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
+      main: string | null;
+      styles: Array<{ id: string; explains: number; slopeLow: number; slopeHigh: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
     };
     standing: ResultStanding;
     standingReasons: string[];

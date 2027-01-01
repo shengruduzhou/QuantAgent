@@ -708,9 +708,9 @@ def full_parts(path: Path) -> None:
     found = json.loads(path.read_text())
     one = {"estimate": 1.0, "low": -1.0, "high": 3.0}
     found["five styles"] = {"left without the styles, pp a year": one, "share of the variance explained": 0.5,
-                            "styles": {name: {"explains, pp a year": float(at)} for at, name in enumerate(("small size", "low volatility", "low turnover", "reversal", "value"))}}
-    found["size"] = {"parts, pp a year": {key: one for key in ("chosen among the small third", "chosen among the middle third", "chosen among the large third",
-                                                              "weights of the three thirds", "costs and all else")}, "mean share of the book": {"small": 0.5, "middle": 0.3, "large": 0.2}}
+                            "styles": {name: {"explains, pp a year": float(at), "slope": {"estimate": 0.2, "low": 0.1, "high": 0.3}} for at, name in enumerate(("small size", "low volatility", "low turnover", "reversal", "value"))}}
+    found["size"] = {"parts, pp a year": {key: {"estimate": float(at), "low": at - 2.0, "high": at + 2.0} for at, key in enumerate(("chosen among the small third", "chosen among the middle third", "chosen among the large third",
+                                                              "weights of the three thirds", "costs and all else"), 1)}, "mean share of the book": {"small": 0.5, "middle": 0.3, "large": 0.2}}
     path.write_text(json.dumps(found))
 
 
@@ -742,7 +742,8 @@ def test_the_model_page_gets_the_result_only_from_the_published_run(home: Path) 
     assert said["measure"] and said["backtestId"] and said["sourcePath"] == "runtime/research/ALPHA_C37/verdict.json"
     gained = said["whereFrom"]
     assert (gained["state"], gained["explained"], gained["shares"]["small"], [style["explains"] for style in gained["styles"]]) == ("published", 0.5, 0.5, [0.0, 1.0, 2.0, 3.0, 4.0])
-    assert [part["id"] for part in gained["size"]] == ["small", "middle", "large", "weights", "rest"]
+    assert [(part["id"], part["point"], part["low"]) for part in gained["size"]] == [("small", 1, -1), ("middle", 2, 0), ("large", 3, 1), ("weights", 4, 2), ("rest", 5, 3)]
+    assert gained["left"] == {"id": "left", "point": 1.0, "low": -1.0, "high": 3.0} and list(gained["shares"].values()) == [0.5, 0.3, 0.2]
     assert [text for text in [said["measure"], *said["standingReasons"]] if CHINESE.search(translate(text))] == []
 
 
@@ -780,7 +781,7 @@ def test_a_verdict_without_a_contribution_gives_no_figure(home: Path) -> None:
     assert result(home) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}
 
 
-@pytest.mark.parametrize("missed, growth, said", [(1, False, "不能冻结为候选"), (1, True, "不能冻结为候选"), (0, False, "是否冻结按登记的规则")])
+@pytest.mark.parametrize("missed, growth, said", [(1, False, "不能进入下一步的独立检验"), (1, True, "不能进入下一步的独立检验"), (0, False, "按事先登记的规则定")])
 def test_the_sentence_of_an_effective_result_follows_the_conditions_it_missed(home: Path, missed: int, growth: bool, said: str) -> None:
     def change(found: dict) -> None:
         found["gates"] = {name: {**gate, "pass": at >= missed} for at, (name, gate) in enumerate(found["gates"].items())}
@@ -790,7 +791,7 @@ def test_the_sentence_of_an_effective_result_follows_the_conditions_it_missed(ho
     publish.main(["ALPHA_C37"])
     row = page(home)["main_0_8"]
     assert row["standing"] == "effective" and said in row["standingReasons"][0] and "不能投入资金" in row["standingReasons"][0]
-    assert ("是否冻结" in row["standingReasons"][0]) == (missed == 0)
+    assert ("按事先登记的规则定" in row["standingReasons"][0]) == (missed == 0)
     assert not CHINESE.search(translate(row["standingReasons"][0]))
 
 
@@ -816,3 +817,82 @@ def test_the_register_may_round_to_two_decimals_of_a_point(home: Path) -> None:
     hybrid(home, change)
     publish.main(["ALPHA_C37"])
     assert published(home).exists()
+
+
+def test_the_model_page_is_told_both_books_the_gap_and_what_section_10_and_7_ask(home: Path) -> None:
+    def change(found: dict) -> None:
+        found["limits of section 10"] = {"kept": False, "machine, GiB": 50.0}
+        found["earlier verdicts"] = {"ALPHA_C33": "EFFECTIVE", "ALPHA_C34": "EFFECTIVE", "ALPHA_C35 问题一": "CANNOT TELL", "ALPHA_C35 问题二": "none: see section 11"}
+        found["net excess less that of the newest round before, ALPHA_C34, pp (decides nothing)"] = {"estimate": 0.8, "low": -1.2, "high": 2.8}
+
+    hybrid(home, change)
+    publish.main(["ALPHA_C37"])
+    said, rows = result(home), page(home)
+    assert said["limitsKept"] is False and said["earlier"] == {"effective": 2, "unknown": 1, "none": 1}
+    assert said["lessNewestRound"] == {"id": "newest", "point": 0.8, "low": -1.2, "high": 2.8}
+    assert said["growthGap"] == 6.5 and said["goal"]["passed"] is False
+    assert said["model"] == {"growth": rows["main_0_8"]["annualReturn"], "fall": rows["main_0_8"]["maxDrawdown"]}
+    assert said["comparison"] == {"growth": rows["everyone_0_8"]["annualReturn"], "fall": rows["everyone_0_8"]["maxDrawdown"]}
+    assert said["model"] != said["comparison"] and said["worstYear"]["id"] == "worst_fall"
+    assert "ALPHA_C" not in json.dumps({key: said[key] for key in ("earlier", "limitsKept", "lessNewestRound")}, ensure_ascii=False)
+
+
+def sources(home: Path, slopes: dict[str, tuple[float, float]], explains: dict[str, float], left: tuple[float, float, float], excess_low: float = 2.0) -> str | None:
+    """The main source the page is told, for made-up parts."""
+    def change(found: dict) -> None:
+        found["net excess a year, pp"] = {"estimate": 7.0, "low": excess_low, "high": 12.0}
+
+    path = after(hybrid(home, change))
+    register = home.parent / "configs/register.json"
+    asked = json.loads(register.read_text())
+    asked["questions"][-1]["excess"]["low"] = excess_low
+    if excess_low <= 0:
+        asked["questions"][-1]["status"] = "inconclusive"
+    register.write_text(json.dumps(asked))
+    full_parts(path)
+    found = json.loads(path.read_text())
+    styles = found["five styles"]
+    styles["left without the styles, pp a year"] = dict(zip(("estimate", "low", "high"), left))
+    for name, one in styles["styles"].items():
+        one["explains, pp a year"] = explains.get(name, 0.0)
+        one["slope"] = {"estimate": sum(slopes.get(name, (-1, 1))) / 2, "low": slopes.get(name, (-1, 1))[0], "high": slopes.get(name, (-1, 1))[1]}
+    path.write_text(json.dumps(found))
+    publish.main(["ALPHA_C37"])
+    return result(home)["whereFrom"]["main"]
+
+
+@pytest.mark.parametrize("slopes, explains, left, main", [
+    ({"small size": (0.1, 0.3)}, {"small size": 4.0}, (2.0, -1.0, 5.0), "small size"),      # half of the gain or more, and its slope is not zero
+    ({"small size": (-0.1, 0.3)}, {"small size": 4.0}, (2.0, -1.0, 5.0), None),             # the slope's interval holds zero
+    ({"small size": (0.1, 0.3)}, {"small size": 3.4}, (2.0, 0.5, 5.0), None),               # less than half
+    ({}, {"small size": 1.0}, (6.0, 2.0, 10.0), "rest"),
+    ({}, {"small size": 1.0}, (6.0, -2.0, 14.0), None),
+])
+def test_the_main_source_is_named_only_where_the_record_supports_it(home: Path, slopes, explains, left, main) -> None:
+    assert sources(home, slopes, explains, left) == main
+
+
+def test_a_changed_file_is_looked_for_once_not_on_every_request(home: Path, monkeypatch) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    settings = ApiSettings(project_root=home.parent, runtime_root=home, cache_root=home / "cache", jobs_root=home / "jobs").ensure()
+    backtests = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings))
+    verdict = published(home) / "verdict.json"
+    verdict.write_text(verdict.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    walks, scan = [], backtests.indexer.scan
+
+    def counted(*, force: bool = False, **more):
+        walks.append(force)
+        return scan(force=force, **more)
+
+    monkeypatch.setattr(backtests.indexer, "scan", counted)
+    assert [published_result(backtests)["state"] for _ in range(3)] == ["unreadable"] * 3 and walks.count(True) == 1
+
+
+def test_a_manifest_left_half_written_by_a_stopped_program_stands_in_no_one_s_way(home: Path) -> None:
+    out = hybrid(home)
+    publish.main(["ALPHA_C37"])
+    (published(home) / ".manifest.tmp").write_text('{"half', encoding="utf-8")       # the program was killed while it sealed again
+    full(out)
+    publish.main(["ALPHA_C37", "--add-where-from"])
+    assert not (published(home) / ".manifest.tmp").exists() and result(home)["whereFrom"]["state"] == "published"

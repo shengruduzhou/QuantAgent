@@ -22,7 +22,7 @@ export function GoalInterval({ excess, goal, least }: { excess: Excess; goal: nu
         <i className="ops-goal-line" style={{ left: at(0) }} />{goal === null ? null : <i className="ops-goal-line" data-goal="true" style={{ left: at(goal) }} />}{least === undefined ? null : <i className="ops-goal-line" data-least="true" style={{ left: at(least) }} />}
         <i className="ops-goal-range" style={{ left: at(excess.low), right: `calc(100% - ${at(excess.high)})` }} /><i className="ops-goal-point" style={{ left: at(excess.point) }} />
         <span data-end="true" style={label(excess.low)}>{points(excess.low)}</span><b style={label(excess.point)}>{points(excess.point)}</b><span data-end="true" style={label(excess.high)}>{points(excess.high)}</span>
-        <span style={label(0)}>{t("0 与等权组合相同")}</span>{goal === null ? null : <span data-goal="true" style={label(goal)}>{t("目标 {0}", points(goal))}</span>}{least === undefined ? null : <span data-least="true" style={label(least)}>{t("要紧的最小差别 {0}", points(least))}</span>}
+        <span style={label(0)}>{t("0 与等权组合相同")}</span>{goal === null ? null : <span data-goal="true" style={label(goal)}>{t("目标 {0}", points(goal))}</span>}{least === undefined ? null : <span data-least="true" style={label(least)}>{t("界线 {0}", points(least))}</span>}
       </div>
     </figure>
   );

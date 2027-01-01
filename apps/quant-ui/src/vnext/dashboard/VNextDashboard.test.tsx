@@ -313,7 +313,7 @@ test("what limits a passed test stands beside its number, and a running one says
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "running", expected: "2099-12-27" }, { ...second, status: "passed", result: "通过。", excess: { point: 4.52, low: 1.73, high: 7.31 }, limits: ["2021 年以来只有 2.2。", "没有过多重检验。"] }] } });
   const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过。95% 区间 +1.73 至 +7.31。有限制：2021 年以来只有 2.2。"));
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
   expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中。预计 2099-12-27 有结论。不用你做什么，结果出来后会写在这里。检验程序在工作台以外运行，这里看不到进度。");
