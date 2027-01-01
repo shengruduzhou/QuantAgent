@@ -304,7 +304,7 @@ describe("an order", () => {
     expect(within(filled).queryByRole("button")).toBeNull();
     fireEvent.click(within(waiting).getByRole("button", { name: "撤回：买入 5,000 股 平安银行（000001.SZ），委托日期 2026-10-09" }));
     await waitFor(() => expect(posts(fetch)).toEqual([["/api/paper/orders/b/cancel", { idempotencyKey: "b", runId: "web" }]]));
-    expect(await screen.findByText("已撤回：买入 5,000 股 平安银行（000001.SZ），委托日期 2026-10-09。")).toHaveFocus();
+    await waitFor(() => expect(screen.getByText("已撤回：买入 5,000 股 平安银行（000001.SZ），委托日期 2026-10-09。")).toHaveFocus());
   });
 
   test("Enter in a number takes it over and never sends; the button sends one order for two clicks", async () => {
@@ -375,7 +375,7 @@ describe("an order", () => {
     fireEvent.click(send);
     const said = await within(form()).findByRole("alert");
     expect(said).toHaveTextContent("没有收到服务的回答，不知道收到了这笔委托没有：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。再提交这一笔也不会重复下单。");
-    expect(said).toHaveFocus();
+    await waitFor(() => expect(said).toHaveFocus());
     expect(form()).not.toHaveTextContent("Failed to fetch");
     type("股数", "1000");
     type("股数", "100");
