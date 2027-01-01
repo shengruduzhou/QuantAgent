@@ -55,6 +55,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+#: as this command was started: what its own imports add to the environment (numexpr and bottleneck off) is not for the programs that it calls
+ENVIRONMENT = dict(os.environ)
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
@@ -343,13 +345,13 @@ class Evening:
             raise Stop(pair(f"磁盘只剩 {free / 1e9:.1f} GB，至少要有 {FREE_DISK / 1e9:.0f} GB 才能继续。", f"Only {free / 1e9:.1f} GB of the disk are free; at least {FREE_DISK / 1e9:.0f} GB are needed to go on."), step=step)
         log.parent.mkdir(parents=True, exist_ok=True)
         self.say("collecting", step, [pair(f"现在补做 {about.date()} 的。", f"Now that of {about.date()} is made up.")] if about is not None and about != self.day else [])
-        began, argv = self.clock.now(), [sys.executable, str(script), *map(str, args)]
+        began, argv = self.clock.now(), [sys.executable, "-u", str(script), *map(str, args)]      # unbuffered: the last line is the last thing it said
         with log.open("ab") as out:
-            out.write(f"== {told(began)} {' '.join(argv[1:])}\n".encode())
+            out.write(f"== {told(began)} {' '.join(argv[2:])}\n".encode())
             out.flush()
             since = out.tell()
             keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
-                                      start_new_session=True)
+                                      start_new_session=True, env=ENVIRONMENT)
             try:
                 while (code := keeper.poll()) is None:
                     self.check_end()
