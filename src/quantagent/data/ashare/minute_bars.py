@@ -288,14 +288,14 @@ def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict],
         relative = (gap / x.abs()).where(gap.ne(0), 0.0)
         close = neither | relative.le(0.01)
         within = close | gap.le(1e-3 * spread)
-        ranks = [float(a.corr(b)) for _, rows in both[~neither & ~either].groupby("trade_date")[[name, f"{name}_other"]]
-                 for a, b in [(rows[name].rank(), rows[f"{name}_other"].rank())]]
+        ranks = [1.0 if a.equals(b) else float(np.nan_to_num(a.corr(b))) for _, rows in both[~neither & ~either].groupby("trade_date")
+                 for a, b in [(rows[name].rank(), rows[f"{name}_other"].rank())]]     # all alike on one side only: no correlation, 0
         apart[name] = (gap / spread).where(~either, np.inf).where(~neither, 0.0)
-        measured = ~neither & ~either
+        measured, zero = ~neither & ~either, x.eq(0) & gap.gt(0)
         out[name] = {"passed": bool(len(both) and within.mean() >= MIN_WITHIN and min(ranks, default=0.0) >= MIN_RANK),
                      "within": float(within.mean()), "within 1 %": float(close.mean()), "missing on one side": int(either.sum()),
                      "equal": float((neither | gap.eq(0)).mean()), "median relative": float(relative[measured].median()),
-                     "largest relative": float(relative[measured].max()), "largest in spreads": float(apart.loc[measured, name].max()),
+                     "largest relative": float(relative[measured & ~zero].max()), "zero in one only": int((zero | (y.eq(0) & gap.gt(0))).sum()), "largest in spreads": float(apart.loc[measured, name].max()),
                      "lowest rank correlation of a day": min(ranks, default=None)}
     return out, apart
 
@@ -309,7 +309,8 @@ def minute_difference(one: pd.DataFrame, other: pd.DataFrame) -> dict:
     traded = a["volume"].gt(0) & b["volume"].gt(0)
     price = (a["close"] - b["close"]).abs().gt(0.0051) & traded
     other_volume, other_money = volume.abs().gt(100), money.abs().gt(0.01 * a["turnover"].fillna(0).clip(lower=1e4))
-    said = {"minutes in one only": int(lone.sum()), "minutes with another price": int(price.sum()), "minutes with another volume": int(other_volume.sum()),
+    said = {"minutes in one only": int(lone.sum()), "minutes with a trade in one only": int((a["volume"].gt(0) ^ b["volume"].gt(0)).sum()),
+            "minutes with another price": int(price.sum()), "minutes with another volume": int(other_volume.sum()),
             "minutes with another turnover": int(other_money.sum()), "volume of the day, ratio": float(b["volume"].sum() / a["volume"].sum()),
             "turnover of the day, ratio": float(b["turnover"].sum() / a["turnover"].sum())}
     for name, where in (("price", price), ("volume", other_volume), ("turnover", other_money), ("one only", lone)):

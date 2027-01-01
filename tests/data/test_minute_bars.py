@@ -283,3 +283,278 @@ def test_the_index_is_read_to_its_end_and_only_from_its_own_host(script, monkeyp
     with pytest.raises(RuntimeError, match="another address"):
         script.listing("SH")
     assert len(pages) == 1                                       # the other address was not asked
+
+
+# --- the days since, from three sources ---------------------------------------------------------------------------------
+
+WEEK = ["2024-03-01", "2024-03-04", "2024-03-05", "2024-03-06", "2024-03-07", "2024-03-08"]
+STOCKS = ["600000.SH", "688001.SH", "000001.SZ", "300002.SZ"]
+
+
+def _second_lines(name, bars, hide=()):
+    """A stock as the second collection keeps it: fen, minutes after midnight, no turnover where it is withheld."""
+    minute = (bars["timestamp"] - bars["timestamp"].dt.normalize()).dt.total_seconds().astype(int) // 60
+    money = (bars["turnover"] * 100).round().astype("Int64").where(~bars["timestamp"].isin(hide))
+    return pd.DataFrame({"symbol": name[-2:] + name[:6], "date": bars["timestamp"].dt.date, "minute": minute.astype("int16"),
+                         "close": (bars["close"] * 100).round().astype("int32"), "shares": bars["volume"].astype("int64"), "value_fen": money})
+
+
+def _write_second(path, stocks):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tables = [pa.Table.from_pandas(lines, preserve_index=False) for lines in stocks]
+    with pq.ParquetWriter(path, tables[0].schema) as writer:
+        for table in tables:
+            writer.write_table(table)
+
+
+def _answers(folder, name, days, retrieved):
+    path = folder / name[-2:] / f"{name[:6]}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(json.dumps({"retrieved_at": retrieved, "data": [_tencent(b, name[:2] != "68") for b in days]}).encode()))
+
+
+@pytest.fixture()
+def week(script, tmp_path):
+    """The same minutes in all three forms, and the daily rows they belong to."""
+    bars = {name: {day: _bars(day, 10 * k + i) for i, day in enumerate(WEEK)} for k, name in enumerate(STOCKS)}
+    for days in bars.values():                                                       # whole fen, as the second collection can hold
+        for b in days.values():
+            b["turnover"] = b["turnover"].round(2)
+    files = {}
+    for name, days in bars.items():
+        path = tmp_path / "raw" / name[-2:] / f"{name[:6]}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.concat(days.values()).to_parquet(path)
+        files[f"data/stock_1m/{name[-2:]}/{name[:6]}.parquet"] = {}
+    about = {"files": files, "source": "https://huggingface.co/datasets/some/one", "revision": "a" * 40, "retrieved_at": "2026-12-25T00:00:00Z",
+             "license": "x", "providers": "y"}
+    (tmp_path / "raw/manifest.json").write_text(json.dumps(about))
+    for exchange in ("SH", "SZ"):
+        mine = [name for name in STOCKS if name.endswith(exchange)]
+        _write_second(tmp_path / f"second/{exchange}/202403.parquet", [_second_lines(name, pd.concat(bars[name].values())) for name in mine])
+    (tmp_path / "second/manifest.json").write_text(json.dumps({**about, "source": "https://huggingface.co/datasets/an/other"}))
+    for name, days in bars.items():
+        _answers(tmp_path / "live", name, [days[day] for day in WEEK[1:]], "2024-03-08T12:00:00+00:00")
+    daily = pd.concat([M.stock_days(b)[0][["trade_date", "low", "high", "close", "volume"]].assign(symbol=name) for name, days in bars.items() for b in days.values()])
+    daily.to_parquet(tmp_path / "daily.parquet")
+    (tmp_path / "data/u0/pit").mkdir(parents=True)
+    sessions = pd.bdate_range("2024-02-01", "2025-12-31")
+    pd.DataFrame({"trade_date": sessions, "is_open": True}).to_parquet(tmp_path / "data/u0/pit/trading_calendar.parquet")
+
+    def run(command, *words, source="collection", raw=("raw",), daily=("daily.parquet",)):
+        return script.main([command, "--source", source, *(w for r in raw for w in ("--raw", str(tmp_path / r))), "--data", str(tmp_path / "data"),
+                            *(w for d in daily for w in ("--daily", str(tmp_path / d))), "--workers", "1", *map(str, words)])
+    return run, bars, daily
+
+
+RANGE = ("--start", "2024-03-04", "--end", "2024-03-08")
+
+
+def _table(folder):
+    return pd.read_parquet(folder / "intraday.parquet")
+
+
+def test_chosen_days_of_the_collection_are_the_same_rows_as_the_whole_build(script, week, tmp_path, monkeypatch) -> None:
+    run, _, daily = week
+    monkeypatch.setattr(script, "panel_rows", lambda data, start, end, columns: daily[columns])
+    monkeypatch.setattr(script, "REVISION", "a" * 40)
+    monkeypatch.setattr(script, "REPO", "some/one")
+    assert script.main(["build", "--raw", str(tmp_path / "raw"), "--data", str(tmp_path / "data"), "--out", str(tmp_path / "v1"), "--start", "2024-03-01",
+                        "--end", "2024-03-08", "--workers", "1"]) == 0
+    assert run("days", *RANGE, "--out", tmp_path / "few") == 0
+    whole = _table(tmp_path / "v1")
+    pd.testing.assert_frame_equal(_table(tmp_path / "few"), whole[whole["trade_date"] >= "2024-03-04"].reset_index(drop=True), check_exact=True)
+    said = json.loads((tmp_path / "few/intraday_manifest.json").read_text())["extra"]
+    assert said["rows_by_status"] == {"OK": 20} and said["range"]["missing"] == [] and said["covered"]["2024-03-04"] == {"SH": 1.0, "SZ": 1.0}
+
+
+def test_all_three_sources_give_the_same_statistics(week, tmp_path) -> None:
+    run, _, _ = week
+    assert run("days", *RANGE, "--out", tmp_path / "a") == 0
+    assert run("days", *RANGE, "--out", tmp_path / "b", source="second", raw=("second",)) == 0
+    assert run("days", *RANGE, "--out", tmp_path / "c", source="capture", raw=("live",)) == 0
+    names = ["symbol", "trade_date", *M.STATISTICS, "quality_status", "available_at"]
+    one, two, three = (_table(tmp_path / part) for part in "abc")
+    pd.testing.assert_frame_equal(one[names], two[names], rtol=1e-6)
+    pd.testing.assert_frame_equal(one[names], three[names], rtol=1e-5)
+    assert two["source"].unique().tolist() == ["an/other@aaaaaaaaaaaa"] and three["source"].unique().tolist() == ["tencent"]
+    assert three["retrieved_at"].unique().tolist() == ["2024-03-08T12:00:00+00:00"] and one["retrieved_at"].unique().tolist() == ["2026-12-25T00:00:00Z"]
+
+
+def test_a_minute_without_turnover_makes_the_day_incomplete_and_is_not_estimated(week, tmp_path) -> None:
+    run, bars, _ = week
+    lines = [_second_lines(name, pd.concat(bars[name].values()), hide=[pd.Timestamp("2024-03-05 10:30")] if name == "600000.SH" else [])
+             for name in STOCKS if name.endswith("SH")]
+    _write_second(tmp_path / "second/SH/202403.parquet", lines)
+    assert run("days", *RANGE, "--out", tmp_path / "b", source="second", raw=("second",)) == 4          # half of Shanghai on that day
+    rows = _table(tmp_path / "b").set_index(["symbol", "trade_date"])
+    assert rows["quality_status"].ne("OK").sum() == 1 and rows.loc[("600000.SH", "2024-03-05"), "quality_status"] == "INCOMPLETE"
+    assert json.loads((tmp_path / "b/intraday_manifest.json").read_text())["extra"]["range"]["missing"] == ["2024-03-05"]
+
+
+def test_the_second_collection_is_read_by_stock_and_only_where_the_days_are(script, week, tmp_path) -> None:
+    run, bars, _ = week
+    days = pd.DatetimeIndex(["2024-03-06"])
+    path = tmp_path / "second/SH/202403.parquet"
+    assert [(symbol, groups) for _, symbol, groups in script.second_groups([path], days)] == [("600000.SH", [0]), ("688001.SH", [1])]
+    assert script.second_groups([path], pd.DatetimeIndex(["2024-04-01"])) == []
+    _write_second(tmp_path / "second/SH/more.parquet", [_second_lines("600000.SH", bars["600000.SH"]["2024-03-05"])])
+    with pytest.raises(SystemExit, match="in two files"):
+        run("days", *RANGE, "--out", tmp_path / "b", source="second", raw=("second",))
+    _write_second(tmp_path / "second/SH/more.parquet", [pd.concat([_second_lines(name, bars[name]["2024-03-05"]) for name in STOCKS[:2]])])
+    with pytest.raises(SystemExit, match="more than one stock"):
+        run("days", *RANGE, "--out", tmp_path / "b", source="second", raw=("second",))
+
+
+def test_of_two_captures_the_newest_counts_and_none_from_before_the_day_was_over(week, tmp_path) -> None:
+    run, bars, _ = week
+    wrong = _bars("2024-03-08", 99)
+    _answers(tmp_path / "older", "600000.SH", [wrong], "2024-03-08T10:00:00+00:00")                        # 18:00 in Beijing
+    assert run("days", *RANGE, "--out", tmp_path / "a", source="capture", raw=("live", "older")) == 0      # the order of the folders is no matter
+    _answers(tmp_path / "newer", "600000.SH", [wrong], "2024-03-08T13:00:00+00:00")
+    assert run("days", *RANGE, "--out", tmp_path / "b", source="capture", raw=("newer", "live")) == 4
+    rows = _table(tmp_path / "b").set_index(["symbol", "trade_date"]).loc[("600000.SH", "2024-03-08")]
+    assert rows["quality_status"] != "OK" and rows["retrieved_at"] == "2024-03-08T13:00:00+00:00"
+    for name in STOCKS:                                                                                    # 15:34: trading at the closing price is hardly over
+        _answers(tmp_path / "live", name, [bars[name][day] for day in WEEK[1:]], "2024-03-08T07:34:00+00:00")
+    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "c", source="capture", raw=("live",)) == 0
+    said = json.loads((tmp_path / "c/intraday_manifest.json").read_text())["extra"]["evening"]
+    assert said == {"sessions": WEEK[1:], "missing": ["2024-03-08"], "score": True, "mark": True, "last_session_held": False}
+    assert _table(tmp_path / "c")["trade_date"].max() == pd.Timestamp("2024-03-07")
+
+
+def test_an_evening_with_two_sessions_missing_is_not_scored(week, tmp_path) -> None:
+    run, bars, _ = week
+    for name in STOCKS:
+        _answers(tmp_path / "live", name, [bars[name][day] for day in (WEEK[1], WEEK[2], WEEK[5])], "2024-03-08T12:00:00+00:00")
+    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "a", source="capture", raw=("live",)) == 4
+    said = json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["evening"]
+    assert said["missing"] == WEEK[3:5] and not said["score"] and not said["mark"] and said["last_session_held"]
+
+
+def test_a_session_counts_as_held_only_when_both_exchanges_are_covered() -> None:
+    days = pd.DatetimeIndex(WEEK[:5])
+    shares = pd.DataFrame({"SH": [1, 1, 0.979, 1, 1], "SZ": [1, 1, 1, 1, 0.98]}, index=days)
+    assert M.look_back(shares, days, 0.98)["missing"] == [WEEK[2]]
+    assert M.look_back(shares[["SH"]], days, 0.98)["missing"] == WEEK[:5] and not M.look_back(shares[["SH"]], days, 0.98)["score"]
+
+
+def _report(path):
+    return json.loads(path.read_text())
+
+
+def test_two_sources_that_agree_pass_and_no_value_is_written(week, tmp_path) -> None:
+    run, _, _ = week
+    words = (*RANGE, "--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json")
+    assert run("sources", *words) == 0
+    said = _report(tmp_path / "said.json")
+    assert said["passed"] and said["stock-days compared"] == 20 and set(said["statistics"]) == set(M.STATISTICS) and not said["statistics that fail"]
+    assert all(one["within"] == 1 and one["lowest rank correlation of a day"] > 0.999 for one in said["statistics"].values())
+    values = _table_values(week[0], tmp_path)
+    written = {f"{x:.4g}" for x in _numbers(said) if x not in (0, 1) and abs(x) > 1e-3}
+    assert not {f"{x:.4g}" for x in values} & written
+    with pytest.raises(SystemExit):
+        run("sources", *words)                                                       # a report is not overwritten
+
+
+def _table_values(run, tmp_path):
+    run("days", *RANGE, "--out", tmp_path / "a")
+    return _table(tmp_path / "a")[list(M.STATISTICS)].to_numpy().ravel()
+
+
+def _numbers(said):
+    if isinstance(said, dict):
+        return [x for value in said.values() for x in _numbers(value)]
+    if isinstance(said, list):
+        return [x for value in said for x in _numbers(value)]
+    return [float(said)] if isinstance(said, (int, float)) else []
+
+
+def test_a_difference_is_found_counted_and_traced_to_its_minute(week, tmp_path) -> None:
+    run, bars, _ = week
+    b = bars["600000.SH"]["2024-03-06"]
+    b.loc[200, "turnover"] *= 3                                                      # the price of that minute would leave the day's range, the day's average does not
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines(name, pd.concat(bars[name].values())) for name in STOCKS[:2]])
+    words = (*RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json")
+    assert run("sources", *words) == 4
+    said = _report(tmp_path / "said.json")
+    first = said["farthest"][0]
+    assert (first["symbol"], first["trade_date"]) == ("600000.SH", "2024-03-06") and first["statistic"].endswith("_amount")
+    assert first["minutes with another turnover"] == 1 and first["labels, turnover"] == ["14:20"] and first["minutes with another price"] == 0
+    assert set(said["statistics that fail"]) <= {"rising_amount", "falling_amount", "busiest_amount"} and said["statistics that fail"]
+    assert said["statistics"]["twap"]["within"] == 1 and not said["passed"]
+
+
+def test_a_sample_is_measured_in_the_market_of_the_first_source_and_never_passes_as_a_whole(week, tmp_path) -> None:
+    run, bars, _ = week
+    (tmp_path / "second/SZ/202403.parquet").unlink()
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+    words = (*RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report")
+    assert run("sources", *words, tmp_path / "alone.json") == 4
+    assert _report(tmp_path / "alone.json")["statistics"]["comovement"]["within"] == 0                     # a market of one stock
+    assert run("sources", *words, tmp_path / "drawn.json", "--sample") == 4
+    said = _report(tmp_path / "drawn.json")
+    assert said["stocks compared"] == 1 and said["statistics"]["comovement"]["within"] == 1 and not said["passed"] and not said["statistics that fail"]
+    assert set(said["covered"]["other"]["2024-03-04"]) == {"SH"}                                           # of what was drawn
+
+
+def test_the_rule_of_a_pass_by_hand() -> None:
+    days, n = pd.DatetimeIndex(["2024-03-01"]), 200
+    base = pd.DataFrame({"symbol": [f"{600000 + i}.SH" for i in range(n)], "trade_date": days[0], **{name: np.arange(1.0, n + 1) for name in M.STATISTICS}})
+    other = base.copy()
+    other.loc[198:, "twap"] *= 1.02                                                   # two of 200: exactly 99 % are within
+    other.loc[197:, "smart_price"] *= 1.02                                             # three are too many
+    other.loc[0, "intraday_vol"] = np.nan
+    other["first_half_hour_ret"] = base["first_half_hour_ret"] + 1e-3 * 179.1 * 0.99  # a thousandth of the spread, more than 1 % of the small ones
+    other["intraday_skew"] = base["intraday_skew"].to_numpy()[::-1]
+    base["minutes_at_low"], other["minutes_at_low"] = 0.5, 0.5                       # nobody moves on either side: alike
+    base["minutes_at_high"], other["minutes_at_high"] = 0.5, np.r_[0.0, np.full(n - 1, 0.5)]
+    base.loc[5, "intraday_kurt"] = other.loc[5, "intraday_kurt"] = np.nan
+    said, apart = M.difference(base, other)
+    assert said["twap"]["passed"] and said["twap"]["within"] == 0.99 and said["twap"]["largest relative"] == pytest.approx(0.02)
+    assert not said["smart_price"]["passed"] and said["intraday_vol"]["missing on one side"] == 1 and said["intraday_vol"]["within"] == 0.995
+    assert said["first_half_hour_ret"]["within"] == 1 and said["first_half_hour_ret"]["within 1 %"] < 1 and said["first_half_hour_ret"]["passed"]
+    assert not said["intraday_skew"]["passed"] and said["intraday_skew"]["lowest rank correlation of a day"] == pytest.approx(-1)
+    assert said["intraday_kurt"] == {**said["intraday_kurt"], "within": 1.0, "missing on one side": 0, "equal": 1.0}
+    assert said["minutes_at_low"]["passed"] and not said["minutes_at_high"]["passed"] and said["minutes_at_high"]["zero in one only"] == 1
+    assert np.isinf(apart.loc[0, "intraday_vol"]) and apart.loc[5, "intraday_kurt"] == 0
+
+
+def test_closed_days_need_a_reason_which_is_written_down(script, week, tmp_path, monkeypatch) -> None:
+    run, _, _ = week
+    window, log = type("W", (), {"start": pd.Timestamp("2024-03-06"), "end": pd.Timestamp("2027-12-31"), "reason": "a holdout", "evidence": "x"}), []
+    monkeypatch.setattr(script, "check_window", lambda start, end: window if end >= "2024-03-06" else None)
+    monkeypatch.setattr(script, "log_access", lambda *what, **how: log.append((*what[1:], how["trust_class"])) or {"reason": what[1]})
+    compared = ("--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json")
+    for words in (("days", *RANGE, "--out", tmp_path / "a"), ("days", "--evening", "2024-03-08", "--out", tmp_path / "a"), ("sources", *RANGE, *compared)):
+        for reason in ((), ("--allow-quarantined", " ")):
+            with pytest.raises(SystemExit) as refused:
+                run(*words, *reason)
+            assert refused.value.code == 2
+    assert not log and not (tmp_path / "a").exists() and not (tmp_path / "said.json").exists()
+    assert run("days", *RANGE, "--out", tmp_path / "a", "--allow-quarantined", "inputs") == 0
+    assert run("sources", *RANGE, *compared, "--allow-quarantined", "a comparison") == 0
+    assert log == [(reason, "2024-03-04", "2024-03-08", "input_collection_no_evaluation") for reason in ("inputs", "a comparison")]
+    assert json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["quarantine_access"] == {"reason": "inputs"}
+    assert _report(tmp_path / "said.json")["quarantine_access"] == {"reason": "a comparison"}
+    assert run("days", "--start", "2024-03-01", "--end", "2024-03-05", "--out", tmp_path / "b") == 0 and len(log) == 2
+
+
+@pytest.mark.parametrize(("command", "words", "daily"), [
+    ("days", RANGE, ()), ("days", ("--start", "2024-03-04"), ("daily.parquet",)), ("days", (*RANGE, "--evening", "2024-03-08"), ("daily.parquet",)),
+    ("days", ("--evening", "2024-03-09"), ("daily.parquet",)), ("days", RANGE, ("absent.parquet",)), ("sources", RANGE, ("daily.parquet",))])
+def test_what_the_new_commands_refuse(week, tmp_path, command, words, daily) -> None:
+    with pytest.raises(SystemExit) as refused:
+        week[0](command, *words, *(("--out", tmp_path / "a") if command == "days" else ()), daily=daily)
+    assert refused.value.code == 2 and not (tmp_path / "a").exists()
+
+
+def test_daily_rows_named_twice_are_refused_and_a_day_that_they_lack_is_missing(week, tmp_path) -> None:
+    run, _, daily = week
+    with pytest.raises(SystemExit, match="twice"):
+        run("days", *RANGE, "--out", tmp_path / "a", daily=("daily.parquet", "daily.parquet"))
+    daily[daily["trade_date"] < "2024-03-08"].to_parquet(tmp_path / "short.parquet")
+    assert run("days", *RANGE, "--out", tmp_path / "a", daily=("short.parquet",)) == 4
+    assert json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["range"]["missing"] == ["2024-03-08"]

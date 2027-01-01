@@ -240,15 +240,17 @@ def daily_table(paths: list[Path], days: pd.DatetimeIndex) -> pd.DataFrame:
     return daily
 
 
-def second_groups(paths: list[Path]) -> list[tuple[Path, str, list[int]]]:
-    """(file, stock, its row groups) of the second collection, which keeps one stock in each row group."""
+def second_groups(paths: list[Path], days: pd.DatetimeIndex) -> list[tuple[Path, str, list[int]]]:
+    """(file, stock, its row groups that reach ``days``) of the second collection, which keeps one stock in each row group."""
     out = []
     for path in paths:
         found, held = collections.defaultdict(list), pq.ParquetFile(path).metadata
         for group in range(held.num_row_groups):
-            said = held.row_group(group).column(0).statistics
-            if said is None or said.min != said.max:
+            said, when = (held.row_group(group).column(place).statistics for place in (0, 1))
+            if said is None or when is None or said.min != said.max:
                 raise SystemExit(f"{path}: row group {group} holds more than one stock")
+            if when.max < days[0].date() or when.min > days[-1].date():
+                continue
             found[f"{said.min[2:]}.{said.min[:2]}"].append(group)
         out += [(path, symbol, groups) for symbol, groups in found.items() if re.fullmatch(A_SHARE, symbol)]
     return sorted(out, key=lambda one: (one[1][-2:], one[1], str(one[0])))
@@ -286,7 +288,7 @@ def collection_stocks(jobs: list[tuple[str, Path]], days: pd.DatetimeIndex) -> l
     return [(symbol, one[one["timestamp"].dt.normalize().isin(days)], "") for symbol, one in bars]
 
 
-def jobs_of(source: str, raw: list[Path]) -> tuple[list, dict]:
+def jobs_of(source: str, raw: list[Path], days: pd.DatetimeIndex) -> tuple[list, dict]:
     """What there is to read of a source, sorted by exchange and stock, and where it comes from."""
     if source == "capture":
         found = collections.defaultdict(list)
@@ -300,7 +302,7 @@ def jobs_of(source: str, raw: list[Path]) -> tuple[list, dict]:
     about = {"source": f"{held['source'].removeprefix(HOST + '/datasets/')}@{held['revision'][:12]}", "source_endpoint": held["source"],
              "retrieved_at": held["retrieved_at"]}
     if source == "second":
-        return second_groups(sorted(folder.glob("S[HZ]/*.parquet"))), about
+        return second_groups(sorted(folder.glob("S[HZ]/*.parquet")), days), about
     names = [FILE.fullmatch(name).expand(r"\1/\2.parquet") for name in sorted(held["files"])]
     return [(f"{name[3:9]}.{name[:2]}", folder / name) for name in names if re.fullmatch(A_SHARE, f"{name[3:9]}.{name[:2]}")], about
 
@@ -321,7 +323,7 @@ def some_stocks(jobs: list, source: str, days: pd.DatetimeIndex) -> list[tuple[p
 
 def read_source(source: str, raw: list[Path], days: pd.DatetimeIndex, workers: int) -> tuple[list, dict]:
     """One part for every stock that traded on ``days``, as ``one_stock`` gives it, and where they come from."""
-    jobs, about = jobs_of(source, raw)
+    jobs, about = jobs_of(source, raw, days)
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
         found = pool.map(partial(some_stocks, source=source, days=days), [jobs[i:i + 32] for i in range(0, len(jobs), 32)])
         parts = [part for some in found for part in some]
@@ -334,7 +336,7 @@ def read_source(source: str, raw: list[Path], days: pd.DatetimeIndex, workers: i
 
 
 def bars_of(source: str, raw: list[Path], symbols: set[str], days: pd.DatetimeIndex) -> list[tuple[str, pd.DataFrame, object]]:
-    return READERS[source]([job for job in jobs_of(source, raw)[0] if job[1 if source == "second" else 0] in symbols], days)
+    return READERS[source]([job for job in jobs_of(source, raw, days)[0] if job[1 if source == "second" else 0] in symbols], days)
 
 
 def share_table(shares: pd.DataFrame) -> dict:
@@ -979,6 +981,8 @@ def since(parser: argparse.ArgumentParser, options: argparse.Namespace, raws: li
         parser.error("days needs --out, a folder that does not exist yet")
     if options.command == "sources" and (None in (options.against, options.against_raw, options.report) or options.report.exists()):
         parser.error("sources needs --against, --against-raw and --report, a file that does not exist yet")
+    if absent := [str(path) for path in [*options.daily, *raws, *(options.against_raw or [])] if not path.exists()]:
+        parser.error(f"not there: {', '.join(absent)}")
     calendar = pd.read_parquet(options.data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     sessions = pd.DatetimeIndex(calendar).sort_values().unique().as_unit("ns")
     if evening:
