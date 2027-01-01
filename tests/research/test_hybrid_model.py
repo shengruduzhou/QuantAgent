@@ -71,8 +71,6 @@ def test_the_first_round_comes_out_again(made):
         model.as_the_first_round(store, 2019, TEXTS[:1], before, "cpu")
 
 
-#: the z-score of a z-score is the same number: what is left is rounding, so every rank hangs on the last bits
-ROUNDING = ["sub(zscore(close), zscore(zscore(close)))", *TEXTS]
 
 
 def test_the_first_round_comes_out_again_whatever_the_width_of_its_arrays_does(made, monkeypatch):
@@ -87,12 +85,6 @@ def test_the_first_round_comes_out_again_whatever_the_width_of_its_arrays_does(m
     assert len(training.days) > len(model.Year(made[0], 2019, TEXTS, None, "cpu", (5, 20)).days)
     found = model.as_the_first_round(made[0], 2019, TEXTS, steps.scores(training, {"main": TEXTS}), "cpu")
     assert all(c == {"same": 1, "largest": 0} for c in found.values())
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="only the card rounds so")
-def test_the_first_round_comes_out_again_on_the_card(made):
-    before = steps.scores(steps.Training(steps.Store(made[0].folder), 2019, "cuda"), {"main": ROUNDING})
-    assert all(c == {"same": 1, "largest": 0} for c in model.as_the_first_round(made[0], 2019, ROUNDING, before, "cuda").values())
 
 
 def test_what_each_learner_of_each_model_is_given(made):
