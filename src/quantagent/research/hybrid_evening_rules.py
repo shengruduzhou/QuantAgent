@@ -1,36 +1,38 @@
 """May the hybrid score this evening? Rule 3 of ALPHA_C37 section 12 as code: the model is asked only about a state of the data that it has seen.
 
-``may_be_scored`` is a pure function of what is known of the evening (``Seen``) and of the figures of the study's own days (configs/hybrid_evening_reference.json, made by ``scripts/hybrid_evening.py reference``).
+``may_be_scored`` is a pure function of what is known of the evening (``Seen``) and of the lowest coverage of each column on the study's own days (configs/hybrid_evening_reference.json, made by
+``scripts/hybrid_evening.py reference``).
 Every limit stands in section 12; none is chosen here. Nothing here knows a score, a label or a return.
 """
 from __future__ import annotations
 
-import datetime
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
-#: the limits of section 12 (3), which are to be read beside its text and changed only with it
-COVERED, QUANTILE = 0.60, 0.01                   # a column below both this coverage and the 1 % quantile of its own on the study's days
+#: the limits of section 12, rule (3) and its supplement, which are to be read beside that text and changed only with it
+COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK = 5, 1
 LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
 REPORTS, COUNTS = "reports", "holder_counts"
+DECISION = pd.Timedelta(hours=22)
 
 
 @dataclass(frozen=True)
 class Seen:
-    """What is known of an evening before it is scored. ``behind``: the sources that had not answered up to where they had to, with the last day for which they had."""
+    """What is known of an evening before it is scored. ``behind``: the sources that do not answer for it, with the last day for which they do."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
-    absent: int                                  # stocks of the universe of the session before that have no daily bar on the day
+    absent: int                                  # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
     coverage: Mapping[str, float]                # of every column of the model but flags and states, among the stocks that can have a value
     minutes: Sequence[bool]                      # of the last five sessions, the day last: whether there are minute bars
     torn: Mapping[str, int] = field(default_factory=dict)                     # of each flag that stands for several columns, the stocks that lack some of them only
     behind: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     unread: Mapping[str, int] = field(default_factory=dict)                   # of the reports or the shareholder counts, the stocks with one that the official list of disclosures has and we have not read
+    may_lack: Mapping[str, float] = field(default_factory=dict)               # without that list: the share by ``published_between`` from the last day that the source answers for
 
 
 @dataclass(frozen=True)
@@ -63,18 +65,18 @@ def _share(x: float) -> str:
     return f"{100 * x:.2f}%"
 
 
-def may_be_scored(seen: Seen, reference: Mapping) -> Answer:
-    """``reference``: what ``reference`` has made, ``{"coverage": {column: 1 % quantile}, "already on the newer one": {"reports" | "holder_counts": {"01-31": share}}}``."""
+def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
+    """``lowest``: of every column its coverage on the worst of the study's own days."""
     if seen.universe <= 0 or len(seen.minutes) != MINUTE_SESSIONS:
         raise ValueError("an evening without stocks, or without its last five sessions")
-    if unknown := sorted(set(seen.coverage) - set(reference["coverage"])):
+    if unknown := sorted(set(seen.coverage) - set(lowest)):
         raise ValueError(f"nobody has measured the usual coverage of {unknown}")
     against, marks, told = [], [], []
 
-    if seen.absent:
-        share = seen.absent / seen.universe
-        (against if share > FEW else told).append(Reason(f"有 {seen.absent} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%）。",
-                                                         f"{seen.absent} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%)."))
+    if n := seen.absent:
+        share = n / seen.universe
+        (against if share > FEW else told).append(Reason(f"有 {n} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%），当晚不打分。",
+                                                         f"{n} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%); they get no score."))
 
     lost = sum(not there for there in seen.minutes)
     if not seen.minutes[-1]:
@@ -84,24 +86,21 @@ def may_be_scored(seen: Seen, reference: Mapping) -> Answer:
     elif lost:
         marks.append(Reason("分钟线不全：最近 5 个交易日里缺 1 天。", "Minute bars incomplete: 1 of the last 5 sessions is missing."))
 
-    few = {name: x for name, x in seen.coverage.items() if x < COVERED and x < reference["coverage"][name]}
+    few = {name: x for name, x in seen.coverage.items() if x < COVERED and x < lowest[name]}
     if few:
         some = sorted(few, key=few.get)[:3]
-        figures = [f"{name} {_share(few[name])} / {_share(reference['coverage'][name])}" for name in some]
-        against.append(Reason(f"有 {len(few)} 列数据，今天有数的股票太少：不到 60%，也低于研究期间几乎所有日子。最少的是（今天 / 研究期间的低位）：{'；'.join(figures)}。",
-                              f"{len(few)} columns have a value for too few stocks today: below 60%, and below nearly every day of the study. The lowest (today / low end of the study): {'; '.join(figures)}."))
+        figures = [f"{name} {_share(few[name])} / {_share(lowest[name])}" for name in some]
+        against.append(Reason(f"有 {len(few)} 列数据，今天有数的股票太少：不到 60%，也低于研究期间最低的一天。最少的是（今天 / 研究期间最低）：{'；'.join(figures)}。",
+                              f"{len(few)} columns have a value for too few stocks today: below 60%, and below the lowest day of the study. The fewest (today / lowest of the study): {'; '.join(figures)}."))
 
     for name in (REPORTS, COUNTS):
         zh, en = NAMED[name]
         if name in seen.unread:
             share, how = seen.unread[name] / seen.universe, ("按官方披露名单数出", "counted from the official list of disclosures")
         elif name in seen.behind:
-            usual = reference["already on the newer one"][name].get(f"{seen.day:%m-%d}")
-            if usual is None:
-                against.append(Reason(f"{zh}只取到 {seen.behind[name].date()}，没有官方披露名单，这个日期也没有往年的占比可用，无法知道缺多少。",
-                                      f"The {en} were fetched up to {seen.behind[name].date()} only; there is no official list of disclosures and no figure of earlier years for this date, so nobody knows how many are missing."))
-                continue
-            share, how = usual, ("没有官方名单，取 2019–2025 年同一天的最大占比", "no official list: the largest share on the same date in 2019 to 2025")
+            last = seen.behind[name].date()
+            share, how = seen.may_lack[name], (f"只取全到 {last}，没有官方名单，取 2019–2025 年同一段日子里公布过定期报告的股票占比，最大的一年",
+                                               f"read completely up to {last} only and no official list: the share of stocks that published a periodic report on the same stretch of the calendar, the largest of 2019 to 2025")
         else:
             continue
         if share > MANY:
@@ -111,11 +110,11 @@ def may_be_scored(seen: Seen, reference: Mapping) -> Answer:
         else:
             told.append(Reason(f"{zh}：没有读到的最多占 {_share(share)}，在 1% 以内（{how[0]}）。", f"{en[0].upper()}{en[1:]}: at most {_share(share)} of the stocks are unread, within 1% ({how[1]})."))
 
-    for flag, n in seen.torn.items():
-        if n:
-            share = n / seen.universe
-            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {n} 只股票（{_share(share)}）上只缺了一部分；这些股票的这几列全部按缺失处理（上限 1%）。",
-                                                             f"Of the columns that share the flag {flag}, {n} stocks ({_share(share)}) lack only some; for these stocks all of them count as missing (limit 1%)."))
+    for flag, stocks in seen.torn.items():
+        if stocks:
+            share = stocks / seen.universe
+            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {stocks} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理。",
+                                                             f"Of the columns that share the flag {flag}, {stocks} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing."))
 
     for name, last in seen.behind.items():
         if name not in (REPORTS, COUNTS):
@@ -137,23 +136,25 @@ def coverage(there: np.ndarray, could: np.ndarray) -> np.ndarray:
     return (there & could).sum(0) / np.maximum(could.sum(0), 1)
 
 
-def on_the_newer_one(newest: pd.DataFrame, universe: pd.DataFrame, years: Sequence[int]) -> dict[str, float]:
-    """For each day from 1 January to 30 April the largest share, over ``years``, of the universe whose newest report is already one of the year's end or later.
-    ``newest``: symbol, report_period, available_at; ``universe``: sessions x symbols. A day that a year lacks has the state of the day before."""
-    out: dict[str, float] = {}
-    first = {year: newest[newest["report_period"] >= pd.Timestamp(year - 1, 12, 31)].groupby("symbol")["available_at"].min() for year in years}
-    for n in range(121):                         # of a leap year
-        date = datetime.date(2020, 1, 1) + datetime.timedelta(days=n)
-        shares = []
-        for year in years:
-            day = pd.Timestamp(year, date.month, 28 if (date.month, date.day) == (2, 29) and year % 4 else date.day)
-            sessions = universe.index[universe.index <= day]
-            if not len(sessions):
-                continue
-            who = universe.columns[universe.loc[sessions[-1]]]
-            shares.append(float((first[year].reindex(who) <= day + pd.Timedelta(hours=22)).mean()))
-        out[f"{date:%m-%d}"] = round(max(shares), 6)
-    return out
+def published_between(first: pd.DataFrame, universe: pd.DataFrame, answered: pd.Timestamp, day: pd.Timestamp, years: Sequence[int], last: pd.Timestamp) -> float:
+    """Rule (2) of the supplement: the share of the scored universe of which a report of any period was first public after the day ``answered`` and by ``day``, on the same stretch of the calendar; the worst of
+    ``years``, as far as that stretch ends by ``last``. ``first``: symbol, available_at of the first publication of each report; ``universe``: sessions x symbols."""
+    def on(x: pd.Timestamp, year: int) -> pd.Timestamp:
+        return x + pd.DateOffset(years=year - day.year) + DECISION                                     # 29 February is the 28th in a year without one
+
+    if answered >= day:
+        return 0.0
+    shares = []
+    for year in years:
+        begins, ends = on(answered, year), on(day, year)
+        sessions = universe.index[universe.index <= ends]
+        if ends.normalize() > last or not len(sessions):
+            continue
+        who = universe.columns[universe.loc[sessions[-1]]]
+        shares.append(float(who.isin(first.loc[(first["available_at"] > begins) & (first["available_at"] <= ends), "symbol"]).mean()))
+    if not shares:
+        raise ValueError("no year of the study has this stretch of the calendar")
+    return max(shares)
 
 
 def unread(announced: pd.DataFrame, read: pd.DataFrame, universe: Collection[str]) -> int:
@@ -162,4 +163,4 @@ def unread(announced: pd.DataFrame, read: pd.DataFrame, universe: Collection[str
     return int((theirs.notna() & ~(ours >= theirs)).sum())
 
 
-__all__ = ["Answer", "COVERED", "FEW", "LIST_BACK", "MANY", "MINUTE_SESSIONS", "QUANTILE", "Reason", "Seen", "coverage", "last_list", "may_be_scored", "on_the_newer_one", "unread"]
+__all__ = ["Answer", "COVERED", "FEW", "LIST_BACK", "MANY", "MINUTE_SESSIONS", "Reason", "Seen", "coverage", "last_list", "may_be_scored", "published_between", "unread"]

@@ -149,7 +149,7 @@ def evening_of(study, monkeypatch):
         monkeypatch.setattr(module, name, value)
     s.reference = s.tmp / "reference.json"
     some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
-    keep_json(s.reference, {"coverage": dict.fromkeys(some, 0.0), "already on the newer one": {"reports": {}, "holder_counts": {}}})
+    keep_json(s.reference, {"lowest coverage": dict.fromkeys(some, 0.0)})
     was = program.main
     monkeypatch.setattr(program, "main", lambda argv: was([*argv, "--reference", str(s.reference)]))
     s.day, s.out, s.stored = str(day.date()), s.tmp / "day", stored
@@ -322,16 +322,16 @@ def test_an_evening_that_rule_3_does_not_let_be_scored_has_no_score(evening_of, 
     _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
     reference = program.read_json(s.reference)
     program.main(["ask", "--inputs", str(s.out)])
-    keep_json(s.reference, {**reference, "coverage": {**reference["coverage"], name: 0.95}})
+    keep_json(s.reference, {"lowest coverage": {**reference["lowest coverage"], name: 0.95}})
     capsys.readouterr()
     with pytest.raises(SystemExit) as ended:
         program.main(["ask", "--inputs", str(s.out)])
     out = capsys.readouterr().out
     assert ended.value.code == 3 and "今晚不打分 / no score tonight" in out and f"{name} 0.00% / 95.00%" in out
-    keep_json(s.reference, {**reference, "coverage": {k: v for k, v in reference["coverage"].items() if k != name}})
+    keep_json(s.reference, {"lowest coverage": {k: v for k, v in reference["lowest coverage"].items() if k != name}})
     with pytest.raises(SystemExit, match="made from a study with other columns.*make it again"):
         program.main(["ask", "--inputs", str(s.out)])
-    keep_json(s.reference, {**reference, "coverage": {**reference["coverage"], name: 0.95}})
+    keep_json(s.reference, {"lowest coverage": {**reference["lowest coverage"], name: 0.95}})
     _accepted(s, monkeypatch)
     with pytest.raises(SystemExit, match="rule 3 does not let this evening be scored"):
         program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
@@ -456,15 +456,22 @@ def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study
         monkeypatch.setattr(program.first, name, value)
     program.main(["reference", "--study", str(s.study), "--first", str(s.first), "--year", "2019", "--out", str(s.tmp / "figures.json")])
     found, universe = program.read_json(s.tmp / "figures.json"), np.asarray(store["universe"][:, days])
-    names = next(iter(library.values()))
+    names, low = next(iter(library.values())), found["lowest coverage"]
     missing = np.zeros_like(universe)
     missing[:40, :60] = True
-    assert found["coverage"][names[0]] == pytest.approx(np.quantile((universe & ~missing).sum(0) / universe.sum(0), 0.01), abs=1e-6) and found["coverage"][names[1]] == 1
+    share = (universe & ~missing).sum(0) / universe.sum(0)
+    assert low[names[0]] == share.min() < 1 == low[names[1]] and found["on"][names[0]] == str(store.sessions[days[share.argmin()]].date()) and set(found["on"]) == {name for name, x in low.items() if x < 0.6}
     columns = program.inputs.Inputs(s.study / "inputs", store)
     some = (columns.raw(days, "bp") != program.inputs.MISSING) & universe
-    assert found["coverage"]["bp"] == pytest.approx(np.quantile(some.sum(0) / universe.sum(0), 0.01), abs=1e-6) and not [name for name in found["coverage"] if name.startswith("missing_")]
-    assert found["days"]["number"] == len(days) and 0 < found["already on the newer one"]["reports"]["02-01"] <= 6 / universe[:, 0].sum() * 1.2 and found["already on the newer one"]["reports"]["01-31"] >= 0
-    assert set(found["already on the newer one"]["holder_counts"]) == set(found["already on the newer one"]["reports"]) and len(found["already on the newer one"]["reports"]) == 121
+    assert low["bp"] == (some.sum(0) / universe.sum(0)).min() and not [name for name in low if name.startswith("missing_")] and found["days"]["number"] == len(days)
+
+    where, when, february = found["reports and universe"], pd.Timestamp("2027-02-01"), universe[:, store.sessions[days].searchsorted(pd.Timestamp("2019-02-01"), side="right") - 1]
+    assert set(where) == {"reports", "store"} and all(hash_file(Path(path)) == digest for of in where.values() for path, digest in of.items())
+    late = {"reports": pd.Timestamp("2027-01-31"), "holder_counts": when}
+    assert program.may_lack(found, late, when) == {"reports": pytest.approx(february[:6].sum() / february.sum()), "holder_counts": 0.0} and february[:6].any()
+    rows.iloc[1:].to_parquet(data / program.company.REPORTS[0], index=False)
+    with pytest.raises(SystemExit, match="are not those that the reference figures name"):
+        program.may_lack(found, late, when)
 
 
 def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):

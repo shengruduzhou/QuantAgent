@@ -10,12 +10,12 @@ import pytest
 from quantagent.research import hybrid_evening_rules as rules
 
 DAY = pd.Timestamp("2027-03-31")
-REFERENCE = {"coverage": {"bp": 0.97, "sue": 0.40, "loans": 0.99}, "already on the newer one": {"reports": {"03-31": 0.45, "01-08": 0.004, "01-25": 0.03}, "holder_counts": {"03-31": 0.08, "01-08": 0.0, "01-25": 0.03}}}
+LOWEST = {"bp": 0.97, "sue": 0.40, "loans": 0.99}
 GOOD = rules.Seen(DAY, 5000, 0, {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
 
 
 def _say(**other) -> rules.Answer:
-    return rules.may_be_scored(replace(GOOD, **other), REFERENCE)
+    return rules.may_be_scored(replace(GOOD, **other), LOWEST)
 
 
 def test_an_evening_as_the_study_had_them_is_scored_without_a_word():
@@ -49,18 +49,17 @@ def test_minute_bars_may_lack_one_session_and_not_the_day(minutes, score, marks)
 @pytest.mark.parametrize("name", ["reports", "holder_counts"])
 @pytest.mark.parametrize(("unread", "score", "marks"), [(0, True, 0), (50, True, 0), (51, True, 1), (500, True, 1), (501, False, 0)])
 def test_what_was_disclosed_and_not_read_is_counted_from_the_official_list(name, unread, score, marks):
-    found = _say(unread={name: unread}, behind={name: DAY - pd.Timedelta(days=9)})                               # the list decides, and not the calendar
+    found = _say(unread={name: unread}, behind={name: DAY - pd.Timedelta(days=9)}, may_lack={name: 0.5})                       # the list decides, and not the calendar
     assert (found.score, len(found.marks)) == (score, marks)
     if marks:
         assert found.marks[0].zh.startswith({"reports": "财报不全", "holder_counts": "股东户数不全"}[name])
 
 
-@pytest.mark.parametrize(("day", "name", "score", "marks"), [("2027-01-08", "reports", True, 0), ("2027-01-25", "reports", True, 1), ("2027-03-31", "reports", False, 0), ("2027-03-31", "holder_counts", True, 1), ("2027-08-31", "reports", False, 0)])
-def test_without_a_list_the_same_date_of_the_earlier_years_counts(day, name, score, marks):
-    found = _say(day=pd.Timestamp(day), behind={name: pd.Timestamp(day) - pd.Timedelta(days=2)})
-    assert (found.score, len(found.marks)) == (score, marks)
-    if day == "2027-08-31":
-        assert "no figure of earlier years for this date" in found.against[0].en
+@pytest.mark.parametrize("name", ["reports", "holder_counts"])
+@pytest.mark.parametrize(("share", "score", "marks"), [(0.0, True, 0), (0.01, True, 0), (0.0101, True, 1), (0.10, True, 1), (0.1001, False, 0)])
+def test_without_a_list_the_share_of_the_same_stretch_counts(name, share, score, marks):
+    found = _say(behind={name: DAY - pd.Timedelta(days=9)}, may_lack={name: share})
+    assert (found.score, len(found.marks)) == (score, marks) and "2027-03-22" in (found.marks or found.against or found.told)[0].zh
 
 
 @pytest.mark.parametrize(("stocks", "score"), [(0, True), (50, True), (51, False)])
@@ -94,15 +93,29 @@ def test_the_last_published_list_says_who_is_a_margin_stock():
     assert rules.coverage(there, could).tolist() == [0.5] and rules.coverage(there, ~there & False).tolist() == [0.0]
 
 
-def test_the_share_on_the_newer_report_is_the_largest_of_the_years():
-    sessions = pd.bdate_range("2018-12-20", "2020-12-31")
+def _published(answered, day, years=(2019, 2020), last="2020-12-31"):
+    sessions = pd.bdate_range("2018-12-03", "2020-12-31")
     universe = pd.DataFrame(True, index=sessions, columns=list("abcd"))
     universe.loc["2020-01-01":, "d"] = False
-    newest = pd.DataFrame([("a", "2018-12-31", "2019-01-31"), ("b", "2018-12-31", "2019-02-28"), ("b", "2019-03-31", "2019-04-20"), ("a", "2019-12-31", "2020-02-15"), ("b", "2019-12-31", "2020-02-29"), ("c", "2019-09-30", "2020-01-02"), ("c", "2020-03-31", "2020-04-30")],
-                          columns=["symbol", "report_period", "available_at"]).astype({"report_period": "datetime64[ns]", "available_at": "datetime64[ns]"})
-    found = rules.on_the_newer_one(newest, universe, [2019, 2020])
-    assert len(found) == 121 and list(found)[0] == "01-01" and list(found)[-1] == "04-30"
-    assert [found[day] for day in ("01-01", "01-30", "01-31", "02-14", "02-16", "02-28", "02-29", "04-29", "04-30")] == [0.0, 0.0, 0.25, 0.25, pytest.approx(1 / 3, abs=1e-6), 0.5, pytest.approx(2 / 3, abs=1e-6), pytest.approx(2 / 3, abs=1e-6), 1.0]
+    first = pd.DataFrame([("a", "2018-12-20"), ("a", "2019-02-28"), ("b", "2019-02-28"), ("c", "2019-12-30"), ("d", "2020-02-28"), ("a", "2020-02-29"), ("b", "2020-03-02"), ("b", "2020-03-02 22:00"), ("c", "2020-03-02 22:01"), ("x", "2020-03-02")],
+                         columns=["symbol", "available_at"]).astype({"available_at": "datetime64[ns]"})
+    return rules.published_between(first, universe, pd.Timestamp(answered), pd.Timestamp(day), list(years), pd.Timestamp(last))
+
+
+@pytest.mark.parametrize(("answered", "day", "share"), [
+    ("2027-02-27", "2027-02-28", 0.5),           # a and b in 2019; d, in 2020, is not in the universe
+    ("2027-02-28", "2027-03-02", 2 / 3),         # a on 29 February and b once, out of three; c came after 22:00
+    ("2027-02-28", "2027-03-01", 1 / 3), ("2027-03-02", "2027-03-02", 0.0), ("2027-03-05", "2027-03-02", 0.0),
+    ("2028-02-29", "2028-03-02", 1 / 3),         # in 2019 after 28 February nothing; in 2020 after the 29th b alone
+    ("2026-12-15", "2027-01-10", 1 / 3)])        # across the year's end: from December of the year before, a of the four in 2019 and c of the three in 2020
+def test_the_share_that_published_on_the_same_stretch_is_the_largest_of_the_years(answered, day, share):
+    assert _published(answered, day) == pytest.approx(share)
+
+
+def test_a_year_that_does_not_run_through_the_stretch_does_not_count():
+    assert _published("2027-02-28", "2027-03-02", last="2020-03-01") == 0.0 and _published("2027-02-28", "2027-03-02", last="2020-03-02") == pytest.approx(2 / 3)
+    with pytest.raises(ValueError, match="no year of the study"):
+        _published("2027-02-28", "2027-03-02", last="2019-01-01")
 
 
 def test_a_stock_is_unread_when_the_list_has_a_newer_report():
@@ -112,14 +125,18 @@ def test_a_stock_is_unread_when_the_list_has_a_newer_report():
 
 
 def test_the_figures_that_the_program_reads_are_those_of_the_study():
-    """Made by ``scripts/hybrid_evening.py reference``, never by hand: columns of every group, a share for each date, and the hash of every file behind them."""
+    """Made by ``scripts/hybrid_evening.py reference``, never by hand: columns of every group, the dates of the supplement, and the hash of every file behind them."""
     import json
     from pathlib import Path
 
     said = json.loads((Path(__file__).parents[2] / "configs/hybrid_evening_reference.json").read_text())
-    assert said["days"] == {"first": "2019-01-02", "last": "2025-08-28", "number": 1616} and said["quantile"] == rules.QUANTILE and said["formulas of"] == 2025
-    assert set(said["coverage"]) >= {"ret_1d", "alpha096", "gtja060", "bp", "loans"} and all(0 <= x <= 1 for x in said["coverage"].values())
-    for name in (rules.REPORTS, rules.COUNTS):
-        share = said["already on the newer one"][name]
-        assert len(share) == 121 and share["01-07"] < rules.FEW < share["02-28"] and share["03-31"] > rules.MANY
+    low = said["lowest coverage"]
+    assert said["days"] == {"first": "2019-01-02", "last": "2025-08-28", "number": 1616} and said["formulas of"] == 2025 and len(low) == 372
+    assert set(low) >= {"ret_1d", "alpha096", "gtja060", "bp", "loans"} and all(0 <= x <= 1 for x in low.values())
+    assert round(low["alpha053"], 3) == 0.138 and said["on"]["alpha053"] == "2020-02-03" and set(said["on"]) == {name for name, x in low.items() if x < rules.COVERED}
+    assert sum(name.startswith(("loans", "shorts")) for name in said["on"]) == 7
+    share = {key.split("up to ")[1].replace(", evening of 2027", ""): x for key, x in said["shares to check"].items()}              # the day before each date of rule (2) lies within the limit, and the date beyond it
+    for start, one, before, ten, just in (("2026-12-31", "02-27", "02-26", "03-22", "03-21"), ("2027-06-30", "07-23", "07-22", "08-12", "08-11"), ("2027-09-30", "10-18", "10-17", "10-24", "10-23")):
+        assert share[f"{start}-{before}"] <= rules.FEW < share[f"{start}-{one}"] and share[f"{start}-{just}"] <= rules.MANY < share[f"{start}-{ten}"]
     assert all(len(x) == 64 for x in said["made from, sha256"].values()) and said["code"]["scripts/hybrid_evening.py"]
+    assert len(said["reports and universe"]["reports"]) == 2 and len(said["reports and universe"]["store"]) == 3

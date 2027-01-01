@@ -13,7 +13,7 @@
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
   ask      --inputs DAY [--reference FILE]
-           may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English
+           may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English.
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
@@ -21,7 +21,7 @@
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
            evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
-           the figures that rule 3 needs, from the study's own inputs: how many stocks had a value of each column on its days, and how many were already on a newer report by the date
+           the figures that rule 3 needs, from the study's own inputs: the lowest coverage of each column on its days, and where the days lie on which each report was first public
 
 Days after 2025-08-29 are refused until the owner has decided (configs/hybrid_evening.json). Nothing of the study is written to, and no file of its registration is changed.
 """
@@ -394,16 +394,41 @@ def cmd_keep(args: argparse.Namespace) -> None:
         raise SystemExit(f"this is not the model of the study, and nothing may be scored with it: {'; '.join(wrong)}")
 
 
+def wanted_in(said: Mapping) -> evening.Wanted:
+    return evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
+
+
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
     """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
-    wanted = evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
+    wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise SystemExit("the inputs do not hold the columns that their manifest names")
     behind = {name: pd.Timestamp(last) for name, last in said["sources that were behind"].items()}
-    seen, figures = evening.seen(day, pd.Timestamp(said["day"]), wanted, behind), read_json(args.reference)
-    if absent := sorted(set(seen.coverage) - set(figures["coverage"])):
+    if both := [behind[name] for name in (rules.REPORTS, "readings") if name in behind]:                                   # a report whose figures were not read has not been read
+        behind[rules.REPORTS] = min(both)
+    late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind}
+    seen = evening.seen(day, when, wanted, behind=behind, may_lack=may_lack(figures, late, when) if late else {})
+    if absent := sorted(set(seen.coverage) - set(figures["lowest coverage"])):
         raise SystemExit(f"{args.reference} was made from a study with other columns, it lacks {absent[:3]}{' ...' if absent[3:] else ''}: make it again with the command reference")
-    return rules.may_be_scored(seen, figures)
+    return rules.may_be_scored(seen, figures["lowest coverage"])
+
+
+def may_lack(figures: Mapping, late: Mapping[str, pd.Timestamp], when: pd.Timestamp) -> dict[str, float]:
+    """Rule (2) of the supplement, from the days on which every report was first public and the universe of the study's days. The files are those that the reference names, by their sha256."""
+    where = figures["reports and universe"]
+    if other := [path for path, digest in {**where["reports"], **where["store"]}.items() if not Path(path).is_file() or hash_file(Path(path)) != digest]:
+        raise SystemExit(f"these files are not those that the reference figures name: {other}")
+    return dict(zip(late, unread_since(where, list(late.values()), when)))
+
+
+def unread_since(where: Mapping, answered: Sequence[pd.Timestamp], when: pd.Timestamp) -> list[float]:
+    read = pd.concat([pd.read_parquet(path, columns=["symbol", "report_period", "available_at"]) for path in where["reports"]])
+    public = read.groupby(["symbol", "report_period"], as_index=False)["available_at"].min()
+    files = {Path(path).name: path for path in where["store"]}
+    sessions, symbols = pd.DatetimeIndex(pd.read_parquet(files["sessions.parquet"]).iloc[:, 0]), pd.read_parquet(files["symbols.parquet"]).iloc[:, 0]
+    kept = sessions >= f"{TEST_YEARS[0] - 1}-12-01"
+    universe = pd.DataFrame(np.load(files["universe.npy"], mmap_mode="r")[:, kept].T, index=sessions[kept], columns=symbols)
+    return [rules.published_between(public, universe, last, when, list(TEST_YEARS), tables.END) for last in answered]
 
 
 def say(found: rules.Answer) -> None:
@@ -422,7 +447,7 @@ def cmd_ask(args: argparse.Namespace) -> None:
 
 
 def cmd_reference(args: argparse.Namespace) -> None:
-    """Nothing but whether a value is there, and the day on which a report was public: no score, label or return is opened."""
+    """Nothing but whether a value is there, and where the days lie on which a report was public: no score, label or return is opened."""
     started, store = time.perf_counter(), store_of(args)
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
@@ -434,16 +459,16 @@ def cmd_reference(args: argparse.Namespace) -> None:
     days, back = np.arange(first_, last + 1), rules.LIST_BACK
     universe = np.asarray(store["universe"][:, first_ - back:last + 1])
     could = {"": universe[:, back:], "margin": universe[:, back:] & rules.last_list(store["on_margin_list"][:, first_ - back:last + 1])[:, back:]}
-    only, low = evening.listed_only(), {}
+    only, low, at_most, sessions_ = evening.listed_only(), {}, {}, store.sessions[days]
 
     def count(name: str, there: np.ndarray) -> None:
-        low[name] = round(float(np.quantile(rules.coverage(there, could["margin" if name in only else ""]), rules.QUANTILE)), 6)
+        share = rules.coverage(there, could["margin" if name in only else ""])
+        low[name], at_most[name] = float(share.min()), str(sessions_[share.argmin()].date())
 
-    sessions = store.sessions[days]
     for path, names in first.LIBRARY.items():
         for n in range(0, len(names), 10):
-            rows = pd.read_parquet(path, columns=["symbol", "trade_date", *names[n:n + 10]], filters=[("trade_date", ">=", sessions[0]), ("trade_date", "<=", sessions[-1])])
-            row, column = store.symbols.get_indexer(rows["symbol"]), sessions.get_indexer(rows["trade_date"])
+            rows = pd.read_parquet(path, columns=["symbol", "trade_date", *names[n:n + 10]], filters=[("trade_date", ">=", sessions_[0]), ("trade_date", "<=", sessions_[-1])])
+            row, column = store.symbols.get_indexer(rows["symbol"]), sessions_.get_indexer(rows["trade_date"])
             inside = (row >= 0) & (column >= 0)
             for name in names[n:n + 10]:
                 there = np.zeros((len(store.symbols), len(days)), dtype=bool)
@@ -459,17 +484,20 @@ def cmd_reference(args: argparse.Namespace) -> None:
     for name, group in columns.group.items():
         if group != inputs.FLAGS:
             count(name, columns.raw(days, name) != inputs.MISSING)
-    raw = evening.Raw(first.DATA, first.FLOWS, first.CALENDAR, read_json(DECISION))
-    newest = {rules.REPORTS: [raw.data / p for p in company.REPORTS], rules.COUNTS: [raw.path(rules.COUNTS)]}
-    there = pd.DataFrame(np.asarray(store["universe"][:, first_ - 30:last + 1]).T, index=store.sessions[first_ - 30:last + 1], columns=store.symbols)
-    newer = {name: rules.on_the_newer_one(pd.concat([pd.read_parquet(p, columns=["symbol", "report_period", "available_at"], filters=[("available_at", "<=", raw.until(raw.end))]) for p in paths]), there, years) for name, paths in newest.items()}
-    read = {**{str(path): hash_file(path) for paths in newest.values() for path in paths}, **{str(path): hash_file(path) for path in first.LIBRARY}, **{f"{args.study.name}/{name}": digest for name, digest in made.items()},
-            **{f"{args.first.name}/store/{name}.npy": hash_file(args.first / f"store/{name}.npy") for name in ("universe", "on_margin_list", *sorted(evening.leaves(texts)))}}
-    write_json(args.out, {"what": "Figures for rule 3 of ALPHA_C37 section 12: on the study's own days, how many of the stocks that can be scored had a value of each column (margin items: of the margin stocks), its 1 % quantile over the "
-                                  "days; and for each date from January to April the largest share of these stocks, over 2019 to 2025, whose newest report was already one of the year's end or later. No label and no return was read.",
-                          "days": {"first": str(sessions[0].date()), "last": str(sessions[-1].date()), "number": len(days)}, "quantile": rules.QUANTILE, "coverage": low, "already on the newer one": newer, "formulas of": args.year or years[-1],
-                          "made from, sha256": read, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
-    print(args.out, len(low), "columns", usage(started), flush=True)
+    where = {"reports": {str(path): hash_file(path) for path in (first.DATA / p for p in company.REPORTS)}, "store": {str(path): hash_file(path) for path in (args.first / "store" / n for n in ("sessions.parquet", "symbols.parquet", "universe.npy"))}}
+    shares = {f"read up to {a}, evening of {b}": round(unread_since(where, [pd.Timestamp(a)], pd.Timestamp(b))[0], 6) for a, b in EXAMPLES}
+    read = {**where["reports"], **where["store"], **{str(path): hash_file(path) for path in first.LIBRARY}, **{f"{args.study.name}/{name}": digest for name, digest in made.items()},
+            **{f"{args.first.name}/store/{name}.npy": hash_file(args.first / f"store/{name}.npy") for name in ("on_margin_list", *sorted(evening.leaves(texts)))}}
+    write_json(args.out, {"what": "Figures for rule (3) of ALPHA_C37 section 12 and its supplement: on the worst of the study's own days, how many of the stocks that can be scored had a value of each column (margin items: of the margin "
+                                  "stocks). And where the days lie on which each report was first public, from which, with the universe, the share of unread reports between two dates is counted; some of these shares are given to check it. "
+                                  "No label and no return was read.",
+                          "days": {"first": str(sessions_[0].date()), "last": str(sessions_[-1].date()), "number": len(days)}, "lowest coverage": low, "on": {name: day for name, day in at_most.items() if low[name] < rules.COVERED},
+                          "reports and universe": where, "shares to check": shares, "formulas of": args.year or years[-1], "made from, sha256": read, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+    print(args.out, len(low), "columns", sum(x < rules.COVERED for x in low.values()), "of them below 60% on some day,", shares, usage(started), flush=True)
+
+
+#: last day read completely and evening, a day before and on which the share passes 1% and 10%; the supplement gives these dates
+EXAMPLES = [(a, f"2027-{b}") for a, days in {"2026-12-31": ("02-26", "02-27", "03-21", "03-22"), "2027-06-30": ("07-22", "07-23", "08-11", "08-12"), "2027-09-30": ("10-17", "10-18", "10-23", "10-24")}.items() for b in days]
 
 
 def checked(args: argparse.Namespace) -> dict:

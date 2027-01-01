@@ -185,13 +185,13 @@ def listed_only() -> set[str]:
     return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
 
 
-def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, behind: Mapping[str, pd.Timestamp], unread: Mapping[str, int] | None = None) -> rules.Seen:
-    """What rule 3 looks at, from the inputs of an evening alone. ``unread``: counts from the official list of disclosures, if there is one."""
+def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **about_the_sources: Mapping) -> rules.Seen:
+    """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), day["formulas_there"], day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), int(day["absent"].sum()), coverage, day["minutes"].tolist(), {c["name"]: int(n) for c, n in zip(wanted.columns, day["torn"], strict=True) if n}, dict(behind), dict(unread or {}))
+    return rules.Seen(when, int(universe.sum()), int(day["absent"].sum()), coverage, day["minutes"].tolist(), {c["name"]: int(n) for c, n in zip(wanted.columns, day["torn"], strict=True) if n}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

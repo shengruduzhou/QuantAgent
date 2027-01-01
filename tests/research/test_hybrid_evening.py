@@ -169,15 +169,15 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert torn["torn"][names.index(flag["name"])] == 3 == torn["torn"].sum() and not whole["torn"].any()
     np.testing.assert_array_equal(torn["places"], whole["places"])
     assert (torn["places"][[names.index(name) for name in flag["of"]]][:, there] == inputs.MISSING).all() and (torn["values"][names.index(flag["name"]), there] == 1).all()
-    seen = evening.seen(torn, store.sessions[at], wanted, {})
-    assert seen.torn == {flag["name"]: 3} and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted, {}).coverage["bp"]
+    seen = evening.seen(torn, store.sessions[at], wanted)
+    assert seen.torn == {flag["name"]: 3} and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
 def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     store, columns, sources, folder, *_ = made
     at, given, path = day
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
-    seen = evening.seen(given, store.sessions[at], wanted, {"margin": store.sessions[at - 1]}, {"reports": 2})
+    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
     assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), 0, [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
