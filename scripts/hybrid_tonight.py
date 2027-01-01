@@ -569,7 +569,6 @@ class Evening:
                 # the folder of the day calls the flow tables itself, and ends with 2 and these words when somebody else is asking that vendor
                 code = 73 if no.code == 2 and no.words.endswith("ended with 73") else no.code
                 if self.rests(step)[0] is not None:                           # whatever its end: somebody has refused, and is asked again when that time is over
-                    self.let_rest(step)
                     continue
                 tried[code] = tried.get(code, 0) + 1
                 pause, times = again.get(code, (0 * MINUTE, 0))

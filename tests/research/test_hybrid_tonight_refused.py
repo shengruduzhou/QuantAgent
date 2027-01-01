@@ -191,10 +191,10 @@ def test_the_fixed_line_about_who_has_refused(world, code, host):
     line = f"REFUSED BY {host}: 456"
     world.plan(day=[{"code": code, "lines": ["reading", line, "the last line"]}, {}], ask=[{"code": 3}, {}])
     world.write(world.work / "times.json", {"day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}, "list": {"2026-12-31": 300}, "again": {"2026-12-31": 300}})
-    assert world.run() == 0 and world.at_hour("day") == ["01-07 22:35", "01-08 07:30"]
+    assert world.run() == 0 and world.status["state"] == "listed"
+    assert world.at_hour("day") == ["01-07 22:35", "01-08 07:30", *(["01-08 08:14"] if code == 2 else [])]         # there the question of rule 3 was first put in the morning, and said no once
     said = json.loads((world.work / "refused.json").read_text())
     assert list(said) == [host] and said[host]["words"] == line and said[host]["not before"] == "2027-01-08T07:30:00+08:00"
-    assert world.status["state"] == ("no list" if code == 2 else "listed")                 # there the question was first put in the morning, and it says no
 
 
 # -- www.szse.cn: how often it is asked --------------------------------------------------------------------------------
