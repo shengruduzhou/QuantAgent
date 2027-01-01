@@ -202,7 +202,9 @@ test("the verdict leads: its words, the interval against 0 and the goal, and the
   open([control, { ...strategy, preregistration: { ...strategy.preregistration!, criteria: [
     { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "跑赢的年份 4" }, { id: "dsr", label: "DSR 不低于 0.95", passed: null, measured: null }, ...strategy.preregistration!.criteria] } }]);
   const verdict = await screen.findByRole("region", { name: "结论" });
-  await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10"));
+  await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63"));
+  expect(within(verdict).getByRole("figure")).not.toHaveTextContent("目标");
+  expect(verdict).toHaveTextContent("每年 10 个百分点的目标按两个年化收益之差判断，不看这个数。");
   expect(verdict).toHaveTextContent(`未通过，无法判定${QUESTION}比等权对照每年 +2.26 个百分点，95% 区间 −6.90 到 +10.63。区间包含 0：数据无法判定有没有超额，不等于证明了没有。`);
   expect(within(verdict).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
     "没达到超额下限高于 0+2.26 个百分点，95% 区间 −6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);

@@ -174,7 +174,7 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
       <Caveats result={result} />
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
       <p>{t("目标按两个年化增长率之差判断。下面用的是登记的算法（{0}），数值不一样，所以条上不画目标。", result.measure ?? t("没有记录"))}</p>
-      <GoalInterval excess={excess} goal={null} least={result.least} />
+      <GoalInterval excess={excess} least={result.least} />
       <p className="atlas-note">{t("{0} 是事先写下的界线：每年多赚不到 {0} 个百分点，就不值得去做。", String(result.least))}</p>
       <Conditions conditions={result.conditions} />
       <p><Link className="ops-link" to={`/backtests?run=${result.backtestId}`}>{tx("在回测页看完整记录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>

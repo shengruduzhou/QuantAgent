@@ -5,7 +5,7 @@ import type { BacktestSummary, IndexState, ModelSummary, ResultStanding, Standin
 import { untilIndexed, useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding, unfinished } from "../research/standing";
 import { Limits, NOTHING_TO_DO, QUESTION, expectedBy } from "../runs/ResearchQuestions";
-import { GoalInterval } from "./GoalInterval";
+import { GoalInterval, goalSentence } from "./GoalInterval";
 import { DataTable } from "../workbench/DataTable";
 import { gap, t, tx } from "../../i18n";
 
@@ -48,6 +48,7 @@ export function ResearchState(): JSX.Element {
   const register = useRegister().data?.data;
   const goal = register?.goal;
   const measured = latestMeasured(register);
+  const aimed = goalFor(register, measured);
   const questions = register?.questions ?? [];
   const runs = backtests.data?.data;
   const edges = questions.filter(({ kind }) => kind === "edge");
@@ -60,7 +61,8 @@ export function ResearchState(): JSX.Element {
         {goal && measured?.excess ? (
           <div>
             <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>
-            <GoalInterval excess={measured.excess} goal={goalFor(register, measured)} />
+            <GoalInterval excess={measured.excess} />
+            {aimed === null ? null : <p>{goalSentence(aimed)}</p>}
             {measured.comparison === goal.comparison ? null : <p>{t("这次的对照：{0}。目标的对照：{1}。所以两个数字不能直接相比。", measured.comparison, goal.comparison)}</p>}
             <p>{measured.question}{gap}{measured.result}</p>
             <Limits limits={measured.limits} />

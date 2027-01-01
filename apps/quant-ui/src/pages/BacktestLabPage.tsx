@@ -9,7 +9,7 @@ import { EquityChart } from "../components/EquityChart";
 import { StateView } from "../components/StateView";
 import { untilIndexed, useApi } from "../hooks/useApi";
 import { formatNumber, formatPercent } from "../utils/format";
-import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval";
+import { GoalInterval, goalSentence, points as signed } from "../vnext/dashboard/GoalInterval";
 import { StateIcon } from "../vnext/operations/StateIcon";
 import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
@@ -94,7 +94,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
           <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : sentences(run.standingReasons)}</p>
         </>}
       </div>
-      {excess ? <GoalInterval excess={excess} goal={goal} /> : null}
+      {excess ? <div><GoalInterval excess={excess} />{goal === null ? null : <p className="atlas-note">{goalSentence(goal)}</p>}</div> : null}
       {criteria.length ? (
         <ul className="rule-chips" aria-label={t("预先登记的标准")}>
           {[...criteria].sort((left, right) => MISSED_FIRST.indexOf(ruleState(left.passed)) - MISSED_FIRST.indexOf(ruleState(right.passed))).map((rule) => {

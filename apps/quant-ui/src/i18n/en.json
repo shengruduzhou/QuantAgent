@@ -744,8 +744,6 @@
  "回撤占 {0}": "drawdown {0}",
  "回撤：{0}": "Drawdown: {0}",
  "回测": "Backtests",
- "回测{0}。95% 区间 {1} 至 {2}": "Backtest: {0}. 95% interval {1} to {2}",
- "回测{0}。95% 区间 {1} 至 {2}，目标 {3}": "Backtest: {0}. 95% interval {1} to {2}, goal {3}",
  "回测列表": "Backtest list",
  "回测用的是旧口径，不是现行的严格口径": "The backtest uses the old basis, not the current strict one",
  "因子": "Factors",
@@ -1479,7 +1477,6 @@
  "比等权对照每年 {0} 个百分点，95% 区间 {1} 到 {2}。": "{0} percentage points a year against the equal-weight control, 95% interval {1} to {2}.",
  "比等权对照每年多（百分点）": "Above the equal-weight control (points a year)",
  "比等权组合每年多 {0} 个百分点，95% 区间 {1} 到 {2}": "{0} percentage points a year above equal weight, 95% interval {1} to {2}",
- "比等权组合每年多 {0} 个百分点，95% 区间 {1} 到 {2}，目标 {3}": "{0} percentage points a year above equal weight, 95% interval {1} to {2}, goal {3}",
  "没有": "None",
  "没有产出": "Not produced",
  "没有产物": "No output",
@@ -1720,7 +1717,6 @@
  "目前没有等你决定的事。": "Nothing is waiting for your decision right now.",
  "目录": "Directory",
  "目标": "Goal",
- "目标 {0}": "Goal {0}",
  "目标已暂存，没有提交": "Targets staged, not submitted",
  "目标权重": "Target weights",
  "盲测": "Blinded test",
@@ -2569,7 +2565,6 @@
  "{0} 列本轮用没用读不到": "{0} columns: use not readable",
  "输入与结果": "Inputs and result",
  "单因子读数 混合模型 因子发现": "single factors, hybrid model, factor discovery",
- "回测{0}。95% 区间 {1} 至 {2}。有限制：{3}": "Backtest {0}. 95% interval {1} to {2}. Limit: {3}",
  "正在准备，还没有用任何收益检验过。": "Being prepared; it has not been tested on any returns.",
  "已经登记，等着运行唯一一次检验。": "Registered; the one test is waiting to run.",
  "检验正在运行。": "The test is running.",
@@ -2577,5 +2572,8 @@
  "检验结果：{0}。每年比等权组合多 {1} 个百分点，95% 区间 {2} 至 {3}。": "Result: {0}. {1} points a year above the equal-weight portfolio, 95% interval {2} to {3}.",
  "检验结果：{0}。": "Result: {0}.",
  "看输入与结果": "Inputs and result",
- "混合模型单独登记检验，输入与结果在这里看 {0}": "The hybrid model has its own registered test; its inputs and result are here {0}"
+ "混合模型单独登记检验，输入与结果在这里看 {0}": "The hybrid model has its own registered test; its inputs and result are here {0}",
+ "每年 {0} 个百分点的目标按两个年化收益之差判断，不看这个数。": "The goal of {0} points a year is judged on the difference of the two yearly returns, not on this figure.",
+ "回测{0}。95% 区间 {1} 至 {2}。": "Backtest {0}. 95% interval {1} to {2}.",
+ "有限制：{0}": "Limit: {0}"
 }
