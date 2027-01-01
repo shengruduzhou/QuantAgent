@@ -386,6 +386,19 @@ def test_an_ex_day_of_the_study_in_the_errata_settles_a_changed_page(world, know
     assert factors_of(first, CHAIN) == ({FIRST: pytest.approx(10 / 9.5)} if known else {})
 
 
+def test_an_ex_day_that_only_the_errata_name_is_used(world, monkeypatch):
+    """Nothing moved, nothing was announced and nothing is open: the stock is asked for because the errata name a day of it, and its rows since then are made again. A row without a step is none."""
+    monkeypatch.setattr(program, "END", END)
+    _, first, _ = evening(world, FIRST, start(world))
+    put_errata(world.data, (OPEN, "2025-06-05", "step missing", 10 / 9.6, 0.4), (QUIET, "2025-06-05", "no price proves it", np.nan, 0.1))
+    _, second, said = evening(world, SECOND, first)
+    assert factors_of(second, OPEN) == {FIRST: pytest.approx(10 / 9.6)} and panel_of(second, OPEN)["adjust_factor"].tolist() == pytest.approx([10 / 9.6] * 2) and panel_of(second, OPEN)["ca_cash_per_share"].tolist() == [0.4, 0.0]
+    assert said["tables"]["panel"]["ex-days"]["asked because"]["the errata name an ex-day"] == 1 and said["tables"]["panel"]["ex-days"]["rows of earlier evenings made again"] == {OPEN: "2025-06-05"}
+    assert factors_of(second, QUIET) == {SECOND: pytest.approx(10 / 9.998)} and held(second, "dividends").query("symbol == @OPEN")["source"].tolist() == ["factor_errata.csv"]
+    _, _, said = evening(world, THIRD, second)
+    assert said["tables"]["panel"]["ex-days"]["asked because"]["the errata name an ex-day"] == 0
+
+
 def test_an_ex_day_during_a_halt_is_met_once(world):
     """The exchange goes on giving the lowered price while the stock does not trade: that is no second distribution, neither on the next evening nor on the day it trades again."""
     states = EVENINGS[FIRST]
@@ -857,15 +870,16 @@ def test_the_status_may_speak_of_margin_sessions_that_its_answers_do_not_hold(wo
     assert handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0), (OPEN, "2025-06-05", 1.0)]
 
 
-@pytest.mark.parametrize("late", ["", "a second try of the evening before", "one that failed again"])
-def test_a_margin_session_counts_when_its_rows_are_there(world, answers, late):
+@pytest.mark.parametrize("late", ["", "a second try of the evening before", "one that failed again", "one that calls it unpublished"])
+@pytest.mark.parametrize("begins", ["2025-06-04", "2025-06-05"])
+def test_a_margin_session_counts_when_its_rows_are_there(world, answers, late, begins):
     """The status calls the fourth published, and no answer of this evening holds it. A reading that came after the folder of the evening before had been made has it, or the table stays where it was."""
     answers.put(FIRST, {}, margin={"complete": False, "why not": "rows are gone"})
     base = start(world)
     _, first, _ = evening(world, FIRST, base, **answers.how)
     if late:
-        answers.put(FIRST, {"margin": [(OPEN, END, 7)]}, stamp="235000", margin={"complete": late != "one that failed again", "why not": "rows are gone"})
-    answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]})
+        answers.put(FIRST, {"margin": [(OPEN, END, 7)]}, stamp="235000", margin={"complete": late != "one that failed again", "why not": "rows are gone", "sessions": {"2025-06-04": {"published": late != "one that calls it unpublished"}}})
+    answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]}, margin={"from": begins})                      # the answers of this evening may begin after the hole
     code, second, said = evening(world, SECOND, first, **answers.how)
     up_to = json.loads((second / "more.json").read_text())["margin"]["fetched up to"]
     if late == "a second try of the evening before":

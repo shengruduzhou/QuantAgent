@@ -475,6 +475,9 @@ def test_a_step_of_tonight_without_a_move_of_the_price_waits():
     """The vendor has the step a session before the exchange: tonight it does not count, tomorrow it is the exchange's."""
     early = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 1.1)), **CALM)
     assert early.factors.empty and early.ex_days[["ex_date", "treated"]].values.tolist() == [[TO, "unresolved"]] and "did not move" in early.ex_days["reason"].iloc[0]
+    for size, waits in ((1.0006, True), (1.0004, False)):                                                                 # of 19.50 a little over and a little under a fen
+        edge = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", TO, size)), **CALM)
+        assert edge.ex_days["treated"].tolist() == ["unresolved"] * waits and edge.factors.empty == waits
     small = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 1.0002)), **CALM)
     assert small.factors["hfq_factor"].tolist() == pytest.approx([3.0006]) and not len(small.ex_days)                      # less than a fen: no price shows it
     before = later.Before(TO, *(getattr(before_tonight(ex_days=early.ex_days), x) for x in ("rows", "master", "factors", "dividends", "ex_days")))
@@ -497,7 +500,7 @@ def page_of(*steps) -> pd.DataFrame:
 
 @pytest.mark.parametrize("page, what", [
     (page_of(("2024-06-03", 1.1)), "2025-06-03 is gone"), (page_of(("2024-06-03", 1.1), ("2024-09-02", 1.05), ("2025-06-03", 1.1)), "2024-09-02 is new"),
-    (page_of(("2024-06-03", 1.1012), ("2025-06-03", 1.1)), "2024-06-03 has another size"), (page_of(("2024-06-03", 1.1), ("2025-06-03", 1.1 * 1.0012)), "2025-06-03 has another size")])
+    (page_of(("2024-06-03", 1.1012), ("2025-06-03", 1.1)), "2024-06-03 has another size"), (page_of(("2024-06-03", 1.0988), ("2025-06-03", 1.1)), "2024-06-03 has another size"), (page_of(("2024-06-03", 1.1), ("2025-06-03", 1.1 * 1.0012)), "2025-06-03 has another size")])
 def test_a_page_that_changed_in_the_past_leaves_the_stock_unresolved_until_the_errata_say_why(page, what):
     """Third supplement, (3): also when the vendor has the step of tonight. What is stored stays, every evening."""
     full = pd.concat([page, factors(("b", TO, page["hfq_factor"].iloc[-1] * 20 / 19.5))], ignore_index=True)
@@ -522,6 +525,29 @@ def test_what_is_no_change_of_the_past():
         assert not len(moved.ex_days) and moved.factors["hfq_factor"].tolist() == pytest.approx([3.24 * 20 / 19.5])
     filled = waiting((EX, 1.08), treated="no change after the fifth session", steps=factors(("b", D("2020-01-01"), 3.0)))
     assert filled.ex_days["treated"].tolist() == ["known since"] and filled.factors["hfq_factor"].tolist() == pytest.approx([3.24])                  # an ex-day for which the vendor was still asked
+
+
+def test_a_step_that_is_gone_beside_an_ex_day_of_the_errata_is_no_change():
+    """The vendor moved it to the day that the errata name: what is stored stays, and the stock goes on."""
+    for near in (LAST, NEXT):
+        made = tonight(before_tonight(STORED), page_of(("2024-06-03", 1.1)), settled=[("b", near)], **CALM)
+        assert not len(made.ex_days) and made.factors.empty and made.known["b"] == TO
+    assert "is gone" in tonight(before_tonight(STORED), page_of(("2024-06-03", 1.1)), settled=[("b", NIGHTS[NIGHTS > EX][1])], **CALM).ex_days["reason"].iloc[0]
+
+
+def test_a_step_put_on_the_exchanges_day_is_known_from_that_day():
+    """The evening's program refuses a row that was public before its day."""
+    told = lambda frame: frame.assign(available_at=frame["effective_date"].dt.strftime("%Y-%m-%d"))  # noqa: E731
+    made = tonight(before_tonight(told(OURS), ex_rows(("b", EX, "stand-in"))), told(factors(("b", D("2020-01-01"), 1.0), ("b", LAST, 1.08))), **CALM)
+    assert made.factors[["effective_date", "available_at"]].values.tolist() == [[EX, str(EX.date())]]
+
+
+def test_a_page_with_the_neighbouring_day_and_the_ex_day_gives_one_row_for_each():
+    """The vendor corrected the date and kept the old row: the second step is new, and nobody knows what it is."""
+    made = tonight(before_tonight(MOVED_HERE), page_of((EX, 1.08), (NEXT, 1.05), (TO, 20 / 19.5)))
+    assert made.ex_days[["ex_date", "treated"]].values.tolist() == [[TO, "unresolved"]] and f"{NEXT.date()} is new" in made.ex_days["reason"].iloc[0] and made.factors.empty
+    settled = tonight(before_tonight(MOVED_HERE), page_of((EX, 1.08), (NEXT, 1.05), (TO, 20 / 19.5)), settled=[("b", NEXT)])
+    assert settled.factors["effective_date"].tolist() == [TO] and settled.factors["hfq_factor"].tolist() == pytest.approx([3.24 * 20 / 19.5])
 
 
 def test_an_errata_step_takes_the_place_of_one_that_the_vendor_has_wrong():
