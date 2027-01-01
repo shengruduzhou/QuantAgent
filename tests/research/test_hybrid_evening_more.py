@@ -474,6 +474,7 @@ def test_a_stand_in_must_stand_in_the_panel_with_its_size(complete, tmp_path, si
 
 
 def test_a_table_that_says_nothing_for_more_than_a_quarter_is_refused(complete, monkeypatch):
+    assert tables.A_QUARTER == pd.Timedelta(days=92)
     monkeypatch.setattr(tables, "A_QUARTER", LAST - CUT - pd.Timedelta(days=1))
     _asked(complete)
     with pytest.raises(tables.Incomplete, match="shares, reports: not one row in more than"):
