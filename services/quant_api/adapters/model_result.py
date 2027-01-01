@@ -6,6 +6,7 @@ computed here. Returns None while nothing is published: that is not a result, an
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,9 @@ _NOT_CONDITIONS = {"lower_end_95_above_0", "growth_10_above"}
 #: In the order of the page: never sorted by what they came to.
 _WITHOUT = ("no_company", "no_published", "no_flows", "no_own", "no_nets")
 _STYLES = ("small size", "low volatility", "low turnover", "reversal", "value")
+#: The correction for the price steps (section 12 of the registration), and the sentence that names a worse verdict with it.
+_STEPS = "known differences of the price steps (section 12)"
+_WORSE = re.compile("with this correction the verdict would be (EFFECTIVE|CANNOT TELL|CLOSED \\(this configuration\\)), which is worse than ")
 _PARTS = {"small": "chosen among the small third", "middle": "chosen among the middle third", "large": "chosen among the large third",
           "weights": "weights of the three thirds", "rest": "costs and all else"}
 
@@ -55,6 +59,7 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
         "conditions": [item for item in judged["criteria"] if item["id"] not in _NOT_CONDITIONS],
         "goal": next((item for item in judged["criteria"] if item["id"] == "growth_10_above"), None),
         "contributions": parts, "lessFirstRound": first, "whereFrom": _where_from(backtests, folder, relative, verified, verdict),
+        "priceSteps": _price_steps(folder, relative, verified, verdict),
         "standing": row["standing"], "standingReasons": row["standingReasons"], "trustClass": row["trustClass"],
         "start": row["startDate"], "end": row["endDate"], "backtestId": row["id"], "sourcePath": judged["sourcePath"],
     }
@@ -95,6 +100,31 @@ def _where_from(backtests: BacktestAdapter, folder, relative: str, verified: set
         }
     except (KeyError, TypeError, ValueError):
         return unreadable
+
+
+def _price_steps(folder: Path, relative: str, verified: set[str], verdict: dict) -> dict[str, Any] | None:
+    """None while the check is still open: ``scripts/alpha_c37.py after`` has not run, or what it wrote is not published."""
+    path = folder / "where_from.json"
+    if not path.is_file():
+        return None
+    said = read_json(path, None)
+    try:
+        if f"{relative}/where_from.json" not in verified or said["verdict"]["record_hash"] != verdict["ledger"]["record_hash"]:
+            return {"state": "unreadable"}
+        correction, must = said[_STEPS]["correction of the net excess, pp a year"], said[_STEPS]["the conclusion must say"]
+        # No number where a book held the stock to which the formula does not apply: then there is a sentence that says so.
+        if correction is None:
+            if not str(must).startswith("no correction may be quoted"):
+                raise ValueError("no number and no reason")
+            return {"state": "checked", "correction": None, "worse": None}
+        worse = None
+        if must is not None:
+            if not (found := _WORSE.match(must)):
+                raise ValueError(f"a sentence the page does not know: {must!r}")
+            worse = found[1]
+        return {"state": "checked", "correction": _number(correction), "worse": worse}
+    except (KeyError, TypeError, ValueError):
+        return {"state": "unreadable"}
 
 
 def _number(value: Any) -> float:

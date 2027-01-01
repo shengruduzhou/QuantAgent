@@ -60,6 +60,8 @@ CONTRIBUTIONS = "contribution of a group: main less the model without it, pp (de
 WITHOUT = ("no_company", "no_published", "no_flows", "no_own", "no_nets")
 LESS_FIRST = "less the main model of the first round, pp (decides nothing)"
 HYBRID, WHERE = "ALPHA_C37", "where_from.json"
+#: section 12 of the hybrid's registration: the correction for the price steps is published together with the verdict
+STEPS = "known differences of the price steps (section 12)"
 
 
 class Refused(SystemExit):
@@ -145,7 +147,8 @@ def beyond(found: dict) -> dict:
 
 def where_from(books: dict[str, dict[str, str]], record_hash: str) -> dict | None:
     """Where the gain of the hybrid came from, as ``scripts/alpha_c37.py after`` wrote it down beside the sealed books (section 8 of its
-    registration): the parts on styles and size. None as long as that command has not run."""
+    registration): the parts on styles and size, and the correction for the price steps that section 12 has published with the verdict.
+    None as long as that command has not run."""
     path = Path(books["main_0_8"]["folder"]).parents[2] / "after.json"
     if not path.is_file():
         return None
@@ -154,7 +157,8 @@ def where_from(books: dict[str, dict[str, str]], record_hash: str) -> dict | Non
         if found["verdict"]["record_hash"] != record_hash:
             raise Refused(f"{path} was written after another verdict than the one in the ledger")
         return {"decides": "nothing", "verdict": found["verdict"], "from": {"path": str(path), "sha256": hash_file(path)},
-                "five styles": found["five styles"], "size": found["size"]}
+                "five styles": found["five styles"], "size": found["size"],
+                STEPS: {key: found[STEPS][key] for key in ("correction of the net excess, pp a year", "the conclusion must say", "the gates")}}
     except (KeyError, TypeError, ValueError) as broken:
         raise Refused(f"{path} cannot be read: {broken!r}") from None
 

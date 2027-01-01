@@ -317,7 +317,7 @@ const JUDGED: ModelResult = {
   goal: { label: "年化收益至少比对照高 10 个百分点", passed: false, measured: "与对照相差 6.50 个百分点" },
   conditions: Array.from({ length: 14 }, (_, at) => ({ id: `c${at}`, label: `条件${at + 1}`, passed: at < 12, measured: at < 12 ? "好" : "差得远" })),
   contributions: [part("no_company", -2, -4, 0.5), part("no_published", -1, -3, 1), part("no_flows", 0, -2, 2), part("no_own", 1, -1, 3), part("no_nets", 3, 1, 5)],
-  lessFirstRound: part("first", 1.5, -0.5, 3.5), whereFrom: null, standing: "effective", standingReasons: ["不能投入资金"], trustClass: "searched_validation",
+  lessFirstRound: part("first", 1.5, -0.5, 3.5), whereFrom: null, priceSteps: null, standing: "effective", standingReasons: ["不能投入资金"], trustClass: "searched_validation",
   start: "2019-01-03", end: "2025-08-28", backtestId: "backtest-1", sourcePath: "runtime/research/ALPHA_C37/verdict.json",
 };
 
@@ -333,6 +333,17 @@ test("a published result is said with its interval, its conditions, and what eac
   expect(screen.getByText("收益从哪里来（风格和市值）还没有算出来。")).toBeTruthy();
   expect(screen.getByRole("link", { name: /在回测页看完整记录/ }).getAttribute("href")).toBe("/backtests?run=backtest-1");
   expect(screen.queryByText("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")).toBeNull();
+});
+
+test.each([
+  [null, "还有一项检查没做完：两个数据来源对部分股价调整不一致，它对结论的影响还没算。"],
+  [{ state: "unreadable" as const }, "股价调整更正的记录读不了或被改过，上面的结论不能单独引用。"],
+  [{ state: "checked" as const, correction: null, worse: null }, "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。"],
+  [{ state: "checked" as const, correction: -3, worse: "CANNOT TELL" as const }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 −3 个百分点，结论会变成较差的“无法判定”。上面的结论不能单独引用。"],
+  [{ state: "checked" as const, correction: 0.4, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 +0.40 个百分点；结论不会因此变差。"],
+])("the correction for the price steps stands beside the verdict: %j", async (priceSteps, said) => {
+  open({ status: "effective", result: { ...JUDGED, priceSteps } });
+  expect(await screen.findByText(said)).toBeTruthy();
 });
 
 test("where the gain came from is shown when it is published", async () => {

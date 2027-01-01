@@ -539,8 +539,14 @@ def after(out: Path, record_hash: str | None = None) -> Path:
     entry = next(row for row in TrialLedger().read("alpha_discovery") if row["trial_id"].startswith("ALPHA_C37:hybrid:verdict"))
     path = out / "after.json"
     path.write_text(json.dumps({"decides": "nothing", "verdict": {"verdict": entry["verdict"], "record_hash": record_hash or entry["record_hash"], "git_hash": "c0ffee"},
+                                publish.STEPS: steps(-0.5),
                                 "five styles": {"share of the variance explained": 0.5}, "size": {"mean share of the book": {"small": 0.4}}, "indexes and futures": {}}))
     return path
+
+
+def steps(correction: float | None, must: str | None = None) -> dict:
+    """Section 12's part of after.json, as ``hybrid_after.with_correction`` writes it."""
+    return {"correction of the net excess, pp a year": correction, "the gates": "as judged", "the conclusion must say": must, "main book": {}, "benchmark": {}}
 
 
 def published(home: Path) -> Path:
@@ -605,8 +611,43 @@ def test_where_the_gain_came_from_is_published_with_the_run_when_it_is_there(hom
     source = after(hybrid(home))
     publish.main(["ALPHA_C37"])
     said = json.loads((published(home) / publish.WHERE).read_text(encoding="utf-8"))
-    assert list(said) == ["decides", "verdict", "from", "five styles", "size"] and said["from"]["sha256"] == hash_file(source)
+    assert list(said) == ["decides", "verdict", "from", "five styles", "size", publish.STEPS] and said["from"]["sha256"] == hash_file(source)
+    assert said[publish.STEPS] == {"correction of the net excess, pp a year": -0.5, "the gates": "as judged", "the conclusion must say": None}
     assert json.loads((published(home) / "manifest.json").read_text())["content_hashes"][publish.WHERE] == hash_file(published(home) / publish.WHERE)
+
+
+def test_after_without_the_correction_for_the_price_steps_is_not_published(home: Path, capsys) -> None:
+    path = after(hybrid(home))
+    found = json.loads(path.read_text())
+    del found[publish.STEPS]
+    path.write_text(json.dumps(found))
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    assert stopped.value.code == 3 and "price steps" in capsys.readouterr().err and not published(home).exists()
+
+
+@pytest.mark.parametrize("correction, must, told", [
+    (-3.0, "with this correction the verdict would be CANNOT TELL, which is worse than EFFECTIVE; the gates were not computed again", {"state": "checked", "correction": -3.0, "worse": "CANNOT TELL"}),
+    (-9.0, "with this correction the verdict would be CLOSED (this configuration), which is worse than EFFECTIVE; the gates were not computed again",
+     {"state": "checked", "correction": -9.0, "worse": "CLOSED (this configuration)"}),
+    (0.4, None, {"state": "checked", "correction": 0.4, "worse": None}),
+    (None, "no correction may be quoted: the main book held a stock on a day to which the formula does not apply; find out why first", {"state": "checked", "correction": None, "worse": None}),
+    (-3.0, "something else", {"state": "unreadable"}), (None, None, {"state": "unreadable"}),
+])
+def test_the_model_page_is_told_the_correction_for_the_price_steps(home: Path, correction, must, told) -> None:
+    path = after(hybrid(home))
+    found = json.loads(path.read_text())
+    found[publish.STEPS] = steps(correction, must)
+    path.write_text(json.dumps(found))
+    full_parts(path)
+    publish.main(["ALPHA_C37"])
+    assert result(home)["priceSteps"] == told
+
+
+def test_while_after_has_not_run_the_check_of_the_price_steps_is_open(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    assert result(home)["priceSteps"] is None
 
 
 def test_where_the_gain_came_from_can_be_added_later_and_only_that(home: Path, capsys) -> None:
@@ -660,7 +701,10 @@ def result(home: Path):
 
 def full(out: Path) -> None:
     """after.json in the form of the program that writes it, every figure made up."""
-    path = after(out)
+    full_parts(after(out))
+
+
+def full_parts(path: Path) -> None:
     found = json.loads(path.read_text())
     one = {"estimate": 1.0, "low": -1.0, "high": 3.0}
     found["five styles"] = {"left without the styles, pp a year": one, "share of the variance explained": 0.5,

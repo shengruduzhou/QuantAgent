@@ -2521,5 +2521,12 @@
  "模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、预演和登记": "the model's program is in this code; before the test: a last calibration on made-up data, a rehearsal and the registration",
  "模型程序在这份代码里": "the model's program is in this code",
  "目标条件“{0}”：{1}（{2}）。": "The goal condition “{0}”: {1} ({2}).",
- "没有达到": "Not met"
+ "没有达到": "Not met",
+ "有效": "Effective",
+ "关闭（仅本配置）": "Closed (this set-up only)",
+ "还有一项检查没做完：两个数据来源对部分股价调整不一致，它对结论的影响还没算。": "One check is still open: two data sources disagree on some price adjustments, and what that does to the answer has not been computed.",
+ "股价调整更正的记录读不了或被改过，上面的结论不能单独引用。": "The record of the price-adjustment correction cannot be read or was changed, so the answer above must not be quoted by itself.",
+ "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。": "The price-adjustment correction may not be quoted yet: a portfolio held a stock on a day to which the formula does not apply, and the reason has to be found first.",
+ "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。": "Two data sources disagree on some price adjustments. With the correction the yearly excess changes by {0} points and the answer would be the worse one, “{1}”. The answer above must not be quoted by itself.",
+ "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。": "Two data sources disagree on some price adjustments. With the correction the yearly excess changes by {0} points; the answer does not become worse."
 }

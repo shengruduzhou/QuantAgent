@@ -34,6 +34,8 @@ const NEXT: Partial<Record<ResearchQuestion["status"], string>> = {
   running: t("检验正在运行，结论出来后写在这里。"),
 };
 
+const WORSE: Record<string, string> = { EFFECTIVE: t("有效"), "CANNOT TELL": t("无法判定"), "CLOSED (this configuration)": t("关闭（仅本配置）") };
+
 const signed = (value: number): string => points(Math.round(value * 100) / 100);
 const between = ({ low, high }: Interval): string => t("{0} 到 {1}", signed(low), signed(high));
 const holdsZero = ({ low, high }: Interval): boolean => low <= 0 && high >= 0;
@@ -91,11 +93,22 @@ function WhereFrom({ found }: { found: Published["whereFrom"] }): JSX.Element {
   );
 }
 
+/** Published with the verdict, as the registration demands; where it would make the verdict worse, the verdict is not to be quoted alone. */
+function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element {
+  if (!found) return <p>{t("还有一项检查没做完：两个数据来源对部分股价调整不一致，它对结论的影响还没算。")}</p>;
+  if (found.state === "unreadable") return <p><strong>{t("股价调整更正的记录读不了或被改过，上面的结论不能单独引用。")}</strong></p>;
+  if (found.correction === null) return <p><strong>{t("股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。")}</strong></p>;
+  return found.worse ? (
+    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", signed(found.correction), WORSE[found.worse])}</strong></p>
+  ) : <p>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", signed(found.correction))}</p>;
+}
+
 function Judged({ result, question, goal }: { result: Published; question: ResearchQuestion | undefined; goal: number | null }): JSX.Element {
   const { excess, contributions, lessFirstRound } = result;
   return (
     <>
       <p className="model-verdict"><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}<strong>{question?.result ?? sentences(result.standingReasons)}</strong></p>
+      <PriceSteps found={result.priceSteps} />
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
       <p><strong>{t("每年 {0} 个百分点，95% 区间 {1}。", signed(excess.point), t("{0} 到 {1}", signed(excess.low), signed(excess.high)))}</strong></p>
       <GoalInterval excess={excess} goal={goal} least={result.least} />

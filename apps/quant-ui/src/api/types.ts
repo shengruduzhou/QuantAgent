@@ -936,6 +936,8 @@ export type ModelResult =
     least: number;
     conditions: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
     /** The registered goal condition, beside the fourteen. */
+    /** The correction for the price steps on which two sources differ; null while that check is still open. */
+    priceSteps: null | { state: "unreadable" } | { state: "checked"; correction: number | null; worse: "EFFECTIVE" | "CANNOT TELL" | "CLOSED (this configuration)" | null };
     goal: { label: string; passed: boolean | null; measured: string | null } | null;
     /** The main model less the model without a part; the order is fixed. */
     contributions: Interval[];
