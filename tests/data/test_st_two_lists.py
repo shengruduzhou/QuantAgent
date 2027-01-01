@@ -582,6 +582,11 @@ def test_the_verdict(both, morning, said):
     assert rule.verdict(_parts(both, morning)) == said
 
 
+def test_what_no_wrong_row_still_allows():
+    """The two bounds of the registration's §5."""
+    assert [rule.most_still_wrong(n) for n in (16, 3, 0)] == [0.17, 0.63, None]
+
+
 def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be_published(market, monkeypatch, tmp_path):
     """Dry run on invented lists: 12-22 to 12-24, one change on 12-23, one list that is late with it."""
     cu = importlib.import_module("catchup_panel_chunked")
@@ -622,5 +627,6 @@ def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be
     assert both["demanded"] == {"2026-12-22": 3, "2026-12-23": 3} and both["demanded_without_row"] == {"2026-12-23": ["600001.SH"]}
     assert morning["demanded_without_row"] == {} and (both["halted"]["rows"], morning["halted"]["rows"]) == (2, 2)
     assert (morning["sessions"], morning["rows"], morning["wrong"], morning["no_row"]) == (3, 18, 0, 0)
+    assert "almost no new evidence" in report["meaning"] and both["share_of_changes_that_may_still_be_wrong"] == 0.95
     with pytest.raises(SystemExit, match="runs once"):
         market.names.cmd_replay(None)

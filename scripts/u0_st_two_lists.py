@@ -212,7 +212,10 @@ def cmd_replay(_args) -> int:
     needed, resting = _demanded(sessions), _halted(sessions)
     parts = {"both_lists": rule.score(truth, both, needed, resting),
              "morning_list": rule.score(truth, morning, needed, resting)}
+    for part in parts.values():
+        part["share_of_changes_that_may_still_be_wrong"] = rule.most_still_wrong(part["changes"])
     report = {"registration": rule.REGISTRATION, "verdict": rule.verdict(parts),
+              "meaning": "mostly a check of program and files: a PASS is almost no new evidence (section 5)",
               "at": daily._now().isoformat(timespec="seconds"), "code_commit": st31._git("rev-parse", "HEAD"),
               "register_read": read["path"], "sessions": [str(s.date()) for s in sessions],
               "without_a_morning_list": [str(s.date()) for s in sessions if s not in morning],

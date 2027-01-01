@@ -127,6 +127,11 @@ def score(truth: pd.DataFrame, marks: dict, demanded: dict, halted: dict) -> dic
             "unknown_rows": named(~known)}
 
 
+def most_still_wrong(changes: int) -> float | None:
+    """With none of ``changes`` wrong: the largest share of wrong ones that 95 % confidence still allows."""
+    return round(1 - 0.05 ** (1 / changes), 2) if changes else None
+
+
 def verdict(parts: dict) -> str:
     """PASS, FAIL or CANNOT_TELL by T1 to T3; one wrong row fails however little was seen."""
     if any(part["wrong"] for part in parts.values()):
