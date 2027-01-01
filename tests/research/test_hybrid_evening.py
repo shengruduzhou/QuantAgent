@@ -111,6 +111,7 @@ def test_the_inputs_of_an_evening_are_those_of_the_study(made, day):
     found = evening.compare(given, store.sessions[at], store, columns, wanted)
     assert {name: one["different"] for name, one in found.items()} == dict.fromkeys(found, 0) and all(one["cells"] for name, one in found.items() if "does not know" not in name)
     assert found["columns of 甲 to 丁 and flags"]["cells"] == len(columns.place) * world.STOCKS and found["formulas, in the year"]["cells"] == 2 * world.STOCKS
+    assert evening.not_allowed(found) == [] and all(one["cells"] == one["expected"] for one in found.values())
     year = model.Year(store, 2019, TEXTS, columns, "cpu")
     assert torch.equal(torch.tensor(evening.features_of(given)), year.test[:, :, [60]])
     wrong = {name: x.copy() for name, x in given.items()}
@@ -119,7 +120,9 @@ def test_the_inputs_of_an_evening_are_those_of_the_study(made, day):
     wrong["own"][world.FACTORS, 0] += 0.5
     told = evening.compare(wrong, store.sessions[at], store, columns, wanted)
     assert {name: one["different"] for name, one in told.items() if one["different"]} == {"columns of 甲 to 丁 and flags": 1, "bars of sixty days": 1, "formulas, in the year": 1, "formulas, the day alone": 1, "formulas, the day and its stocks alone": 1}
-    assert list(told["columns of 甲 to 丁 and flags"]["by name"]) == [list(columns.place)[3]]
+    assert list(told["columns of 甲 to 丁 and flags"]["by name"]) == [list(columns.place)[3]] and evening.not_allowed(told) == ["columns of 甲 to 丁 and flags", "bars of sixty days", "formulas, the day and its stocks alone"]
+    with pytest.raises(ValueError, match="columns of the study in their order.*lacks.*ts_corr"):
+        evening.compare({**given, "names": np.array([name for name in given["names"] if name != TEXTS[1]])}, store.sessions[at], store, columns, wanted)
 
 
 def test_a_stock_that_is_not_there_yet_is_looked_up_in_the_study(made, day):
@@ -136,6 +139,7 @@ def test_a_stock_that_is_not_there_yet_is_looked_up_in_the_study(made, day):
     assert len(given["symbols"]) == world.STOCKS - 1 and found["stocks the evening does not know"]["different"] == 2                    # in the universe of the study, and with a price
     assert found["formulas, the day alone"]["different"] > 0 == found["formulas, the day and its stocks alone"]["different"]           # which names the cause
     assert found["library"]["different"] > 0 and found["fields of the day"]["different"] == 0                                          # its rank is missing among the others
+    assert found["library"]["cells"] == found["library"]["expected"] - world.FACTORS and "library" in evening.not_allowed(found)
 
 
 def test_columns_that_share_a_flag_must_still_be_missing_together(made, day):

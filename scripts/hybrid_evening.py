@@ -8,7 +8,8 @@
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
            the other, each in a process of its own; one that has finished is not run again after a stop
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
-           that, cell by cell, against what the study has stored for the day; the answer is compared.json in DAY
+           that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
+           when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER]
            score and ranks of each stock, and what each group of inputs gives to each learner; with --study against the study's own scores of the day
 
@@ -232,19 +233,27 @@ def read_day(folder: Path) -> tuple[dict, dict[str, np.ndarray]]:
 
 
 def cmd_compare(args: argparse.Namespace) -> None:
+    """Which columns and formulas there must be says the study, never the day that is being examined."""
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     store, when = store_of(args), pd.Timestamp(said["day"])
-    wanted = evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
-    found = evening.compare(day, when, store, inputs.Inputs(args.study / "inputs", store), wanted, args.device)
-    symbols = pd.Index(day["symbols"])
+    columns = inputs.Inputs(args.study / "inputs", store)
+    wanted = evening.Wanted(library_names(), tuple(formulas(args.study, args.year or when.year, args.first)), tuple(columns.said["columns"]))
+    found = evening.compare(day, when, store, columns, wanted, args.device)
+    symbols, at = pd.Index(day["symbols"]), int(store.sessions.get_loc(when))
     found["library, the values themselves"] = evening.unlike(runner.files.grid_on(first.LIBRARY, symbols, when), day["library_values"], wanted.library)
     found["乙, the values themselves"] = published_values(args.inputs, symbols, when)
+    there = evening.known_by(store, at)
+    for name, lines in (("library, the values themselves", len(wanted.library)), ("乙, the values themselves", len(pi.ITEMS))):
+        found[name]["expected"] = there * lines
     made = read_json(args.study / "made_from.json")["inputs"]
-    other = sorted(name for name, digest in said["inputs"].items() if made.get(name) != digest)
-    write_json(args.inputs / COMPARED, {"day": said["day"], "study": str(args.study), "raw files that are others than the study's": other, "found": found, "device": args.device, "runtime": usage(started), "made at": utc_now_iso()})
+    other, wrong = sorted(name for name, digest in said["inputs"].items() if made.get(name) != digest), evening.not_allowed(found)
+    write_json(args.inputs / COMPARED, {"day": said["day"], "study": str(args.study), "raw files that are others than the study's": other, "not allowed by rule 1": wrong, "found": found, "device": args.device,
+                                        "runtime": usage(started), "made at": utc_now_iso()})
     for name, one in found.items():
-        print(f"{name}: {one['different']} of {one['cells']} cells differ" + (f", at most by {one['largest']}, {one['by name']}" if one["different"] else ""), flush=True)
+        print(f"{name}: compared {one['cells']} of {one['expected']} expected, {one['different']} differ" + (f", at most by {one['largest']}, {one['by name']}" if one["different"] else ""), flush=True)
     print("raw files that are others than the study's:", other or "none", usage(started))
+    if wrong:
+        raise SystemExit(f"this is not the evening of the study: {wrong}")
 
 
 def published_values(folder: Path, symbols: pd.Index, when: pd.Timestamp) -> dict:

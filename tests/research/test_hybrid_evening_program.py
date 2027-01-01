@@ -129,10 +129,40 @@ def _keep(s, out, *more):
     program.main(["keep", *more, "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(out), "--device", "cpu"])
 
 
-def test_from_the_study_to_the_scores_of_a_day(study, monkeypatch, capsys):
-    s, read = study, program.read_json
-    store, whole = model.Plain(s.first / "store", s.study / "store"), world.sources(model.Plain(s.first / "store", s.study / "store"))
-    kept, out, scored = s.tmp / "kept", s.tmp / "day", s.tmp / "scored"
+@pytest.fixture
+def evening_of(study, monkeypatch):
+    """A day of the small study as its builders would leave it, and what the commands read beside it. The year's model is not fitted: the columns come from the study."""
+    s = study
+    store = s.store = model.Plain(s.first / "store", s.study / "store")
+    whole, at = world.sources(store), store.windows[2019].test[0] + 60
+    day, work, table = store.sessions[at], s.tmp / "day.unfinished", world.tables(store, at)
+    work.mkdir()
+    world.values(store, at, work / "library.parquet")
+    for name, group in (("company", program.inputs.COMPANY), ("published", program.inputs.PUBLISHED)):
+        x = pd.DataFrame({"symbol": store.symbols, **{n: v[:, -1] for n, v in table.values[group].items()}, **({program.QUARTER: table.quarter[:, -1]} if name == "company" else {})})
+        x.to_parquet(work / f"{name}.parquet", index=False)
+    for name in program.PARTS:
+        keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet")})
+    raw, stored = s.tmp / "a raw file", s.tmp / "stored 乙"
+    raw.write_text("x")
+    stored.mkdir()
+    for name, x in table.values[program.inputs.PUBLISHED].items():             # the table of 乙 as its builder stores it: every session of the study
+        np.save(stored / f"{name}.npy", x)
+    store.symbols.to_frame(index=False, name="symbol").to_parquet(stored / program.published.STOCKS, index=False)
+    store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
+    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
+                                (program.runner, "sources", lambda: whole), (program.runner.files, "sources_until", lambda of, d: world.known(of, d)),
+                                (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
+        monkeypatch.setattr(module, name, value)
+    s.day, s.out, s.stored = str(day.date()), s.tmp / "day", stored
+    s.build = lambda *more: program.main(["inputs", "--day", s.day, *(more or ("--study", str(s.study), "--first", str(s.first), "--year", "2019")), "--out", str(s.out)])
+    s.compare = lambda: program.main(["compare", "--inputs", str(s.out), "--study", str(s.study), "--first", str(s.first)])
+    return s
+
+
+def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
+    s, read = evening_of, program.read_json
+    kept, out, scored = s.tmp / "kept", s.out, s.tmp / "scored"
     _keep(s, kept)
     said = read(kept / "manifest.json")
     for what in ("what was read back against the study", "the fit itself against the study", "what was read back against the fit itself"):
@@ -141,31 +171,15 @@ def test_from_the_study_to_the_scores_of_a_day(study, monkeypatch, capsys):
     with pytest.raises(SystemExit, match="refusing to write"):
         _keep(s, kept)
 
-    at = store.windows[2019].test[0] + 60
-    day = store.sessions[at]
-    work = s.tmp / "day.unfinished"
-    work.mkdir()
-    table, first_ = world.tables(store, at), int(store.sessions.searchsorted(program.TRAINING_FROM))
-    world.values(store, at, work / "library.parquet")
-    for name, group in (("company", program.inputs.COMPANY), ("published", program.inputs.PUBLISHED)):
-        x = pd.DataFrame({"symbol": store.symbols, **{n: v[:, -1] for n, v in table.values[group].items()}, **({program.QUARTER: table.quarter[:, -1]} if name == "company" else {})})
-        x.to_parquet(work / f"{name}.parquet", index=False)
-    for name in program.PARTS:
-        keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet")})
-    raw = s.tmp / "a raw file"
-    raw.write_text("x")
-    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
-                                (program.runner, "sources", lambda: whole), (program.runner.files, "sources_until", lambda of, d: world.known(of, d)),
-                                (program, "published_values", lambda *a: evening.unlike(np.zeros((1, 1)), np.zeros((1, 1)), ["x"]))):
-        monkeypatch.setattr(module, name, value)
-    assert first_ < at
-    program.main(["inputs", "--day", str(day.date()), "--model", str(kept), "--out", str(out)])
-    assert not work.exists() and read(out / "manifest.json")["inputs"] == {"raw": hash_file(raw)}
+    s.build("--model", str(kept))
+    assert not (s.tmp / "day.unfinished").exists() and read(out / "manifest.json")["inputs"] == {"raw": hash_file(s.tmp / "a raw file")}
     capsys.readouterr()
-    program.main(["compare", "--inputs", str(out), "--study", str(s.study), "--first", str(s.first)])
+    s.compare()
     compared = read(out / "compared.json")
     assert {name: one["different"] for name, one in compared["found"].items()} == dict.fromkeys(compared["found"], 0) and compared["raw files that are others than the study's"] == ["raw"]
-    assert "columns of 甲 to 丁 and flags: 0 of" in capsys.readouterr().out
+    assert all(one["cells"] == one["expected"] for one in compared["found"].values()) and compared["found"]["乙, the values themselves"]["cells"] == 2 * world.STOCKS and compared["not allowed by rule 1"] == []
+    columns = len(read(s.study / "inputs/columns.json")["columns"])
+    assert f"columns of 甲 to 丁 and flags: compared {columns * world.STOCKS} of {columns * world.STOCKS} expected, 0 differ" in capsys.readouterr().out
     program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(scored), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
     told = read(scored / "score.json")
     assert set(told["against the study"]) == {"score", *(f"rank_{x}" for x in model.LEARNERS)} and all(one["largest"] < 1e-6 for one in told["against the study"].values())
@@ -178,7 +192,46 @@ def test_from_the_study_to_the_scores_of_a_day(study, monkeypatch, capsys):
     with (out / "inputs.npz").open("ab") as f:
         f.write(b"x")
     with pytest.raises(SystemExit, match="is not the file its manifest names"):
-        program.main(["compare", "--inputs", str(out), "--study", str(s.study), "--first", str(s.first)])
+        s.compare()
+
+
+def _say(s, **other):
+    keep_json(s.out / "manifest.json", program.read_json(s.out / "manifest.json") | other)
+
+
+def test_what_there_must_be_says_the_study_and_not_the_day(evening_of):
+    """A day that lacks a column of the study, has other formulas or none, or holds them in another order: not one of them is "0 differ"."""
+    s = evening_of
+    s.build()
+    said = program.read_json(s.out / "manifest.json")
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    factors, texts = world.FACTORS, len(said["formulas"])
+    lost = factors + texts + 3                                                                                       # a column of 甲 to 丁
+    others = {"lacks": ({"columns of 甲 to 丁 and flags": said["columns of 甲 to 丁 and flags"][:3] + said["columns of 甲 to 丁 and flags"][4:]},
+                        {"names": np.delete(day["names"], lost), "places": np.delete(day["places"], 3, 0), "values": np.delete(day["values"], 3, 0)}),
+              "no formula": ({"formulas": []}, {"names": np.delete(day["names"], slice(factors, factors + texts)), "own": day["own"][:factors]}),
+              "another formula": ({"formulas": ["rank(close)", *said["formulas"][1:]]}, {"names": np.where(np.arange(len(day["names"])) == factors, "rank(close)", day["names"])}),
+              "another order": ({}, {"names": day["names"][::-1]})}
+    assert texts
+    for what, (manifest, arrays) in others.items():
+        np.savez(s.out / "inputs.npz", **{**day, **arrays})
+        _say(s, **{**said, **manifest, "files": {**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")}})
+        with pytest.raises(ValueError, match="not the columns of the study in their order"):
+            s.compare()
+            pytest.fail(what)
+
+
+def test_a_cell_that_may_not_differ_ends_the_comparison_with_1(evening_of):
+    s = evening_of
+    s.build()
+    x = np.load(s.stored / "beta_250.npy")
+    x[7, -1] += 1                                                                                                     # in the stored table of 乙 alone: the place is the same file
+    np.save(s.stored / "beta_250.npy", x)
+    with pytest.raises(SystemExit, match="not the evening of the study.*乙, the values themselves") as ended:
+        s.compare()
+    compared = program.read_json(s.out / "compared.json")
+    assert ended.value.code not in (0, None) and compared["not allowed by rule 1"] == ["乙, the values themselves"] and compared["found"]["乙, the values themselves"]["by name"] == {"beta_250": 1}
 
 
 @pytest.mark.parametrize("what", ["inputs", "scores", "store", "calibration", "code"])

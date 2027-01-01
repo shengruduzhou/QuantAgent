@@ -223,8 +223,23 @@ class Among(model.Plain):
         return self.whole.library(days)[:, self.row]
 
 
+def known_by(store: model.Plain, at: int) -> int:
+    """How many stocks of the study had a price by session ``at``: as many as the evening must know."""
+    return int(np.isfinite(store["close"][:, :at + 1]).any(1).sum())
+
+
+#: what may differ (rule 1 of section 12): a formula, where the study's arrays hold other stocks or sessions beside the day; its last bits follow from them
+MAY_DIFFER = ("formulas, in the year", "formulas, the day alone")
+
+
+def not_allowed(found: Mapping[str, Mapping]) -> list[str]:
+    """The parts of a comparison in which cells differ that may not, or in which not all were compared."""
+    return [name for name, one in found.items() if one["different"] and name not in MAY_DIFFER or one["cells"] != one["expected"]]
+
+
 def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plain, columns: inputs.Inputs, wanted: Wanted, device: str = "cpu") -> dict[str, dict]:
-    """The inputs of an evening against what the study has stored for that day. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
+    """The inputs of an evening against what the study has stored for that day. ``wanted`` is what the study reads; a day with other columns or formulas, or in another order, is refused.
+    Each part says how many cells were compared and how many the study has of them. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
 
     The study stores no value of a formula. They are computed here from its store: in one array with the sessions of their year, as its scores were made from them (``in the year``), and for
     the day alone on the stocks of the study (``the day alone``) and on those of the evening (``the day and its stocks alone``). A number that is another only against the first comes from the
@@ -232,6 +247,8 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
     at, row = int(store.sessions.get_loc(when)), store.symbols.get_indexer(pd.Index(day["symbols"]))
     if (row < 0).any():
         raise ValueError("the evening has a stock that the study lacks")
+    if (mine := list(day["names"])) != wanted.names:
+        raise ValueError(f"the evening has not the columns of the study in their order: it lacks {sorted(set(wanted.names) - set(mine))} and has {sorted(set(mine) - set(wanted.names))} besides")
     later, one = np.setdiff1d(np.arange(len(store.symbols)), row), np.array([at])
     universe, factors, names = np.asarray(store["universe"][:, at]), len(wanted.library), [c["name"] for c in wanted.columns]
     out = {"universe": unlike(universe[row][None], day["universe"][None], ["universe"]), "industry": unlike(np.asarray(store["industry"][:, at])[row][None], day["industry"][None], ["industry"]),
@@ -246,7 +263,10 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
             x = model.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
             out[name] = unlike(x[:, its], day["own"][factors:], wanted.texts)
     there = int(universe[later].sum()) + int(np.isfinite(np.asarray(store["close"][:, at])[later]).sum())
-    return {**out, "stocks the evening does not know": {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}}
+    out["stocks the evening does not know"] = {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}
+    lines = {"universe": 1, "industry": 1, "library": factors, "columns of 甲 to 丁 and flags": len(names), "states": len(inputs.STATE_COLUMNS), "fields of the day": len(UNITS), "bars of sixty days": len(nets.BARS) * nets.LOOK_BACK}
+    known = known_by(store, at)
+    return {name: {**one, "expected": (len(store.symbols) - known) * 2 if name.startswith("stocks") else known * lines.get(name, len(wanted.texts))} for name, one in out.items()}
 
 
 # -- a fitted model that is kept ------------------------------------------------------------------------
@@ -388,4 +408,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "Kept", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "may_read", "names_of", "score", "scores_of_year", "taking", "unlike"]
+__all__ = ["GROUPS", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "score", "scores_of_year", "taking", "unlike"]
