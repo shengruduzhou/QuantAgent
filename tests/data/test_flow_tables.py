@@ -1120,6 +1120,20 @@ def test_the_first_session_of_a_check_may_be_measured_by_what_is_stored_of_it(ch
     assert check()[0] == 0
 
 
+@pytest.mark.parametrize("at", ["23:30:00", "next"])
+def test_a_check_is_no_reading_of_the_evening(check, tonight, tmp_path, at):
+    """Run when the evening is settled, or after it ended: the evening stays what it was, and nothing is asked again."""
+    rows = {**_all_rows(NEXT), "margin": [row for day in _before_all(NEXT) for row in _evening_rows("margin", day, MANY, RZYE=1.0)]}
+    before = _evening(tonight, rows, NEXT)[1]["tables"]
+    at = f"{NEXT} {at}" if at != "next" else "2024-10-15 11:00:00"
+    assert check(lambda row: {**row, "RZYE": 2.0}, at=at)[0] == 0
+    code, said, vendor = tonight(rows, f"{at[:10]} 23:59:00", NEXT)
+    assert code == 0 and not vendor.asked and said["tables"] == before
+    assert len({path.name.split("_")[1] for path in (tmp_path / "out").glob("*/*.json.gz")} & {"margin", "margin-whole"}) == 2
+    one = _evening(tonight, {**_all_rows("2024-10-15"), "margin": [{**row, "RZYE": 2.0} for row in rows["margin"]] + _evening_rows("margin", NEXT, MANY)}, "2024-10-15")[1]["tables"]["margin"]
+    assert one["settled"] and any("_margin-whole_2024-09-02_" in path for path in one["files"])        # it goes on with the next one
+
+
 def test_a_check_is_held_against_the_newest_of_several_judged_answers(check):
     def priced(at, price):
         said = check(lambda row: {**row, "RZYE": price} if (row["SCODE"], row["DATE"][:10]) == ("600003", LAST) else row, at=f"{NEXT} {at}")[1]
@@ -1132,7 +1146,7 @@ def test_what_a_check_found_goes_on_with_the_next_evening_and_only_once(check, t
     _, _, _, margin, days = check(lambda row: {**row, "RZYE": 2.0} if row["DATE"][:10] == "2024-09-02" else row)
     one = _evening(tonight, {**_all_rows(NEXT), "margin": margin}, NEXT)[1]["tables"]["margin"]
     assert one["complete"] and one["settled"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == SINCE
-    named = sorted(path.split("_margin_")[1][:10] for path in one["files"])
+    named = sorted(re.search(r"_margin(?:-whole)?_([\d-]+)_", path).group(1) for path in one["files"])
     assert named == days and all(one["sessions"][day]["published"] for day in days)
     after = "2024-10-15"
     rows = _all_rows(after)

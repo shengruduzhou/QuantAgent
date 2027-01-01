@@ -89,6 +89,7 @@ HOST_LOCK = FLOWS / ".datacenter-web.eastmoney.com.lock"
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
 ACCESS = "access_log.jsonl"
+OF_A_CHECK = "margin-whole"                      # in the names of the answers of a monthly check: they are no readings of an evening
 MEASURED_FROM = 5                                # sessions before the 70 days of a check, of which the newest stored one measures the first
 ASKED_AGAIN = 20                                 # sessions of margin that ``again`` asks for
 AHEAD = pd.Timedelta(days=15)                    # notices that are public on an evening may be dated so much later: no row of them is used, only when it was entered
@@ -322,7 +323,8 @@ class Evening:
             if len(self.held) == len(TABLES):
                 break
         checks = [read_down(path) for path in sorted(out.glob("*/*_whole_*.json")) if path.name[:10] <= f"{day.date()}"]
-        self.check = max((check for check in checks if check["complete"]), key=lambda check: pd.Timestamp(check["began"]), default=None)
+        checks = [check for check in checks if check["complete"] and pd.Timestamp(check["began"]) < china(day, EVENING_FROM)]      # a later one goes on with the next evening
+        self.check = max(checks, key=lambda check: pd.Timestamp(check["began"]), default=None)
         #: its files go on until an evening with a whole reading has handed them on
         self.new_check = self.check is not None and self.held.get("margin", {}).get("checked whole") != self.check["began"]
         #: sessions of margin that lie further back than an evening reads, and that it therefore can only name
@@ -492,9 +494,9 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
         old, why = held(d), ""
         then = stored(old, "margin")["rows"] if old else []
         try:
-            one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", stamp)
+            one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_{OF_A_CHECK}", stamp)
             if not old:                              # nobody has stored it: an earlier reading takes its place
-                earlier = [found for path in out.glob(f"*/*_margin_{d}_*.json.gz") if (found := written(path, "margin")).ended + APART <= one.began]
+                earlier = [found for path in out.glob(f"*/*_margin*_{d}_*.json.gz") if (found := written(path, "margin")).ended + APART <= one.began]
                 if earlier:
                     first = max(earlier, key=lambda found: found.began)
                     old, then = first.path, first.rows
@@ -505,7 +507,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
                 why = f"{len(gone)} rows of the reading before are gone and {came} came"
                 again_from = one.ended + APART
             elif gone:                               # read twice in a row: does the source say the same again?
-                one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", f"{int(stamp) + 1:06d}")
+                one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_{OF_A_CHECK}", f"{int(stamp) + 1:06d}")
                 again, changed, came = matched(table, then, one.rows)
                 if sorted(named(table, row) for row in again) != sorted(named(table, row) for row in gone):
                     why = "two readings lack other rows"
