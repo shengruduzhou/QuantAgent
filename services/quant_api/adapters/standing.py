@@ -54,7 +54,7 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                              (("family", "同类试验"), ("library", "全部试验"))),
     # the rounds of the factor study: ALPHA_C33, section 7 of its registration
     "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
-    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "比对照高 {0} 个百分点（扣除成本后；这个差没有算区间）", (("value", ""),)),
+    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "扣除成本后比对照高 {0} 个百分点；这个差没有算区间", (("value", ""),)),
     "dsr": ("相对对照的 Sharpe，扣除“试得越多越容易碰上好成绩”之后，仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
     "losing_years": ("输给对照的年份不超过四成（2025 年只到 8 月）", "占 {0}%", (("value", ""),)),
     "other_days": ("换四种调仓日重做，多赚的中位数至少是主结果的六成", "是主结果的 {0}%", (("value", ""),)),
@@ -62,7 +62,7 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "cost_decay": ("滑点从 0.08% 升到 0.15%，年化收益最多少四成", "少了原来的 {0}%", (("value", ""),)),
     "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照（对照也按 0.15%）", "比对照高 {0} 个百分点", (("value", ""),)),
     "turnover": ("每天的换手不超过净值的 35%", "换手 {0}%", (("value", ""),)),
-    "holding": ("1 ÷ 日换手（买卖合计）不少于 3 天", "平均约持有 {0} 个交易日（按登记的算法，1 ÷ 日换手，得 {1}，要求不少于 3）", (("value", ""),)),
+    "holding": ("1 ÷ 日换手（买卖合计）不少于 3 天", "平均约持有 {0} 个交易日；登记的算法，1 ÷ 日换手，得 {1}", (("value", ""),)),
     "median_fall": ("单个自然年之内的最大回撤，各年的中位数不超过 20%", "回撤 {0}%", (("value", ""),)),
     "worst_fall": ("单个自然年之内的最大回撤，最差的一年不超过 30%", "回撤 {0}%", (("value", ""),)),
     "industry": ("名单里没有一个行业超过三成", "最大的占 {0}%", (("value", ""),)),
@@ -262,7 +262,7 @@ def _figure(item: dict[str, Any], key: str) -> str | None:
 
 
 #: The same two quantities where the run is below its comparison: never "higher by −3".
-_BELOW = {"growth_10_above": "比对照低 {0} 个百分点（扣除成本后；这个差没有算区间）", "above_at_15_bps": "比对照低 {0} 个百分点"}
+_BELOW = {"growth_10_above": "扣除成本后比对照低 {0} 个百分点；这个差没有算区间", "above_at_15_bps": "比对照低 {0} 个百分点"}
 
 
 def _worded(name: str, value: float) -> str | None:

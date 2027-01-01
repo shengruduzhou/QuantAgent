@@ -285,7 +285,7 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   const excess = { point: 2.26, low: -6.9, high: 10.63 };
   serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
   const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+2.26价量因子选股，回测：未通过，无法判定。95% 区间 −6.90 至 +10.63。每年 10 个百分点的目标按两个年化收益之差判断，不看这个数。"));
+  await waitFor(() => expect(tile).toHaveTextContent(/\+2\.26价量因子选股，回测：未通过，无法判定。95% 区间 −6\.90 至 \+10\.63。$/)); // short: the panel below says the rest
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
   const region = screen.getByRole("region", { name: "研究结论" });

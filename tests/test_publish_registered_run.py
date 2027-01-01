@@ -242,7 +242,7 @@ def test_the_factor_study_shows_every_condition_in_plain_words(home: Path) -> No
     assert [item["passed"] for item in judged["criteria"]] == [True, False, *(gate["pass"] for gate in gates.values())]
     measured = {item["id"]: item["measured"] for item in judged["criteria"]}
     assert len(measured) == 16 and None not in measured.values()
-    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("比对照高 6.50 个百分点（扣除成本后；这个差没有算区间）", "约 4.57 亿元", "最少 196 只", "换手 2.14%")
+    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("扣除成本后比对照高 6.50 个百分点；这个差没有算区间", "约 4.57 亿元", "最少 196 只", "换手 2.14%")
     assert judged["measure"] == f"每日对数收益之差的平均，乘以 {publish.alpha_result.SESSIONS}"
     words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"] + [judged["measure"]]
     assert [text for text in words if CHINESE.search(translate(text))] == []
@@ -383,7 +383,7 @@ def test_a_round_that_lost_shows_its_difference_and_no_share_of_a_loss(home: Pat
     register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
     publish.main(["ALPHA_C33"])
     shown = {item["id"]: item["measured"] for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
-    assert shown["growth_10_above"] == "比对照低 1.20 个百分点（扣除成本后；这个差没有算区间）" and shown["other_days"] == "主结果没有多赚，无从比较"
+    assert shown["growth_10_above"] == "扣除成本后比对照低 1.20 个百分点；这个差没有算区间" and shown["other_days"] == "主结果没有多赚，无从比较"
     assert not CHINESE.search(translate(shown["growth_10_above"]) + translate(shown["other_days"]))
 
 
@@ -1014,10 +1014,10 @@ def test_who_asks_while_the_files_are_walked_waits_and_a_walk_that_failed_is_tri
 
 
 @pytest.mark.parametrize("name, item, said", [
-    ("growth_10_above", {"pass": False, "value": -3.54}, "比对照低 3.54 个百分点（扣除成本后；这个差没有算区间）"),
-    ("growth_10_above", {"pass": False, "value": 3.54}, "比对照高 3.54 个百分点（扣除成本后；这个差没有算区间）"),
+    ("growth_10_above", {"pass": False, "value": -3.54}, "扣除成本后比对照低 3.54 个百分点；这个差没有算区间"),
+    ("growth_10_above", {"pass": False, "value": 3.54}, "扣除成本后比对照高 3.54 个百分点；这个差没有算区间"),
     ("above_at_15_bps", {"pass": False, "value": -0.22}, "比对照低 0.22 个百分点"),
-    ("holding", {"pass": True, "value": 16.72}, "平均约持有 33 个交易日（按登记的算法，1 ÷ 日换手，得 16.72，要求不少于 3）"),
+    ("holding", {"pass": True, "value": 16.72}, "平均约持有 33 个交易日；登记的算法，1 ÷ 日换手，得 16.72"),
     ("capacity", {"pass": True, "value": 122.48}, "约 1.22 亿元"),
     ("capacity", {"pass": False, "value": 12.5}, "约 1,250 万元"),
 ])
