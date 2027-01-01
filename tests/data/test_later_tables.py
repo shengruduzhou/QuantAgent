@@ -225,7 +225,7 @@ def prices() -> tuple[pd.Series, pd.DataFrame]:
 
 
 def factors(*rows) -> pd.DataFrame:
-    return pd.DataFrame(rows, columns=["symbol", "effective_date", "hfq_factor"]).astype({"effective_date": "datetime64[ns]", "hfq_factor": float}).assign(source="x")
+    return pd.DataFrame(rows, columns=["symbol", "effective_date", "hfq_factor"]).astype({"effective_date": "datetime64[ns]", "hfq_factor": float}).assign(source="x", quality_status="OK")
 
 
 NIGHTS = pd.bdate_range("2025-05-20", "2025-06-30")
@@ -246,8 +246,8 @@ def made_up(*rows, source: str) -> pd.DataFrame:
     return factors(*rows).rename(columns={"hfq_factor": "step"}).assign(source=source)
 
 
-def tonight(before: later.Before, page: pd.DataFrame, asked=("b",), unread=None, given=None, terms=(("b", "2025-06-06", 0.5, 0.0),), incomplete: str = "") -> later.Steps:
-    return later.steps_of_tonight(before, page, unread or {}, given if given is not None else made_up(source="x"), later.references(*prices()), list(asked), paid(*terms), incomplete, TO, NIGHTS, "captured", "read")
+def tonight(before: later.Before, page: pd.DataFrame, asked=("b",), unread=None, given=None, terms=(("b", "2025-06-06", 0.5, 0.0),), incomplete: str = "", closes=None) -> later.Steps:
+    return later.steps_of_tonight(before, page, unread or {}, given if given is not None else made_up(source="x"), later.references(*(closes or prices())), list(asked), paid(*terms), incomplete, TO, NIGHTS, "captured", "read")
 
 
 #: every ex-day of 2017 to 2025 on which our vendor's step is not that of the exchange: (stock, ex-day, last close, reference price of the exchange, cash and new shares per share in our dividend table)
@@ -390,10 +390,58 @@ def test_a_stand_in_goes_on_below_a_step_of_the_vendor():
     assert made.ex_days[["treated", "first_seen", "retrieved_at"]].values.tolist() == [["stand-in", EX, "read"]]
 
 
-def test_a_step_that_the_vendor_shows_for_a_neighbouring_day_is_not_counted_twice():
-    page = factors(("b", D("2020-01-01"), 1.0), ("b", PREVIOUS, 1.1))
-    made = tonight(before_tonight(OURS, ex_rows(("b", EX, "stand-in"))), page)
-    assert made.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 20 / 19.5]) and made.said["the vendor has the step on another day"] == {f"b {EX.date()}": str(PREVIOUS.date())}
+STILL = pd.Series({"a": 10.0, "b": 19.5, "c": 30.0}), prices()[1]                                                          # an evening on which no previous close of b moved
+NEXT = NIGHTS[NIGHTS > EX][0]
+LAST = NIGHTS[NIGHTS < EX][-1]
+CALM = {"closes": STILL, "terms": ()}
+
+
+def waiting(*pages, steps=OURS, treated="stand-in", **how) -> later.Steps:
+    """The evening of TO with a stand-in of 10 per cent for the ex-day EX, and a page of the vendor."""
+    return tonight(before_tonight(steps, ex_rows(("b", EX, treated))), factors(("b", D("2020-01-01"), 1.0), *(("b", d, x) for d, x in pages)), **CALM | how)
+
+
+@pytest.mark.parametrize("day", [LAST, NEXT])
+def test_a_step_on_the_session_beside_the_ex_day_is_the_same_event(day):
+    """Third supplement, (2): it counts once."""
+    made = waiting((day, 1.08))
+    assert made.factors.empty and not made.since and made.ex_days["treated"].tolist() == ["stand-in"] and made.known["b"] == TO and made.said["the vendor has the step on another day"] == {f"b {EX.date()}": str(day.date())}
+
+
+@pytest.mark.parametrize("pages, terms, settles", [
+    (((NEXT, 1.0449),), (), False), (((NEXT, 1.0451),), (), True),                                                          # 5 per cent of the stand-in
+    (((NEXT, 1.1),), (("b", NEXT, 0.0, 0.0),), False),                                                                      # the dividend table has an ex-day of its own there
+    (((LAST, 1.1), (NEXT, 1.21)), (), False)])                                                                              # both sessions beside it
+def test_a_step_on_another_day_counts_as_the_same_only_within_the_bounds(pages, terms, settles):
+    made = waiting(*pages, terms=terms)
+    assert (made.ex_days["treated"].tolist() == ["stand-in"]) == settles and (made.known["b"] == TO) == settles
+    if not settles:
+        assert made.factors.empty and not made.since and "unresolved" in made.ex_days["treated"].tolist()                    # the stand-in stays and nothing of the vendor's is counted
+
+
+def test_a_step_beside_the_ex_day_is_not_the_same_while_the_dividend_table_is_not_complete():
+    assert waiting((NEXT, 1.1), incomplete="a page").ex_days["treated"].tolist() == ["unresolved"]
+
+
+def test_the_vendor_may_have_tonights_step_on_the_session_before_or_after():
+    same = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", PREVIOUS, 20 / 19.4)))
+    assert same.factors["source"].tolist() == ["exchange previous close"] and same.ex_days["treated"].tolist() == ["stand-in"] and same.known["b"] == TO
+    other = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", PREVIOUS, 1.2)))
+    assert other.factors["source"].tolist() == ["exchange previous close"] and other.ex_days["treated"].tolist() == ["unresolved"] and other.known["b"] == PREVIOUS             # the stand-in counts, and nobody buys
+    bare = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", PREVIOUS, 20 / 19.5)), terms=())
+    assert bare.factors.empty and "there is no stand-in to compare it with" in bare.ex_days["reason"].iloc[0]
+
+
+def test_a_step_of_tonight_without_a_move_of_the_price_waits():
+    """The vendor has the step a session before the exchange: tonight it does not count, tomorrow the exchange has it."""
+    early = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 1.1)), **CALM)
+    assert early.factors.empty and early.ex_days[["ex_date", "treated"]].values.tolist() == [[TO, "unresolved"]] and "did not move" in early.ex_days["reason"].iloc[0]
+    small = tonight(before_tonight(), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 1.0002)), **CALM)
+    assert small.factors["hfq_factor"].tolist() == pytest.approx([3.0006]) and not len(small.ex_days)                      # less than a fen: no price shows it
+    before = later.Before(TO, *(getattr(before_tonight(ex_days=early.ex_days), x) for x in ("rows", "master", "factors", "dividends", "ex_days")))
+    page = factors(("b", D("2020-01-01"), 1.0), ("b", TO, 20 / 19.5))
+    made = later.steps_of_tonight(before, page, {}, made_up(source="x"), later.references(*prices()), ["b"], paid(("b", "2025-06-09", 0.5, 0.0)), "", D("2025-06-09"), NIGHTS, "captured", "read")
+    assert made.factors["effective_date"].tolist() == [D("2025-06-09")] and made.ex_days["treated"].tolist() == ["known since", "stand-in"] and made.known["b"] == D("2025-06-09")
 
 
 def test_a_step_that_the_vendor_has_is_not_taken_from_the_errata():

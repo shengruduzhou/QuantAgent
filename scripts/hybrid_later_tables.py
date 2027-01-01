@@ -852,12 +852,13 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     (pages, no_factors), (table, no_records) = (whole_pages(vendor, kind, asked, stored, when, day) for kind, stored, when in (("adjust_factors", before.factors, "effective_date"), ("dividends", before.dividends, "ex_date")))
     factors, records = (x.frame if len(x.frame) else stored.iloc[:0] for x, stored in ((pages, before.factors), (table, before.dividends)))
     window = records[(records["ex_date"] > before.session) & (records["ex_date"] <= day)]
-    announced = before.dividends[(before.dividends["ex_date"] > before.session) & (before.dividends["ex_date"] <= day) & before.dividends["symbol"].isin([s for s, x in no_records.items() if x.startswith("not read")])]
+    unread_table = before.dividends[before.dividends["symbol"].isin([s for s, x in no_records.items() if x.startswith("not read")])]
+    announced = unread_table[(unread_table["ex_date"] > before.session) & (unread_table["ex_date"] <= day)]
     new = together(window, announced)
     given = together(errata_factors(wrong[wrong["symbol"].isin(asked)]), notices_tonight(no_factors, past, before.session, day))
     captured = f"{later.moments(evidence['available_at']).min():%Y-%m-%dT%H:%M:%S}+08:00"
     incomplete = table.why or ("it was read before 22:00" if asked_at < day + later.LATEST else "")
-    made = later.steps_of_tonight(before, factors, {s: x for s, x in no_factors.items() if x.startswith("not read")}, given, pair, asked, new, incomplete, day, sessions, captured, in_china(asked_at))
+    made = later.steps_of_tonight(before, factors, {s: x for s, x in no_factors.items() if x.startswith("not read")}, given, pair, asked, together(records, unread_table), incomplete, day, sessions, captured, in_china(asked_at))
 
     # the terms of an ex-day that is not settled may have come or changed since
     open_days = before.ex_days.loc[before.ex_days["treated"].ne(later.KNOWN), ["symbol", "ex_date"]]
