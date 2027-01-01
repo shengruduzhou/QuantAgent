@@ -448,7 +448,7 @@ def _tries(s) -> list:
 
 
 def test_an_evening_with_a_list_is_computed_again_and_gives_every_bit(list_of, monkeypatch, capsys):
-    """Rule (4): the same inputs as often as one likes, and nothing is written but the try; other inputs never; and if the same gave something else, that stops it."""
+    """Rule (4): the same inputs as often as one likes, and nothing is written but the try; other inputs never."""
     s = list_of
     s.list()
     folder = s.book / "lists" / s.day
@@ -457,23 +457,99 @@ def test_an_evening_with_a_list_is_computed_again_and_gives_every_bit(list_of, m
     s.list()
     assert "every bit as it was written" in capsys.readouterr().out and {p.name: hash_file(p) for p in folder.iterdir()} == was and len(program.lists.Book(s.book).entries()) == 1
     program.main(["ask", "--inputs", str(s.out), "--book", str(s.book)])
-    assert _tries(s) == [("list", "MAY BE SCORED"), ("list", "SCORED"), ("list", "MAY BE SCORED"), ("ask", "MAY BE SCORED")]
+    assert _tries(s) == [("list", "MAY BE SCORED"), ("list", "SCORED"), ("list", "MAY BE SCORED"), ("list", "THE SAME AGAIN"), ("ask", "MAY BE SCORED")]
+    (same,) = [e for e in program.lists.Book(s.book).tries(pd.Timestamp(s.day)) if e["verdict"] == "THE SAME AGAIN"]
+    assert same["metrics"] == {"sha256": {name: digest for name, digest in was.items() if name != "list.json"}, "inputs": hash_file(s.out / "inputs.npz"), "model": hash_file(s.tmp / "kept/manifest.json")}
     assert sorted(p.name for p in s.book.iterdir() if p.is_dir()) == ["lists"]                                       # what was made for the comparison is gone
-    score = program.evening.score
-    with monkeypatch.context() as patch:
-        patch.setattr(program.evening, "score", lambda *a: ((got := score(*a))[0].assign(score=got[0]["score"] + 1e-9), got[1]))
-        with pytest.raises(SystemExit, match="the same inputs gave other scores than the first time"):
-            s.list()
-    with monkeypatch.context() as patch:
-        patch.setattr(program.lists, "the_list", lambda day, table, held, was=program.lists.the_list: was(day, table, held).iloc[::-1])
-        with pytest.raises(SystemExit, match="the same inputs gave another one"):
-            s.list()
     with np.load(s.out / "inputs.npz") as stored:
         _inputs(s, beta=stored["beta"] * 1.01)
     for command in (["ask"], ["score", "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "scored"), "--device", "cpu"], ["list", "--model", str(s.tmp / "kept"), "--device", "cpu"]):
         with pytest.raises(SystemExit, match="has been scored with other inputs"):
             program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
     assert {p.name: hash_file(p) for p in folder.iterdir()} == was and not (s.tmp / "scored").exists()
+
+
+def _other_scores(patch):
+    """The last bit of one number of the second computation is another one."""
+    def score(*a, real=program.evening.score):
+        table, parts = real(*a)
+        first_ = table["score"].to_numpy().copy()
+        first_[0] = np.nextafter(first_[0], 9)
+        return table.assign(score=first_), parts
+
+    patch.setattr(program.evening, "score", score)
+
+
+def _another_list(patch):
+    patch.setattr(program.lists, "the_list", lambda day, table, held, real=program.lists.the_list: real(day, table, held).iloc[::-1])
+
+
+def _no_list(patch):
+    patch.setattr(program.lists, "the_list", lambda *a: (_ for _ in ()).throw(program.lists.NoList("none")))
+
+
+@pytest.mark.parametrize(("change", "differ", "first_"), [(_other_scores, ["scores.parquet"], "LIST"), (_another_list, ["list.parquet"], "LIST"), (_no_list, ["list.parquet"], "LIST"), (_other_scores, ["scores.parquet"], "NO LIST WITHIN THE LIMITS")])
+def test_a_second_computation_with_another_result_makes_the_evening_void(list_of, monkeypatch, change, differ, first_):
+    """Rule (1): not the same means void. The files of the first stay, one line behind the list's says so, nothing takes it back, and the next list goes on from the one before."""
+    s, say = list_of, list_of.tmp / "say.json"
+    with monkeypatch.context() as patch:
+        if first_ != "LIST":
+            _no_list(patch)
+            with pytest.raises(SystemExit) as ended:
+                s.list()
+            assert ended.value.code == 7
+        else:
+            s.list()
+        folder = s.book / "lists" / s.day
+        was = {p.name: hash_file(p) for p in folder.iterdir()}
+        change(patch)
+        with pytest.raises(SystemExit, match="gave another result .*is void") as ended:
+            program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu", "--say", str(say)])
+    book = program.lists.Book(s.book)
+    made, void = book.entries()
+    told = void["metrics"]
+    assert ended.value.code == 8 and [made["verdict"], void["verdict"]] == [first_, "VOID"] and void["window"] == made["window"] == {"signal": s.day} and void["previous_hash"]
+    assert set(told) == {"sha256", "again", "which differ", "why", "inputs", "model"} and told["sha256"] == was == {p.name: hash_file(p) for p in folder.iterdir()} and told["which differ"] == differ
+    assert {name for name in {*was, *told["again"]} - {"list.json"} if told["again"].get(name) != was.get(name)} >= set(differ) and told["again"]["contributions.parquet"] == was["contributions.parquet"]
+    assert set(told["why"]) == {"zh", "en"} and "同一份输入" in told["why"]["zh"] and program.read_json(say)["against"] == [told["why"]] and told["inputs"] == hash_file(s.out / "inputs.npz")
+    assert book.of(pd.Timestamp(s.day))["verdict"] == "VOID" and book.last(s.store.sessions[s.store.sessions > s.day][4]) == (None, [])
+    assert _tries(s)[-1] == ("list", "REFUSED") and not list(s.book.glob(".again*"))
+    for command in (["list", "--model", str(s.tmp / "kept"), "--device", "cpu"], ["score", "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "scored"), "--device", "cpu"], ["ask"]):           # a third time, and the first result again
+        with pytest.raises(SystemExit, match="is void: the same inputs, computed once more, had given another result") as ended:
+            program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
+        assert ended.value.code == 8
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == [first_, "VOID"] and was == {p.name: hash_file(p) for p in folder.iterdir()} and "THE SAME AGAIN" not in [v for _, v in _tries(s)]
+
+
+def test_an_evening_that_was_only_scored_can_be_void_too(list_of, monkeypatch):
+    """There is no line of a list behind which it could stand; then it stands among the tries, and the evening gets no list."""
+    s = list_of
+    score = lambda out: program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--out", str(s.tmp / out), "--device", "cpu"])  # noqa: E731
+    score("one")
+    with monkeypatch.context() as patch:
+        _other_scores(patch)
+        with pytest.raises(SystemExit, match="gave another result .*is void"):
+            score("two")
+    (void,) = [e for e in program.lists.Book(s.book).tries(pd.Timestamp(s.day)) if e["verdict"] == "VOID"]
+    assert set(void["metrics"]) == {"sha256", "again", "which differ", "why", "inputs", "model"} and void["metrics"]["which differ"] == ["scores.parquet"] and not (s.tmp / "two").exists()
+    with pytest.raises(SystemExit, match="is void") as ended:
+        s.list()
+    assert ended.value.code == 8 and program.lists.Book(s.book).entries() == [] and program.lists.Book(s.book).of(pd.Timestamp(s.day)) is None
+
+
+def test_a_run_that_is_stopped_after_the_line_void_leaves_the_evening_void(list_of, monkeypatch):
+    """Killed before it could say so: the line is there, and the next run reads it."""
+    s = list_of
+    s.list()
+    with monkeypatch.context() as patch:
+        _other_scores(patch)
+        patch.setattr(program, "turned_down", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            s.list()
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST", "VOID"] and _tries(s)[-1] == ("list", "MAY BE SCORED")
+    with pytest.raises(SystemExit, match="is void") as ended:
+        s.list()
+    assert ended.value.code == 8 and _tries(s)[-1] == ("list", "REFUSED") and len(program.lists.Book(s.book).entries()) == 2
 
 
 def test_a_refused_evening_may_be_asked_again_with_more_data(list_of):

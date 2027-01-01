@@ -24,6 +24,9 @@ FIRST_SIGNAL_DAY = pd.Timestamp("2019-01-08")
 BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
 FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
+#: rule (1): the same inputs computed once more must give every bit again, and an evening for which they did not is void. Among the lists a second line of the evening, after the one above; among the tries
+#: for one that was scored and has no line there yet. ``SAME``: among the tries, a second computation that gave every file of the list again
+VOID, SAME = "VOID", "THE SAME AGAIN"
 REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
 RUNTIME, PLACE_OF_THE_BOOK = Path("/home/shanhefu/QuantAgent/runtime"), "paper/hybrid_evening"       # the one folder below the first in which a book may lie
 SIZES = ("small", "middle", "large")
@@ -41,6 +44,14 @@ class Over(Refused):
 
 class NoSignalDay(Refused):
     code = 6
+
+
+class Void(Refused):
+    """``pair``: what is told of it, in Chinese and English, as it stands in the ledger."""
+
+    def __init__(self, zh: str, en: str):
+        super().__init__(en)
+        self.pair = {"zh": zh, "en": en}
 
 
 class NoBook(Refused):
@@ -128,6 +139,10 @@ class Book:
                 self._as_told(waiting, one)
                 os.replace(waiting, folder)
             self._as_told(folder, one)
+        for day in {one["window"]["signal"] for one in out}:
+            lines = [one["verdict"] for one in out if one["window"]["signal"] == day]
+            if lines[0] not in (MADE, KEPT) or lines[1:] not in ([], [VOID]):
+                raise Refused(f"{day} has the lines {', '.join(lines)} in the ledger: an evening has one of its list, or that there is none, and behind it at most one that it is void")
         return out
 
     def _waiting(self, day: str) -> Path:
@@ -138,16 +153,39 @@ class Book:
             raise Refused(f"{folder} is not what the ledger names")
 
     def last(self, before: pd.Timestamp) -> tuple[str | None, list[str]]:
-        """The day and the names of the newest list before an evening; those of an evening without a list are the ones before. None for an evening that is older than one in the ledger."""
+        """The day and the names of the newest list before an evening; those of an evening without a list, or of a void one, are the ones before. Refused for an evening that is older than one in the ledger."""
         entries = self.entries()
         if late := [e["window"]["signal"] for e in entries if e["window"]["signal"] > str(before.date())]:
             raise Refused(f"the ledger has an evening of {late[-1]} already, and {before.date()} is not after it: what is written stays")
-        made = [e["window"]["signal"] for e in entries if e["verdict"] == MADE and e["window"]["signal"] < str(before.date())]
+        made = [e["window"]["signal"] for e in self.standing() if e["window"]["signal"] < str(before.date())]
         return (made[-1], pd.read_parquet(self.at(made[-1]) / LIST)["symbol"].tolist()) if made else (None, [])
 
+    def standing(self) -> list[dict]:
+        """The lines of the lists that count: every one that was made and is not void."""
+        entries = self.entries()
+        void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
+        return [e for e in entries if e["verdict"] == MADE and e["window"]["signal"] not in void]
+
     def of(self, day: pd.Timestamp) -> dict | None:
-        """The line of an evening that has one."""
-        return next((e for e in self.entries() if e["window"]["signal"] == str(day.date())), None)
+        """The newest line of an evening that has one: its ``verdict`` is ``VOID`` when the evening is void."""
+        return next((e for e in reversed(self.entries()) if e["window"]["signal"] == str(day.date())), None)
+
+    def not_void(self, day: pd.Timestamp) -> None:
+        """Nothing takes it back: a void evening is not computed a third time."""
+        if ((line := self.of(day)) and line["verdict"] == VOID) or any(e["verdict"] == VOID for e in self.tries(day)):
+            raise Void(f"{day.date()} 这一晚已经作废：同一份输入再算一遍，结果不同。不再重算，也没有名单。", f"The evening of {day.date()} is void: the same inputs, computed once more, had given another result. It is not computed again and has no list.")
+
+    def void(self, day: pd.Timestamp, now: pd.Timestamp, what: str, git: str, was: Mapping[str, str], again: Mapping[str, str], about: Mapping) -> None:
+        """The second computation gave other files: one line says so, the files of the first stay as they are, and the program ends. ``was`` and ``again``: sha256 by file of the two computations."""
+        differ, line = sorted(name for name in {*was, *again} if was.get(name) != again.get(name)), self.of(day)
+        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(differ)}）。{day.date()} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
+                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(differ)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
+        said = {"again": dict(again), "which differ": differ, "why": pair, **about}
+        if line:
+            self.ledger.record_trial(FAMILY, f"{FAMILY}:{day.date()}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(said), {"signal": str(day.date())}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
+        else:
+            self.tried(day, now, what, VOID, git, {"sha256": dict(was), **said})
+        raise Void(**pair)
 
     def as_at_first(self, by: Mapping[str, str]) -> None:
         """The figures that rule 3 goes by, the text of the rules and the model are those of the first evening of the book as long as there is a book. ``by``: the sha256 of each, by its name."""
@@ -208,4 +246,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SCORED", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "still", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "Void", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "still", "the_list"]

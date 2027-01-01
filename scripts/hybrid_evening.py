@@ -23,7 +23,8 @@
            1 at the end when more places have moved than rule 1 allows
   list     --model KEPT --inputs DAY --book FOLDER
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
-           evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day
+           evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
+           with the same files the ledger gets a line THE SAME AGAIN (among the tries), with another one the line VOID (among the lists): from then on the evening counts as one without a list
   late     --inputs DAY --more FILE --book FOLDER
            after the next complete fetch: for how many stocks the trades of large shareholders that were entered late change the columns of the evening of the last list; the list stays
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
@@ -40,7 +41,7 @@ How inputs, ask, score and list end, for the command that runs the evening:
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
   8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; other reference figures, rules or
      model than those of the first list, or than those that were committed; another machine than that of the model; other registered files than those of its study; other inputs than those that were
-     scored, other scores from the same inputs; a time that is later than now; no book, another folder than <runtime>/paper/hybrid_evening, or one of whose folders and lines one is missing
+     scored; the same inputs gave another result, and the evening is void; a time that is later than now; no book, another folder than <runtime>/paper/hybrid_evening, or one of whose folders and lines one is missing
 
 Every refusal of an evening after the study is a line in the ledger of its book, but for one: a folder that may not be the book gets none.
 
@@ -518,6 +519,8 @@ REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入
 
 
 def refusal(why: evening.Refused) -> rules.Answer:
+    if isinstance(why, lists.Void):
+        return rules.Answer((rules.Reason(**why.pair),), (), ())
     zh, en = MEANS[why.code]
     return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
 
@@ -593,6 +596,7 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
         raise evening.Refused("an evening after the study needs --book: every try is written down there")
     book, by = the_book(args.book) if later else lists.Book(args.book), {"reference figures": hash_file(args.reference), "text of the rules": hashlib.sha256(rules_text().encode()).hexdigest()}
     book.as_at_first(by | ({"model": hash_file(args.model / MANIFEST)} if args.model else {}))
+    book.not_void(when)
     book.same_inputs(when, said["files"][DAY])
     say(found := answer(args, said, day))
     write_answer(args, said["day"], found)
@@ -715,7 +719,7 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if book:
         when, own = pd.Timestamp(said["day"]), {name: hash_file(folder / name) for name in (SCORES, PARTS_OF)}
         if (theirs := book.same_inputs(when, said["files"][DAY])) not in (None, own):
-            raise evening.Refused("the same inputs gave other scores than the first time; nothing was written")
+            book.void(when, now(), args.command, current_git_hash(), theirs, own, {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)})
         if theirs is None:
             lists.still(when, sessions(), now())
             book.tried(when, now(), args.command, lists.SCORED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "sha256": own, **by})
@@ -748,8 +752,8 @@ def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before:
     between = [str(d.date()) for d in days[(days > pd.Timestamp(before)) & (days < day)]] if before else []
     return [rules.Reason("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
                          "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
-            rules.Reason(f"模型只学到 {learnt.date()}，离今晚 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
-                         f"The model learned up to {learnt.date()}, {gap} sessions before tonight; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
+            rules.Reason(f"模型只学到 {learnt.date()}，离这份名单的晚上 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
+                         f"The model learned up to {learnt.date()}, {gap} sessions before the evening of this list; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
             rules.Reason("供应商晚录的增减持未计入。", "Trades of large shareholders that the source enters late are not counted."),
             rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
             rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
@@ -783,8 +787,10 @@ def cmd_list(args: argparse.Namespace) -> None:
         except lists.NoList as impossible:
             verdict, why, names = lists.KEPT, {"zh": f"没有一份名单能满足全部限制，上一份名单不变。程序的原话：{impossible}", "en": f"No list is within all the limits, and the last one stays. In the program's words: {impossible}"}, None
         if there:
-            if {p.name: hash_file(p) for p in work.iterdir()} | {"list.json": there["metrics"]["sha256"]["list.json"]} != there["metrics"]["sha256"]:
-                raise evening.Refused(f"{when.date()} has its list, and the same inputs gave another one; what is written stays")
+            was, again, same = {name: digest for name, digest in there["metrics"]["sha256"].items() if name != "list.json"}, {p.name: hash_file(p) for p in work.iterdir()}, {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)}
+            if again != was:
+                book.void(when, now(), args.command, current_git_hash(), was, again, same)
+            book.tried(when, now(), args.command, lists.SAME, current_git_hash(), {"sha256": again, **same})
             print(f"{book.at(said['day'])}: computed again, every bit as it was written", usage(started), flush=True)
             return ended(verdict)
         new = book.new(when)
@@ -810,7 +816,7 @@ def cmd_late(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     when, book = pd.Timestamp(said["day"]), the_book(args.book) if after_the_study(said) else lists.Book(args.book)
     evening.may_read(when, read_json(DECISION))
-    made = [e for e in book.entries() if e["verdict"] == lists.MADE]
+    made = book.standing()
     if not made or made[-1]["window"]["signal"] != said["day"] or made[-1]["metrics"]["inputs"] != said["files"][DAY]:
         raise evening.Refused(f"these are not the inputs of the last list of this book{', ' + made[-1]['window']['signal'] if made else ''}")
     raw = raw_tables(when, args.more)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -186,6 +187,36 @@ def test_what_an_evening_goes_by_is_that_of_the_first_list(tmp_path, what):
 def test_the_last_session_of_the_calendar_has_no_known_end():
     with pytest.raises(Refused, match="is the last session of the trading calendar"):
         lists.is_over(SESSIONS[-1], SESSIONS, NIGHT)
+
+
+def _void(book, day, again=None):
+    book.void(pd.Timestamp(day), NIGHT, "list", "git", {"list.parquet": "1"}, {"list.parquet": "2"} if again is None else again, {})
+
+
+def test_the_next_list_goes_on_from_the_newest_that_is_not_void(tmp_path):
+    book = lists.Book(tmp_path)
+    _write(book, "2027-01-07", ["a", "b"])
+    _write(book, "2027-01-14", ["a", "c"])
+    with pytest.raises(lists.Void) as why:
+        _void(book, "2027-01-14")
+    assert why.value.code == 8 and "list.parquet" in why.value.pair["zh"] and str(why.value) == why.value.pair["en"]
+    assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"]) and book.of(pd.Timestamp("2027-01-14"))["verdict"] == "VOID" and book.of(pd.Timestamp("2027-01-07"))["verdict"] == "LIST"
+    assert [e["window"]["signal"] for e in book.standing()] == ["2027-01-07"]
+    _write(book, "2027-01-21", ["a", "d"])
+    assert book.last(pd.Timestamp("2027-01-28")) == ("2027-01-21", ["a", "d"])
+    for day, void in (("2027-01-07", False), ("2027-01-14", True), ("2027-01-28", False)):
+        with pytest.raises(lists.Void, match="2027-01-14 is void") if void else nullcontext():
+            book.not_void(pd.Timestamp(day))
+
+
+@pytest.mark.parametrize("lines", [["VOID"], ["LIST", "LIST"], ["LIST", "VOID", "VOID"], ["LIST", "VOID", "LIST"]])
+def test_an_evening_has_one_line_and_at_most_one_more_that_it_is_void(tmp_path, lines):
+    book = lists.Book(tmp_path)
+    (tmp_path / "lists/2027-01-07").mkdir(parents=True)
+    for n, verdict in enumerate(lines):
+        book.ledger.record_trial(lists.FAMILY, f"x{n}", "test", "git", "config", {"signal": "2027-01-07"}, {"sha256": {}}, verdict, trials=0)
+    with pytest.raises(Refused, match="2027-01-07 has the lines"):
+        book.entries()
 
 
 def test_a_line_written_later_than_now_shows_that_the_clock_is_wrong(tmp_path):
