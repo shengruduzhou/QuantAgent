@@ -8,7 +8,7 @@ import { formatNumber, formatPercent } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { ModelResultSection } from "./ModelResult";
-import { MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified } from "./modelState";
+import { MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified, useModelResult } from "./modelState";
 import { DataTable } from "../workbench/DataTable";
 import { SegmentedTabs, TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
@@ -138,6 +138,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
 function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
   const register = useRegister();
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
+  const published = useModelResult().data?.data?.state === "published";
   return (
     <section className="atlas-surface" aria-labelledby="model-title">
       <header className="atlas-surface-header">
@@ -146,7 +147,7 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
       <div className="atlas-surface-body">
         {data ? (
           <p className="model-progress">
-            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress, status), register.isPending ? t("读研究登记中") : testedLine(status)].join(t("；"))}{t("。")}{" "}
+            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress, status), register.isPending ? t("读研究登记中") : testedLine(status, published)].join(t("；"))}{t("。")}{" "}
             <Link className="ops-link" to={MODEL_QUESTION}>{t("在研究问题里看这一项")}</Link>
           </p>
         ) : null}

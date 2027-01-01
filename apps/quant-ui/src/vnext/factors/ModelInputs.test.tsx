@@ -346,6 +346,16 @@ test.each([
   expect(await screen.findByText(said)).toBeTruthy();
 });
 
+test.each(["preparing", "running"])("a published result while the register still says %s is not given the register's old sentence", async (status) => {
+  open({ status, result: JUDGED, answer: "还没有算过任何收益。" });
+  expect(await screen.findByText("研究登记还没有更新：下面是已经发布的结果，登记里的状态和说法还是旧的。")).toBeTruthy();
+  const section = screen.getByRole("region", { name: "检验结果" }).textContent!;
+  expect(section).not.toContain("还没有算过任何收益");
+  const line = (await screen.findByText("进度：")).closest("p")!.textContent!;
+  expect(line).toContain("结果已经发布，研究登记还没有更新");
+  expect(line).not.toContain("还没有用任何收益检验过");
+});
+
 test("where the gain came from is shown when it is published", async () => {
   const one = part("left", 2, -1, 5);
   open({ status: "effective", result: { ...JUDGED, whereFrom: { state: "published", sourcePath: "runtime/research/ALPHA_C37/where_from.json", left: one, explained: 0.25,

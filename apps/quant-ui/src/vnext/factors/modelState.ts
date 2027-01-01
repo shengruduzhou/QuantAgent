@@ -1,5 +1,6 @@
 import type { QuestionStatus } from "../../api/register";
-import type { ApiResponse, ModelInputs } from "../../api/types";
+import type { ApiResponse, ModelInputs, ModelResult } from "../../api/types";
+import { useApi } from "../../hooks/useApi";
 import { t } from "../../i18n";
 
 /** While the server still reads large files, ask again shortly. */
@@ -31,6 +32,10 @@ export function programLine({ program, settings }: ModelInputs["progress"], stat
   if (status === "preparing") return settings ? t("模型程序和设置都在这份代码里；开始检验前还差：预演和登记") : t("模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、预演和登记");
   return settings ? t("模型程序和设置都在这份代码里") : t("模型程序在这份代码里");
 }
-/** An unread register says nothing either way. */
-export const testedLine = (status: QuestionStatus | undefined): string =>
-  (status === undefined ? t("读不到是否检验过") : status === "blocked" ? t("检验没有跑成") : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过") : t("检验结论见“检验结果”"));
+/** The published run of the one real test; null until there is one. */
+export const useModelResult = () => useApi<ModelResult | null>(["model-result"], "/factors/model-result", undefined, { refetchInterval: (last) => (last?.data ? false : 60_000) });
+
+/** An unread register says nothing either way. A published run is a test whatever the register still says. */
+export const testedLine = (status: QuestionStatus | undefined, published: boolean): string =>
+  (published ? (status && BEFORE_A_RESULT.has(status) ? t("结果已经发布，研究登记还没有更新") : t("检验结论见“检验结果”"))
+    : status === undefined ? t("读不到是否检验过") : status === "blocked" ? t("检验没有跑成") : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过") : t("检验结论见“检验结果”"));

@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import { useRegister, type ResearchQuestion } from "../../api/register";
 import type { Interval, ModelResult as Result } from "../../api/types";
 import { StateView } from "../../components/StateView";
-import { useApi } from "../../hooks/useApi";
 import { formatNumber, formatPercent } from "../../utils/format";
 import { GoalInterval, points } from "../dashboard/GoalInterval";
 import { trustLabel } from "../research/labels";
@@ -11,7 +10,7 @@ import { sentences, StandingChip } from "../research/standing";
 import { NOTHING_TO_DO, QUESTION } from "../runs/ResearchQuestions";
 import { DataTable } from "../workbench/DataTable";
 import { Command, Path } from "../workbench/parts";
-import { BEFORE_A_RESULT, MODEL } from "./modelState";
+import { BEFORE_A_RESULT, MODEL, useModelResult } from "./modelState";
 import { t, tx } from "../../i18n";
 
 type Published = Extract<Result, { state: "published" }>;
@@ -105,9 +104,12 @@ function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element 
 
 function Judged({ result, question, goal }: { result: Published; question: ResearchQuestion | undefined; goal: number | null }): JSX.Element {
   const { excess, contributions, lessFirstRound } = result;
+  // The register is written by hand: while it still says that nothing was tested, its sentence is the old one.
+  const behind = question !== undefined && BEFORE_A_RESULT.has(question.status);
   return (
     <>
-      <p className="model-verdict"><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}<strong>{question?.result ?? sentences(result.standingReasons)}</strong></p>
+      {behind ? <p><strong>{t("研究登记还没有更新：下面是已经发布的结果，登记里的状态和说法还是旧的。")}</strong></p> : null}
+      <p className="model-verdict"><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}<strong>{(!behind && question?.result) || sentences(result.standingReasons)}</strong></p>
       <PriceSteps found={result.priceSteps} />
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
       <p><strong>{t("每年 {0} 个百分点，95% 区间 {1}。", signed(excess.point), t("{0} 到 {1}", signed(excess.low), signed(excess.high)))}</strong></p>
@@ -130,7 +132,7 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
 
 /** The state of the one real test: not judged yet, judged, or closed without a run. */
 export function ModelResultSection(): JSX.Element {
-  const answer = useApi<Result | null>(["model-result"], "/factors/model-result", undefined, { refetchInterval: (last) => (last?.data ? false : 60_000) });
+  const answer = useModelResult();
   const register = useRegister();
   const question = register.data?.data.questions?.find(({ id }) => id === MODEL);
   const goal = register.data?.data.goal?.excessPoints ?? null;

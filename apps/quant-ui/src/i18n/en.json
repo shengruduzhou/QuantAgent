@@ -2528,5 +2528,7 @@
  "股价调整更正的记录读不了或被改过，上面的结论不能单独引用。": "The record of the price-adjustment correction cannot be read or was changed, so the answer above must not be quoted by itself.",
  "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。": "The price-adjustment correction may not be quoted yet: a portfolio held a stock on a day to which the formula does not apply, and the reason has to be found first.",
  "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。": "Two data sources disagree on some price adjustments. With the correction the yearly excess changes by {0} points and the answer would be the worse one, “{1}”. The answer above must not be quoted by itself.",
- "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。": "Two data sources disagree on some price adjustments. With the correction the yearly excess changes by {0} points; the answer does not become worse."
+ "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。": "Two data sources disagree on some price adjustments. With the correction the yearly excess changes by {0} points; the answer does not become worse.",
+ "结果已经发布，研究登记还没有更新": "its result is published; the research register is not updated yet",
+ "研究登记还没有更新：下面是已经发布的结果，登记里的状态和说法还是旧的。": "The research register is not updated yet: what follows is the published result; the state and the sentence in the register are still the old ones."
 }
