@@ -1,0 +1,155 @@
+"""The list of one signal day, by rule 4 of ALPHA_C37 section 12: the registered programme with its limits, a folder that is written once, and a ledger to which lines are only added.
+
+Nothing here knows a price after the evening: no return, value or hit rate of a listed stock is computed, and no two lists are compared.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quantagent.data.manifest import hash_file
+from quantagent.portfolio.limited_selection import NoList, select
+from quantagent.research import alpha_books as books
+from quantagent.research.alpha_steps import EVERY
+from quantagent.research.hybrid_evening_tables import Refused
+from quantagent.research.trial_ledger import config_hash, TrialLedger
+
+#: The first signal day of the study in phase 0, ``alpha_books.signal_days(store, 0)``; the phases 1 to 4 begin on 2019-01-02, -03, -04 and -07.
+FIRST_SIGNAL_DAY = pd.Timestamp("2019-01-08")
+BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
+FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
+MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
+REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
+RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
+
+
+def list_days(sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Every fifth session of the trading calendar, counted from the study's first signal day."""
+    return sessions[int(sessions.get_loc(FIRST_SIGNAL_DAY))::EVERY]
+
+
+def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Timestamp | None, now: pd.Timestamp) -> None:
+    """Refuses any evening but the present one, from 22:00 until 09:15 of the next session, in China. ``newest``: the last session in the tables that the inputs were made from; ``now``: with its time zone."""
+    if day not in list_days(sessions):
+        raise Refused(f"{day.date()} is no signal day; the last list stays")
+    if newest != day:
+        raise Refused(f"{day.date()} is not the newest session of its own tables ({'not told' if newest is None else newest.date()}): no list is made for a past evening")
+    here = now.tz_convert(PLACE).tz_localize(None)
+    if here < day + BEGINS or here >= sessions[sessions > day][0] + OPENS:
+        raise Refused(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
+
+
+def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
+    """One step of ``alpha_books.lists`` for a day that stands alone: positions of the stocks to hold. ``there``: positions of the benchmark's stocks; the others: one value a stock."""
+    tercile = pd.qcut(pd.Series(cap[there]).rank(method="first"), 3, labels=False).to_numpy()
+    return there[select(score[there], held[there], {"industry": (industry[there], books.INDUSTRY_SLACK), "size": (tercile, books.SIZE_SLACK)}, beta[there],
+                        names=names, bonus=books.BONUS, beta_range=books.BETA_RANGE, tilts={}, gap=0.0)]
+
+
+def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence[str], names: int = books.NAMES) -> pd.DataFrame:
+    """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list."""
+    symbols = pd.Index(day["symbols"])
+    score = scores.set_index("symbol")["score"].reindex(symbols).to_numpy()
+    chosen = symbols[choose(np.flatnonzero(day["eligible"]), score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)]
+    out = scores[scores["symbol"].isin(chosen)][["symbol", "score", "place", *(c for c in scores if c.startswith("rank_"))]].reset_index(drop=True)
+    return out.assign(on_the_last_list=out["symbol"].isin(held))
+
+
+# -- the folder and the ledger ---------------------------------------------------------------------------------
+
+class Book:
+    """``lists/2027-01-07/`` for each evening and the ledger beside it. A line of the ledger holds the sha256 of every file of its evening, and the hash of the line before."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        if self.folder.resolve().is_relative_to(RUNTIME):
+            raise Refused(f"no list is written below {RUNTIME}")
+        self.ledger = TrialLedger(self.folder / LEDGER)
+
+    def at(self, day: str) -> Path:
+        return self.folder / "lists" / day
+
+    def entries(self) -> list[dict]:
+        """Every line, after the chain and the files of each have been held against it. An evening whose program was stopped between its line and its folder is finished here."""
+        out = self.ledger.read(FAMILY)
+        for one in out:
+            day = one["window"]["signal"]
+            folder, waiting = self.at(day), self._waiting(day)
+            if not folder.exists() and waiting.is_dir():
+                self._as_told(waiting, one)
+                os.replace(waiting, folder)
+            self._as_told(folder, one)
+        return out
+
+    def _waiting(self, day: str) -> Path:
+        return self.at(day).with_name(f".{day}.unfinished")
+
+    def _as_told(self, folder: Path, entry: Mapping) -> None:
+        if {p.name: hash_file(p) for p in sorted(folder.glob("*"))} != entry["metrics"]["sha256"]:
+            raise Refused(f"{folder} is not what the ledger names")
+
+    def last(self, before: pd.Timestamp) -> tuple[str | None, list[str]]:
+        """The day and the names of the newest list before an evening; those of an evening without a list are the ones before. None for an evening that is older than one in the ledger."""
+        entries = self.entries()
+        if late := [e["window"]["signal"] for e in entries if e["window"]["signal"] > str(before.date())]:
+            raise Refused(f"the ledger has an evening of {late[-1]} already, and {before.date()} is not after it: what is written stays")
+        made = [e["window"]["signal"] for e in entries if e["verdict"] == MADE and e["window"]["signal"] < str(before.date())]
+        return (made[-1], pd.read_parquet(self.at(made[-1]) / LIST)["symbol"].tolist()) if made else (None, [])
+
+    def of(self, day: pd.Timestamp) -> dict | None:
+        """The line of an evening that has one."""
+        return next((e for e in self.entries() if e["window"]["signal"] == str(day.date())), None)
+
+    def one_reference(self, digest: str) -> None:
+        """The figures that rule 3 goes by are those of the first list as long as there is a book."""
+        if (entries := self.entries()) and (theirs := entries[0]["metrics"]["reference figures"]) != digest:
+            raise Refused(f"the reference figures ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): the rules do not change once the first evening has been made")
+
+    def tries(self, day: pd.Timestamp) -> list[dict]:
+        return [e for e in self.ledger.read(TRIES) if e["window"]["signal"] == str(day.date())]
+
+    def same_inputs(self, day: pd.Timestamp, inputs: str) -> dict[str, str] | None:
+        """What was written for an evening that has been scored: sha256 by file. Once it has, no other inputs are taken. None when it has not."""
+        if not (done := [e for e in self.tries(day) if e["verdict"] == SCORED]):
+            return None
+        if done[0]["metrics"]["inputs"] != inputs:
+            raise Refused(f"{day.date()} has been scored with other inputs ({done[0]['metrics']['inputs'][:12]}, not {inputs[:12]}): the same evening is only computed again from the same ones")
+        return done[0]["metrics"]["sha256"]
+
+    def tried(self, day: pd.Timestamp, now: pd.Timestamp, what: str, verdict: str, git: str, about: Mapping) -> dict:
+        """One line for every try: when, what came of it and why, and from which inputs."""
+        here = str(now.tz_convert(PLACE).tz_localize(None).floor("s"))
+        number = len(self.tries(day)) + 1
+        return self.ledger.record_trial(TRIES, f"{TRIES}:{day.date()}:{number}", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(about)), {"signal": str(day.date()), "China time": here}, dict(about), verdict, trials=0)
+
+    def new(self, day: pd.Timestamp) -> Path:
+        """An empty folder for the files of an evening. One that a stopped run left without a line in the ledger counts for nothing."""
+        path = self._waiting(str(day.date()))
+        shutil.rmtree(path, ignore_errors=True)
+        path.mkdir(parents=True)
+        return path
+
+    def add(self, day: pd.Timestamp, verdict: str, command: str, git: str, config: str, about: Mapping) -> dict:
+        """First the files on the disk, then the line, then the folder under its name."""
+        name = str(day.date())
+        waiting = self._waiting(name)
+        if self.at(name).exists():
+            raise Refused(f"{self.at(name)} is there, and no line of the ledger names it")
+        files = {p.name: hash_file(p) for p in sorted(waiting.glob("*"))}
+        for path in (*waiting.iterdir(), waiting, waiting.parent):
+            handle = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(handle)
+            finally:
+                os.close(handle)
+        entry = self.ledger.record_trial(FAMILY, f"{FAMILY}:{name}", command, git, config, {"signal": name}, {"sha256": files, **about}, verdict, trials=0)
+        os.replace(waiting, self.at(name))
+        return entry
+
+
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoList", "REFUSED", "SCORED", "choose", "list_days", "may_be_listed", "the_list"]

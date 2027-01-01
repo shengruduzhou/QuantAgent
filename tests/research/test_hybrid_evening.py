@@ -166,20 +166,20 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
         return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
 
     torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
-    assert torn["torn"][names.index(flag["name"])] == 3 == torn["torn"].sum() and not whole["torn"].any()
+    assert torn["torn"][names.index(flag["name"])].sum() == 3 == torn["torn"].sum() and not whole["torn"].any()
     np.testing.assert_array_equal(torn["places"], whole["places"])
     assert (torn["places"][[names.index(name) for name in flag["of"]]][:, there] == inputs.MISSING).all() and (torn["values"][names.index(flag["name"]), there] == 1).all()
-    seen = evening.seen(torn, store.sessions[at], wanted, {})
-    assert seen.torn == {flag["name"]: 3} and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted, {}).coverage["bp"]
+    seen = evening.seen(torn, store.sessions[at], wanted)
+    assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
 def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     store, columns, sources, folder, *_ = made
     at, given, path = day
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
-    seen = evening.seen(given, store.sessions[at], wanted, {"margin": store.sessions[at - 1]}, {"reports": 2})
+    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
-    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), 0, [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
+    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), [], [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
     for name in ("bp", "loans", "twap_to_close", "loans_net_20"):
         if name in columns.place:
@@ -192,8 +192,29 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     known.values["close"][gone, -1], known.universe[gone, -1], known.values["twap"][:, -3] = np.nan, False, np.nan
     other = evening.about_the_evening(known, evening.evening_store(known, None), wanted, "cpu")
     assert other["absent"].sum() == 1 and other["absent"][gone] and other["minutes"].tolist() == [True, True, False, True, True]
-    values = evening.formulas_there(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
-    np.testing.assert_array_equal(values, given["formulas_there"])
+    assert evening.seen({**given, **other, "symbols": given["symbols"]}, store.sessions[at], wanted).absent == [given["symbols"][gone]]
+    values = evening.formula_values(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
+    np.testing.assert_array_equal(values, given["formula_values"])
+
+
+def test_late_entries_are_counted_in_the_columns_that_rest_on_them(made, day):
+    """Rule (10): two stocks whose trades of large shareholders are others now, one of them in a formula alone; nothing else is looked at."""
+    store, columns, sources, folder, *_ = made
+    at, _, path = day
+    kept = evening.Kept.load(folder / "kept", "cpu").wanted
+    wanted = evening.Wanted(kept.library, (*kept.texts, "abs(holders_change)", "add(close, holders_change)"), kept.columns)
+    known, given_sources = world.fields(store, at), world.known(sources, store.sessions[at])
+    given = evening.day_of(known, path, world.tables(store, at), given_sources, world.ON, wanted)
+    names = evening.of_the_holders_trades(wanted)
+    assert names == ["holders_trades_20", "holders_trades_60", "abs(holders_change)", "add(close, holders_change)"]
+    assert evening.changed_since(given, known, given_sources, world.ON, wanted) == dict.fromkeys(names, 0)
+    who = np.flatnonzero(given["universe"])[:2]
+    x = known.values["holders_change"].copy()
+    x[who[0], -1], x[who[1], -30] = np.nan_to_num(x[who[0], -1]) + 0.01, np.nan_to_num(x[who[1], -30]) + 0.01
+    known.values["holders_change"], known.values["close"] = x, known.values["close"]
+    assert evening.changed_since(given, known, given_sources, world.ON, wanted) == dict(zip(names, (1, 2, 1, 1)))
+    with pytest.raises(ValueError, match="other stocks"):
+        evening.changed_since({**given, "symbols": given["symbols"][1:]}, known, given_sources, world.ON, wanted)
 
 
 def test_what_is_unlike_is_counted():

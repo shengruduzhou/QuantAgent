@@ -55,6 +55,7 @@ def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
     w["panel"] = w["panel"].assign(ca_basis="")
     flows = {name: pd.concat([x, x.tail(2).assign(**{c: DAYS[98] for c in ("trade_date", "notice_date") if c in x}, available_at=DAYS[98] + pd.Timedelta(hours=21))], ignore_index=True) if name not in ("margin", "intraday") else x for name, x in w["flows"].items()}
     w["listed"] = pd.concat([w["listed"], pd.Series({"688007.SH": DAYS[90]})])
+    flows["holders"] = _entered(flows["holders"])
     _write(tmp_path / "whole", {**w, "flows": flows})
     master = tmp_path / "whole/u0/security_master.parquet"
     pd.read_parquet(master).assign(delisting_date=pd.NaT).to_parquet(master)
@@ -65,14 +66,82 @@ def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
         mine, theirs = evening.fields_on(raw, DAYS[t]), evening.fields_on(whole, DAYS[t])
         assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
         assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
-    for name in names[4:]:                       # the source of this one answered up to the session before: what it would say is missing, whatever its file holds
-        late = evening.fields_on(replace(raw, more={**raw.more, name: replace(raw.more[name], up_to=DAYS[109])}), day)
-        silent = [field for field in tables.EVENT_FIELDS.get(name, ())]
-        for field, x in late.values.items():
-            if field in silent:
-                assert np.isnan(x[:, -1]).all() and np.array_equal(x[:, :-1], evening.fields_on(whole, day).values[field][:, :-1], equal_nan=True) and np.isfinite(x[:, -2]).any()
-            else:
-                assert np.array_equal(x, theirs.values[field], equal_nan=True)
+    for name in names[4:]:                       # this one was last read at 21:59: what it would say of the evening is missing, whatever its file holds
+        late = evening.fields_on(replace(raw, more={**raw.more, name: replace(raw.more[name], up_to=DAYS[109] + pd.Timedelta("21:59:00"))}), DAYS[109]).values
+        there = evening.fields_on(whole, DAYS[109]).values
+        other = {field for field, x in late.items() if not np.array_equal(x, there[field], equal_nan=True)}
+        if name == "intraday":
+            assert np.array_equal(late["twap"], there["twap"], equal_nan=True)                                       # the exchanges close at 15:00
+            continue
+        if name == "margin":                     # and the lenders' numbers of the session before are out at 09:00
+            assert not other
+            continue
+        assert other == set(tables.EVENT_FIELDS[name])
+        for field in other:
+            assert np.isnan(late[field][:, -1]).all() and np.array_equal(late[field][:, :-1], there[field][:, :-1], equal_nan=True) and np.isfinite(late[field][:, -2]).any()
+
+
+ONE_OF = {"block_trades": "blocks_20", "unusual": "unusual_days_20", "institutions": "institutions_net_20", "holders": "holders_trades_20"}
+
+
+def _column(of, name: str) -> tuple:
+    """A column of 20 sessions on the last of them, with the two rows of numbers from which it is made."""
+    window = evening.inputs.WINDOWS[name]
+    grids = {field: np.broadcast_to(x, (len(of.symbols), x.shape[1])).astype(float) for field, x in of.values.items()}
+    bottom = np.ones_like(grids["amount"]) if window.bottom is None else window.bottom(grids)
+    return evening.inputs.over_window(window, grids)[:, -1], window.top(grids)[:, -20:], bottom[:, -20:]
+
+
+def test_a_day_that_a_source_had_not_published_is_missing_and_never_zero(tmp_path):
+    """Point (2) of the second supplement: on that session alone, for every stock and whatever rows are there; the columns go by the nineteen days that were measured."""
+    w = _world()
+    w["panel"] = w["panel"].assign(ca_basis="")
+    w["flows"]["holders"] = _entered(w["flows"]["holders"])
+    _write(tmp_path / "whole", w)
+    master = tmp_path / "whole/u0/security_master.parquet"
+    pd.read_parquet(master).assign(delisting_date=pd.NaT).to_parquet(master)
+    whole, day, lost = tables.Raw(tmp_path / "whole", tmp_path / "whole/flows", tmp_path / "whole/calendar.parquet", {}), DAYS[110], DAYS[100]
+    raw, more = hybrid_cut.cut(whole, tmp_path, DAYS[80], DAYS[115], ("panel", "shares", "industry", "master", *evening.files.FLOWS, "intraday"))
+    raw, there, at = replace(raw, more=tables.read_more(more)), evening.fields_on(whole, day), -11
+    for name, own in tables.EVENT_FIELDS.items():
+        cut = replace(raw, more={**raw.more, name: replace(raw.more[name], missing=(lost,))})
+        found = evening.fields_on(cut, day)
+        assert cut.missing_days(day) == [(name, lost)] and cut.behind(day) == {} and found.sessions[at] == lost
+        for field, x in found.values.items():
+            theirs = there.values[field].copy()
+            if field in own:
+                assert np.isfinite(theirs[:, at]).any()
+                theirs[:, at] = np.nan
+            np.testing.assert_array_equal(x, theirs)
+        for table, column in ONE_OF.items():
+            (now, *_), (before, top, bottom) = _column(found, column), _column(there, column)
+            if table != name:
+                np.testing.assert_array_equal(now, before)
+                continue
+            top, bottom = (np.delete(x, 20 + at, axis=1) for x in (top, bottom))
+            both = np.isfinite(top) & np.isfinite(bottom)
+            enough = (both.sum(1) >= 15) & (np.where(both, bottom, 0).sum(1) > 0)
+            np.testing.assert_allclose(now[enough], np.where(both, top, 0).sum(1)[enough] / np.where(both, bottom, 0).sum(1)[enough], rtol=1e-9)
+            assert enough.any() and np.isnan(now[~enough]).all()
+
+
+def _entered(holders: pd.DataFrame) -> pd.DataFrame:
+    """Each row entered by the vendor at 20:00 of the day of its notice."""
+    return holders.assign(vendor_entry=holders["notice_date"] + pd.Timedelta(hours=20), retrieved_at="2026-12-24T08:08:14+00:00")
+
+
+def test_a_trade_of_a_large_shareholder_counts_from_the_evening_on_which_the_vendor_had_it(tmp_path):
+    """Rule (10): a run at 08:00 of the next morning sees what one at 22:05 saw; the next evening has the late row, on the day of its notice. A row without an hour of entry: when we read it, in China."""
+    day, after = DAYS[85], DAYS[86]
+    rows = pd.DataFrame({"symbol": ["a", "b", "c", "d"], "notice_date": day, "available_at": day + pd.Timedelta(hours=21), "vendor_entry": [day + pd.Timedelta(hours=22), day + pd.Timedelta("22:00:01"), pd.NaT, pd.NaT],
+                         "retrieved_at": ["2031-01-01T00:00:00+00:00"] * 2 + [f"{day.date()}T14:00:00+00:00", f"{day.date()}T14:00:01+00:00"]})
+    _put(tmp_path, {"more.parquet": rows, tables.TABLES["holders"].file: rows.iloc[:0], "calendar.parquet": pd.DataFrame({"trade_date": DAYS, "is_open": True})})
+    raw = tables.Raw(tmp_path, tmp_path / "flows", tmp_path / "calendar.parquet", {}, {"holders": tables.Later({tmp_path / "more.parquet": ""}, after + pd.Timedelta(hours=8))}, CUT)
+    assert raw.known("holders", day)["symbol"].tolist() == ["a", "c"] and raw.known("holders", day, ["symbol"]).columns.tolist() == ["symbol"]
+    assert raw.known("holders", after)["symbol"].tolist() == ["a", "b", "c", "d"]
+    assert replace(raw, entered=after + pd.Timedelta(hours=22)).known("holders", day)["symbol"].tolist() == ["a", "b", "c", "d"]
+    early = replace(raw, more={"holders": replace(raw.more["holders"], up_to=day + pd.Timedelta("21:59:59"))})
+    assert early.known("holders", day).empty                                                                         # not read completely is not read
 
 
 def test_the_measures_of_two_parts_are_those_of_the_whole(tmp_path, monkeypatch):
@@ -103,6 +172,7 @@ def test_the_company_figures_of_two_parts_are_those_of_the_whole(tmp_path, monke
     panel.loc[at, ["ca_share_ratio", "ca_basis"]] = [1.0, "corporate_action"]
     listed = pd.concat([listed, pd.Series({"688999.SH": pd.Timestamp("2019-05-20")})])
     shares = pd.concat([shares, shares.tail(1).assign(effective_date=pd.Timestamp("2019-05-22"), notice_date=pd.Timestamp("2019-05-22"), available_at=pd.Timestamp("2019-05-22"), total_shares=5e8)], ignore_index=True)
+    reports, readings, rests = (x.assign(ann_date=pd.to_datetime(x["available_at"]).dt.normalize() - pd.Timedelta(days=1)) for x in (reports, readings, rests))
     folder = _put(tmp_path / "whole", {F.PANELS["2012-01-04"]: panel[early].drop(columns="buy_excluded"), F.PANELS["2016-01-04"]: panel[~early], "u0/pit/share_capital/share_capital.parquet": shares, "u0/pit/industry_sw/industry_sw.parquet": member,
                                        "u0/security_master.parquet": listed.rename("listing_date").rename_axis("symbol").reset_index().assign(delisting_date=pd.NaT),
                                        tables.TABLES["reports"].file: reports, tables.TABLES["readings"].file: readings, tables.TABLES["rests"].file: rests,
@@ -157,9 +227,9 @@ def test_the_library_of_two_parts_is_that_of_the_whole(ready, tmp_path, monkeypa
 def test_the_shareholder_counts_go_on_too(tmp_path):
     day = pd.Timestamp("2025-06-13")
     counts = pd.DataFrame({name: pd.Series(dtype=object) for name in evening.files.HOLDERS})
-    rows = pd.DataFrame({"symbol": "a", "report_period": pd.to_datetime(["2024-12-31", "2025-03-31", "2025-06-30"]), "available_at": pd.to_datetime(["2025-04-01", "2025-05-06", "2025-08-01"]), "holders": [1, 2, 3], "quality_status": "OK"}).reindex(columns=list(counts))
+    rows = pd.DataFrame({"symbol": "a", "report_period": pd.to_datetime(["2024-12-31", "2025-03-31", "2025-06-30"]), "available_at": pd.to_datetime(["2025-04-01", "2025-05-06", "2025-08-01"]), "ann_date": pd.to_datetime(["2025-03-31", "2025-05-05", "2025-07-31"]), "holders": [1, 2, 3], "quality_status": "OK"}).reindex(columns=list(counts))
     _put(tmp_path, {"u0/security_master.parquet": pd.DataFrame({"symbol": ["a", "b", "c"], "listing_date": pd.to_datetime(["2000-01-04", "2025-06-13", "2025-06-16"])}), tables.TABLES["holder_counts"].file: rows[:1], "second.parquet": rows[1:]})
-    raw = tables.Raw(tmp_path, tmp_path, tmp_path, {}, {"holder_counts": tables.Later({tmp_path / "second.parquet": ""}, day)}, pd.Timestamp("2025-04-30"))
+    raw = tables.Raw(tmp_path, tmp_path, tmp_path, {}, {"holder_counts": tables.Later({tmp_path / "second.parquet": ""}, day + pd.Timedelta(hours=22))}, pd.Timestamp("2025-04-30"))
     whole = evening.inputs.Sources(raw.listed, holders=rows)                                                    # the registered loader has read more than counts here
     found = evening.sources_on(raw, whole, day)
     assert found.holders["holders"].tolist() == [1, 2] and list(found.listed.index) == ["a", "b"]
@@ -201,7 +271,7 @@ def complete(tmp_path_factory):
               "shares": dated.assign(effective_date=days), "industry": dated.assign(start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
               "reports": dated.assign(report_period=days), "readings": dated.assign(report_period=days), "rests": dated.assign(announcementId=days.astype(str), field="revenue"),
               "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": events.assign(reason_code="1"), "institutions": events.assign(reason="1"),
-              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
+              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0).pipe(_entered), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
               "holder_counts": dated.assign(report_period=days)}
     assert set(frames) == set(tables.TABLES)
     _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": pd.bdate_range("2019-01-01", "2020-12-31"), "is_open": True})})
@@ -225,27 +295,88 @@ def test_a_day_is_made_when_every_table_goes_on_to_it(complete):
     _asked(complete, lambda more: more["shares"].update(files=[]))                                               # a source that was asked and had nothing new
 
 
-@pytest.mark.parametrize("name", tables.TABLES)
+@pytest.mark.parametrize("name", [*tables.TABLES, tables.EX_DAYS])
 def test_a_table_that_is_left_out_is_named(complete, name):
     with pytest.raises(tables.Refused, match=f"nobody names what goes on with: {name}$"):
         _asked(complete, lambda more: more.pop(name))
 
 
-@pytest.mark.parametrize("name", tables.TABLES)
-def test_a_table_that_does_not_reach_the_day_stops_it_or_is_told(complete, name):
-    def behind(more):
-        more[name]["fetched up to"] = str(DAYS[89].date())
+def _at(name, moment):
+    return lambda more: more[name].update({"fetched up to": hybrid_cut.at(moment)})
 
-    table = tables.TABLES[name]
-    if table.late:
-        assert _asked(complete, behind).behind(LAST) == {name: DAYS[89]}
-    elif table.sessions:                         # the rows say it, not the note
-        _asked(complete, behind)
-        with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
-            _asked(complete, day=DAYS[91])
+
+#: rule (5): from which time on a fetch answers for the evening of ``LAST``
+HOURS = {"evening": "22:00:00", "close": "15:30:00", "margin": "09:00:00"}
+
+
+@pytest.mark.parametrize("name", [*tables.TABLES, tables.EX_DAYS])
+def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, name):
+    """One second decides, and the day before counts: what is then missing is told for the sources that may be behind, and every other table stops the evening."""
+    table = tables.TABLES.get(name)
+    read = table.read if table else "evening"
+    assert _asked(complete, _at(name, LAST + pd.Timedelta(hours=33))).behind(LAST) == {}                                # a fetch of the next morning
+    if read == "monthly":
+        last = LAST - pd.Timedelta(days=300)
+        raw = _asked(complete, _at(name, last + pd.Timedelta(hours=10)))
+        assert raw.behind(LAST) == {} and raw.read_whole(LAST)[name] == last and set(raw.read_whole(LAST)) == {"shares", "industry", "margin"} and raw.read_whole(CUT) == {}
+        return
+    enough = LAST + pd.Timedelta(HOURS[read])
+    early = _at(name, enough - pd.Timedelta(seconds=1))
+    assert _asked(complete, _at(name, enough)).behind(LAST) == {}
+    if table and table.late:
+        raw = _asked(complete, early)
+        assert raw.behind(LAST) == {name: DAYS[88] if read == "margin" else LAST - pd.Timedelta(days=1)} and raw.behind(CUT) == {}
     else:
-        with pytest.raises(tables.Refused, match=f"{name}: fetched only up to {DAYS[89].date()}"):
-            _asked(complete, behind)
+        with pytest.raises(tables.Incomplete, match=f"{name}: (fetched only up to|made from what was there at) {(enough - pd.Timedelta(seconds=1))}"):
+            _asked(complete, early)
+    if table and table.sessions:                 # the rows are looked at too, and not the note alone
+        with pytest.raises(tables.Incomplete, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
+            _asked(complete, _at(name, DAYS[91] + pd.Timedelta(hours=22)), day=DAYS[91])
+
+
+def test_the_missing_days_of_the_event_tables_are_counted_over_sixty_sessions(complete):
+    def lacks(**days):
+        return lambda more: [more[name].update({"missing sessions": [str(d.date()) for d in some]}) for name, some in days.items()]
+
+    assert _asked(complete, lacks(unusual=[DAYS[82], LAST], holders=[DAYS[85]])).missing_days(LAST) == [("unusual", DAYS[82]), ("unusual", LAST), ("holders", DAYS[85])]
+    raw = _asked(complete, lacks(unusual=[DAYS[82]]))
+    sessions = raw.sessions
+    assert raw.missing_days(CUT) == [] and replace(raw, more={"unusual": replace(raw.more["unusual"], up_to=pd.Timestamp("2021-01-01"))}).missing_days(sessions[sessions.get_loc(DAYS[82]) + 59]) == [("unusual", DAYS[82])]
+    assert replace(raw, more={"unusual": replace(raw.more["unusual"], up_to=pd.Timestamp("2021-01-01"))}).missing_days(sessions[sessions.get_loc(DAYS[82]) + 60]) == []
+    late = _asked(complete, _at("unusual", DAYS[89]))                                                                    # a table that does not answer for a day lacks it too
+    assert late.missing_days(LAST) == [("unusual", DAYS[89]), ("unusual", LAST)]
+    for day in (CUT, LAST + pd.Timedelta(days=(5 - LAST.dayofweek) % 7)):
+        with pytest.raises(tables.Refused, match="unusual: names as missing what is no session"):
+            _asked(complete, lacks(unusual=[day]))
+
+
+def test_the_margin_numbers_say_when_their_seventy_days_were_checked(complete):
+    raw = _asked(complete, lambda more: more["margin"].update({"checked whole": hybrid_cut.at(DAYS[82] + pd.Timedelta(hours=10))}))
+    assert raw.read_whole(LAST)["margin"] == DAYS[82] and raw.behind(LAST) == {} and raw.read_whole(CUT) == {}
+
+
+def test_what_was_asked_up_to_the_end_of_a_day_answers_for_that_day(complete):
+    """For a source that was asked for earlier days only the note is 00:00 of the next one."""
+    raw = _asked(complete, _at("unusual", DAYS[88]))
+    assert raw.behind(LAST) == {"unusual": DAYS[88] - pd.Timedelta(days=1)}
+    assert raw.without_answer(DAYS[85:91])["unusual"].tolist() == [False, False, False, True, True, True]
+
+
+def test_the_ex_days_without_a_step_of_the_vendor(complete, tmp_path):
+    def given(rows):
+        return lambda more: more[tables.EX_DAYS].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", rows))
+
+    rows = [(NAMES[3], LAST, "stand-in"), (NAMES[1], DAYS[85], "unresolved"), (NAMES[0], LAST, "unresolved"), (NAMES[2], DAYS[86], "known since"), (NAMES[4], DAYS[91], "stand-in"), (NAMES[4], DAYS[82], "stand-in after the fifth session")]
+    raw = _asked(complete, given(rows))
+    assert raw.ex_days(LAST) == {"stand-in": [f"{NAMES[3]} ({LAST.date()})"], "unresolved": [f"{NAMES[1]} ({DAYS[85].date()})", f"{NAMES[0]} ({LAST.date()})"], "stand-in after the fifth session": [f"{NAMES[4]} ({DAYS[82].date()})"]}
+    assert raw.ex_days(CUT) == {} and _asked(complete).ex_days(LAST) == {} and set(tables.TREATED) == {*evening.rules.EX_DAYS, "known since"} and tables.UNRESOLVED == evening.rules.UNRESOLVED
+    for wrong, why in (([(NAMES[0], LAST, "replaced")], "treated otherwise"), ([rows[0], rows[0]], "named twice"), ([(NAMES[0], CUT, "stand-in")], "from before the end")):
+        with pytest.raises(tables.Incomplete, match=f"ex_days .*{why}"):
+            _asked(complete, given(wrong))
+    with pytest.raises(tables.Incomplete, match="ex_days: 0 files instead of the one"):
+        _asked(complete, lambda more: more[tables.EX_DAYS].update(files=[]))
+    with pytest.raises(tables.Incomplete, match="ex_days .*not the file whose sha256"):
+        _asked(complete, lambda more: more[tables.EX_DAYS]["files"][0].update(sha256="0" * 64))
 
 
 def _other(complete, tmp_path, name, change, match):
@@ -283,8 +414,12 @@ def test_a_file_must_be_the_one_that_is_named(complete, tmp_path):
         _asked(complete, day=DAYS[80] + pd.Timedelta(days=(5 - DAYS[80].dayofweek)))
 
 
-@pytest.mark.parametrize("more", [{"panels": {"files": [], "fetched up to": "2026-01-05"}}, {"panel": ["a"]}, {"panel": {"files": []}}, {"panel": {"files": [], "fetched up to": "soon"}}, {"panel": {"files": ["a"], "fetched up to": "2026-01-05"}},
-                                  {"panel": {"files": [{"path": "a", "sha256": "1"}], "fetched up to": "2026-01-05"}}, {"panel": {"files": [{"path": "a", "sha256": "0" * 64}] * 2, "fetched up to": "2026-01-05"}}])
+@pytest.mark.parametrize("more", [{"panels": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"panel": ["a"]}, {"panel": {"files": []}}, {"panel": {"files": [], "fetched up to": "soon"}}, {"panel": {"files": [], "fetched up to": "2026-01-05"}}, {"panel": {"files": [], "fetched up to": "2026-01-05T22:04:00"}},
+                                  {"panel": {"files": [], "fetched up to": "2026-01-05T22:04:00+09:00"}}, {"panel": {"files": [], "fetched up to": "2026-02-30T22:04:00+08:00"}},
+                                  {"unusual": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"margin": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"panel": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00", "missing sessions": []}},
+                                  {"margin": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00", "checked whole": "2026-01-02"}}, {"unusual": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00", "missing sessions": "2026-01-05"}},
+                                  *({"unusual": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00", "missing sessions": x}} for x in (["2026-01-05", "2026-01-02"], ["2026-01-05", "2026-01-05"], ["2026-01-05T00:00:00+08:00"], None)), {"panel": {"files": ["a"], "fetched up to": "2026-01-05T22:04:00+08:00"}},
+                                  {"panel": {"files": [{"path": "a", "sha256": "1"}], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"panel": {"files": [{"path": "a", "sha256": "0" * 64}] * 2, "fetched up to": "2026-01-05T22:04:00+08:00"}}])
 def test_the_file_of_later_tables_has_one_form(more):
     with pytest.raises(tables.Refused, match="cannot be used"):
         tables.read_more(more)
@@ -292,7 +427,7 @@ def test_the_file_of_later_tables_has_one_form(more):
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):
     """The files are not there: who opened one would say so."""
-    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05")) for name in tables.TABLES})
+    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05 22:04")) for name in (*tables.TABLES, tables.EX_DAYS)})
     for ask in (lambda: tables.check(raw, pd.Timestamp("2026-01-05")), lambda: raw.later("shares", pd.Timestamp("2026-01-05")), lambda: raw.rest("panel"), lambda: raw.known("shares", pd.Timestamp("2026-01-05"))):
         with pytest.raises(tables.Refused, match="has not decided"):
             ask()
@@ -306,6 +441,6 @@ def test_the_program_reads_the_file_for_a_later_day_only(complete, tmp_path, mon
     for name, value in (("DATA", raw.data), ("FLOWS", raw.flows), ("CALENDAR", raw.calendar)):
         monkeypatch.setattr(program.first, name, value)
     monkeypatch.setattr(program.evening, "Raw", lambda *a: tables.Raw(*a, end=CUT))
-    assert set(program.raw_tables(LAST, path).more) == set(tables.TABLES) and program.raw_tables(CUT, path).more == {}
+    assert set(program.raw_tables(LAST, path).more) == {*tables.TABLES, tables.EX_DAYS} and program.raw_tables(CUT, path).more == {}
     with pytest.raises(tables.Refused, match="nobody names what goes on with: panel, bars"):
         program.raw_tables(LAST)
