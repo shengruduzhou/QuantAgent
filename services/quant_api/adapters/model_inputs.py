@@ -383,7 +383,7 @@ def _describe(items: list[dict[str, Any]], notes: dict, daily: dict[str, str]) -
         item["words"] = " ".join(topic["words"] for topic in topics if ident in topic["items"])
         item["related"] = sorted({other for topic in topics if ident in topic["items"] for other in topic["items"]} - {ident})
         if ident in notes.get("titles", {}):
-            item["fileName"] = item["titleZh"]
+            item["fileName"], item["fileNameEn"] = item["titleZh"], item["titleEn"]
             item["titleZh"], item["titleEn"] = notes["titles"][ident]
         if ident.startswith("own:"):
             key = ident.removeprefix("own:")
@@ -400,7 +400,7 @@ _NO_WORDS = ["", "", "", ""]
 def _item(ident: str, origin: str, number: str, group: str, verdict: str, columns: list[str], title: tuple[str, str], text: tuple[str, str], **more: Any) -> dict[str, Any]:
     return {"id": ident, "list": origin, "number": number, "group": group, "verdict": verdict, "columns": columns,
             "titleZh": title[0], "titleEn": title[1], "textZh": text[0], "textEn": text[1],
-            "formula": "", "change": "", "reason": "", "factors": [], "words": "", "related": [], "fileName": "", "daily": "", **more}
+            "formula": "", "change": "", "reason": "", "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
 
 
 def _listed(row: dict[str, str], notes: dict) -> dict[str, Any]:

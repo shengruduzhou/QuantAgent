@@ -227,9 +227,9 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
           {signs.length ? <small>{t("记号：")}{signs.map(([, sign, meaning]) => <span key={sign} className="model-sign"><code lang="en">{sign}</code> {meaning}</span>)}</small> : null}
           {links.length ? <small>{LISTS[item.list].source}{" "}{links.map(([label, href]) => <a key={href} className="ops-link" href={href} target="_blank" rel="noreferrer">{label}</a>)}</small> : null}
           {more ? (
-            <details>
+            <details data-print="leave">
               <summary aria-label={t("{0}：{1}", title(item), t("更多说明（审计过的英文原文）"))}>{t("更多说明（审计过的英文原文）")}</summary>
-              {item.fileName ? <small>{t("目录里的原名：{0}", item.fileName)}</small> : null}
+              {item.fileName ? <small>{t("目录里的原名：{0}", language === "en" ? item.fileNameEn : item.fileName)}</small> : null}
               {rest.map((part) => <small key={part} lang="en">{part}</small>)}
               {item.change ? <small lang="en">{t("和原文的差别（定义表原文）")} {item.change}</small> : null}
               {reason ? <small lang="en">{t("理由（定义表原文）")} {reason}</small> : null}
@@ -237,7 +237,7 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
           ) : null}
         </details>
       ) : null}
-      {related.length ? <details><summary aria-label={t("{0}：{1}", title(item), t("同类的 {0} 项", related.length))}>{t("同类的 {0} 项", related.length)}</summary><small>{related.join(t("、"))}</small></details> : null}
+      {related.length ? <details data-print="leave"><summary aria-label={t("{0}：{1}", title(item), t("同类的 {0} 项", related.length))}>{t("同类的 {0} 项", related.length)}</summary><small>{related.join(t("、"))}</small></details> : null}
     </>
   );
 }

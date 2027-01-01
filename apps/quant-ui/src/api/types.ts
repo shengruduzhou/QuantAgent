@@ -882,6 +882,7 @@ export interface InputItem {
   related: string[];
   /** The Chinese name in the catalogue, where it lists more quantities than the column is. */
   fileName: string;
+  fileNameEn: string;
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }

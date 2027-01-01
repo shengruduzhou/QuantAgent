@@ -4,7 +4,7 @@ const table = (id: string, path: string, state: TableState, more: Partial<InputT
 
 const item = (change: Partial<InputItem> & { id: string }): InputItem => ({
   list: "HQZ", number: "B.1.1.1", group: "B", verdict: "in", columns: [], titleZh: "", titleEn: "", textZh: "", textEn: "",
-  formula: "", change: "", reason: "", factors: [], words: "", related: [], fileName: "", daily: "", ...change,
+  formula: "", change: "", reason: "", factors: [], words: "", related: [], fileName: "", fileNameEn: "", daily: "", ...change,
 });
 
 export const INPUTS: ModelInputs = {

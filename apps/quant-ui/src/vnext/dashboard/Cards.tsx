@@ -164,11 +164,11 @@ export function HybridModel(): JSX.Element {
   return (
     <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("模型的输入")]}>
       {!progress ? <Waiting pending={inputs.isPending} error={inputs.error} what={t("混合模型")} /> : (
-        <ul className="reason-list ops-body">
-          <li>{tablesLine(progress)}</li>
-          <li>{programLine(progress)}</li>
-          <li>{register.isPending ? t("读研究登记中") : testedLine(status)}</li>
-        </ul>
+        <>
+          <p className="ops-body">{tablesLine(progress)}</p>
+          <p className="ops-body">{programLine(progress)}</p>
+          <p className="ops-body">{register.isPending ? t("读研究登记中") : testedLine(status)}</p>
+        </>
       )}
     </Panel>
   );
