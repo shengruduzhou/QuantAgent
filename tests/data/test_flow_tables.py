@@ -950,11 +950,12 @@ def test_once_a_month_all_seventy_days_of_margin_are_compared(check):
     assert sum(len(one["changed"]) + len(one["gone"]) for one in said["sessions"].values()) == 1 and all(one["compared with"] for one in said["sessions"].values())
 
 
-@pytest.mark.parametrize(("codes", "complete"), [(MANY[:3], True), (MANY[:4], False)])
+@pytest.mark.parametrize(("codes", "complete"), [(MANY[:3], True), ([*MANY[:2], *MANY[160:162]], False)])       # four rows, and of each exchange 98.75 %
 def test_rows_that_are_gone_are_asked_for_again_at_once_and_named(check, codes, complete):
     code, said, vendor, _, days = check(lambda row: None if row["SCODE"] in codes and row["DATE"][:10] == "2024-09-02" else row)
     assert (code == 0) is said["complete"] is complete and len(vendor.asked) == len(days) + 1
-    assert said["sessions"]["2024-09-02"]["gone"] == [f"{name}.SH 2024-09-02" for name in codes]
+    assert said["sessions"]["2024-09-02"]["gone"] == [f"{name}.{'SH' if name[0] == '6' else 'SZ'} 2024-09-02" for name in codes]
+    assert complete or said["why not"] == "4 rows are gone"
 
 
 def test_a_check_that_was_cut_short_is_none(check):
