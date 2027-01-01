@@ -417,6 +417,8 @@ def test_the_list_of_a_signal_day(list_of):
     (line,) = program.lists.Book(s.book).entries()
     assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
     assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"] and about["text of the rules"] == line["metrics"]["text of the rules"] == program.hashlib.sha256(program.rules_text().encode()).hexdigest()
+    between = int(((s.store.sessions > learnt) & (s.store.sessions <= s.day)).sum())
+    assert 0 < between < s.store.sessions.get_loc(pd.Timestamp(s.day)) and f" {between} " in about["to be said"][1]["zh"] and f" {between} " in about["to be said"][1]["en"]
     assert s.asked == [(program.DECISION, program.MODEL, program.REFERENCE, program.DOC)] and about["model"] == line["metrics"]["model"] == hash_file(s.tmp / "kept/manifest.json")
     assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 某日，**四条规则的补充（二）**。\n  （1）三\n- 某日，**四条规则的补充（三）**。\n\n  （1）四"
 

@@ -101,6 +101,22 @@ def test_one_day_alone_gives_the_list_of_the_registered_function(store):
     assert set(without["symbol"]) != set(mine["symbol"])                                                                                       # the bonus is at work
 
 
+def test_a_benchmark_stock_without_a_market_value_is_in_no_third_and_stops_no_list(store):
+    """On 2025-08-27 there was one. The registered programme takes it as it is; what the list says of its size is nothing."""
+    t = books.signal_days(store, 0)[0]
+    day = _alone(store, t)
+    who = np.flatnonzero(day["eligible"])[3]
+    day |= {"market_cap": np.where(np.arange(len(day["symbols"])) == who, np.nan, day["market_cap"]), "beta": np.ones(len(day["symbols"]))}
+    scores = np.linspace(0, 1, len(store.symbols))
+    scores[who] = 2.0
+    mine = lists.the_list(day, _table(store, t, scores), [], names=30).set_index("symbol")
+    there = np.flatnonzero(day["eligible"])
+    chosen = lists.choose(there, scores[store.symbols.get_indexer(day["symbols"])], np.zeros(len(day["symbols"]), dtype=bool), day["industry"], day["market_cap"], day["beta"], 30)
+    assert set(mine.index) == set(day["symbols"][chosen]) and mine["size_third"].drop(day["symbols"][who], errors="ignore").notna().all()
+    found = lists.groups_of(day).set_index("symbol")["size_third"]
+    assert found[day["symbols"][who]] is None and found.iloc[there].isna().sum() == 1
+
+
 def test_the_thirds_and_industries_are_those_that_the_programme_uses(store):
     t = books.signal_days(store, 0)[0]
     day = _alone(store, t)

@@ -76,14 +76,14 @@ def still(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> N
 
 
 def thirds(there: np.ndarray, cap: np.ndarray) -> np.ndarray:
-    """Of the benchmark's stocks, at the positions ``there``, in which third by market value each lies: 0 is the smallest."""
+    """Of the benchmark's stocks, at the positions ``there``, in which third by market value each lies: 0 is the smallest, and NaN is a stock without a market value."""
     return pd.qcut(pd.Series(cap[there]).rank(method="first"), 3, labels=False).to_numpy()
 
 
 def groups_of(day: Mapping[str, np.ndarray]) -> pd.DataFrame:
-    """symbol, industry and size_third of every stock, as the programme uses them that evening. A stock that is not among the benchmark's (at its upper limit, or without a measured turnover) is in none of the thirds."""
+    """symbol, industry and size_third of every stock, as the programme uses them that evening. A stock that is not among the benchmark's (at its upper limit, or without a measured turnover), or has no market value, is in none of the thirds."""
     there, size = np.flatnonzero(day["eligible"]), np.full(len(day["symbols"]), None, dtype=object)
-    size[there] = np.array(SIZES, dtype=object)[thirds(there, day["market_cap"])]
+    size[there] = [None if np.isnan(x) else SIZES[int(x)] for x in thirds(there, day["market_cap"])]
     return pd.DataFrame({"symbol": day["symbols"], "industry": day["industry_names"][day["industry"]], "size_third": size})
 
 
