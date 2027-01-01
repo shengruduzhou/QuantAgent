@@ -24,6 +24,10 @@ from quantagent.research.alpha_steps import LAST_DAY
 END = pd.Timestamp(LAST_DAY)
 
 
+#: the first point of the third supplement to rule 3 of ALPHA_C37 section 12
+DIVIDENDS = "当晚的分红送转表到次日 09:15 仍没有取全的，不打分"
+
+
 class Refused(Exception):
     """Something that nobody has agreed to yet, or that is not there."""
 
@@ -277,7 +281,7 @@ class Raw:
         return [(name, session) for name, where in self.without_answer(last).items() for session in last[where]] if day > self.end else []
 
     def ex_days(self, day: pd.Timestamp) -> dict[str, list[str]]:
-        """Rule (7): the stocks with an ex-day by ``day`` for which the vendor still shows no step, each with that day, by what was done with them."""
+        """Rule (7): the stocks with an ex-day by ``day`` that is not simply the vendor's and not settled since, each with that day, by what was done with them."""
         if day <= self.end:
             return {}
         rows = pd.read_parquet(self.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated"]).query("ex_date <= @day and treated != @KNOWN").sort_values(["ex_date", "symbol"])
@@ -383,7 +387,7 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
             if raw.answers_for(name) < day:
                 wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, before the prices of the day were complete")
         elif not table.late and table.read != "monthly" and raw.answers_for(name) < day:
-            wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening")
+            wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening" + (f" (the rules, third supplement, (1): {DIVIDENDS})" if name == "dividends" else ""))
     if wrong:
         raise Incomplete(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
 

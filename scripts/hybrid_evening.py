@@ -453,15 +453,23 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
-#: how the three entries begin
-RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**")
+#: how the four entries begin
+RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**")
+#: what names a supplement, wherever it stands in the text
+SUPPLEMENT = re.compile(r"四条规则的补充\s*[（(]\s*[一二三四五六七八九十0-9]+\s*[）)]")
 
 
 def rules_text() -> str:
-    """The rules of an evening as they stand in the registration: every entry of its log that begins with them or with one of their two supplements. An evening after the study needs all three."""
-    text = re.search(r"^## 12\..*?(?=^## )", DOC.read_text(encoding="utf-8"), re.M | re.S)
-    entries = [one for one in re.split(r"^(?=- )", text[0] if text else "", flags=re.M) if any(title in one.split("\n")[0] for title in RULES)]
-    if absent := [title for title in RULES if sum(title in one.split("\n")[0] for one in entries) != 1]:
+    """The rules of an evening as they stand in the registration: of its log the entries, each a line with what is indented below it, whose titles are ``RULES``. An evening after the study needs each of them
+    once. Other entries may follow; but one on the rules that this program does not name refuses every evening: somebody has changed the rules, and the program does not know it."""
+    whole = DOC.read_text(encoding="utf-8")
+    log = re.search(r"^## 12\..*?(?=^## |\Z)", whole, re.M | re.S)
+    titles = {one: title[0] for one in re.split(r"^(?=\S)", whole, flags=re.M) if one.startswith("- ") and (title := re.search(r"\*\*.+?\*\*", one.split("\n")[0]))}
+    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title]
+    if strangers := sorted({x for x in named if x not in RULES}):
+        raise evening.Refused(f"{DOC.name} holds rules of an evening that this program does not know: {', '.join(strangers)}")
+    entries = [one for one in re.split(r"^(?=\S)", log[0] if log else "", flags=re.M) if titles.get(one) in RULES]
+    if absent := [title for title in RULES if sum(titles[one] == title for one in entries) != 1]:
         raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
     return "\n".join(one.strip() for one in entries)
 

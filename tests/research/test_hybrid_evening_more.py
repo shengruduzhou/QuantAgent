@@ -334,6 +334,11 @@ def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, n
             _asked(complete, _at(name, DAYS[91] + pd.Timedelta(hours=22)), day=DAYS[91])
 
 
+def test_dividends_that_were_not_read_completely_refuse_the_evening_in_the_words_of_the_rules(complete):
+    with pytest.raises(tables.Incomplete, match="dividends: fetched only up to .*third supplement.*分红送转表到次日 09:15 仍没有取全的，不打分"):
+        _asked(complete, _at("dividends", LAST + pd.Timedelta(hours=21, minutes=59)))
+
+
 def test_the_missing_days_of_the_event_tables_are_counted_over_sixty_sessions(complete):
     def lacks(**days):
         return lambda more: [more[name].update({"missing sessions": [str(d.date()) for d in some]}) for name, some in days.items()]

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-#: the limits of section 12, rule (3) and its two supplements, which are to be read beside that text and changed only with it
+#: the limits of section 12, rule (3) and its three supplements, which are to be read beside that text and changed only with it
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK = 5, 1
@@ -26,13 +26,13 @@ DECISION = pd.Timedelta(hours=22)
 UNRESOLVED = "unresolved"
 #: what the table of ex-days says of a stock, in both languages
 EX_DAYS = {"stand-in": ("用交易所公布的昨收代替", "the exchange's previous close stands in"), "stand-in after the fifth session": ("代替已满 5 个交易日", "with a stand-in and five sessions old"),
-           UNRESOLVED: ("没有代替，不得买入，已持有的保留", "without a stand-in, not to be bought and kept if held")}
+           UNRESOLVED: ("两方还没有查明，不得买入，已持有的保留", "not settled, not to be bought and kept if held")}
 
 
 @dataclass(frozen=True)
 class Seen:
     """What is known of an evening before it is scored. ``behind``: the sources that do not answer for it, with the last day for which they do; ``read_whole``: when share capital and
-    industries were last read whole; ``ex_days``: the stocks with an ex-day for which the vendor shows no step, by what was done with them; ``missing_days``: of the
+    industries were last read whole; ``ex_days``: the stocks with an ex-day that is not simply the vendor's, by what was done with them; ``missing_days``: of the
     event tables each session of the last sixty that its source had not published; ``last_read``: when each source was last read."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
@@ -139,8 +139,8 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
     for how, who in seen.ex_days.items():
         zh, en = EX_DAYS[how]
         share = len(who) / seen.universe
-        (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日供应商没有复权变动，{zh}：{len(who)} 只（{_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
-                                                                              f"Ex-days for which the vendor shows no step, {en}: {len(who)} stocks ({_share(share)}{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
+        (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 只（{_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
+                                                                              f"Steps of ex-days, {en}: {len(who)} stocks ({_share(share)}{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
 
     if seen.missing_days:
         zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))

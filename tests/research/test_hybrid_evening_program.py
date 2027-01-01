@@ -383,7 +383,7 @@ def list_of(evening_of, monkeypatch):
     monkeypatch.setattr(program, "sessions", lambda: s.store.sessions)
     monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:30", tz="Asia/Shanghai"))
     s.doc = s.tmp / "rules.md"
-    s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n- 某日，**四条规则的补充（二）**。\n  （1）三\n\n## 13. 出处\n- **四条规则的补充**\n", encoding="utf-8")
+    s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n- 某日，**四条规则的补充（二）**。\n  （1）三\n- 某日，**四条规则的补充（三）**。\n\n  （1）四\n\n- 某日，**最后的预演**\n  照补充（二）第（2）条\n\n## 13. 出处\n- **四条规则的补充**\n", encoding="utf-8")
     monkeypatch.setattr(program, "DOC", s.doc)
     s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "book"
     s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
@@ -403,7 +403,7 @@ def test_the_list_of_a_signal_day(list_of):
     (line,) = program.lists.Book(s.book).entries()
     assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
     assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"] and about["text of the rules"] == line["metrics"]["text of the rules"] == program.hashlib.sha256(program.rules_text().encode()).hexdigest()
-    assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 某日，**四条规则的补充（二）**。\n  （1）三"
+    assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 某日，**四条规则的补充（二）**。\n  （1）三\n- 某日，**四条规则的补充（三）**。\n\n  （1）四"
 
 
 def _inputs(s, **arrays):
@@ -514,6 +514,30 @@ def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_o
             s.list()
         s.doc.write_text(whole, encoding="utf-8")
     assert _tries(s) == []
+
+
+@pytest.mark.parametrize("more", ["\n- 某日，**四条规则的补充（四）**。\n  （1）五\n", "\n## 14. 又一节\n某日，四条规则的补充 (4) 见别处。\n", "\n- 某日，**四条规则的更正**。\n"])
+def test_a_supplement_that_the_program_does_not_know_refuses_the_evening(list_of, more):
+    s = list_of
+    whole = s.doc.read_text(encoding="utf-8")
+    s.doc.write_text(whole + more, encoding="utf-8")
+    with pytest.raises(SystemExit, match="REFUSED.*that this program does not know: .*四条规则的(补充（四）|补充 \\(4\\)|更正)"):
+        s.list()
+    assert _tries(s) == []
+
+
+@pytest.mark.parametrize("after", ["", "\n- 某日，**别的事**。\n  照四条规则的补充（二）\n", "\n## 13. 出处\n- x\n", "\n一段话\n\n### 12.1 小节\n- y\n"])
+def test_the_rules_do_not_depend_on_where_the_document_ends(tmp_path, monkeypatch, after):
+    own = "\n".join(f"- 某日，{title}。\n  （1）规则" for title in program.RULES)
+    (tmp_path / "rules.md").write_text(f"## 12. 修订记录\n{own}{after}", encoding="utf-8")
+    monkeypatch.setattr(program, "DOC", tmp_path / "rules.md")
+    assert program.rules_text() == own
+
+
+def test_the_registration_holds_the_rules_that_the_program_names():
+    text = program.rules_text()
+    assert [text.count(title) for title in program.RULES] == [1] * 4 and text.count("\n- ") == 3 and program.tables.DIVIDENDS in text
+    assert "更正上一条" not in text and "## " not in text
 
 
 def test_tables_that_do_not_reach_the_evening_are_a_try_too(list_of, monkeypatch):
