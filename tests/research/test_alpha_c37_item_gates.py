@@ -139,7 +139,7 @@ def test_a_rare_event_is_asked_for_where_it_is(notices):
 
     def too_long(table, symbols, sessions):
         x = own(table, symbols, sessions)
-        x["inquiry"][3, 1151:1191] = 1                     # it ends with session 1150, in the year that is looked at
+        x["inquiry"][3, 1151:1163] = 1                     # it ends with session 1150, in the year that is looked at
         return x
 
     patch.setattr(inputs, "notice_items", too_long)
