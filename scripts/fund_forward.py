@@ -379,7 +379,8 @@ def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Tim
 
     What is ``stored`` for these days must come back: a wrong "nothing found" would otherwise pass for a month
     without reports. cninfo does replace a document by another number on the same day (2 of 5,684 within four days of
-    December 2026); that counts as coming back, and our reading stays that of the first document. One that is gone
+    December 2026); that counts as coming back, and our reading stays that of the first document. It has to be the same
+    kind of document: the abstract or a corrected version of that day is not the report. One that is gone
     altogether stops the step until a person has looked and named it (``withdrawn``).
     """
     raw, source = root / "_raw/announcements", CountedDisclosures()
@@ -398,7 +399,7 @@ def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Tim
         found = stored.iloc[:0]
     days = pd.to_datetime(stored["ann_date"])
     due = stored[stored["category"].isin(PERIODIC) & (days >= start) & (days <= end)]
-    lost, same = due[~due["announcementId"].astype(str).isin(found["announcementId"])], ["secCode", "category", "ann_date"]
+    lost, same = due[~due["announcementId"].astype(str).isin(found["announcementId"])], ["secCode", "category", "ann_date", "doc_kind", "is_revised"]
     gone = [f"{r.announcementId} {r.secCode} {r.title}" for r in lost.itertuples()]
     listed = pd.MultiIndex.from_frame(found[same].astype(str))
     lost = lost[~pd.MultiIndex.from_frame(lost[same].astype(str)).isin(listed) & ~lost["announcementId"].astype(str).isin(withdrawn)]
