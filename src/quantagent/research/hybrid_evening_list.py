@@ -24,7 +24,7 @@ FIRST_SIGNAL_DAY = pd.Timestamp("2019-01-08")
 BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
 FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
-REFUSED, ALLOWED, SCORED = "REFUSED", "MAY BE SCORED", "SCORED"
+REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
 
 
@@ -147,4 +147,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LIST", "MADE", "NoList", "REFUSED", "SCORED", "choose", "list_days", "may_be_listed", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoList", "REFUSED", "SCORED", "choose", "list_days", "may_be_listed", "the_list"]

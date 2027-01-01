@@ -193,8 +193,28 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     other = evening.about_the_evening(known, evening.evening_store(known, None), wanted, "cpu")
     assert other["absent"].sum() == 1 and other["absent"][gone] and other["minutes"].tolist() == [True, True, False, True, True]
     assert evening.seen({**given, **other, "symbols": given["symbols"]}, store.sessions[at], wanted).absent == [given["symbols"][gone]]
-    values = evening.formulas_there(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
-    np.testing.assert_array_equal(values, given["formulas_there"])
+    values = evening.formula_values(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
+    np.testing.assert_array_equal(values, given["formula_values"])
+
+
+def test_late_entries_are_counted_in_the_columns_that_rest_on_them(made, day):
+    """Rule (10): two stocks whose trades of large shareholders are others now, one of them in a formula alone; nothing else is looked at."""
+    store, columns, sources, folder, *_ = made
+    at, _, path = day
+    kept = evening.Kept.load(folder / "kept", "cpu").wanted
+    wanted = evening.Wanted(kept.library, (*kept.texts, "abs(holders_change)", "add(close, holders_change)"), kept.columns)
+    known, given_sources = world.fields(store, at), world.known(sources, store.sessions[at])
+    given = evening.day_of(known, path, world.tables(store, at), given_sources, world.ON, wanted)
+    names = evening.of_the_holders_trades(wanted)
+    assert names == ["holders_trades_20", "holders_trades_60", "abs(holders_change)", "add(close, holders_change)"]
+    assert evening.changed_since(given, known, given_sources, world.ON, wanted) == dict.fromkeys(names, 0)
+    who = np.flatnonzero(given["universe"])[:2]
+    x = known.values["holders_change"].copy()
+    x[who[0], -1], x[who[1], -30] = np.nan_to_num(x[who[0], -1]) + 0.01, np.nan_to_num(x[who[1], -30]) + 0.01
+    known.values["holders_change"], known.values["close"] = x, known.values["close"]
+    assert evening.changed_since(given, known, given_sources, world.ON, wanted) == dict(zip(names, (1, 2, 1, 1)))
+    with pytest.raises(ValueError, match="other stocks"):
+        evening.changed_since({**given, "symbols": given["symbols"][1:]}, known, given_sources, world.ON, wanted)
 
 
 def test_what_is_unlike_is_counted():

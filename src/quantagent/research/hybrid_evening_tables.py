@@ -150,6 +150,7 @@ class Raw:
     decision: Mapping
     more: Mapping[str, Later] = field(default_factory=dict)
     end: pd.Timestamp = END                      # another one only to prove that two parts of a table give what the whole one gives
+    entered: pd.Timestamp | None = None          # until when the source had entered a row of the holders' trades; 22:00 of the day, and another time only to see what was entered late
 
     def path(self, name: str) -> Path:
         file = TABLES[name].file
@@ -167,14 +168,18 @@ class Raw:
 
     def later(self, name: str, day: pd.Timestamp, columns: Sequence[str] | None = None) -> list[pd.DataFrame]:
         """The rows of the files that go on, up to ``day``: by the day of the row where that is what the table goes by, else by what was public at 22:00. Of a day for which the fetch does not answer
-        (``answers_for``) none is read, even if some are there: what was not fetched completely counts as not fetched. """
-        when, late = TABLES[name].when, TABLES[name].late
+        (``answers_for``) none is read, even if some are there: what was not fetched completely counts as not fetched. Of the trades of large shareholders those that the source had entered by 22:00 (rule 10),
+        so that a fetch of the next morning gives what one at 22:05 gave; where it does not say when, the time at which we read the row."""
+        when, late, entry = TABLES[name].when, TABLES[name].late, ("vendor_entry", "retrieved_at") if name == "holders" else ()
         out = []
         for path in self.rest(name) if day > self.end else ():
-            frame = pd.read_parquet(path, columns=None if columns is None else list(dict.fromkeys([*columns, when, *([late] if late else [])])))
+            frame = pd.read_parquet(path, columns=None if columns is None else list(dict.fromkeys([*columns, when, *([late] if late else []), *entry])))
             frame = frame[moments(frame[when]) <= day + fields.DECISION]
             if late:
                 frame = frame[moments(frame[late]) <= self.answers_for(name)]
+            if entry:
+                read = pd.to_datetime(frame["retrieved_at"], format="ISO8601", utc=True).dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+                frame = frame[moments(frame["vendor_entry"]).fillna(read) <= (self.entered or day + EVENING)]
             out.append(frame if columns is None else frame[list(columns)])
         return [x for x in out if len(x)]
 

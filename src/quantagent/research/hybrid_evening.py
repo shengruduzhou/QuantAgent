@@ -158,7 +158,7 @@ def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) 
     """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which stocks of the session before have no bar today, which of the last sessions have minute bars."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
     minutes = np.isfinite(known.values["twap"][:, -rules.MINUTE_SESSIONS:]) & known.universe[:, -rules.MINUTE_SESSIONS:]
-    return {"formulas_there": formulas_there(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
+    return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "absent": known.universe[:, -2] & ~np.isfinite(known.values["close"][:, -1]), "minutes": minutes.any(0)}
 
 
@@ -175,9 +175,28 @@ def leaves(texts: Sequence[str]) -> set[str]:
     return {node.op for text in texts for node in parse(text).nodes() if not node.args} or {"close"}
 
 
-def formulas_there(engine: Engine, texts: Sequence[str]) -> np.ndarray:
-    """Where a formula has a value, formulas x stocks x signals; its rank says 0 for a missing one and for the middle."""
-    return np.stack([engine.signals(parse(text)).isfinite().cpu().numpy() for text in texts]) if texts else np.zeros((0, *engine.at_signals(engine.universe).shape), dtype=bool)
+def formula_values(engine: Engine, texts: Sequence[str]) -> np.ndarray:
+    """Formulas x stocks x signals. Their ranks do not tell a missing value from the middle."""
+    return np.stack([engine.signals(parse(text)).cpu().numpy() for text in texts]) if texts else np.zeros((0, *engine.at_signals(engine.universe).shape), dtype=np.float32)
+
+
+def of_the_holders_trades(wanted: Wanted) -> list[str]:
+    """The columns that rest on the trades of large shareholders: those of 丁 and the formulas that read them."""
+    return [*(c["name"] for c in wanted.columns if c["name"].startswith("holders_trades_")), *(text for text in wanted.texts if "holders_change" in leaves([text]))]
+
+
+def changed_since(day: Mapping[str, np.ndarray], known: Fields, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu") -> dict[str, int]:
+    """Rule (10) of the supplement: of each column on the trades of large shareholders the stocks that have another value when the evening ``day`` is computed again from what ``known`` has of it now."""
+    names, store, at = of_the_holders_trades(wanted), evening_store(known, None), len(known.sessions) - 1
+    now = {column.name: np.asarray(x, dtype=np.float32)[:, 0] for column, x, _ in inputs.own_values(store, sources, switches, at, at) if column.name in names}
+    if texts := [name for name in names if name in wanted.texts]:
+        now |= dict(zip(texts, formula_values(store.engine(at, at, 1, device, leaves(texts)), texts)[:, :, 0]))
+    own = [c["name"] for c in wanted.columns]
+    was = {name: day["formula_values"][wanted.texts.index(name)] if name in texts else day["values"][own.index(name)] for name in names}
+    place = pd.Index(day["symbols"]).get_indexer(known.symbols)
+    if (place < 0).any() or len(place) != len(day["symbols"]):
+        raise ValueError("other stocks than on that evening")
+    return {name: int((~((was[name][place] == now[name]) | (np.isnan(was[name][place]) & np.isnan(now[name])))).sum()) for name in names}
 
 
 def listed_only() -> set[str]:
@@ -189,7 +208,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **ab
     """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
-    there = np.concatenate([np.isfinite(day["library_values"]), day["formulas_there"], day["places"][of] != inputs.MISSING])
+    there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
     return rules.Seen(when, int(universe.sum()), day["symbols"][day["absent"]].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
@@ -426,4 +445,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "for_the_list", "formulas_there", "known_by", "leaves", "listed_only", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "seen", "sources_on", "taking", "unlike"]
+__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "changed_since", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "for_the_list", "formula_values", "known_by", "leaves", "listed_only", "may_read", "names_of", "not_allowed", "not_the_study", "of_the_holders_trades", "score", "scores_of_year", "seen", "sources_on", "taking", "unlike"]

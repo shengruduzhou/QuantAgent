@@ -376,7 +376,7 @@ def test_the_list_of_a_signal_day(list_of):
     names, about, scores = pd.read_parquet(folder / "list.parquet"), read(folder / "list.json"), pd.read_parquet(folder / "scores.parquet")
     assert sorted(p.name for p in folder.iterdir()) == ["contributions.parquet", "list.json", "list.parquet", "scores.parquet"]
     assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list"] and len(names) == 30 and not names["on_the_last_list"].any()
-    assert about["verdict"] == "LIST" and about["the list before"] is None and "从空仓开始" in about["to be said"][2]["zh"] and "不是交易建议" in about["to be said"][0]["zh"]
+    assert about["verdict"] == "LIST" and about["the list before"] is None and "从空仓开始" in about["to be said"][3]["zh"] and "供应商晚录的增减持未计入。" == about["to be said"][2]["zh"] and "不是交易建议" in about["to be said"][0]["zh"]
     learnt = read(s.tmp / "kept/manifest.json")["last session of the training"]
     assert about["last session of its training"] == learnt and learnt in about["to be said"][1]["en"] and about["rule 3"]["score"] and about["inputs"]["files"]["inputs.npz"] == hash_file(s.out / "inputs.npz")
     (line,) = program.lists.Book(s.book).entries()
@@ -479,6 +479,32 @@ def test_tables_that_do_not_reach_the_evening_are_a_try_too(list_of, monkeypatch
     assert told["verdict"] == "REFUSED" and told["metrics"] == {"why": "margin is not there", "raw": {"margin": [{"path": "x", "sha256": "0"}]}}
 
 
+def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, capsys):
+    s, day = list_of, pd.Timestamp(list_of.day)
+    late = ["late", "--inputs", str(s.out), "--more", str(s.tmp / "more.json"), "--book", str(s.book), "--device", "cpu"]
+    with pytest.raises(SystemExit, match="not the inputs of the last list"):
+        program.main(late)
+    s.list()
+    fetched, seen = [day + pd.Timedelta(hours=22)], []
+    real = program.raw_tables
+
+    def raw_tables(when, more):
+        return program.replace(real(when), more={"holders": program.tables.Later({}, fetched[0])})
+
+    monkeypatch.setattr(program, "raw_tables", raw_tables)
+    monkeypatch.setattr(program.evening, "fields_on", lambda raw, when: seen.append((raw.entered, when)))
+    monkeypatch.setattr(program.evening, "sources_on", lambda *a: None)
+    monkeypatch.setattr(program.runner, "sources", lambda: None)
+    monkeypatch.setattr(program.evening, "changed_since", lambda *a: {"holders_trades_20": 3})
+    with pytest.raises(SystemExit, match="no later fetch than that of the evening"):
+        program.main(late)
+    fetched[0] = day + pd.Timedelta(days=5, hours=22)
+    capsys.readouterr()
+    program.main(late)
+    assert "holders_trades_20: 3 stocks" in capsys.readouterr().out and seen == [(fetched[0], day)] and _tries(s)[-1] == ("late", "LATE ENTRIES")
+    assert program.lists.Book(s.book).tries(day)[-1]["metrics"]["stocks with another value"] == {"holders_trades_20": 3} and len(program.lists.Book(s.book).entries()) == 1
+
+
 def about_universe(s) -> int:
     return program.read_json(s.out / "manifest.json")["of the universe"]
 
@@ -492,7 +518,7 @@ def test_a_later_list_goes_on_from_the_last_and_names_the_days_without_one(list_
     s.list()
     names, about = pd.read_parquet(s.book / "lists" / s.day / "list.parquet"), program.read_json(s.book / "lists" / s.day / "list.json")
     assert names["on_the_last_list"].tolist() == names["symbol"].isin(held).tolist() and names["on_the_last_list"].sum() > 10
-    assert about["to be said"][2] == {"zh": f"接续 {s.before[0]} 的名单。其间没有名单的信号日：{s.before[1]}。", "en": f"Goes on from the list of {s.before[0]}. Signal days between without a list: {s.before[1]}."}
+    assert about["to be said"][3] == {"zh": f"接续 {s.before[0]} 的名单。其间没有名单的信号日：{s.before[1]}。", "en": f"Goes on from the list of {s.before[0]}. Signal days between without a list: {s.before[1]}."}
 
 
 def test_without_a_list_within_the_limits_the_last_one_stays(list_of):

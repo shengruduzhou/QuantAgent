@@ -55,6 +55,7 @@ def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
     w["panel"] = w["panel"].assign(ca_basis="")
     flows = {name: pd.concat([x, x.tail(2).assign(**{c: DAYS[98] for c in ("trade_date", "notice_date") if c in x}, available_at=DAYS[98] + pd.Timedelta(hours=21))], ignore_index=True) if name not in ("margin", "intraday") else x for name, x in w["flows"].items()}
     w["listed"] = pd.concat([w["listed"], pd.Series({"688007.SH": DAYS[90]})])
+    flows["holders"] = _entered(flows["holders"])
     _write(tmp_path / "whole", {**w, "flows": flows})
     master = tmp_path / "whole/u0/security_master.parquet"
     pd.read_parquet(master).assign(delisting_date=pd.NaT).to_parquet(master)
@@ -78,6 +79,25 @@ def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
         assert other == set(tables.EVENT_FIELDS[name])
         for field in other:
             assert np.isnan(late[field][:, -1]).all() and np.array_equal(late[field][:, :-1], there[field][:, :-1], equal_nan=True) and np.isfinite(late[field][:, -2]).any()
+
+
+def _entered(holders: pd.DataFrame) -> pd.DataFrame:
+    """Each row entered by the vendor at 20:00 of the day of its notice."""
+    return holders.assign(vendor_entry=holders["notice_date"] + pd.Timedelta(hours=20), retrieved_at="2026-12-24T08:08:14+00:00")
+
+
+def test_a_trade_of_a_large_shareholder_counts_from_the_evening_on_which_the_vendor_had_it(tmp_path):
+    """Rule (10): a run at 08:00 of the next morning sees what one at 22:05 saw; the next evening has the late row, on the day of its notice. A row without an hour of entry: when we read it, in China."""
+    day, after = DAYS[85], DAYS[86]
+    rows = pd.DataFrame({"symbol": ["a", "b", "c", "d"], "notice_date": day, "available_at": day + pd.Timedelta(hours=21), "vendor_entry": [day + pd.Timedelta(hours=22), day + pd.Timedelta("22:00:01"), pd.NaT, pd.NaT],
+                         "retrieved_at": ["2031-01-01T00:00:00+00:00"] * 2 + [f"{day.date()}T14:00:00+00:00", f"{day.date()}T14:00:01+00:00"]})
+    _put(tmp_path, {"more.parquet": rows, tables.TABLES["holders"].file: rows.iloc[:0], "calendar.parquet": pd.DataFrame({"trade_date": DAYS, "is_open": True})})
+    raw = tables.Raw(tmp_path, tmp_path / "flows", tmp_path / "calendar.parquet", {}, {"holders": tables.Later({tmp_path / "more.parquet": ""}, after + pd.Timedelta(hours=8))}, CUT)
+    assert raw.known("holders", day)["symbol"].tolist() == ["a", "c"] and raw.known("holders", day, ["symbol"]).columns.tolist() == ["symbol"]
+    assert raw.known("holders", after)["symbol"].tolist() == ["a", "b", "c", "d"]
+    assert replace(raw, entered=after + pd.Timedelta(hours=22)).known("holders", day)["symbol"].tolist() == ["a", "b", "c", "d"]
+    early = replace(raw, more={"holders": replace(raw.more["holders"], up_to=day + pd.Timedelta("21:59:59"))})
+    assert early.known("holders", day).empty                                                                         # not read completely is not read
 
 
 def test_the_measures_of_two_parts_are_those_of_the_whole(tmp_path, monkeypatch):
@@ -207,7 +227,7 @@ def complete(tmp_path_factory):
               "shares": dated.assign(effective_date=days), "industry": dated.assign(start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
               "reports": dated.assign(report_period=days), "readings": dated.assign(report_period=days), "rests": dated.assign(announcementId=days.astype(str), field="revenue"),
               "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": events.assign(reason_code="1"), "institutions": events.assign(reason="1"),
-              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
+              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0).pipe(_entered), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
               "holder_counts": dated.assign(report_period=days)}
     assert set(frames) == set(tables.TABLES)
     _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": pd.bdate_range("2019-01-01", "2020-12-31"), "is_open": True})})

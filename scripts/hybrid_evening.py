@@ -21,6 +21,8 @@
   list     --model KEPT --inputs DAY --book FOLDER
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
            evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day
+  late     --inputs DAY --more FILE --book FOLDER
+           after the next complete fetch: for how many stocks the trades of large shareholders that were entered late change the columns of the evening of the last list; the list stays
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
            the figures that rule 3 needs, from the study's own inputs: the lowest coverage of each column on its days, and where the days lie on which each report was first public
 
@@ -500,7 +502,7 @@ def cmd_reference(args: argparse.Namespace) -> None:
     texts = formulas(args.study, args.year or years[-1], args.first)
     engine = store.engine(first_, last, 1, args.device, evening.leaves(texts))
     for text in texts:
-        count(text, evening.formulas_there(engine, [text])[0])
+        count(text, np.isfinite(evening.formula_values(engine, [text])[0]))
     del engine
     print("formulas", usage(started), flush=True)
     for name, group in columns.group.items():
@@ -579,6 +581,7 @@ def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before:
                          "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
             rules.Reason(f"模型只学到 {learnt.date()}，离今晚 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
                          f"The model learned up to {learnt.date()}, {gap} sessions before tonight; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
+            rules.Reason("供应商晚录的增减持未计入。", "Trades of large shareholders that the source enters late are not counted."),
             rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
             rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
 
@@ -624,6 +627,26 @@ def cmd_list(args: argparse.Namespace) -> None:
     print(f"{book.at(said['day'])}: {verdict}, {short['names']} names, line {entry['sequence']} of the ledger, {entry['record_hash']}", usage(started), flush=True)
 
 
+def cmd_late(args: argparse.Namespace) -> None:
+    """Rule (10) of the supplement: the trades of large shareholders that the source entered after the evening of the last list. That evening's columns are computed again from the next complete fetch; for how many
+    stocks they changed is told and written down. The list stays as it is."""
+    started, (said, day) = time.perf_counter(), read_day(args.inputs)
+    when, book = pd.Timestamp(said["day"]), lists.Book(args.book)
+    evening.may_read(when, read_json(DECISION))
+    made = [e for e in book.entries() if e["verdict"] == lists.MADE]
+    if not made or made[-1]["window"]["signal"] != said["day"] or made[-1]["metrics"]["inputs"] != said["files"][DAY]:
+        raise evening.Refused(f"these are not the inputs of the last list of this book{', ' + made[-1]['window']['signal'] if made else ''}")
+    raw = raw_tables(when, args.more)
+    raw = replace(raw, entered=raw.more["holders"].up_to)
+    if raw.answers_for("holders") <= when:
+        raise evening.Refused(f"the trades of large shareholders were read up to {raw.more['holders'].up_to} only: this is no later fetch than that of the evening")
+    found = evening.changed_since(day, evening.fields_on(raw, when), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
+    book.tried(when, now(), args.command, lists.LATE, current_git_hash(), {"stocks with another value": found, "raw": tables.hashes(raw, ("holders",), when)})
+    for name, n in found.items():
+        print(f"{name}: {n} stocks have another value than on the evening of {said['day']}")
+    print("the list stays as it is", usage(started), flush=True)
+
+
 MOVED, FURTHEST = 0.01, 10                       # rule 1 of section 12, for the three days that the study has scored too
 
 
@@ -666,7 +689,7 @@ def _names(day: Mapping[str, np.ndarray], table: pd.DataFrame) -> set[str] | Non
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "list", "reference", "part"))
+    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "list", "late", "reference", "part"))
     parser.add_argument("--study", type=Path, help="folder of ALPHA_C37, or of a rehearsal of it")
     parser.add_argument("--first", type=Path, help="folder of its first round")
     parser.add_argument("--calibration", type=Path)
@@ -675,22 +698,22 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--book", type=Path, help="list, and for an evening after the study ask, score and inputs: the folder of all the lists and of the ledger, in which every try is written down")
+    parser.add_argument("--book", type=Path, help="list, late, and for an evening after the study ask, score and inputs: the folder of all the lists and of the ledger, in which every try is written down")
     parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
     args = parser.parse_args(argv)
-    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
+    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "late": ("inputs", "more", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
     if lost := [name for name in needed if getattr(args, name) is None]:
         parser.error(f"{args.command} needs {' '.join('--' + name for name in lost)}")
     if args.command == "score" and args.study and not args.first:
         parser.error("score --study needs --first")
     args.device = args.device or ("cuda" if args.command in ("keep", "score", "list") else "cpu")
     try:
-        with alone(args.book if args.command == "list" else args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
-            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "reference": cmd_reference, "part": cmd_part}[args.command](args)
+        with alone(args.book if args.command in ("list", "late") else args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
+            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
         raise SystemExit(f"REFUSED: {why}") from None
 
