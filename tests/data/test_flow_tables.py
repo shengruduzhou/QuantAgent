@@ -23,6 +23,7 @@ SESSIONS = pd.DatetimeIndex(["2024-09-27", "2024-09-30", "2024-10-08", "2024-10-
 
 class Vendor:
     """Serves ``rows`` as the datacenter does: filtered, sorted, in pages of two."""
+    page = 2
 
     def __init__(self, rows, serve=lambda answer, asked: answer):
         self.rows, self.serve, self.asked = rows, serve, []
@@ -35,9 +36,9 @@ class Vendor:
                     "=": lambda v: v[:10] == value}[relation]
             rows = [row for row in rows if kept(str(row.get(name, value)))]
         rows = sorted(rows, key=lambda row: [str(row[name]) for name in params["sortColumns"].split(",")])
-        first = 2 * (int(params["pageNumber"]) - 1)
-        page = [{name: row.get(name) for name in params["columns"].split(",")} for row in rows[first:first + 2]]
-        answer = {"code": 0, "result": {"count": len(rows), "pages": -(-len(rows) // 2), "data": page}} if rows else {
+        first = self.page * (int(params["pageNumber"]) - 1)
+        page = [{name: row.get(name) for name in params["columns"].split(",")} for row in rows[first:first + self.page]]
+        answer = {"code": 0, "result": {"count": len(rows), "pages": -(-len(rows) // self.page), "data": page}} if rows else {
             "code": 9201, "message": "返回数据为空", "result": None}
         return FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload=self.serve(answer, len(self.asked)))
 
@@ -432,7 +433,10 @@ EVENING = pd.bdate_range("2024-09-23", "2024-10-11")
 LAST = "2024-10-11"
 
 
-def _evening_rows(name, day, codes=("600519", "000001")):
+SIXTY = [*(f"{600000 + n}" for n in range(60)), *(f"{n:06d}" for n in range(1, 61))]
+
+
+def _evening_rows(name, day, codes=SIXTY):
     table = TABLES[name]
     return [{**dict.fromkeys(table.columns), **dict(zip(table.key, ["1"] * len(table.key))), next(iter(table.columns)): code, table.date: f"{day} 00:00:00"}
             for code in codes]
@@ -446,11 +450,13 @@ def tonight(script, tmp_path, monkeypatch):
         tables = {TABLES[name].report: found for name, found in rows.items()}
 
         class Tonight(Vendor):
+            page = 500
+
             def get_json(self, url, params=None):
                 self.rows = tables[params["reportName"]]
                 return super().get_json(url, params)
         vendor = Tonight([], serve)
-        clock = type("Clock", (pd.Timestamp,), {"now": staticmethod(lambda tz=None: pd.Timestamp(at, tz="Asia/Shanghai"))})
+        clock = type("Clock", (pd.Timestamp,), {"now": staticmethod(lambda tz=None: pd.Timestamp(at, tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))})
         monkeypatch.setattr(script.pd, "Timestamp", clock)
         code = script.run("evening", "--allow-network", "--day", day, "--out", str(tmp_path / "out"),
                           *(word for name in table for word in ("--table", name)), vendor=vendor)
@@ -468,14 +474,15 @@ def _all_rows(margin_until="2024-10-10"):
 def test_an_evening_takes_the_day_and_the_five_sessions_before_and_says_that_all_is_there(tonight, tmp_path):
     code, said, vendor = tonight(_all_rows())
     assert code == 0 and said["complete"] and said["day"] == LAST
-    assert {name: one["day_needed"] for name, one in said["tables"].items()} == {
-        **dict.fromkeys(("block_trades", "unusual", "institutions", "holders"), LAST), "margin": "2024-10-10"}
+    assert said["tables"]["margin"]["sessions needed"] == [f"{day.date()}" for day in EVENING[-6:-1]]
+    assert all(one["sessions needed"] == [f"{day.date()}" for day in EVENING[-6:]] for name, one in said["tables"].items() if name != "margin")
     asked = {one["filter"] for one in vendor.asked if "DATE=" in one["filter"] and "SCODE>" not in one["filter"]}
-    assert asked == {f"(DATE='{day.date()}')" for day in EVENING[-6:]}                       # the day itself too: nothing yet, and no failure
-    assert said["tables"]["margin"]["rows"][LAST] == {"SH": 0, "SZ": 0, "BJ": 0}
+    assert asked == {f"(DATE='{day.date()}')" for day in EVENING[-7:]}                       # the day itself too: nothing yet, and no failure
+    assert said["tables"]["margin"]["rows"][LAST] == {"SH": 0, "SZ": 0}
     assert all("2024-10-04')" in one["filter"] and f"<='{LAST}'" in one["filter"] for one in vendor.asked if "DATE=" not in one["filter"])
+    assert said["provisional"] == ["holders"] and said["tables"]["holders"]["share entered after 21:00 of the notice day"][str(2024)] == 0.079
     files = list((tmp_path / "out/2024-10-11").glob("*.gz"))
-    assert len(files) == 4 + 6 and all(json.loads(gzip.decompress(path.read_bytes()))["retrieved_at"] for path in files)
+    assert len(files) == 4 + 7 and all(json.loads(gzip.decompress(path.read_bytes()))["retrieved_at"] for path in files)
 
 
 def test_a_second_evening_run_overwrites_nothing(tonight, tmp_path):
@@ -488,40 +495,65 @@ def test_a_second_evening_run_overwrites_nothing(tonight, tmp_path):
         tonight(_all_rows())
 
 
-@pytest.mark.parametrize(("name", "leave", "why"), [
-    ("block_trades", lambda row: row["TRADE_DATE"][:10] != LAST, "no row of SH and SZ"),
-    ("unusual", lambda row: row["TRADE_DATE"][:10] != LAST or row["SECURITY_CODE"] != "000001", "no row of SZ"),
-    ("holders", lambda row: row["NOTICE_DATE"][:10] != LAST, "no row of SH and SZ"),
-    ("margin", lambda row: row["DATE"][:10] != "2024-10-10", "no row of SH and SZ"),
-    ("margin", lambda row: row["DATE"][:10] != "2024-10-10" or row["SCODE"] != "600519", "no row of SH")])
-def test_a_table_without_rows_of_the_day_is_not_published(tonight, name, leave, why):
-    rows = _all_rows()
-    rows[name] = list(filter(leave, rows[name]))
+def _without(name, day, keep=0, exchange="6"):
+    """All rows, but of one table, day and exchange only the first ``keep``."""
+    rows, left = _all_rows(), 0
+    column, kept = TABLES[name].date, []
+    for row in rows[name]:
+        here = row[column][:10] == day and row[next(iter(TABLES[name].columns))].startswith(exchange)
+        left += here
+        if not here or left <= keep:
+            kept.append(row)
+    return {**rows, name: kept}
+
+
+@pytest.mark.parametrize(("name", "day", "keep", "exchange", "enough"), [
+    *[("margin", day, 0, exchange, False) for day in ("2024-10-04", "2024-10-08", "2024-10-10") for exchange in ("6", "0")],
+    ("margin", "2024-10-10", 58, "6", False), ("margin", "2024-10-10", 59, "6", True), ("margin", "2024-10-03", 59, "6", True),
+    ("margin", "2024-10-03", 0, "6", False),                                          # nothing to measure the first by
+    ("margin", "2024-10-10", 1, "", False), ("margin", "2024-10-09", 0, "", False),
+    *[(name, day, 0, exchange, False) for name in ("block_trades", "unusual", "institutions") for day in ("2024-10-04", "2024-10-08", LAST) for exchange in ("6", "0")],
+    ("block_trades", LAST, 1, "6", False), ("block_trades", LAST, 2, "6", True), ("block_trades", LAST, 1, "0", False), ("block_trades", LAST, 2, "0", True),
+    ("unusual", LAST, 7, "6", False), ("unusual", LAST, 8, "6", True), ("unusual", LAST, 15, "0", False), ("unusual", LAST, 16, "0", True),
+    ("institutions", LAST, 1, "0", True), ("holders", LAST, 0, "", True)])
+def test_every_session_asked_for_has_to_be_whole(tonight, name, day, keep, exchange, enough):
+    code, said, _ = tonight(_without(name, day, keep, exchange))
+    assert (code, said["complete"], said["tables"][name]["published"]) == ((0, True, True) if enough else (4, False, False))
+    assert [n for n, one in said["tables"].items() if not one["published"]] == ([] if enough else [name])
+    if not enough and day != "2024-10-03" and said["tables"][name]["lacking"]:
+        assert day in said["tables"][name]["lacking"]
+
+
+def test_margin_without_a_session_before_is_not_whole():
+    """An answer that lost its rows on the way is judged by its numbers too, not only by the vendor's word for 'nothing'."""
+    days = EVENING[-7:]
+    rows = [row for day in days[:-1] if f"{day.date()}" != "2024-10-09" for row in _evening_rows("margin", f"{day.date()}", ["600519", "000001"])]
+    said = flow_tables.published(TABLES["margin"], rows, days, pd.Timestamp("2024-10-11 22:00", tz="Asia/Shanghai"))
+    assert not said["published"] and set(said["lacking"]) == {"2024-10-09", "2024-10-10"}
+
+
+def test_bonds_do_not_stand_in_for_the_stocks_of_an_exchange(tonight):
+    rows = _without("institutions", LAST, 0, "0")
+    rows["institutions"] += _evening_rows("institutions", LAST, ["113050", "123001", "200002"])
     code, said, _ = tonight(rows)
-    assert code == 4 and not said["complete"] and why in said["tables"][name]["why"]
-    assert [n for n, one in said["tables"].items() if not one["published"]] == [name]
+    assert code == 4 and said["tables"]["institutions"]["rows of A shares"][LAST] == {"SH": 60, "SZ": 0}
 
 
-def test_one_exchange_is_enough_for_notices_and_a_part_of_margin_is_not(tonight):
-    rows = _all_rows()
-    rows["holders"] = [row for row in rows["holders"] if row["NOTICE_DATE"][:10] != LAST or row["SECURITY_CODE"] == "000001"]
-    assert tonight(rows)[0] == 0
-    many = [f"{600000 + n}" for n in range(20)] + ["000001"]
-    rows["margin"] = [row for day in EVENING[:-1] for row in _evening_rows("margin", f"{day.date()}", many if day < EVENING[-2] else many[3:])]
-    code, said, _ = tonight(rows, at="2024-10-11 22:00:00")
-    assert code == 4 and "SH has fewer than 90%" in said["tables"]["margin"]["why"]
+def test_complete_means_all_five_tables(tonight):
+    code, said, _ = tonight(_all_rows(), table=("holders",))
+    assert code == 4 and not said["complete"] and said["tables"]["holders"]["published"] and said["not asked"] == [n for n in TABLES if n != "holders"]
 
 
 def test_before_nine_in_the_evening_an_event_table_is_not_final(tonight):
     code, said, _ = tonight(_all_rows(), at="2024-10-11 20:59:59")
     assert code == 4 and {name for name, one in said["tables"].items() if one["published"]} == {"margin"}
-    assert "read before 2024-10-11 21:00" in said["tables"]["unusual"]["why"]
+    assert "read before 2024-10-11 21:00" in said["tables"]["unusual"]["lacking"][LAST]
 
 
 def test_a_question_without_an_answer_is_not_a_day_without_events(tonight):
     code, said, vendor = tonight(_all_rows(), table=("margin",), serve=lambda answer, asked: {"message": "busy", "result": None} if asked == 1 else answer)
     one = said["tables"]["margin"]
-    assert code == 4 and not one["published"] and one["why"] == "1 questions without an answer" and "busy" in one["not read"][0]
+    assert code == 4 and not one["published"] and len(one["not read"]) == 1 and "busy" in one["not read"][0]
     code, said, vendor = tonight(_all_rows(), at="2024-10-11 22:00:00", serve=lambda answer, asked: {"message": "busy", "result": None})
     assert code == 4 and len(vendor.asked) == 3 and "not asked" in said["tables"]["margin"]["not read"][0]
 

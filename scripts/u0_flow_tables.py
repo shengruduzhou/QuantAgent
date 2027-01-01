@@ -8,7 +8,8 @@
            rows that were added, removed or changed since: OUT/differences.json
   evening  what the session --day needs: its rows and again those of the five sessions before, which may have come late.
            OUT/<Beijing day of the retrieval>/, nothing overwritten. A status file says for each table whether the source
-           has published the day; only then does "no row" mean "no event"
+           has published these sessions; only then does "no row" mean "no event". Complete are all five tables or none; notices
+           of large holders are marked provisional, because some of them are entered later
 
 For margin trading Shanghai's own files are fetched too: of the sessions the vendor lacks, and of 20 random others to compare.
 
@@ -189,19 +190,22 @@ def again(names: list[str], start: str, end: str, raw: Path, out: Path) -> int:
 
 
 def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path) -> int:
-    """Everything a list of the evening of ``day`` needs from these tables, and for each whether it is there."""
+    """Everything a list of the evening of ``day`` needs from these tables, and for each whether it is there.
+
+    Of margin one session more is asked for, by which the first is measured, and only the day itself may be empty."""
     here = sessions.get_loc(day)
-    asked, now = sessions[here - LATE:here + 1], pd.Timestamp.now(tz="Asia/Shanghai")
-    first, last, folder, stamp = f"{asked[0].date()}", f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
+    now = pd.Timestamp.now(tz="Asia/Shanghai")
+    last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
     vendor, said, begun, stopped = Vendor(), {}, time.monotonic(), False
     for name in names:
         table, rows, lost = TABLES[name], [], []
-        for window in [(f"{d.date()}",) * 2 for d in asked] if table.by_session else [(first, last)]:
+        asked = sessions[here - LATE - table.by_session:here + 1]
+        for window in [(f"{d.date()}",) * 2 for d in asked] if table.by_session else [(f"{asked[0].date()}", last)]:
             if stopped:
                 lost.append(f"{window[0]}: not asked, the source failed before")
                 continue
             try:
-                found = vendor.ask(name, window, empty_ok=True)
+                found = vendor.ask(name, window, empty_ok=not table.by_session or window[0] == last)
             except DatacenterError as exc:
                 stopped = isinstance(exc, Stopped)
                 lost.append(f"{window[0]}: {exc}")
@@ -210,13 +214,16 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
             rows += found
         said[name] = published(table, rows, asked, now)
         if lost:                                 # an answer that failed may hide the day or a part of it
-            said[name] |= {"published": False, "why": f"{len(lost)} questions without an answer", "not read": lost}
-        print(f"{name}: {'published' if said[name]['published'] else 'NOT PUBLISHED'} for {said[name]['day_needed']}; "
-              f"{said[name]['why']}", flush=True)
-    complete = all(one["published"] for one in said.values())
+            said[name] |= {"published": False, "not read": lost}
+        one = said[name]
+        print(f"{name}: {'NOT PUBLISHED' if not one['published'] else 'read, provisional' if one.get('provisional') else 'published'} "
+              f"{one['lacking'] or ''} {lost or ''}", flush=True)
+    absent = [name for name in TABLES if name not in said]
+    complete = not absent and all(one["published"] for one in said.values())
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / f"{last}_status_{stamp}.json").open("x") as file:
-        json.dump({"day": last, "complete": complete, "retrieved_at": utc_now(), "seconds": round(time.monotonic() - begun, 1), "tables": said},
+        json.dump({"day": last, "complete": complete, "provisional": [name for name, one in said.items() if one.get("provisional")], "not asked": absent,
+                   "retrieved_at": utc_now(), "seconds": round(time.monotonic() - begun, 1), "tables": said},
                   file, indent=1, ensure_ascii=False)
     return 0 if complete else 4
 
