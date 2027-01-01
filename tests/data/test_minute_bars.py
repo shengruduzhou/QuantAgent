@@ -419,9 +419,9 @@ def test_of_two_captures_the_newest_counts_and_none_from_before_the_day_was_over
     assert rows["quality_status"] != "OK" and rows["retrieved_at"] == "2024-03-08T13:00:00+00:00"
     for name in STOCKS:                                                                                    # 15:34: trading at the closing price is hardly over
         _answers(tmp_path / "live", name, [bars[name][day] for day in WEEK[1:]], "2024-03-08T07:34:00+00:00")
-    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "c", source="capture", raw=("live",)) == 0
+    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "c", source="capture", raw=("live",)) == 4     # without its own minutes an evening is not scored
     said = json.loads((tmp_path / "c/intraday_manifest.json").read_text())["extra"]["evening"]
-    assert said == {"sessions": WEEK[1:], "missing": ["2024-03-08"], "score": True, "mark": True, "last_session_held": False}
+    assert said == {"sessions": WEEK[1:], "missing": ["2024-03-08"], "score": False, "mark": False, "last_session_held": False}
     assert _table(tmp_path / "c")["trade_date"].max() == pd.Timestamp("2024-03-07")
 
 
@@ -434,11 +434,31 @@ def test_an_evening_with_two_sessions_missing_is_not_scored(week, tmp_path) -> N
     assert said["missing"] == WEEK[3:5] and not said["score"] and not said["mark"] and said["last_session_held"]
 
 
-def test_a_session_counts_as_held_only_when_both_exchanges_are_covered() -> None:
-    days = pd.DatetimeIndex(WEEK[:5])
-    shares = pd.DataFrame({"SH": [1, 1, 0.979, 1, 1], "SZ": [1, 1, 1, 1, 0.98]}, index=days)
-    assert M.look_back(shares, days, 0.98)["missing"] == [WEEK[2]]
-    assert M.look_back(shares[["SH"]], days, 0.98)["missing"] == WEEK[:5] and not M.look_back(shares[["SH"]], days, 0.98)["score"]
+def test_an_evening_with_one_earlier_session_missing_is_scored_and_marked(week, tmp_path) -> None:
+    run, bars, _ = week
+    for name in STOCKS:
+        _answers(tmp_path / "live", name, [bars[name][day] for day in WEEK[1:] if day != WEEK[3]], "2024-03-08T12:00:00+00:00")
+    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "a", source="capture", raw=("live",)) == 0
+    said = json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["evening"]
+    assert said["missing"] == [WEEK[3]] and said["score"] and said["mark"] and said["last_session_held"]
+
+
+def _many(accepted, traded=100, unlisted=0, exchange="SH", day=WEEK[0]):
+    """(rows, daily rows) of an exchange's stocks on one day"""
+    names = [f"{(600000 if exchange == 'SH' else 1) + i:06d}.{exchange}" for i in range(traded + unlisted)]
+    rows = pd.DataFrame({"symbol": names, "trade_date": pd.Timestamp(day), "quality_status": ["OK"] * accepted + ["INCOMPLETE"] * (traded - accepted) + ["NOT_IN_PANEL"] * unlisted})
+    return rows, rows[["symbol", "trade_date"]].head(traded).assign(volume=1.0)
+
+
+@pytest.mark.parametrize(("shanghai", "shenzhen", "held"), [
+    ((98,), (98,), True), ((97,), (100,), False), ((100,), (97,), False), ((100, 100, 2), (100,), True), ((100, 100, 3), (100,), False), ((100,), (100, 100, 3), False)])
+def test_a_session_counts_as_held_only_when_both_exchanges_are_covered(shanghai, shenzhen, held) -> None:
+    parts = [_many(*shanghai), _many(*shenzhen, exchange="SZ")]
+    rows, daily = (pd.concat(one, ignore_index=True) for one in zip(*parts))
+    days = pd.DatetimeIndex(WEEK[:2])
+    assert M.sessions_held(M.covered(rows, daily, days), 0.98).tolist() == [held, False]                # of the second day there is nothing
+    alone = M.covered(parts[0][0], parts[0][1], days[:1])
+    assert not M.sessions_held(alone, 0.98).any() and list(alone["accepted"]) == ["SH", "SZ"]
 
 
 def _report(path):
@@ -448,9 +468,9 @@ def _report(path):
 def test_two_sources_that_agree_pass_and_no_value_is_written(week, tmp_path) -> None:
     run, _, _ = week
     words = (*RANGE, "--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json")
-    assert run("sources", *words) == 0
+    assert run("sources", *words) == 4                                               # nobody has read the largest differences
     said = _report(tmp_path / "said.json")
-    assert said["passed"] and said["stock-days compared"] == 20 and set(said["statistics"]) == set(M.STATISTICS) and not said["statistics that fail"]
+    assert said["passed"] is None and said["numbers hold"] and said["stock-days compared"] == 20 and set(said["statistics"]) == set(M.STATISTICS) and not said["statistics that fail"]
     assert all(one["within"] == 1 and one["lowest rank correlation of a day"] > 0.999 for one in said["statistics"].values())
     values = _table_values(week[0], tmp_path)
     written = {f"{x:.4g}" for x in _numbers(said) if x not in (0, 1) and abs(x) > 1e-3}
@@ -497,7 +517,7 @@ def test_a_sample_is_measured_in_the_market_of_the_first_source_and_never_passes
     assert run("sources", *words, tmp_path / "drawn.json", "--sample") == 4
     said = _report(tmp_path / "drawn.json")
     assert said["stocks compared"] == 1 and said["statistics"]["comovement"]["within"] == 1 and not said["passed"] and not said["statistics that fail"]
-    assert set(said["covered"]["other"]["2024-03-04"]) == {"SH"}                                           # of what was drawn
+    assert said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 1.0, "SZ": None}                   # of what was drawn
 
 
 def test_the_rule_of_a_pass_by_hand() -> None:
@@ -512,21 +532,147 @@ def test_the_rule_of_a_pass_by_hand() -> None:
     base["minutes_at_low"], other["minutes_at_low"] = 0.5, 0.5                       # nobody moves on either side: alike
     base["minutes_at_high"], other["minutes_at_high"] = 0.5, np.r_[0.0, np.full(n - 1, 0.5)]
     base.loc[5, "intraday_kurt"] = other.loc[5, "intraday_kurt"] = np.nan
-    said, apart = M.difference(base, other)
+    said, apart, lone = M.difference(base, other)
     assert said["twap"]["passed"] and said["twap"]["within"] == 0.99 and said["twap"]["largest relative"] == pytest.approx(0.02)
     assert not said["smart_price"]["passed"] and said["intraday_vol"]["missing on one side"] == 1 and said["intraday_vol"]["within"] == 0.995
     assert said["first_half_hour_ret"]["within"] == 1 and said["first_half_hour_ret"]["within 1 %"] < 1 and said["first_half_hour_ret"]["passed"]
     assert not said["intraday_skew"]["passed"] and said["intraday_skew"]["lowest rank correlation of a day"] == pytest.approx(-1)
     assert said["intraday_kurt"] == {**said["intraday_kurt"], "within": 1.0, "missing on one side": 0, "equal": 1.0}
     assert said["minutes_at_low"]["passed"] and not said["minutes_at_high"]["passed"] and said["minutes_at_high"]["zero in one only"] == 1
-    assert np.isinf(apart.loc[0, "intraday_vol"]) and apart.loc[5, "intraday_kurt"] == 0
+    assert np.isnan(apart.loc[0, "intraday_vol"]) and lone["intraday_vol"].tolist() == [True] + [False] * (n - 1) and not lone.loc[5, "intraday_kurt"]
+    assert said["intraday_kurt"]["missing on both sides"] == 1 and said["intraday_kurt"]["largest at"] is not None
+    assert said["smart_price"]["largest at"] == ["600199.SH", "2024-03-01"]
+
+
+def _two_days(n=1000):
+    days = pd.DatetimeIndex(["2024-03-01", "2024-03-04"]).repeat(n)
+    return pd.DataFrame({"symbol": [f"{600000 + i}.SH" for i in range(n)] * 2, "trade_date": days, **{name: np.tile(np.arange(1.0, n + 1), 2) for name in M.STATISTICS}})
+
+
+@pytest.mark.parametrize(("change", "passed"), [
+    (lambda x, n: x.where(x.index % n != 500, np.nan), True),
+    (lambda x, n: x * 1.0099, True), (lambda x, n: x.where(x.index % 50 != 0, x * 1.0101), False),               # two in a hundred beyond 1 %
+    (lambda x, n: x + 0.00099 * 900 * (x.index % 2), True), (lambda x, n: x.where(x > 50, x + 0.0015 * 900 * (x.index % 2)), False),
+    (lambda x, n: x.where(x.index < n, x.sample(frac=1, random_state=1).to_numpy()), False)])
+def test_the_limits_of_the_rule(change, passed) -> None:
+    base, n = _two_days(), 1000
+    other = base.assign(twap=change(base["twap"], n))
+    assert M.difference(base, other)[0]["twap"]["passed"] is passed
+
+
+def _swapped(blocks, n=1000):
+    """Ranks shifted within the first ``blocks`` x 2 stocks of the second day by half a block; the values stay within 1 %."""
+    values = np.arange(1e6, 1e6 + n)
+    values[:2 * blocks] = np.r_[values[blocks:2 * blocks], values[:blocks]]
+    return values
+
+
+@pytest.mark.parametrize(("blocks", "passed"), [(40, True), (60, False)])
+def test_the_worst_day_decides_the_ranks(blocks, passed) -> None:
+    base = _two_days().assign(twap=np.tile(np.arange(1e6, 1e6 + 1000), 2))
+    other = base.assign(twap=np.r_[base["twap"][:1000], _swapped(blocks)])
+    said = M.difference(base, other)[0]["twap"]
+    assert said["within"] == 1 and said["passed"] is passed and (0.99 < said["lowest rank correlation of a day"] < 0.999) is not passed
+
+
+def test_the_spread_is_the_days_own() -> None:
+    base = _two_days()
+    base.loc[1000:, "twap"] *= 1e-4                                                 # a quiet day after a loud one
+    other = base.copy()
+    other.loc[1000:1200, "twap"] += 5e-4                                            # more than a thousandth of its own spread, far less than the other's
+    said, apart, _ = M.difference(base, other)
+    assert not said["twap"]["passed"] and apart.loc[1000, "twap"] == pytest.approx(5e-4 / (900 * 1e-4 * 0.999), rel=0.01)
+
+
+@pytest.mark.parametrize(("empty", "passed"), [(20, True), (21, False)])
+def test_what_both_sides_lack_is_no_agreement(empty, passed) -> None:
+    base = _two_days(500)
+    base.loc[:empty - 1, "twap"] = np.nan
+    said = M.difference(base, base.copy())[0]["twap"]
+    assert said["passed"] is passed and said["missing on both sides"] == empty and said["within"] == 1
+
+
+def _second_without(bars, tmp_path, change):
+    """The second collection's Shanghai file with a change to each stock's minutes."""
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines(name, change(name, pd.concat(bars[name].values()))) for name in STOCKS[:2]])
+
+
+def test_the_largest_difference_comes_first_and_gaps_stand_apart(week, tmp_path) -> None:
+    run, bars, _ = week
+
+    def change(name, rows):
+        rows = rows.reset_index(drop=True)
+        for day, k in (("2024-03-05", 2.0), ("2024-03-06", 4.0)) if name == "600000.SH" else ():
+            rows.loc[rows["timestamp"].eq(pd.Timestamp(f"{day} 14:20")), "turnover"] *= k
+        return rows
+    _second_without(bars, tmp_path, change)
+    run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json")
+    said = _report(tmp_path / "said.json")
+    assert [one["trade_date"] for one in said["farthest"][:2]] == ["2024-03-06", "2024-03-05"] and said["farthest"][0]["spreads"] > said["farthest"][1]["spreads"]
+    assert said["one side only"] == [] and said["passed"] is False
+    worst = max(said["statistics"], key=lambda name: said["statistics"][name]["largest in spreads"])
+    assert said["statistics"][worst]["largest at"] == ["600000.SH", "2024-03-06"] and said["farthest"][0]["statistic"] == worst
+
+
+@pytest.mark.parametrize("cut", [lambda d: d["symbol"].str.endswith("SH"), lambda d: d["symbol"].isin(["600000.SH", "000001.SZ"]), lambda d: d["trade_date"].lt("2024-03-08")])
+def test_a_cut_daily_table_does_not_make_a_comparison_hold(week, tmp_path, cut) -> None:
+    run, _, daily = week
+    daily[cut(daily)].to_parquet(tmp_path / "cut.parquet")
+    words = ("--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json")
+    assert run("sources", *RANGE, *words, daily=("cut.parquet",)) == 4
+    said = _report(tmp_path / "said.json")
+    assert said["passed"] is False and not said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and not said["statistics that fail"]
+    assert run("days", "--evening", "2024-03-08", "--out", tmp_path / "a", daily=("cut.parquet",)) == 4
+
+
+@pytest.mark.parametrize("side", ["one", "other"])
+def test_a_hole_in_either_source_fails_the_cover_alone(week, tmp_path, side) -> None:
+    run, bars, _ = week
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines(name, pd.concat(bars[name].values()), hide=[pd.Timestamp("2024-03-05 10:30")] if name == "600000.SH" else [])
+                                                          for name in STOCKS[:2]])
+    folders = ("second", "raw") if side == "one" else ("raw", "second")
+    sources = [("second" if folder == "second" else "collection") for folder in folders]
+    assert run("sources", *RANGE, "--against", sources[1], "--against-raw", tmp_path / folders[1], "--report", tmp_path / "said.json", source=sources[0], raw=folders[:1]) == 4
+    said = _report(tmp_path / "said.json")
+    assert said["passed"] is False and {name: one["passed"] for name, one in said["covered"].items()} == {"one": side != "one", "other": side != "other"}
+
+
+def test_the_verdict_waits_for_the_causes(script, week, tmp_path) -> None:
+    run, bars, _ = week
+
+    def change(name, rows):                                                          # one hundredth more in one minute: far within the rule
+        rows = rows.reset_index(drop=True)
+        rows.loc[rows["timestamp"].eq(pd.Timestamp("2024-03-06 14:20")), "turnover"] *= 1.01
+        return rows
+    _second_without(bars, tmp_path, change)
+    report, causes = tmp_path / "said.json", tmp_path / "causes.json"
+    assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", report) == 4
+    said = _report(report)
+    assert said["passed"] is None and said["farthest"]
+    entries = [{**{key: one[key] for key in ("statistic", "symbol", "trade_date")}, "cause": "turnover of one minute", "explained": True} for one in said["farthest"]]
+
+    def sign(entries, sha=script.hash_file(report)):
+        causes.write_text(json.dumps({"report_sha256": sha, "differences": entries}))
+        return script.main(["gates", "--report", str(report), "--causes", str(causes)])
+    for bad in ((entries[1:],), ([*entries, entries[0]],), ([{**entries[0], "cause": " "}, *entries[1:]],), ([{**entries[0], "explained": None}, *entries[1:]],), (entries, "0")):
+        with pytest.raises(SystemExit):
+            sign(*bad)
+    assert sign(entries) == 0 and _report(tmp_path / "said.verdict.json")["passed"] is True
+    with pytest.raises(FileExistsError):
+        sign(entries)
+    (tmp_path / "said.verdict.json").unlink()
+    assert sign([{**entries[0], "explained": False}, *entries[1:]]) == 4 and _report(tmp_path / "said.verdict.json")["passed"] is False
+    report.write_text(json.dumps({**said, "passed": False}))
+    with pytest.raises(SystemExit, match="do not hold"):
+        sign(entries, script.hash_file(report))
 
 
 def test_closed_days_need_a_reason_which_is_written_down(script, week, tmp_path, monkeypatch) -> None:
     run, _, _ = week
     window, log = type("W", (), {"start": pd.Timestamp("2024-03-06"), "end": pd.Timestamp("2027-12-31"), "reason": "a holdout", "evidence": "x"}), []
     monkeypatch.setattr(script, "check_window", lambda start, end: window if end >= "2024-03-06" else None)
-    monkeypatch.setattr(script, "log_access", lambda *what, **how: log.append((*what[1:], how["trust_class"])) or {"reason": what[1]})
+    monkeypatch.setattr(script, "log_access", lambda window, *what, log_path, trust_class:
+                        log.append((*what, trust_class, log_path.relative_to(tmp_path).as_posix())) or {"reason": what[0]})
     compared = ("--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json")
     for words in (("days", *RANGE, "--out", tmp_path / "a"), ("days", "--evening", "2024-03-08", "--out", tmp_path / "a"), ("sources", *RANGE, *compared)):
         for reason in ((), ("--allow-quarantined", " ")):
@@ -535,8 +681,9 @@ def test_closed_days_need_a_reason_which_is_written_down(script, week, tmp_path,
             assert refused.value.code == 2
     assert not log and not (tmp_path / "a").exists() and not (tmp_path / "said.json").exists()
     assert run("days", *RANGE, "--out", tmp_path / "a", "--allow-quarantined", "inputs") == 0
-    assert run("sources", *RANGE, *compared, "--allow-quarantined", "a comparison") == 0
-    assert log == [(reason, "2024-03-04", "2024-03-08", "input_collection_no_evaluation") for reason in ("inputs", "a comparison")]
+    assert run("sources", *RANGE, *compared, "--allow-quarantined", "a comparison") == 4
+    assert log == [(reason, "2024-03-04", "2024-03-08", "input_collection_no_evaluation", path)
+                   for reason, path in (("inputs", "a/access_log.jsonl"), ("a comparison", "access_log.jsonl"))]
     assert json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["quarantine_access"] == {"reason": "inputs"}
     assert _report(tmp_path / "said.json")["quarantine_access"] == {"reason": "a comparison"}
     assert run("days", "--start", "2024-03-01", "--end", "2024-03-05", "--out", tmp_path / "b") == 0 and len(log) == 2
@@ -544,11 +691,14 @@ def test_closed_days_need_a_reason_which_is_written_down(script, week, tmp_path,
 
 @pytest.mark.parametrize(("command", "words", "daily"), [
     ("days", RANGE, ()), ("days", ("--start", "2024-03-04"), ("daily.parquet",)), ("days", (*RANGE, "--evening", "2024-03-08"), ("daily.parquet",)),
-    ("days", ("--evening", "2024-03-09"), ("daily.parquet",)), ("days", RANGE, ("absent.parquet",)), ("sources", RANGE, ("daily.parquet",))])
-def test_what_the_new_commands_refuse(week, tmp_path, command, words, daily) -> None:
+    ("days", ("--evening", "2024-03-09"), ("daily.parquet",)), ("days", RANGE, ("absent.parquet",)), ("sources", RANGE, ("daily.parquet",)),
+    ("days", (*RANGE, "--hourly"), ("daily.parquet",)), ("sources", (*RANGE, "--hourly", "--against", "capture", "--against-raw", "live", "--report", "x.json"), ("daily.parquet",)),
+    ("sources", (*RANGE, "--against", "collection", "--against-raw", "raw", "--report", "x.json"), ("daily.parquet",))])
+def test_what_the_new_commands_refuse(week, tmp_path, monkeypatch, command, words, daily) -> None:
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as refused:
         week[0](command, *words, *(("--out", tmp_path / "a") if command == "days" else ()), daily=daily)
-    assert refused.value.code == 2 and not (tmp_path / "a").exists()
+    assert refused.value.code == 2 and not (tmp_path / "a").exists() and not (tmp_path / "x.json").exists()
 
 
 def test_daily_rows_named_twice_are_refused_and_a_day_that_they_lack_is_missing(week, tmp_path) -> None:
@@ -566,4 +716,4 @@ def test_a_stock_that_one_source_lacks_moves_the_market_of_the_others_and_fails_
     assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json") == 4
     said = _report(tmp_path / "said.json")
     assert said["statistics that fail"] == ["comovement"] and said["comovement over the stocks of both"]["within"] == 1
-    assert said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and said["covered"]["other"]["2024-03-04"] == {"SH": 0.5, "SZ": 1.0}
+    assert said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 0.5, "SZ": 1.0}

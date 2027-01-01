@@ -250,36 +250,50 @@ def compare(rows: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
         ["NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER"], "OK"), index=rows.index)
 
 
-def covered(rows: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
-    """Sessions x exchanges: the share of the daily table's traded stock-days that have an accepted row."""
+#: largest share of a source's traded stocks, per session and exchange, that the daily table may lack: with more it is cut,
+#: and a share of it says nothing about the market
+MAX_UNLISTED = 0.02
+
+
+def covered(rows: pd.DataFrame, daily: pd.DataFrame, days: pd.DatetimeIndex) -> dict[str, pd.DataFrame]:
+    """Two tables of sessions x exchanges, SH and SZ always: ``accepted``, the share of the daily table's traded stock-days that
+    have an accepted row, and ``unlisted``, the share of the source's that the daily table lacks. Missing: nothing traded."""
     traded = daily[daily["volume"].gt(0)]
     accepted = pd.MultiIndex.from_frame(rows.loc[rows["quality_status"].eq("OK"), ["symbol", "trade_date"]])
     have = pd.Series(pd.MultiIndex.from_frame(traded[["symbol", "trade_date"]]).isin(accepted), index=traded.index)
-    return have.groupby([traded["trade_date"], traded["symbol"].str[-2:]]).mean().unstack()
+    unlisted = rows["quality_status"].eq("NOT_IN_PANEL")
+    return {name: what.groupby([of["trade_date"], of["symbol"].str[-2:]]).mean().unstack().reindex(index=days, columns=["SH", "SZ"])
+            for name, what, of in (("accepted", have, traded), ("unlisted", unlisted, rows))}
 
 
-def look_back(shares: pd.DataFrame, sessions: pd.DatetimeIndex, lowest: float) -> dict:
-    """The rule of an evening for its last five ``sessions``: with one missing it is scored and marked, with two it is not.
+def sessions_held(shares: dict[str, pd.DataFrame], lowest: float) -> pd.Series:
+    """Which sessions have both exchanges: accepted rows for ``lowest`` of the traded stocks, measured by a daily table that is whole."""
+    return shares["accepted"].ge(lowest).all(axis=1) & shares["unlisted"].le(MAX_UNLISTED).all(axis=1)
 
-    A session is missing where an exchange has accepted rows for less than ``lowest`` of its traded stocks, or none at all.
-    """
-    held = shares.reindex(index=sessions, columns=["SH", "SZ"]).ge(lowest).all(axis=1)
-    missing = [f"{day.date()}" for day in sessions[~held.to_numpy()]]
-    return {"sessions": [f"{day.date()}" for day in sessions], "missing": missing, "score": len(missing) < 2, "mark": len(missing) == 1,
+
+def look_back(held: pd.Series) -> dict:
+    """The rule of an evening for its last five sessions: scored only with the last one; with one other missing it is marked,
+    with two it is not scored."""
+    missing = [f"{day.date()}" for day in held.index[~held.to_numpy()]]
+    score = len(missing) < 2 and bool(held.iloc[-1])
+    return {"sessions": [f"{day.date()}" for day in held.index], "missing": missing, "score": score, "mark": score and len(missing) == 1,
             "last_session_held": bool(held.iloc[-1])}
 
 
 #: two sources may stand in for each other when, in every statistic, this share of the stock-days agrees within a hundredth
 #: (or a thousandth of the day's spread, for what passes through zero) and every day's ranks correlate this well (docs/DATA.md)
 MIN_WITHIN, MIN_RANK = 0.99, 0.999
+#: a value missing on both sides is no agreement: with more of them than this a statistic was not compared
+MAX_MISSING = 0.02
 
 
-def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict], pd.DataFrame]:
-    """Statistic by statistic, two tables of the accepted rows of the same stock-days, and how far apart each value is in
-    units of its day's spread (5th to 95th percentile of ``one``). Differences only, no value."""
+def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict], pd.DataFrame, pd.DataFrame]:
+    """Statistic by statistic, two tables of the accepted rows of the same stock-days; how far apart each value is in units of
+    its day's spread (5th to 95th percentile of ``one``), missing where a side is; and where only one side has a value.
+    Differences only, no value."""
     keys = ["symbol", "trade_date"]
     both = one.merge(other, on=keys, suffixes=("", "_other"), validate="one_to_one")
-    day, out, apart = both["trade_date"], {}, both[keys].copy()
+    day, out, apart, lone = both["trade_date"], {}, both[keys].copy(), both[keys].copy()
     for name in STATISTICS:
         x, y = both[name].astype(float), both[f"{name}_other"].astype(float)
         by_day = x.groupby(day)
@@ -290,14 +304,15 @@ def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict],
         within = close | gap.le(1e-3 * spread)
         ranks = [1.0 if a.equals(b) else float(np.nan_to_num(a.corr(b))) for _, rows in both[~neither & ~either].groupby("trade_date")
                  for a, b in [(rows[name].rank(), rows[f"{name}_other"].rank())]]     # all alike on one side only: no correlation, 0
-        apart[name] = (gap / spread).where(~either, np.inf).where(~neither, 0.0)
+        apart[name], lone[name] = (gap / spread).where(gap.ne(0), 0.0), either
         measured, zero = ~neither & ~either, x.eq(0) & gap.gt(0)
-        out[name] = {"passed": bool(len(both) and within.mean() >= MIN_WITHIN and min(ranks, default=0.0) >= MIN_RANK),
-                     "within": float(within.mean()), "within 1 %": float(close.mean()), "missing on one side": int(either.sum()),
+        out[name] = {"passed": bool(len(both) and within.mean() >= MIN_WITHIN and min(ranks, default=0.0) >= MIN_RANK and neither.mean() <= MAX_MISSING),
+                     "within": float(within.mean()), "within 1 %": float(close.mean()), "missing on one side": int(either.sum()), "missing on both sides": int(neither.sum()),
                      "equal": float((neither | gap.eq(0)).mean()), "median relative": float(relative[measured].median()),
-                     "largest relative": float(relative[measured & ~zero].max()), "zero in one only": int((zero | (y.eq(0) & gap.gt(0))).sum()), "largest in spreads": float(apart.loc[measured, name].max()),
+                     "largest relative": float(relative[measured & ~zero].max()), "zero in one only": int((zero | (y.eq(0) & gap.gt(0))).sum()), "largest in spreads": float(apart[name].max()),
+                     "largest at": [str(part)[:10] for part in both.loc[apart[name].idxmax(), keys]] if measured.any() else None,
                      "lowest rank correlation of a day": min(ranks, default=None)}
-    return out, apart
+    return out, apart, lone
 
 
 def minute_difference(one: pd.DataFrame, other: pd.DataFrame) -> dict:
@@ -321,4 +336,4 @@ def minute_difference(one: pd.DataFrame, other: pd.DataFrame) -> dict:
 
 __all__ = ["BAR", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "covered",
            "difference", "hour_bars", "live_bars", "look_back", "minute_difference", "outside_range", "place", "second_bars", "sessions",
-           "statistics", "stock_days"]
+           "sessions_held", "statistics", "stock_days"]

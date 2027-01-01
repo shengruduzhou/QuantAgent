@@ -18,9 +18,15 @@ the closing snapshots eod_snapshots/published/<day>/daily_bars.parquet.
 
     days    the table of --start to --end, or with --evening of the five sessions up to that one, and whether an evening may be
             scored: one missing session is marked, with two it is not scored. OUT/intraday.parquet and its manifest
+            (also not scored when the session itself is the missing one)
     sources compares --source with --against, statistic by statistic, on the stock-days that both have (docs/DATA.md says what
-            passes), and writes counts and differences to --report, no table and no value. --sample: --against holds only some
+            passes), and writes counts and differences to --report, no table and no value. When the numbers hold, the verdict
+            stays empty (null) until ``gates`` has the causes of the largest differences. --sample: --against holds only some
             stocks; the others' part in the average of the market comes from --source
+
+    gates   of a --report of sources whose numbers hold: somebody has read the differences under "farthest" and "one side only" and
+            says why. --causes is {"report_sha256": of the report, "differences": [{"statistic", "symbol", "trade_date", "cause",
+            "explained": false when no cause was found}]}, one for each. Writes the verdict beside it, to <report>.verdict.json
 
 With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 sections 2 and 3), to hourly_v2:
 
@@ -37,8 +43,9 @@ With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 
             one for every value of the two lists. One value that is not explained fails gate 4. A check is read once. The same
             verdict is then put into checks.json and the manifest; gates.json is the file that decides
 
-Rows of a quarantined window are not built; days and sources take --allow-quarantined with a reason, which the access log
-keeps (an entry there that touches the blinded window holds up its registered first read). Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
+Rows of a quarantined window are not built; days and sources take --allow-quarantined with a reason, written to access_log.jsonl
+beside the table or the report before a row is read. It does not go to the project's own log, which counts evaluations of the
+blinded period: nothing is evaluated here. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass, or is not read yet.
 """
 from __future__ import annotations
 
@@ -94,7 +101,7 @@ DAILY_BAR = ["symbol", "trade_date", "low", "high", "close", "volume"]
 #: Beijing time from which the vendor's day is taken as final: closing auction and trading at the closing price are over
 FINAL = pd.Timedelta(hours=15, minutes=35)
 LATEST, EVENING = 10, 5                          # largest differences that are traced to minutes; sessions an evening looks at
-INPUTS_ONLY = "input_collection_no_evaluation"   # how the access log marks it: inputs, no evaluation
+INPUTS_ONLY, ACCESS = "input_collection_no_evaluation", "access_log.jsonl"   # how an access is marked, and where it is written
 
 HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v2"
 SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outside the panel's range, and the list of them
@@ -340,7 +347,7 @@ def bars_of(source: str, raw: list[Path], symbols: set[str], days: pd.DatetimeIn
 
 
 def share_table(shares: pd.DataFrame) -> dict:
-    return {f"{day.date()}": {name: round(float(value), 5) for name, value in row.items() if value == value} for day, row in shares.iterrows()}
+    return {f"{day.date()}": {name: round(float(value), 5) if value == value else None for name, value in row.items()} for day, row in shares.iterrows()}
 
 
 def build_days(source: str, raw: list[Path], daily_paths: list[Path], days: pd.DatetimeIndex, out: Path, workers: int, evening: bool, access: dict | None) -> int:
@@ -350,15 +357,16 @@ def build_days(source: str, raw: list[Path], daily_paths: list[Path], days: pd.D
     rows = judged(parts, daily)[0]
     rows = rows.assign(source=about["source"], source_endpoint=about["source_endpoint"], retrieved_at=about["retrieved_at"] or when.to_numpy())
     rows = rows.sort_values(["trade_date", "symbol"], ignore_index=True)
-    shares = minute_bars.covered(rows, daily)
-    said = minute_bars.look_back(shares, days, MIN_COVERED)
+    shares = minute_bars.covered(rows, daily, days)
+    said = minute_bars.look_back(minute_bars.sessions_held(shares, MIN_COVERED))
     if not evening:
         said = {name: said[name] for name in ("sessions", "missing")}
-    out.mkdir(parents=True)                      # refuses a folder that exists
+    out.mkdir(parents=True, exist_ok=access is not None)                            # of closed days it holds the record already
     target = out / "intraday.parquet"
     rows.to_parquet(target, index=False)
     extra = {"file_sha256": hash_file(target), "source": source, "raw": [str(path) for path in raw], "daily": {str(path): hash_file(path) for path in daily_paths},
-             "rows_by_status": rows["quality_status"].value_counts().to_dict(), "covered": share_table(shares), "lowest_allowed": MIN_COVERED,
+             "rows_by_status": rows["quality_status"].value_counts().to_dict(), "covered": share_table(shares["accepted"]), "lowest_allowed": MIN_COVERED,
+             "not_in_the_daily_table": share_table(shares["unlisted"]), "highest_allowed": minute_bars.MAX_UNLISTED,
              "evening" if evening else "range": said, **({"quarantine_access": access} if access else {})}
     build_manifest_for_frame(dataset_name="minute_statistics", vendor=about["source"], frame=rows, output_paths=[target], start_date=f"{days[0].date()}",
                              end_date=f"{days[-1].date()}", symbols=sorted(rows["symbol"].unique()), extra=extra).write(out / "intraday_manifest.json")
@@ -378,9 +386,9 @@ def compare_sources(one: tuple[str, list[Path]], other: tuple[str, list[Path]], 
         parts["other"] = mixed + list(known.values())
     tables = {name: judged(part, daily) for name, part in parts.items()}
     keep = daily["symbol"].isin(drawn) if sample else slice(None)
-    shares = {name: minute_bars.covered(table, daily[keep]) for name, (table, _) in tables.items()}
+    shares = {name: minute_bars.covered(table[table["symbol"].isin(drawn)] if sample else table, daily[keep], days) for name, (table, _) in tables.items()}
     accepted = {name: table[table["quality_status"].eq("OK") & (table["symbol"].isin(drawn) if sample else True)] for name, (table, _) in tables.items()}
-    found, apart = minute_bars.difference(accepted["one"], accepted["other"])
+    found, apart, lone = minute_bars.difference(accepted["one"], accepted["other"])
     # the two markets differ where one source lacks a stock: the same correlation over the stocks that both have
     keys = pd.MultiIndex.from_frame(apart[["symbol", "trade_date"]])
     same = {}
@@ -391,23 +399,29 @@ def compare_sources(one: tuple[str, list[Path]], other: tuple[str, list[Path]], 
         same[name] = part[pd.MultiIndex.from_frame(part[["symbol", "trade_date"]]).isin(keys)]
     alike = minute_bars.difference(same["one"], same["other"])[0]["comovement"]
     names = list(minute_bars.STATISTICS)
-    farthest = pd.DataFrame({"statistic": apart[names].idxmax(axis=1), "spreads": apart[names].max(axis=1)}).join(apart[["symbol", "trade_date"]])
-    farthest = farthest[farthest["spreads"] > 0].sort_values("spreads", ascending=False, kind="stable").head(LATEST)
+    each = apart.melt(["symbol", "trade_date"], names, "statistic", "spreads").join(lone.melt(["symbol", "trade_date"], names, "statistic", "lone")["lone"])
+    each = each[each["spreads"].gt(0) | each["lone"]].sort_values("spreads", ascending=False, kind="stable")
+    each = each.drop_duplicates(["symbol", "trade_date", "lone"])                   # of a stock-day its farthest statistic
+    farthest = pd.concat([each[~each["lone"]].head(LATEST), each[each["lone"]].head(LATEST)])
     minutes = {name: {symbol: bars for symbol, bars, _ in bars_of(*source, set(farthest["symbol"]), days)} for name, source in (("one", one), ("other", other))}
-    causes = []
+    causes = {False: [], True: []}
     for row in farthest.itertuples():
         a, b = (minutes[name][row.symbol].pipe(lambda bars: bars[bars["timestamp"].dt.normalize().eq(row.trade_date)]) for name in ("one", "other"))
-        causes.append({"symbol": row.symbol, "trade_date": f"{row.trade_date.date()}", "statistic": row.statistic, "spreads": float(row.spreads),
-                       **minute_bars.minute_difference(a, b)})
-    coverage = {name: {"passed": bool(len(share) == len(days) and share.ge(MIN_COVERED).all(axis=None)), **share_table(share)} for name, share in shares.items()}
+        causes[row.lone].append({"statistic": row.statistic, "symbol": row.symbol, "trade_date": f"{row.trade_date.date()}",
+                                 **({} if row.lone else {"spreads": float(row.spreads)}), **minute_bars.minute_difference(a, b)})
+    coverage = {name: {"passed": bool(minute_bars.sessions_held(share, MIN_COVERED).all()), "accepted": share_table(share["accepted"]),
+                       "not in the daily table": share_table(share["unlisted"])} for name, share in shares.items()}
     statuses = {name: table.loc[table["symbol"].isin(drawn) if sample else slice(None), "quality_status"].value_counts().to_dict() for name, (table, _) in tables.items()}
     beyond = {name: int((apart[name] > 1e-3).sum()) for name in names}
-    said = {"passed": not sample and all(one["passed"] for one in [*coverage.values(), *found.values()]), "sample": sample,
+    hold = all(each["passed"] for each in [*coverage.values(), *found.values()])
+    said = {"passed": None if hold and not sample else False, "numbers hold": hold, "sample": sample,      # nobody has read the differences yet
             "sources": {"one": [one[0], *map(str, one[1])], "other": [other[0], *map(str, other[1])]}, "days": [f"{day.date()}" for day in days],
             "daily": {str(path): hash_file(path) for path in daily_paths}, "stocks compared": int(apart["symbol"].nunique()), "stock-days compared": len(apart),
-            "rule": {"share within": minute_bars.MIN_WITHIN, "rank correlation of a day": minute_bars.MIN_RANK, "covered": MIN_COVERED},
+            "rule": {"share within": minute_bars.MIN_WITHIN, "rank correlation of a day": minute_bars.MIN_RANK, "covered": MIN_COVERED,
+                     "not in the daily table": minute_bars.MAX_UNLISTED, "missing on both sides": minute_bars.MAX_MISSING},
             "covered": coverage, "rows by status": statuses, "statistics": found, "statistics that fail": [name for name in names if not found[name]["passed"]],
-            "comovement over the stocks of both": alike, "stock-days farther than a thousandth of the spread": beyond, "farthest": causes,
+            "comovement over the stocks of both": alike, "stock-days farther than a thousandth of the spread": beyond, "farthest": causes[False],
+            "one side only": causes[True],
             **({"quarantine_access": access} if access else {})}
     report.parent.mkdir(parents=True, exist_ok=True)
     with report.open("x") as file:
@@ -415,8 +429,28 @@ def compare_sources(one: tuple[str, list[Path]], other: tuple[str, list[Path]], 
     for name, each in found.items():
         print(f"{'PASS' if each['passed'] else 'FAIL'} {name:24s} within {each['within']:.5f}, within 1 % {each['within 1 %']:.5f}, median {each['median relative']:.2g}, "
               f"largest {each['largest relative']:.3g} ({each['largest in spreads']:.3g} spreads), ranks {each['lowest rank correlation of a day']}")
-    print(json.dumps({name: said[name] for name in ("passed", "stock-days compared", "covered", "rows by status", "statistics that fail")}))
-    return 0 if said["passed"] else 4
+    print(json.dumps({name: said[name] for name in ("passed", "numbers hold", "stock-days compared", "covered", "rows by status", "statistics that fail")}))
+    return 4                                     # passed only when ``sign_comparison`` has the causes
+
+
+def sign_comparison(report: Path, causes: Path) -> int:
+    """The verdict of a comparison whose numbers hold, once somebody has written down why its largest differences are there."""
+    said, given = json.loads(report.read_text()), json.loads(causes.read_text())
+    if said["passed"] is not None:
+        raise SystemExit(f"{report}: the numbers do not hold, or it is a sample; no cause changes that")
+    if given["report_sha256"] != hash_file(report):
+        raise SystemExit(f"{causes} is about another report")
+    wanted = [(one["statistic"], one["symbol"], one["trade_date"]) for one in [*said["farthest"], *said["one side only"]]]
+    causes_of = {(one["statistic"], one["symbol"], one["trade_date"]): one for one in given["differences"]}
+    if set(causes_of) != set(wanted) or len(given["differences"]) != len(wanted):
+        raise SystemExit(f"{causes}: one entry is needed for each of the {len(wanted)} differences, and no other")
+    if empty := [key for key, one in causes_of.items() if not str(one.get("cause") or "").strip() or type(one.get("explained")) is not bool]:
+        raise SystemExit(f"{causes}: no cause, or no 'explained', for {empty[0]}")
+    passed = all(one["explained"] for one in causes_of.values())
+    with report.with_name(f"{report.stem}.verdict.json").open("x") as file:
+        json.dump({"passed": passed, **given}, file, indent=1, ensure_ascii=False)
+    print("PASS" if passed else "FAIL", f"{len(wanted)} differences read")
+    return 0 if passed else 4
 
 
 def check(data: Path, out: Path, start: str, end: str) -> int:
@@ -981,6 +1015,10 @@ def since(parser: argparse.ArgumentParser, options: argparse.Namespace, raws: li
         parser.error("days needs --out, a folder that does not exist yet")
     if options.command == "sources" and (None in (options.against, options.against_raw, options.report) or options.report.exists()):
         parser.error("sources needs --against, --against-raw and --report, a file that does not exist yet")
+    if options.hourly:
+        parser.error(f"{options.command} knows no --hourly")
+    if options.command == "sources" and {path.resolve() for path in raws} & {path.resolve() for path in options.against_raw}:
+        parser.error("sources compares two sources: a folder is on both sides")
     if absent := [str(path) for path in [*options.daily, *raws, *(options.against_raw or [])] if not path.exists()]:
         parser.error(f"not there: {', '.join(absent)}")
     calendar = pd.read_parquet(options.data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
@@ -998,7 +1036,11 @@ def since(parser: argparse.ArgumentParser, options: argparse.Namespace, raws: li
     hit = check_window(start, end)
     if hit and not reason:
         parser.error(violation_message(start, end, hit))
-    access = log_access(hit, reason, start, end, trust_class=INPUTS_ONLY) if hit else None
+    access = None
+    if hit:
+        folder = options.out if options.command == "days" else options.report.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        access = log_access(hit, reason, start, end, log_path=(folder / ACCESS).resolve(), trust_class=INPUTS_ONLY)
     if options.command == "days":
         return build_days(options.source, raws, options.daily, days, options.out, options.workers, evening, access)
     return compare_sources((options.source, raws), (options.against, options.against_raw), options.daily, days, options.report, options.workers, options.sample, access)
@@ -1019,11 +1061,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--against-raw", type=Path, action="append", help="sources: its folder")
     parser.add_argument("--daily", type=Path, action="append", help="days, sources: daily rows the minutes have to agree with")
     parser.add_argument("--sample", action="store_true", help="sources: --against holds a part of the stocks")
-    parser.add_argument("--report", type=Path, help="sources: new file for counts and differences")
+    parser.add_argument("--report", type=Path, help="sources: new file for counts and differences; gates: that file")
     parser.add_argument("--allow-quarantined", metavar="REASON", help="days, sources: days of a quarantined window (configs/quarantined_windows.json); "
-                        "needs a reason, which the access log keeps. Inputs only, nothing is evaluated")
+                        f"needs a reason, kept in {ACCESS} beside what is written. Inputs only, nothing is evaluated")
     parser.add_argument("--workers", type=int, default=6)
-    parser.add_argument("--causes", type=Path, help="gates: why the extreme values are what they are, see above")
+    parser.add_argument("--causes", type=Path, help="gates: why the extreme values or the differences are what they are, see above")
     parser.add_argument("--allow-network", action="store_true")
     options = parser.parse_args(argv)
     raws = options.raw or [RAW]
@@ -1033,8 +1075,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("several --raw, or --allow-quarantined, go with days and sources only")
     options.raw, options.start, options.end = raws[0], options.start or "2012-01-04", options.end or "2025-08-29"
     options.out = options.out or (HOURLY_OUT if options.hourly else OUT)
-    if options.command == "gates" and (not options.hourly or options.causes is None):
-        parser.error("gates goes with --hourly and needs --causes")
+    if options.command == "gates" and (options.hourly == (options.report is not None) or options.causes is None):
+        parser.error("gates goes with --hourly or with --report, and needs --causes")
+    if options.command == "gates" and options.report:
+        return sign_comparison(options.report, options.causes)
     if options.hourly:
         if options.command == "gates":
             return sign_gates(options.out, options.causes)
