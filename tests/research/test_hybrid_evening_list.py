@@ -141,6 +141,16 @@ def test_every_try_is_written_down_and_a_scored_evening_takes_no_other_inputs(tm
     assert book.entries() == [] and book.last(day) == (None, [])                        # a try is no list
 
 
+def test_the_reference_figures_are_those_of_the_first_list(tmp_path):
+    book = lists.Book(tmp_path)
+    book.one_reference("anything")
+    (book.new(pd.Timestamp("2027-01-07")) / "list.json").write_text("{}")
+    book.add(pd.Timestamp("2027-01-07"), lists.KEPT, "test", "git", "config", {"reference figures": "1" * 64})
+    book.one_reference("1" * 64)
+    with pytest.raises(Refused, match="are not those of the first list of this book"):
+        book.one_reference("2" * 64)
+
+
 def test_what_was_written_and_changed_since_is_found(tmp_path):
     book = lists.Book(tmp_path)
     _write(book, "2027-01-07", ["a", "b"])

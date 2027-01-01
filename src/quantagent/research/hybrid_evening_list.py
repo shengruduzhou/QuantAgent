@@ -105,6 +105,11 @@ class Book:
         """The line of an evening that has one."""
         return next((e for e in self.entries() if e["window"]["signal"] == str(day.date())), None)
 
+    def one_reference(self, digest: str) -> None:
+        """The figures that rule 3 goes by are those of the first list as long as there is a book."""
+        if (entries := self.entries()) and (theirs := entries[0]["metrics"]["reference figures"]) != digest:
+            raise Refused(f"the reference figures ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): the rules do not change once the first evening has been made")
+
     def tries(self, day: pd.Timestamp) -> list[dict]:
         return [e for e in self.ledger.read(TRIES) if e["window"]["signal"] == str(day.date())]
 

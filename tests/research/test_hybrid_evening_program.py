@@ -364,6 +364,9 @@ def list_of(evening_of, monkeypatch):
     monkeypatch.setattr(program.lists, "FIRST_SIGNAL_DAY", s.store.sessions[at - 10])
     monkeypatch.setattr(program, "sessions", lambda: s.store.sessions)
     monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:30", tz="Asia/Shanghai"))
+    s.doc = s.tmp / "rules.md"
+    s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n\n## 13. 出处\n- 四条规则的补充\n", encoding="utf-8")
+    monkeypatch.setattr(program, "DOC", s.doc)
     s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "book"
     s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
     return s
@@ -381,7 +384,8 @@ def test_the_list_of_a_signal_day(list_of):
     assert about["last session of its training"] == learnt and learnt in about["to be said"][1]["en"] and about["rule 3"]["score"] and about["inputs"]["files"]["inputs.npz"] == hash_file(s.out / "inputs.npz")
     (line,) = program.lists.Book(s.book).entries()
     assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
-    assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"]
+    assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"] and about["text of the rules"] == line["metrics"]["text of the rules"] == program.hashlib.sha256(program.rules_text().encode()).hexdigest()
+    assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二"
 
 
 def _inputs(s, **arrays):
@@ -447,7 +451,7 @@ def test_a_score_alone_binds_the_evening_too(list_of):
         program.main(score)
     program.main([*score, "--book", str(s.book)])
     told = program.read_json(s.tmp / "scored/score.json")
-    assert told["reference figures"] == hash_file(s.reference) and _tries(s) == [("score", "MAY BE SCORED"), ("score", "SCORED")]
+    assert told["text of the rules"] and told["reference figures"] == hash_file(s.reference) and _tries(s) == [("score", "MAY BE SCORED"), ("score", "SCORED")]
     s.list()
     assert hash_file(s.book / "lists" / s.day / "scores.parquet") == hash_file(s.tmp / "scored/scores.parquet") and _tries(s)[2:] == [("list", "MAY BE SCORED")]
 
@@ -464,6 +468,19 @@ def test_an_evening_is_asked_in_its_own_hours_only(list_of, monkeypatch, now, wh
         with pytest.raises(SystemExit, match=why):
             program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
     assert bool(_tries(s)) == (why is None)
+
+
+def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_of):
+    s = list_of
+    book = program.lists.Book(s.book)
+    pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": "0" * 64})
+    with pytest.raises(SystemExit, match="are not those of the first list of this book"):
+        s.list()
+    s.doc.write_text("## 12. 修订记录\n- 某日，**给某一个晚上打分的四条规则**。\n\n## 13. 出处\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="does not hold the four rules of an evening and their supplement"):
+        s.list()
+    assert _tries(s) == []
 
 
 def test_tables_that_do_not_reach_the_evening_are_a_try_too(list_of, monkeypatch):

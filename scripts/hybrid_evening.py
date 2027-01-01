@@ -33,8 +33,10 @@ from __future__ import annotations
 import argparse
 import fcntl
 import gc
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +75,7 @@ first, read_json, instead = runner.first, runner.read_json, runner.instead
 DECISION = REPO / "configs/hybrid_evening.json"
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
 REFUSED, REFERENCE, PARTS_OF = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json", "contributions.parquet"
+DOC = REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
 
 
 def raw_tables(day: pd.Timestamp, more: Path | None = None) -> evening.Raw:
@@ -448,6 +451,15 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
+def rules_text() -> str:
+    """The rules of an evening as they stand in the registration: every entry of its log that begins with them or with their supplement. An evening after the study needs both."""
+    text = re.search(r"^## 12\..*?(?=^## )", DOC.read_text(encoding="utf-8"), re.M | re.S)
+    entries = [one for one in re.split(r"^(?=- )", text[0] if text else "", flags=re.M) if "给某一个晚上打分的四条规则" in one.split("\n")[0] or "四条规则的补充" in one.split("\n")[0]]
+    if len(entries) < 2:
+        raise evening.Refused(f"{DOC.name} does not hold the four rules of an evening and their supplement")
+    return "\n".join(one.strip() for one in entries)
+
+
 def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, lists.Book | None, dict]:
     """May this evening be scored? After the study only in its own hours and with a book, in which every try is written down. Gives the answer, the book, and what the folder says of the rules."""
     when, newest = pd.Timestamp(said["day"]), said["newest session of the later tables"]
@@ -458,7 +470,8 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     lists.may_be_listed(when, sessions(), None if newest is None else pd.Timestamp(newest), now())
     if args.book is None:
         raise evening.Refused("an evening after the study needs --book: every try is written down there")
-    book, by = lists.Book(args.book), {"reference figures": hash_file(args.reference)}
+    book, by = lists.Book(args.book), {"reference figures": hash_file(args.reference), "text of the rules": hashlib.sha256(rules_text().encode()).hexdigest()}
+    book.one_reference(by["reference figures"])
     book.same_inputs(when, said["files"][DAY])
     say(found := answer(args, said, day))
     book.tried(when, now(), args.command, lists.ALLOWED if found.score else lists.REFUSED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "rule 3": found.as_dict(), **by})
