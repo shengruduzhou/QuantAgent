@@ -1,0 +1,160 @@
+"""scripts/hybrid_tonight.py with the stand-ins of hybrid_tonight_world.py: a program that fails or hangs, and a command that is stopped, killed and started again."""
+from __future__ import annotations
+
+import os
+import signal
+import threading
+import time
+
+import pandas as pd
+import pytest
+
+from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, QUIET, SECRET, tonight, with_a_list, world  # noqa: F401
+
+# -- a program does not do what it should -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("step", ["capture", "register", "flows", "day", "inputs", "ask", "list"])
+def test_a_program_that_fails_stops_the_evening_with_its_last_words(world, step):
+    """Nothing after it runs; the words have no folder of this computer and no credential. Later it goes on there."""
+    code = {"capture": 5, "day": 1}.get(step, 8)
+    world.plan(**{step: [{"code": code, "words": f"REFUSED: /home/somebody/runtime/data/x.parquet and ~/y.csv of 2027/01 with {SECRET}"}, {}]})
+    assert world.run() == 4
+    assert world.steps == QUIET[:QUIET.index(step) + 1]
+    last = world.status
+    assert last["state"] == "stopped" and last["step"] == tonight.pair(tonight.STEPS[step].zh, tonight.STEPS[step].en)
+    assert last["why"][0]["en"] == f"The program ended with exit code {code}."
+    words = "the tables do not reach the day" if step == "inputs" else "no block trades of today" if step == "ask" else "In the program's words: REFUSED: x.parquet and y.csv of 2027/01 with [SOME_API_KEY]"
+    assert last["why"][1]["en"] == words                   # where the program has told its reason in both languages, that one
+    if step == "capture":
+        return                                             # that one has an end in the evening of its own, and is tested above
+    assert world.run() == 0 and sorted(world.steps) == sorted([*QUIET, step])
+
+
+@pytest.mark.parametrize("step, limit", [("capture", 15), ("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])
+def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
+    """Meanwhile the status file says every five minutes that somebody is at work: the stand-in looks."""
+    if step == "late":
+        with_a_list(world)
+    world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
+    world.plan(**{step: [{"crawl": 99, "status": str(world.book / "status.json")}]})
+    assert world.run() == 4
+    last = world.calls[-1]
+    assert last["step"] == step and gone(last["pid"]) and world.status["state"] == "stopped"
+    assert english(world.status) == f"This step took longer than {limit} minutes and was ended."
+    took = pd.Timestamp((world.at / "clock").read_text()) - pd.Timestamp(last["at"])
+    assert pd.Timedelta(minutes=limit) < took <= pd.Timedelta(minutes=limit + 10)
+
+
+# -- stopped, killed, started again --------------------------------------------------------------------------------------
+
+def test_started_again_after_every_single_step(world):
+    """Each step runs exactly once, whenever the command was stopped in between."""
+    run, starts = tonight.Evening.run, 0
+
+    def one_step_only(self, *args, **how):
+        run(self, *args, **how)
+        raise KeyboardInterrupt
+    world.monkeypatch.setattr(tonight.Evening, "run", one_step_only)
+    while (n := len(world.calls)) < len(QUIET):
+        with pytest.raises(KeyboardInterrupt):
+            world.run()
+        starts += 1
+        assert len(world.calls) == n + 1
+    assert world.run() == 0 and world.steps == QUIET and starts == len(QUIET) and world.status["state"] == "listed"
+
+
+def test_started_again_while_it_waits_for_another_try(world):
+    world.plan(no_rows_until="2027-01-08T07:30:00+08:00")
+    wait = tonight.Evening.wait
+
+    def not_now(self, until, state="collecting", **how):
+        if state == "refused for now":
+            raise KeyboardInterrupt
+        wait(self, until, state, **how)
+    with world.monkeypatch.context() as some:
+        some.setattr(tonight.Evening, "wait", not_now)
+        with pytest.raises(KeyboardInterrupt):
+            world.run()
+    world.clock("2027-01-08T01:00:00+08:00")
+    assert world.run() == 0 and world.steps == [*QUIET[:7], "day", "inputs", "ask", "list", "list"] and world.at_hour("day")[1] == "01-08 07:30"
+
+
+@pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL])
+@pytest.mark.parametrize("step", ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "again", "late"])
+def test_killed_during_every_step(world, step, how):
+    """Nothing lives on, neither the program nor what it has started; the next start goes on with that step."""
+    if step == "late":
+        with_a_list(world)
+    whole, name, number = ["capture", "register", "flows", "day", "late"] if step == "late" else QUIET, {"again": "list"}.get(step, step), 1 + (step == "again")
+    world.plan(**{name: [*[{}] * (number - 1), {"hang": True, "stubborn": step == "day"}, {}]})
+    pid = world.start()
+    try:
+        one = world.until(name, number)
+        time.sleep(0.05)
+    finally:
+        os.kill(pid, how)
+    assert ended(pid) == (4 if how == signal.SIGTERM else -9)
+    assert all(gone(x) for x in (one["pid"], one["below"], one["keeper"]))
+    if how == signal.SIGTERM:
+        assert world.status["state"] == "stopped" and "run again, it goes on where it stopped" in english(world.status)
+    assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed")
+    assert sorted(world.steps) == sorted([*whole, name])
+    aside = sorted(path.name for path in (world.work / "aside").glob("*"))
+    assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"]}.get(step, [])             # the program of the inputs goes on with what it has finished
+
+
+def test_a_hangup_that_was_closed_off_stays_closed_off(world):
+    """As under nohup. What the command finds open it takes, and gives back at its end."""
+    real, during = tonight.Evening.capture, []
+    world.monkeypatch.setattr(tonight.Evening, "capture", lambda self: (during.append(signal.getsignal(signal.SIGHUP)), real(self))[1])
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        world.run()
+        assert during == [signal.SIG_IGN] and signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        world.run()
+        assert callable(during[1]) and signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+def test_reasons_of_a_refusal_are_told_without_folders(world):
+    long = "x" * 900
+    world.plan(ask=[{"code": 3, "says": [{"zh": f"缺 {world.at}/a/b.parquet", "en": f"{long} lacks {world.at}/a/b.parquet"}]}])
+    assert world.run() == 0 and english(world.status) == f"{long} lacks b.parquet" and world.status["why"][0]["zh"] == "缺 b.parquet"
+
+
+def test_ended_while_it_waits(world):
+    """Here the clock is the real one, as far as waiting goes."""
+    world.monkeypatch.setattr(tonight.Clock, "sleep", lambda self, much, stop: [time.sleep(0.01) for _ in range(500) if not stop()])
+    pid = world.start()
+    world.until("register")
+    time.sleep(0.3)
+    os.kill(pid, signal.SIGTERM)
+    assert ended(pid) == 4 and world.status["state"] == "stopped" and "flows" not in world.steps
+
+
+def test_waiting_by_the_real_clock_ends_at_a_signal():
+    clock, asked = tonight.Clock(), []
+    threading.Timer(0.1, lambda: asked.append(1)).start()
+    began = time.monotonic()
+    clock.sleep(pd.Timedelta(minutes=5), lambda: bool(asked))
+    assert time.monotonic() - began < 3 and abs(clock.now() - pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)) < pd.Timedelta(seconds=5)
+
+
+def test_a_second_start_says_so_and_does_nothing(world, capsys):
+    world.plan(register=[{"hang": True}])
+    pid = world.start()
+    world.until("register")
+    world.monkeypatch.setattr(tonight, "LOCK_WAIT", 0.1)
+    before = world.status
+    assert world.run() == 0 and "another evening command is running" in capsys.readouterr().out
+    assert world.steps == QUIET[:3] and world.status == before
+    os.kill(pid, signal.SIGTERM)
+    assert ended(pid) == 4
+
+
+def test_an_error_of_its_own_is_said(world):
+    (world.data / "u0/pit/delisting_fresh").mkdir()
+    (world.data / "u0/pit/delisting_fresh/delisting_manifest.json").write_text("{half")
+    assert world.run() == 4 and world.status["state"] == "stopped" and "This command itself has failed" in english(world.status)
