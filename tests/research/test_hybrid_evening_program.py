@@ -310,7 +310,7 @@ def test_a_changed_file_of_the_fitting_code_must_be_named_and_is_written_down(st
 
 
 def test_a_later_day_is_refused_by_every_way_in(study, capsys):
-    for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+    for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp / "parts")]):
         with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
             program.main(command)
     assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
@@ -318,11 +318,11 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
 
 def test_a_day_after_the_last_of_the_decision_is_refused_by_every_way_in(study, nobody_has_decided):
     keep_json(nobody_has_decided, {"decision": "yes", "decided_by": "the owner", "decided_on": "2026-01-01", "up_to": "2026-05-29"})
-    for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+    for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp / "parts")]):
         with pytest.raises(SystemExit, match="REFUSED.*2026-06-01 lies after 2026-05-29, the last day of the owner's decision"):
             program.main(command)
     with pytest.raises(SystemExit, match="REFUSED.*nobody names what goes on with"):                                # the last day itself is allowed, and then the tables are asked for
-        program.main(["part", "--name", "library", "--day", "2026-05-29", "--out", str(study.tmp)])
+        program.main(["part", "--name", "library", "--day", "2026-05-29", "--out", str(study.tmp / "parts")])
 
 
 def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, monkeypatch):
