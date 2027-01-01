@@ -45,6 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -675,6 +676,20 @@ def delisting_changes(existing: pd.DataFrame, new: pd.DataFrame) -> list[dict]:
             for symbol, day in old.items() if fresh.get(symbol) != day]
 
 
+def _asked_again(call):
+    """www.szse.cn now and then cuts the first connection (three mornings from 2026-12-30 on) and answers
+    the next. Only a cut is asked again, twice at most: a connection refused, or an answer, never is."""
+    for pause in (3, 8):
+        try:
+            return call()
+        except requests.exceptions.ConnectionError as exc:
+            if not isinstance(next(iter(exc.args), None), requests.packages.urllib3.exceptions.ProtocolError):
+                raise
+            print(f"the connection was cut, asked again in {pause} s: {str(exc)[:120]}")
+            time.sleep(pause)
+    return call()
+
+
 def cmd_delistings(args: argparse.Namespace) -> int:
     """SSE + SZSE delisting registers (security, delisting date).
 
@@ -697,7 +712,7 @@ def cmd_delistings(args: argparse.Namespace) -> int:
             ("stock_info_sz_delist", lambda: ak.stock_info_sz_delist(symbol="终止上市公司"),
              "终止上市日期")):
         try:
-            raw = call()
+            raw = _asked_again(call)
             code = next(c for c in raw.columns if "代码" in c)
             dates = pd.to_datetime(raw[column], errors="coerce")
         except Exception as exc:  # noqa: BLE001 - put on record below
@@ -968,6 +983,8 @@ def main() -> int:
     if not args.allow_network:
         print("refusing to run: --allow-network was not confirmed")
         return 2
+    if args.cmd in ("factors", "dividends") and not args.held:
+        import u0_extend_panel  # noqa: F401 - its folder is fixed here; the credentials below may name another one
     load_repo_env()
     OUT.mkdir(parents=True, exist_ok=True)
     return {"calendar": cmd_calendar, "factors": cmd_factors, "dividends": cmd_dividends,
