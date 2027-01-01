@@ -1,0 +1,264 @@
+"""One evening of the hybrid: what is kept of a fit scores again like the study, a day is built from what was known then, and the parts of a score add up where they must."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("lightgbm")
+
+from quantagent.factors import fields as F  # noqa: E402
+from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_inputs as inputs  # noqa: E402
+from quantagent.research import hybrid_model as model  # noqa: E402
+from quantagent.research import hybrid_nets as nets  # noqa: E402
+from quantagent.research import hybrid_sources as files  # noqa: E402
+from tests.factors.test_fields import DAYS, _world  # noqa: E402
+from tests.research import hybrid_world as world  # noqa: E402
+from tests.research.test_hybrid_sources import _write  # noqa: E402
+
+TEXTS = ["rank(ts_mean(ret1, 5))", "ts_corr(close, volume, 20)"]
+SMALL = nets.Settings(rate=0.01, l1=1e-5, batch=512, patience=2, epochs=3, hidden=(6, 4))
+TINY = nets.GruSettings(layers=1, hidden=4, batch=400, epochs=2, patience=1)
+BLOCKS, CONFIG = (1, 10), Path(__file__).resolve().parents[2] / "configs/hybrid_evening.json"
+AGREED = {"decision": "yes", "decided_by": "the owner", "decided_on": "2030-01-01", "up_to": "2030-12-31"}
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("evening")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inputs, "STATE_HISTORY", 200)
+        store = model.Plain(world.study(folder / "store").folder, folder / "more")
+        store.more.mkdir()
+        for name in ("y60", "exit60"):
+            shutil.move(store.folder / f"{name}.npy", store.more / f"{name}.npy")
+        sources = world.sources(store)
+        inputs.build(folder / "inputs", store, world.tables(store), sources, world.ON, ())
+        columns = inputs.Inputs(folder / "inputs", store)
+        kept, scores, about = evening.fit(store, columns, world.LIBRARY, 2019, TEXTS, SMALL, BLOCKS, BLOCKS, "cpu", TINY)
+        (folder / "kept").mkdir()
+        kept.save(folder / "kept")
+        yield store, columns, sources, folder, scores, about
+
+
+@pytest.fixture(scope="module")
+def day(made, tmp_path_factory):
+    """A day of the test year as it was known that evening. One stock is not listed yet, and the study knows nothing of it that day."""
+    store, columns, sources, *_ = made
+    at = store.windows[2019].test[0] + 60
+    path = world.values(store, at, tmp_path_factory.mktemp("day") / "library.parquet")
+    given = evening.day_of(world.fields(store, at), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(made[3] / "kept", "cpu").wanted)
+    return at, given, path
+
+
+# -- keep --------------------------------------------------------------------------------------------------
+
+def test_what_is_kept_scores_every_day_of_the_year_like_the_study(made):
+    store, columns, _, folder, scores, about = made
+    year = model.Year(store, 2019, TEXTS, columns, "cpu")
+    raw = model.gru_year(year, BLOCKS, None, TINY)[1]
+    study = model.year_scores(year, raw, SMALL, BLOCKS, {"main": model.MODELS["main"]})[0]                    # as the registered program does it
+    again, there = evening.scores_of_year(evening.Kept.load(folder / "kept", "cpu"), store, columns, 2019, "cpu")
+    assert set(again) == set(study) == {"main", *(f"main_{name}" for name in model.LEARNERS)}
+    assert all(one["different"] == 0 and one["cells"] == there.size for one in evening.against(again, study, there).values())
+    assert all(one["different"] == 0 for one in evening.against(scores, study, there).values())
+    assert about["training signals"] == len(year.days) and about["training rows"] == int(year.target.isfinite().sum())
+    other = evening.against(again | {"main": again["main"] + (there & (np.cumsum(there, 1) == 1)) * 0.25}, study, there)["main"]
+    assert 0 < other["different"] <= len(there) and other["largest"] == 0.25
+
+
+def test_only_plain_files_are_kept(made):
+    folder = made[3] / "kept"
+    assert {p.name for p in folder.iterdir()} == {"ridge.npz", "trees.txt", "small.npz", "gru.npz", "columns.json"}
+    for name in ("ridge", "small", "gru"):
+        with np.load(folder / f"{name}.npz", allow_pickle=False) as stored:
+            assert all(stored[key].dtype.kind == "f" for key in stored.files)
+    with np.load(folder / "gru.npz") as stored:
+        assert {key.split("/")[0] for key in stored.files} == {"0", "1"} and stored["0/middle"].shape == stored["0/spread"].shape == (6, 60)
+    said = json.loads((folder / "columns.json").read_text())
+    assert said["formulas"] == TEXTS and said["sha256 of the names in order"] == evening.digest(said["names in order"]) and len(said["groups in order"]) == len(said["names in order"])
+
+
+def test_a_model_whose_columns_moved_is_refused(made, tmp_path):
+    shutil.copytree(made[3] / "kept", tmp_path / "kept")
+    said = json.loads((tmp_path / "kept/columns.json").read_text())
+    said["formulas"] = said["formulas"][::-1]
+    (tmp_path / "kept/columns.json").write_text(json.dumps(said))
+    with pytest.raises(ValueError, match="not in the order"):
+        evening.Kept.load(tmp_path / "kept", "cpu")
+
+
+def test_what_a_function_returns_is_taken_and_the_function_is_back_afterwards():
+    found, was = [], model.ridge
+    with pytest.raises(ZeroDivisionError), evening.taking(model, "ridge", found):
+        assert model.ridge is not was
+        raise ZeroDivisionError
+    assert model.ridge is was and found == []
+
+
+# -- the inputs of a day -----------------------------------------------------------------------------------
+
+def test_the_inputs_of_an_evening_are_those_of_the_study(made, day):
+    store, columns, *_ = made
+    at, given, _ = day
+    wanted = evening.Kept.load(made[3] / "kept", "cpu").wanted
+    found = evening.compare(given, store.sessions[at], store, columns, wanted)
+    assert {name: one["different"] for name, one in found.items()} == dict.fromkeys(found, 0) and all(one["cells"] for name, one in found.items() if "does not know" not in name)
+    assert found["columns of 甲 to 丁 and flags"]["cells"] == len(columns.place) * world.STOCKS and found["formulas, in the year"]["cells"] == 2 * world.STOCKS
+    year = model.Year(store, 2019, TEXTS, columns, "cpu")
+    assert torch.equal(torch.tensor(evening.features_of(given)), year.test[:, :, [60]])
+    wrong = {name: x.copy() for name, x in given.items()}
+    wrong["places"][3, 5] += 1
+    wrong["bars"][0, 0, 0] *= 2
+    wrong["own"][world.FACTORS, 0] += 0.5
+    told = evening.compare(wrong, store.sessions[at], store, columns, wanted)
+    assert {name: one["different"] for name, one in told.items() if one["different"]} == {"columns of 甲 to 丁 and flags": 1, "bars of sixty days": 1, "formulas, in the year": 1, "formulas, the day alone": 1}
+    assert list(told["columns of 甲 to 丁 and flags"]["by name"]) == [list(columns.place)[3]]
+
+
+def test_a_stock_that_is_not_there_yet_is_looked_up_in_the_study(made, day):
+    """The evening has the stocks of that day alone; the study must know nothing of the others then."""
+    store, columns, sources, folder, *_ = made
+    at, _, path = day
+    known = world.fields(store, at, without=(4,))
+    rows = np.setdiff1d(np.arange(world.STOCKS), 4)
+    t = world.tables(store, at)
+    cut = inputs.Tables({group: {name: x[rows] for name, x in of.items()} for group, of in t.values.items()}, t.quarter[rows])
+    wanted = evening.Kept.load(folder / "kept", "cpu").wanted
+    given = evening.day_of(known, path, cut, world.known(sources, store.sessions[at]), world.ON, wanted)
+    found = evening.compare(given, store.sessions[at], store, columns, wanted)
+    assert len(given["symbols"]) == world.STOCKS - 1 and found["stocks the evening does not know"]["different"] == 2                    # in the universe of the study, and with a price
+    assert found["library"]["different"] > 0 and found["fields of the day"]["different"] == 0                                          # its rank is missing among the others
+
+
+def test_columns_that_share_a_flag_must_still_be_missing_together(made, day):
+    store, columns, sources, folder, *_ = made
+    at, _, path = day
+    t, flag = world.tables(store, at), next(c for c in columns.said["columns"] if c["group"] == inputs.FLAGS and "bp" in c["of"])
+    assert set(flag["of"]) >= {"ep_ttm", "bp"}
+    t.values[inputs.COMPANY]["bp"][:, -1] = np.nan
+    with pytest.raises(ValueError, match="missing in other cells than the first"):
+        evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(folder / "kept", "cpu").wanted)
+
+
+def test_what_is_unlike_is_counted():
+    a = np.array([[1.0, np.nan, 2.0], [np.nan, 0.0, 1.0]])
+    assert evening.unlike(a, a.copy(), ["x", "y"]) == {"cells": 6, "different": 0, "largest": 0.0, "by name": {}}
+    b = np.array([[1.0, 0.0, 2.5], [np.nan, 0.0, 1.0]])
+    assert evening.unlike(a, b, ["x", "y"]) == {"cells": 6, "different": 2, "largest": 0.5, "by name": {"x": 2}}
+    assert evening.unlike(np.array([[True, False]]), np.array([[True, True]]), ["x"])["different"] == 1
+
+
+# -- which days ----------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def raw(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("raw")
+    _write(folder, _world())
+    return folder
+
+
+def _raw(folder, decision=None, **more):
+    return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", decision or json.loads(CONFIG.read_text()), more)
+
+
+def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
+    said = json.loads(CONFIG.read_text())
+    assert [said[name] for name in ("decision", "up_to", "decided_by", "decided_on")] == [None] * 4
+    evening.may_read(pd.Timestamp("2025-08-29"), said)
+    for day in ("2025-09-01", "2026-05-19", "2027-01-04"):
+        with pytest.raises(evening.Refused, match="has not decided"):
+            evening.may_read(pd.Timestamp(day), said)
+        for ask in (lambda: evening.fields_on(_raw(raw), pd.Timestamp(day)), lambda: _raw(raw).panel("2020-01-01", pd.Timestamp(day), ["close"]), lambda: _raw(raw).shares(pd.Timestamp(day))):
+            with pytest.raises(evening.Refused):
+                ask()
+    for lacks in ("decision", "decided_by", "decided_on", "up_to"):
+        with pytest.raises(evening.Refused):
+            evening.may_read(pd.Timestamp("2026-01-05"), AGREED | {lacks: None})
+    evening.may_read(pd.Timestamp("2026-01-05"), AGREED)
+    with pytest.raises(evening.Refused, match="last day of the owner's decision"):
+        evening.may_read(pd.Timestamp("2031-01-02"), AGREED)
+
+
+def test_files_that_go_on_after_the_study_are_not_even_opened(raw):
+    with pytest.raises(evening.Refused):                                                                # the file is not there: who opened it would say so
+        evening.fields_on(_raw(raw, panel=[raw / "no such file"]), DAYS[60])
+
+
+@pytest.mark.parametrize("t", [25, 60, 119])
+def test_the_fields_are_those_of_the_registered_reader(raw, t):
+    mine, theirs = evening.fields_on(_raw(raw), DAYS[t]), files.fields_until(raw, raw / "flows", raw / "calendar.parquet", DAYS[t])
+    assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
+    assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
+
+
+def test_tables_that_go_on_in_other_files_give_the_same_fields(raw, tmp_path, monkeypatch):
+    """A later order hands over what comes after the study: with the owner's word the day is that of one table."""
+    whole, last, day = evening.fields_on(_raw(raw), DAYS[110]), DAYS[80], DAYS[110]
+    w = _world()
+    before, after = ({**w, "panel": w["panel"][on(w["panel"]["trade_date"])], "flows": {name: x[on(x["trade_date"] if "trade_date" in x else x["notice_date"])] for name, x in w["flows"].items()}}
+                     for on in (lambda d: d <= last, lambda d: d > last))
+    _write(tmp_path / "before", before)
+    _write(tmp_path / "after", after)
+    monkeypatch.setattr(evening, "LAST_DAY", str(last.date()))
+    more = {"panel": [tmp_path / "after" / F.PANELS["2016-01-04"]], "intraday": [tmp_path / "after" / F.MINUTES], **{name: [tmp_path / f"after/flows/{name}.parquet"] for name in files.FLOWS}}
+    found = evening.fields_on(_raw(tmp_path / "before", AGREED, **more), day)
+    assert found.sessions.equals(whole.sessions) and all(np.array_equal(x, whole.values[name], equal_nan=True) for name, x in found.values.items()) and np.array_equal(found.universe, whole.universe)
+    with pytest.raises(evening.Refused):
+        evening.fields_on(_raw(tmp_path / "before", **more), day)
+    with pytest.raises(ValueError, match="no row on"):
+        evening.fields_on(_raw(tmp_path / "before", AGREED), day)
+
+
+# -- the score -----------------------------------------------------------------------------------------------
+
+def test_a_day_is_scored_like_its_year_and_the_parts_add_up(made, day):
+    store, _, _, folder, scores, _ = made
+    at, given, _ = day
+    kept = evening.Kept.load(folder / "kept", "cpu")
+    table, parts = evening.score(kept, given)
+    there = np.asarray(store["universe"][:, at])
+    theirs = pd.DataFrame({"score": scores["main"][:, 60], **{f"rank_{name}": scores[f"main_{name}"][:, 60] for name in model.LEARNERS}}, index=store.symbols)
+    mine = table.set_index("symbol")
+    assert set(mine.index) == set(store.symbols[there])
+    for name in theirs:
+        np.testing.assert_allclose(mine[name], theirs[name].loc[mine.index], atol=1e-6)
+    assert table["score"].is_monotonic_decreasing and table["place"].iloc[0] == 1
+    total = {learner: of.groupby("symbol")["contribution"].sum() for learner, of in parts.groupby("learner")}
+    for learner in ("ridge", "trees"):
+        np.testing.assert_allclose(total[learner].loc[mine.index], mine[f"output_{learner}"], atol=1e-6)
+    found = {learner: set(of["group"]) for learner, of in parts.groupby("learner")}
+    assert found == {"ridge": set(evening.GROUPS) - {inputs.MARKET}, "trees": {*evening.GROUPS, evening.SAME}, "small": set(evening.GROUPS), "gru": {evening.PATH}}
+    assert len(parts) == len(table) * sum(map(len, found.values())) and parts["contribution"].notna().all()
+
+
+def test_a_group_in_the_middle_gives_nothing(made, day):
+    """Where every input of a group is the middle already, its part is zero for the ridge and the nets, and a path of which nothing is known says what the GRU says without one."""
+    _, given, _ = day
+    kept, groups = evening.Kept.load(made[3] / "kept", "cpu"), None
+    groups = np.array(kept.wanted.groups)
+    flat = {name: x.copy() for name, x in given.items()}
+    inside = groups[len(kept.wanted.library) + len(TEXTS):-len(inputs.STATE_COLUMNS)] == inputs.INTRADAY
+    assert inside.sum() == 54
+    flat["places"][inside] = inputs.MISSING
+    flat["bars"][:] = np.nan
+    parts = evening.score(kept, flat)[1]
+    zero = parts[(parts["group"].eq(inputs.INTRADAY) & parts["learner"].isin(["ridge", "small"])) | parts["learner"].eq("gru")]
+    assert len(zero) and (zero["contribution"] == 0).all()
+    assert (parts.loc[parts["learner"].eq("small") & parts["group"].eq(inputs.OWN), "contribution"] != 0).any()
+
+
+def test_inputs_for_another_model_are_refused(made, day):
+    given = {**day[1], "names": day[1]["names"][::-1]}
+    with pytest.raises(ValueError, match="other columns"):
+        evening.score(evening.Kept.load(made[3] / "kept", "cpu"), given)
+
+
+def test_what_the_numbers_are_is_said():
+    assert set(model.LEARNERS) < set(evening.MEANING) and "must not be added across learners" in evening.MEANING["together"]

@@ -1,0 +1,375 @@
+"""The hybrid model of ALPHA_C37 on one evening: a fitted model that is kept, the inputs of one day from what was known at 22:00 of it, and its scores with what each group of inputs gives.
+
+The registered functions of ``hybrid_model``, ``hybrid_nets``, ``hybrid_inputs`` and ``hybrid_sources`` are called and none is changed; what they throw away, the fitted trees for one, is
+taken where it is made (``taking``). No label, return or net value is read here but those that the registered fit itself reads. ``scripts/hybrid_evening.py`` has the commands.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from functools import cached_property
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import torch
+
+from quantagent.factors import fields
+from quantagent.factors.fields import STATES, UNITS, Fields
+from quantagent.factors.library import library_ranks
+from quantagent.research import hybrid_inputs as inputs
+from quantagent.research import hybrid_model as model
+from quantagent.research import hybrid_nets as nets
+from quantagent.research import hybrid_sources as files
+from quantagent.research.alpha_steps import FIRST_DAY, LAST_DAY, TEST_YEARS, TRAINING_FROM, Store, Window
+
+GROUPS = (inputs.COMPANY, inputs.PUBLISHED, inputs.INTRADAY, inputs.FLOWS, inputs.OWN, inputs.MARKET, inputs.FLAGS)
+PATH, SAME = "the price path of sixty days", "the same for every stock"
+MEANING = {
+    "score": "the simple mean of the four ranks; what the model orders the stocks by",
+    "rank of a learner": "the place of its output among the stocks of the universe on that day, (rank - 0.5) / n - 0.5: from -0.5, the lowest, to 0.5",
+    "ridge": "exact: weight times input, summed over the group; the groups add up to the output of the ridge",
+    "trees": f"LightGBM's own pred_contrib (SHAP values of the trees), summed over the group; with \"{SAME}\" the groups add up to the output of the trees",
+    "small": "the output of the small nets less their output when every input of the group is 0, the middle, which is what the model is given for a missing value; the groups need not add up to anything",
+    "gru": "the output of the GRU less its output for a path of which nothing is known",
+    "together": "each learner has its own unit, and the score is made from ranks, not from these outputs: the contributions must not be added across learners",
+}
+
+
+class Refused(Exception):
+    """Something that nobody has agreed to yet."""
+
+
+def digest(names: Sequence[str]) -> str:
+    """Of the columns in their order."""
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()
+
+
+# -- which days may be read ------------------------------------------------------------------------------
+
+def may_read(day: pd.Timestamp, said: Mapping) -> None:
+    """``said``: configs/hybrid_evening.json. Days up to the end of the study are free; a later one needs the owner's decision, who made it and when, and lies within ``up_to``."""
+    if day <= pd.Timestamp(LAST_DAY):
+        return
+    if not (said.get("decision") and said.get("decided_by") and said.get("decided_on") and said.get("up_to")):
+        raise Refused(f"{day.date()} lies after {LAST_DAY}: the owner has not decided that the hybrid may be given such a day")
+    if day > pd.Timestamp(said["up_to"]):
+        raise Refused(f"{day.date()} lies after {said['up_to']}, the last day of the owner's decision")
+
+
+# -- the raw tables of an evening ------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Raw:
+    """The raw tables of the study and, in ``more`` by the same names, files that go on where they end. Nothing in ``more`` is opened while the owner has not decided."""
+    data: Path
+    flows: Path
+    calendar: Path
+    decision: Mapping
+    more: Mapping[str, Sequence[Path]] = field(default_factory=dict)
+
+    def rest(self, name: str) -> list[Path]:
+        out = list(self.more.get(name, ()))
+        if out:
+            may_read(pd.Timestamp(LAST_DAY) + pd.Timedelta(days=1), self.decision)
+        return out
+
+    def known(self, name: str, path: Path, day: pd.Timestamp, columns: Sequence[str] | None = None) -> pd.DataFrame:
+        """The rows of a table that were public at 22:00 of ``day``."""
+        may_read(day, self.decision)
+        return _joined([pd.read_parquet(p, columns=columns, filters=[("available_at", "<=", day + fields.DECISION)]) for p in (path, *self.rest(name))])
+
+    def panel(self, first: str, day: pd.Timestamp, columns: Sequence[str]) -> pd.DataFrame:
+        """The rows of the certified panels up to ``day``, by the registered reader, which refuses the quarantined windows, and behind them those of later panels."""
+        may_read(day, self.decision)
+        end = pd.Timestamp(LAST_DAY)
+        parts = [fields.panel_rows(self.data, first, str(min(day, end).date()), list(columns))]
+        parts += [pd.read_parquet(p, columns=list(columns), filters=[("trade_date", ">", end), ("trade_date", "<=", day)]) for p in self.rest("panel")]
+        return _joined([parts[0], *(x[x["symbol"].str.fullmatch(fields.A_SHARE)] for x in parts[1:])])
+
+    @cached_property
+    def membership(self) -> pd.DataFrame:
+        return _joined([pd.read_parquet(p) for p in (self.data / "u0/pit/industry_sw/industry_sw.parquet", *self.rest("industry"))])
+
+    @cached_property
+    def listed(self) -> pd.Series:
+        master = _joined([pd.read_parquet(p, columns=["symbol", "listing_date"]) for p in (self.data / "u0/security_master.parquet", *self.rest("master"))]).drop_duplicates("symbol")
+        return pd.to_datetime(master.set_index("symbol")["listing_date"])
+
+    @cached_property
+    def sessions(self) -> pd.DatetimeIndex:
+        return pd.DatetimeIndex(pd.read_parquet(self.calendar, columns=["trade_date", "is_open"]).query("is_open")["trade_date"]).sort_values().unique()
+
+    def shares(self, day: pd.Timestamp) -> pd.DataFrame:
+        return self.known("shares", self.data / "u0/pit/share_capital/share_capital.parquet", day)
+
+
+def _joined(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    return parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True)
+
+
+def fields_on(raw: Raw, day: pd.Timestamp) -> Fields:
+    """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening."""
+    evening, whole = day + fields.DECISION, raw.membership
+    membership = whole[pd.to_datetime(whole["available_at"]) <= evening]
+    flows = {name: raw.known(name, raw.flows / f"{name}.parquet", day) for name in files.FLOWS} | {"intraday": raw.known("intraday", raw.data / fields.MINUTES, day)}
+    out = fields.build(raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS), raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
+    if out.sessions[-1] != day:
+        raise ValueError(f"the panels have no row on {day.date()}")
+    code = np.append(names_of(whole).get_indexer(names_of(membership)), -1)
+    return replace(out, industry=code[out.industry].astype(out.industry.dtype))
+
+
+def names_of(membership: pd.DataFrame) -> pd.Index:
+    """The industries in the order of their codes in ``Fields.industry``."""
+    return pd.Index(sorted(membership["industry"].astype(str).unique()))
+
+
+# -- what the model is given on an evening ---------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Wanted:
+    """What a fitted model reads, in its order: the factors of the library, the formulas, the columns of 甲 to 丁 with their flags as ``hybrid_inputs.build`` said them, and the states."""
+    library: tuple[str, ...]
+    texts: tuple[str, ...]
+    columns: tuple[Mapping, ...]
+
+    @property
+    def names(self) -> list[str]:
+        return [*self.library, *self.texts, *(c["name"] for c in self.columns), *inputs.STATE_COLUMNS]
+
+    @property
+    def groups(self) -> list[str]:
+        return [inputs.OWN] * (len(self.library) + len(self.texts)) + [c["group"] for c in self.columns] + [inputs.MARKET] * len(inputs.STATE_COLUMNS)
+
+
+def evening_store(known: Fields, ranks: np.ndarray | None) -> model.Known:
+    """The store as it was on the evening, which ends with the day and has the stocks of that day and no others. A formula looks back as far as in the study."""
+    first = int(known.sessions.searchsorted(TRAINING_FROM))
+    plan = {TEST_YEARS[0]: Window(TEST_YEARS[0], len(known.sessions) - 1, first, (first, len(known.sessions) - 1))}      # of a plan an evening needs the first training day alone
+    whole = SimpleNamespace(folder=None, more=None, sessions=known.sessions, symbols=known.symbols, windows=plan)
+    return model.Known(whole, len(known.sessions) - 1, known, ranks)
+
+
+def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], columns: Sequence[Mapping]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``hybrid_inputs.as_known_on`` for a day that nobody has stored: the places of every column on the last session of ``store``, as they are packed; the values behind them; and the states."""
+    day = len(store.sessions) - 1
+    universe, exchange = np.asarray(store["universe"][:, day:]), store.symbols.str[-2:].to_numpy()
+    wanted, now, values = {c["name"] for c in columns}, {}, {}
+    for column, x, group in inputs.every_value(store, tables, sources, switches, day, day):
+        if column.name in wanted:
+            now[column.name], values[column.name] = inputs.placed(column, x, group, universe, exchange), np.asarray(x, dtype=np.float32)
+    for column in columns:
+        if column["group"] == inputs.FLAGS:
+            lost = (now[column["of"][0]] == inputs.MISSING) & universe
+            if other := [name for name in column["of"] if (((now[name] == inputs.MISSING) & universe) != lost).any()]:
+                raise ValueError(f"the model has one flag for {column['of']}, and on this day {other} are missing in other cells than the first")
+            now[column["name"]], values[column["name"]] = inputs.packed(inputs.places(lost, universe)), lost.astype(np.float32)
+    if absent := [c["name"] for c in columns if c["name"] not in now]:
+        raise ValueError(f"nobody computes these columns of the model: {absent}")
+    states = np.stack([inputs.terciles(store[name][0])[-1:] for name in sorted(STATES)])
+    if not np.isfinite(states).all():
+        raise ValueError("a state of the market has too little history")
+    return tuple(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)) + (np.where(universe.T, states, 0).astype(np.float32),)
+
+
+def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu") -> dict[str, np.ndarray]:
+    """Everything the model is given on the evening with which ``known`` ends, by stock. ``library``: a file with the values of its factors on that day."""
+    universe, at = known.universe[:, -1:], len(known.sessions) - 1
+    names = {library: list(wanted.library)}
+    ranks = library_ranks(names, known.symbols, known.sessions[-1:], universe)
+    store = evening_store(known, ranks)
+    own = model.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
+    places, values, states = columns_on(store, tables, sources, switches, wanted.columns)
+    bars = model.bars(store, at, at)[0]
+    return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
+            "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
+            "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32)}
+
+
+def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Features x stocks x 1 in the order of the model."""
+    return np.concatenate([day["own"], inputs.unpacked(day["places"]), day["states"]])[:, :, None]
+
+
+# -- against the study -----------------------------------------------------------------------------------
+
+def unlike(a: np.ndarray, b: np.ndarray, names: Sequence[str]) -> dict:
+    """Features x anything: how many cells differ, two missing values being equal, in which features, and by how much at most."""
+    same = (a == b) | (np.isnan(a) & np.isnan(b) if a.dtype.kind == "f" else False)
+    other = (~same).reshape(len(a), -1).sum(1)
+    with np.errstate(invalid="ignore"):
+        gap = np.abs(a.astype(np.float64) - b.astype(np.float64))[~same]
+    return {"cells": int(a.size), "different": int(other.sum()), "largest": float(np.nanmax(gap, initial=0.0)) if np.isfinite(gap).any() else None if other.any() else 0.0,
+            "by name": {name: int(n) for name, n in zip(names, other) if n}}
+
+
+def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plain, columns: inputs.Inputs, wanted: Wanted, device: str = "cpu") -> dict[str, dict]:
+    """The inputs of an evening against what the study has stored for that day. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
+
+    The study stores no value of a formula. They are computed here from its store: in one array with the sessions of their year, as its scores were made from them (``in the year``), and for
+    the day alone on the stocks of the study (``the day alone``). What is another number only against the first follows from the length of the arrays, against the second from who stands in them."""
+    at, row = int(store.sessions.get_loc(when)), store.symbols.get_indexer(pd.Index(day["symbols"]))
+    if (row < 0).any():
+        raise ValueError("the evening has a stock that the study lacks")
+    later, one = np.setdiff1d(np.arange(len(store.symbols)), row), np.array([at])
+    universe, factors, names = np.asarray(store["universe"][:, at]), len(wanted.library), [c["name"] for c in wanted.columns]
+    out = {"universe": unlike(universe[row][None], day["universe"][None], ["universe"]), "industry": unlike(np.asarray(store["industry"][:, at])[row][None], day["industry"][None], ["industry"]),
+           "library": unlike(store.library(one)[:, row, 0], day["own"][:factors], wanted.library),
+           "columns of 甲 to 丁 and flags": unlike(np.stack([columns.raw(one, name)[row, 0] for name in names]), day["places"], names),
+           "states": unlike(columns.states(one, universe[:, None])[:, row, 0], day["states"], inputs.STATE_COLUMNS),
+           "fields of the day": unlike(np.stack([np.broadcast_to(np.asarray(store[name])[:, at], len(store.symbols))[row] for name in UNITS]), day["fields"], list(UNITS)),
+           "bars of sixty days": unlike(np.stack([x[row] for x in model.bars(store, at, at)[0].values()]), day["bars"], nets.BARS)}
+    if wanted.texts:
+        days = np.flatnonzero(store.sessions.year == when.year)
+        for name, first, last in (("formulas, in the year", days[0], days[-1]), ("formulas, the day alone", at, at)):
+            x = model.own_features(store, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
+            out[name] = unlike(x[:, row], day["own"][factors:], wanted.texts)
+    there = int(universe[later].sum()) + int(np.isfinite(np.asarray(store["close"][:, at])[later]).sum())
+    return {**out, "stocks the evening does not know": {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}}
+
+
+# -- a fitted model that is kept ------------------------------------------------------------------------
+
+@contextmanager
+def taking(module: object, name: str, found: list) -> Iterator[None]:
+    """As long as this lasts, what ``module.name`` returns is also put into ``found``."""
+    was: Callable = getattr(module, name)
+
+    def asked(*given: object, **more: object) -> object:
+        found.append(was(*given, **more))
+        return found[-1]
+
+    setattr(module, name, asked)
+    try:
+        yield
+    finally:
+        setattr(module, name, was)
+
+
+@dataclass
+class Kept:
+    """The four fitted learners of the main model of one test year."""
+    wanted: Wanted
+    weights: torch.Tensor                        # of the ridge, double; the states are not among its columns
+    trees: object                                # lightgbm.Booster
+    small: nets.Fitted
+    gru: nets.Fitted
+    gru_settings: nets.GruSettings
+
+    def outputs(self, x: torch.Tensor, bars: nets.Bars, days: Sequence[int]) -> dict[str, torch.Tensor]:
+        """What each learner says: stocks x days. ``x``: features x stocks x days; ``days``: positions in ``bars``."""
+        grown = np.asarray(self.trees.predict(x.flatten(1).T.cpu().numpy()), dtype=float).reshape(x.shape[1:])
+        return {model.RIDGE: model.line(self.weights, x[:len(self.weights)]), model.TREES: torch.tensor(grown, device=x.device), model.SMALL: nets.score_small(self.small, x),
+                model.GRU: nets.score_gru(self.gru, bars, days, self.gru_settings)}
+
+    def save(self, folder: Path) -> None:
+        """Plain files: numbers in npz, the trees in LightGBM's own text, the columns and formulas in json."""
+        np.savez(folder / "ridge.npz", weights=self.weights.cpu().numpy())
+        (folder / "trees.txt").write_text(self.trees.model_to_string(num_iteration=-1), encoding="utf-8")
+        for name, one in (("small", self.small), ("gru", self.gru)):
+            np.savez(folder / f"{name}.npz", **{f"{n}/{what}": x.cpu().numpy() for n, state in enumerate(one.state) for what, x in state.items()})
+        said = {"library": self.wanted.library, "formulas": self.wanted.texts, "columns of 甲 to 丁 and flags": self.wanted.columns, "names in order": self.wanted.names, "groups in order": self.wanted.groups,
+                "sha256 of the names in order": digest(self.wanted.names), "members of the small net": self.small.story, "members of the GRU": self.gru.story, "settings of the GRU": vars(self.gru_settings)}
+        (folder / "columns.json").write_text(json.dumps(said, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    @classmethod
+    def load(cls, folder: Path, device: str) -> Kept:
+        import lightgbm
+
+        said = json.loads((folder / "columns.json").read_text(encoding="utf-8"))
+        wanted = Wanted(tuple(said["library"]), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
+        if said["names in order"] != wanted.names or said["sha256 of the names in order"] != digest(wanted.names):
+            raise ValueError("the columns of this model are not in the order it was fitted with")
+
+        def members(name: str) -> nets.Fitted:
+            out: dict[int, dict[str, torch.Tensor]] = {}
+            with np.load(folder / f"{name}.npz") as stored:
+                for key in stored.files:
+                    n, _, what = key.partition("/")
+                    out.setdefault(int(n), {})[what] = torch.tensor(stored[key], device=device)
+            return nets.Fitted([out[n] for n in range(len(out))], said["members of the small net" if name == "small" else "members of the GRU"])
+
+        with np.load(folder / "ridge.npz") as stored:
+            weights = torch.tensor(stored["weights"], device=device)
+        if len(weights) != len(wanted.names) - len(inputs.STATE_COLUMNS):
+            raise ValueError("the ridge has not one weight for each of its columns")
+        return cls(wanted, weights, lightgbm.Booster(model_str=(folder / "trees.txt").read_text(encoding="utf-8")), members("small"), members("gru"), nets.GruSettings(**said["settings of the GRU"]))
+
+
+def fit(store: model.Plain, columns: inputs.Inputs, library: Sequence[str], year: int, texts: Sequence[str], small: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], device: str,
+        gru: nets.GruSettings = nets.GruSettings()) -> tuple[Kept, dict[str, np.ndarray], dict]:
+    """The main model of a year fitted once more by the registered functions, and what it says of the year: as ``Study.refit`` does it, without the ablations."""
+    import lightgbm
+
+    fitted, of_gru = model.gru_year(model.Year(store, year, [], None, device), gru_blocks, settings=gru)
+    window = model.Year(store, year, texts, columns, device)
+    weights, trees, nets_ = [], [], []
+    with taking(model, "ridge", weights), taking(model, "small_net", nets_), taking(lightgbm, "LGBMRegressor", trees):
+        scores, _ = model.year_scores(window, of_gru, small, small_blocks, {model.MAIN: model.MODELS[model.MAIN]})
+    if not len(weights) == len(trees) == len(nets_) == 1:
+        raise ValueError(f"not one fit of each learner: {len(weights)} ridges, {len(trees)} forests, {len(nets_)} small nets")
+    about = {"year": year, "last session of the training": str(store.sessions[window.window.cutoff].date()), "first training signal": str(store.sessions[window.days[0]].date()),
+             "last training signal": str(store.sessions[window.days[-1]].date()), "training signals": len(window.days), "training rows": int(window.target.isfinite().sum())}
+    kept = Kept(Wanted(tuple(library), tuple(texts), tuple(columns.said["columns"])), weights[0], trees[0].booster_, nets_[0], fitted, gru)
+    if len(kept.wanted.names) != len(window.train) or len(weights[0]) != len(window.columns(model.MODELS[model.MAIN], False)):
+        raise ValueError("the names are not those of the columns the learners were given")
+    return kept, scores, about
+
+
+def scores_of_year(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """The mean and the four ranks on every session of a test year, under the names of the study's file, and the universe."""
+    window = model.Year(store, year, list(kept.wanted.texts), columns, device)
+    days = window.test_days
+    there = torch.tensor(np.asarray(store["universe"][:, days]), device=device)
+    bars, start = model.bars(store, int(days[0]), int(days[-1]))
+    ranks, mean = model.mean_rank(kept.outputs(window.test, nets.Bars(bars, device), days - start), there)
+    return {model.MAIN: mean.cpu().numpy(), **{f"{model.MAIN}_{name}": x.cpu().numpy() for name, x in ranks.items()}}, there.cpu().numpy()
+
+
+def against(mine: Mapping[str, np.ndarray], theirs: Mapping[str, np.ndarray], there: np.ndarray) -> dict[str, dict]:
+    """In how many cells, and of them how many of the universe, two sets of scores differ, and by how much at most."""
+    return {name: {"cells": int(x.size), "of the universe": int(there.sum()), "different": int((x != theirs[name]).sum()), "largest": float(np.abs(x - theirs[name]).max(initial=0.0))} for name, x in mine.items()}
+
+
+# -- the score of one evening, and where it comes from ----------------------------------------------------
+
+def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tuple[pd.DataFrame, pd.DataFrame]:
+    """For each stock of the universe the score, its place and the rank of each learner; and what each group of inputs gives to the output of each learner (``MEANING``)."""
+    if list(day["names"]) != kept.wanted.names:
+        raise ValueError("these inputs were made for a model with other columns")
+    x, there = torch.tensor(features_of(day), device=device), torch.tensor(day["universe"][:, None], device=device)
+    bars = nets.Bars(dict(zip(nets.BARS, day["bars"])), device)
+    last = [nets.LOOK_BACK - 1]
+    outputs = kept.outputs(x, bars, last)
+    ranks, mean = model.mean_rank(outputs, there)
+    who = np.flatnonzero(day["universe"])
+    table = pd.DataFrame({"symbol": day["symbols"][who], "score": mean[who, 0].cpu().numpy(), **{f"rank_{name}": r[who, 0].cpu().numpy() for name, r in ranks.items()},
+                          **{f"output_{name}": o[who, 0].double().cpu().numpy() for name, o in outputs.items()}})
+    table.insert(2, "place", table["score"].rank(ascending=False, method="min").astype(int))
+
+    groups, parts = np.array(kept.wanted.groups), {}
+    weighed = kept.weights.to(x.dtype)[:, None] * x[:len(kept.weights), who, 0]
+    shap = np.asarray(kept.trees.predict(x[:, who, 0].T.cpu().numpy(), pred_contrib=True))
+    parts[model.TREES, SAME] = shap[:, -1]
+    for group in GROUPS:
+        its = np.flatnonzero(groups == group)
+        if not len(its):
+            continue
+        if len(own := its[its < len(kept.weights)]):
+            parts[model.RIDGE, group] = weighed[own].double().sum(0).cpu().numpy()
+        parts[model.TREES, group] = shap[:, its].sum(1)
+        middle = x.clone()
+        middle[its] = 0
+        parts[model.SMALL, group] = (outputs[model.SMALL] - nets.score_small(kept.small, middle))[who, 0].double().cpu().numpy()
+    nothing = nets.Bars({name: np.full_like(x_, np.nan) for name, x_ in zip(nets.BARS, day["bars"])}, device)
+    parts[model.GRU, PATH] = (outputs[model.GRU] - nets.score_gru(kept.gru, nothing, last, kept.gru_settings))[who, 0].double().cpu().numpy()
+    long = pd.concat([pd.DataFrame({"symbol": day["symbols"][who], "learner": learner, "group": group, "contribution": x_}) for (learner, group), x_ in parts.items()], ignore_index=True)
+    return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
+
+
+__all__ = ["GROUPS", "Kept", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "may_read", "names_of", "score", "scores_of_year", "taking", "unlike"]

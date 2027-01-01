@@ -1,0 +1,7 @@
+{
+ "what": "May the hybrid be given inputs of a day after 2025-08-29? Those days lie in the windows of configs/quarantined_windows.json. While the decision is empty, src/quantagent/research/hybrid_evening.py refuses every one of them. Only the owner decides.",
+ "decision": null,
+ "up_to": null,
+ "decided_by": null,
+ "decided_on": null
+}
