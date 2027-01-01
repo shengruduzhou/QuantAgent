@@ -1262,6 +1262,19 @@ def test_figures_broken_over_a_line_end_are_taken_where_the_reading_used_them(mo
     assert found[["announcementId", "value", "quality_status"]].values.tolist() == [["1", 12.34, "OK"]]                     # two stores hold it once; the second reading used another number
 
 
+@pytest.mark.parametrize("stores", [["empty", "whole"], ["left", "whole"], ["empty", "left"], ["empty"], []])
+def test_a_store_without_a_broken_figure_changes_no_type(monkeypatch, recwarn, stores):
+    import u0_fundamentals_build as fundamentals
+
+    readings = pd.DataFrame({"announcementId": [1, 2], "report_type": "annual", "symbol": [OPEN, CHAIN], "report_period": END, "ann_date": END, "available_at": END, "retrieved_at": "x", "document_url": "x", "revenue": [12.0, 56.0]})
+    held = {"empty": {}, "left": {"2": {"revenue": {"printed": 56.0, "value": None, "how": "left"}}}, "whole": {"1": {"revenue": {"printed": 12.0, "value": 12.34, "how": "after the dot"}}}}
+    monkeypatch.setattr(fundamentals, "read_rests", lambda store, types, workers: list(held[store.name].items()))
+    columns = ["announcementId", "field", "printed", "value", "how", "symbol", "report_period", "available_at", "quality_status"]
+    found = program.broken(readings, [Path(s) for s in stores], 1, columns)
+    assert dict(zip(found["announcementId"], found["quality_status"])) == ({"1": "OK"} if "whole" in stores else {}) | ({"2": "LEFT"} if "left" in stores else {})
+    assert found.dtypes[["printed", "value"]].eq(float).all() and not [w for w in recwarn if issubclass(w.category, FutureWarning)]
+
+
 # -- who is asked -------------------------------------------------------------------------------------------------
 
 class Site:

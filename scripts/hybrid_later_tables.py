@@ -482,13 +482,13 @@ def broken(readings: pd.DataFrame, stores: Sequence[Path], workers: int, columns
     import u0_fundamentals_build as fundamentals
 
     about = readings.astype({"announcementId": str}).set_index("announcementId")
-    parts = [pd.DataFrame([{"announcementId": a, "field": f, **cell} for a, cells in fundamentals.read_rests(store, about["report_type"].to_dict(), workers) for f, cell in cells.items()],
-                          columns=["announcementId", "field", "printed", "value", "how"]) for store in stores]
-    found = pd.concat(parts, ignore_index=True).drop_duplicates(["announcementId", "field"])
+    cells = [{"announcementId": a, "field": f, **cell} for store in stores for a, of in fundamentals.read_rests(store, about["report_type"].to_dict(), workers) for f, cell in of.items()]
+    found = pd.DataFrame(cells, columns=["announcementId", "field", "printed", "value", "how"]).astype({"announcementId": object, "field": object, "printed": float, "value": float, "how": object})
+    found = found.drop_duplicates(["announcementId", "field"])
     of = about.loc[found["announcementId"]]
     used = [of[f].iloc[i] for i, f in enumerate(found["field"])]
     found = found.assign(**{c: of[c].to_numpy() for c in ("symbol", "report_period", "ann_date", "available_at", "retrieved_at", "document_url")})
-    found = found[found["printed"].eq(used)].astype({"printed": float, "value": float}).reset_index(drop=True)
+    found = found[found["printed"].eq(used)].reset_index(drop=True)
     return found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))[columns]
 
 
