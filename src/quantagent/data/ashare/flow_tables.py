@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import io
+import itertools
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -209,9 +210,15 @@ def rows_by_day(table: Table, rows: list[dict[str, Any]]) -> dict[str, dict[str,
     return dict(seen)
 
 
-def add_reading(runs: list[dict[str, Any]], rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp) -> None:
-    """Writes one reading of a day down. Readings one after the other with the same rows are one entry with the first and the last of them."""
-    if runs and runs[-1]["rows"] == rows:
+def evening_over(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp:
+    """When the evening of a session ends: a reading that begins then or later does not belong to it."""
+    return china(sessions[sessions.get_loc(session) + 1], BEFORE_OPEN)
+
+
+def add_reading(runs: list[dict[str, Any]], rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp, over: pd.Timestamp) -> None:
+    """Writes one reading of a day down. Readings one after the other with the same rows are one entry with the first and the last of them;
+    one from after the evening of that day, which ended at ``over``, does not go into an entry of the evening: it does not confirm it."""
+    if runs and runs[-1]["rows"] == rows and (pd.Timestamp(runs[-1]["last began"]) < over) == (began < over):
         runs[-1] |= {"last began": began.isoformat(), "last ended": ended.isoformat(), "readings": runs[-1]["readings"] + 1}
     else:
         runs.append({"rows": dict(rows), "first began": began.isoformat(), "first ended": ended.isoformat(),
@@ -223,31 +230,53 @@ def apart(run: dict[str, Any]) -> bool:
     return pd.Timestamp(run["last began"]) >= pd.Timestamp(run["first ended"]) + APART
 
 
+def _too_few(rows: dict[str, int], before: dict[str, int]) -> list[str]:
+    return [place for place in PLACES if not before[place] or rows[place] < WHOLE * before[place]]
+
+
+def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, int]], until: str) -> tuple[str, dict[str, int]] | None:
+    """The newest session of margin before ``until`` that may measure the next one, and its rows: it is stored, or was itself measured."""
+    newest = None
+    for day in sorted(day for day in {*runs, *stood} if day < until):
+        rows = runs[day][-1]["rows"] if runs.get(day) else None
+        if rows and (rows == stood.get(day) or (newest and not _too_few(rows, newest[1]))):
+            newest = day, rows
+        elif day in stood:
+            newest = day, stood[day]
+    return newest
+
+
 def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], session: pd.Timestamp, day: pd.Timestamp, sessions: pd.DatetimeIndex,
-          newest_entry: pd.Timestamp | None = None) -> dict[str, str]:
+          newest_entry: pd.Timestamp | None = None, stood: dict[str, dict[str, int]] | None = None) -> dict[str, str]:
     """Why the source has not published ``session`` of a table, by exchange; empty when it has. Judged on the evening of ``day``.
 
     ``readings``: of every table, by day, its entries of ``add_reading`` in the order of time. ``newest_entry``: the newest time at
-    which the vendor entered a row of ``holders``, notices dated later than ``day`` included."""
+    which the vendor entered a row of ``holders``, notices dated later than ``day`` included. ``stood``: rows by exchange of the sessions
+    of margin that are stored or were judged before; without one of them no session of margin can be judged."""
     table, here = TABLES[name], sessions.get_loc(session)
     runs = readings.get(name, {}).get(f"{session.date()}", [])
     if not runs:
         return dict.fromkeys(PLACES, "not read")
     last = runs[-1]
+    over = evening_over(session, sessions)
+    if session == day and not table.by_session and pd.Timestamp(last["last began"]) >= over:
+        return dict.fromkeys(PLACES, f"last read after its evening, which ended at {over:%Y-%m-%d %H:%M}")
     if name == "holders":
         known = newest_entry is not None and newest_entry >= session
         return {} if known else dict.fromkeys(PLACES, f"the newest entry of the table is of {newest_entry}")
     if table.by_session:
-        before = readings[name].get(f"{sessions[here - 1].date()}", [])
-        if not before:
-            return dict.fromkeys(PLACES, "the session before, by which it is measured, was not read")
-        before = before[-1]["rows"]
-        return {place: f"{place} has {last['rows'][place]} rows, the session before {before[place]}" for place in PLACES
-                if not before[place] or last["rows"][place] < WHOLE * before[place]}
-    its_evening = session == day or pd.Timestamp(runs[0]["first began"]) < china(sessions[here + 1], BEFORE_OPEN)
-    if its_evening and not apart(last):          # of an earlier day that nobody read on its evening the number of rows is enough
+        if last["rows"] == (stood or {}).get(f"{session.date()}"):
+            return {}
+        before = _measure(readings[name], stood or {}, f"{session.date()}")
+        if before is None:
+            return dict.fromkeys(PLACES, "no earlier session is stored or judged, by which it could be measured")
+        return {place: f"{place} has {last['rows'][place]} rows, {before[0]} {before[1][place]}" for place in _too_few(last["rows"], before[1])}
+    same = list(itertools.takewhile(lambda run: run["rows"] == last["rows"], reversed(runs)))
+    its_evening = session == day or pd.Timestamp(runs[0]["first began"]) < over
+    if its_evening and not any(map(apart, same)):          # of an earlier day that nobody read on its evening the number of rows is enough
         return dict.fromkeys(PLACES, f"no two readings {APART.seconds // 60} minutes apart have the same rows")
-    old = sessions.get_loc(day) >= here + SETTLED_AFTER and (len(runs) == 1 or last["readings"] > 1)
+    fifth = here + SETTLED_AFTER                 # a small number counts when a reading from that session on still says it
+    old = fifth < len(sessions) and pd.Timestamp(last["last began"]) >= china(sessions[fifth]) and (len(same) == len(runs) or sum(run["readings"] for run in same) > 1)
     out = {place: f"{place} has {last['rows'][place]} rows, no day of the study has fewer than {least}"
            for place, least in table.least.items() if last["rows"][place] < least and not old}
     if not last["rows"]["SH"] and not table.least["SH"]:      # on some days nothing happens there
@@ -322,5 +351,5 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
 
 
 __all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "WHOLE",
-           "Table", "add_reading", "apart", "china", "days_outside", "difference", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
+           "Table", "add_reading", "apart", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
            "normalise", "rows_by_day", "shanghai_rows", "windows"]

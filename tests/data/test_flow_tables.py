@@ -372,6 +372,36 @@ def test_the_record_lies_beside_the_answers_and_not_in_the_projects_log(script, 
     assert json.loads(line)["reason"] == "inputs" and json.loads(line)["requested_window"] == ["2024-09-30", "2024-10-09"]
 
 
+@pytest.mark.parametrize("what", ["evening", "margin"])
+def test_the_record_is_there_when_the_first_question_of_an_evening_is_asked(script, tmp_path, monkeypatch, what):
+    """Asked of the file itself, at every question."""
+    window = SimpleNamespace(start=pd.Timestamp("2024-10-09"), end=pd.Timestamp("2027-12-31"), reason="a holdout", evidence="a file")
+    monkeypatch.setattr(script, "check_window", lambda start, end: window)
+    (tmp_path / "raw").mkdir()
+    found = []
+
+    class Watching(Vendor):
+        def get_json(self, url, params=None):
+            found.append([json.loads(line)["reason"] for line in (tmp_path / "out/access_log.jsonl").read_text().splitlines()])
+            return super().get_json(url, params)
+    script.run(what, "--allow-network", "--day", "2024-10-10", "--out", str(tmp_path / "out"), "--allow-quarantined", "inputs", vendor=Watching([]))
+    assert found and all(one == ["inputs"] for one in found)
+
+
+def test_the_lock_is_one_for_every_checkout_and_every_temporary_folder(tmp_path):
+    path = Path(__file__).resolve().parents[2] / "scripts" / "u0_flow_tables.py"
+    spec = importlib.util.spec_from_file_location("u0_flow_tables_lock", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    (main / ".git/worktrees/tree").mkdir(parents=True)
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
+    assert module.main_checkout(tree) == module.main_checkout(main) == main
+    flows = module.main_checkout(module.REPO) / "runtime/data/u0/flows"
+    assert module.HOST_LOCK.parent == module.PRESENT.parent == flows and module.HOST_LOCK.name.endswith("eastmoney.com.lock")
+
+
 def _notice(day, code="600519", **more):
     return {**dict.fromkeys(TABLES["holders"].columns), "SECURITY_CODE": code, "NOTICE_DATE": f"{day} 00:00:00", "HOLDER_NAME": "a fund",
             "DIRECTION": "减持", "CHANGE_NUM": 1.0, **more}
@@ -472,8 +502,8 @@ def test_of_margin_the_same_twenty_sessions_are_asked_again(script, monkeypatch,
 
 DAYS = pd.bdate_range("2024-07-01", "2024-11-29")                                     # every weekday is a session here
 LAST = "2024-10-11"                                                                   # a Friday
-SIXTY = [*(f"{600000 + n}" for n in range(60)), *(f"{n:06d}" for n in range(1, 61))]
-TWENTY = [*SIXTY[:20], *SIXTY[60:80]]
+TWENTY = [*(f"{600000 + n}" for n in range(20)), *(f"{n:06d}" for n in range(1, 21))]
+MANY = [*(f"{600000 + n}" for n in range(160)), *(f"{n:06d}" for n in range(1, 161))]      # of margin: three rows are less than 2 %
 
 
 def _before(day, n=1):
@@ -489,14 +519,17 @@ def _evening_rows(name, day, codes=TWENTY, **more):
 def _all_rows(until=LAST):
     """What the vendor holds on the evening of ``until``: margin to the session before."""
     days = [f"{day.date()}" for day in DAYS if f"{day.date()}" <= until]
-    return {name: [row for day in (days[:-1] if name == "margin" else days) for row in _evening_rows(name, day, SIXTY if name == "margin" else TWENTY)] for name in TABLES}
+    return {name: [row for day in (days[:-1] if name == "margin" else days) for row in _evening_rows(name, day, MANY if name == "margin" else TWENTY)] for name in TABLES}
 
 
 @pytest.fixture
 def tonight(script, tmp_path, monkeypatch):
     pd.DataFrame({"trade_date": DAYS.append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"])), "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    stored = _before(LAST, 2)                                                           # the last session that was collected before the first evening
+    script.store(script.answer_path(tmp_path / "raw", "margin", (stored, stored)), _evening_rows("margin", stored, MANY), "margin")
 
-    def run(rows, at, day=LAST, what="evening", serve=lambda answer, asked: answer, words=()):
+    def run(rows, at, day=LAST, what="evening", serve=lambda answer, asked: answer, words=(), takes=0):
+        """One call at the hour ``at``; an answer comes ``takes`` seconds after its question."""
         tables = {TABLES[name].report: found for name, found in rows.items()}
 
         class Tonight(Vendor):
@@ -504,10 +537,12 @@ def tonight(script, tmp_path, monkeypatch):
 
             def get_json(self, url, params=None):
                 self.rows = tables[params["reportName"]]
-                return super().get_json(url, params)
+                answer = super().get_json(url, params)
+                later = script.china_now() + pd.Timedelta(seconds=takes)
+                monkeypatch.setattr(script, "china_now", lambda: later)
+                return answer
         vendor, now = Tonight([], serve), pd.Timestamp(at, tz="Asia/Shanghai")
         monkeypatch.setattr(script, "china_now", lambda: now)
-        monkeypatch.setattr(script, "utc_now", lambda: now.tz_convert("UTC").isoformat())
         code = script.run(what, "--allow-network", "--day", day, "--out", str(tmp_path / "out"), *words, vendor=vendor)
         kind = "status" if what == "evening" else "whole"
         newest = max((tmp_path / "out").glob(f"*/{day}_{kind}_*.json"), key=lambda path: (path.parent.name, path.name))
@@ -541,8 +576,7 @@ def test_an_evening_is_settled_by_two_readings_half_an_hour_apart(tonight, tmp_p
     assert code == 0 and said["complete"] and all(one["complete"] and one["settled"] and one["gone"] == [] for one in said["tables"].values())
     for name, one in said["tables"].items():
         days = [f"{day.date()}" for day in DAYS if since <= f"{day.date()}" <= LAST]
-        assert list(one["sessions"]) == (["2024-10-09", "2024-10-10"] if name == "margin" else days)
-        assert all(x["published"] for d, x in one["sessions"].items() if (name, d) != ("margin", "2024-10-09"))    # nothing to measure the first session by
+        assert list(one["sessions"]) == (["2024-10-09", "2024-10-10"] if name == "margin" else days) and all(x["published"] for x in one["sessions"].values())
         assert one["from"] == ("2024-10-09" if name == "margin" else since) and one["files"] and all((tmp_path / "out" / path).exists() for path in one["files"])
     assert all(path.endswith("_225959.json.gz") for one in said["tables"].values() for path in one["files"])        # the newest answers count
     run = said["tables"]["unusual"]["sessions"][LAST]["readings"]
@@ -573,12 +607,16 @@ def test_a_reading_from_before_ten_does_not_count(tonight):
     assert all(not one["complete"] and one["files"] == [] and one["sessions"] for one in said["tables"].values())
 
 
+def _over(day=LAST):
+    return flow_tables.evening_over(pd.Timestamp(day), DAYS)
+
+
 def _runs(*counts, until=LAST, step=31):
-    """Readings of one day, half an hour apart from 22:00 of ``until`` on, with these rows by exchange."""
+    """Readings of LAST, half an hour apart from 22:00 of ``until`` on, with these rows by exchange."""
     runs = []
     for n, (sh, sz) in enumerate(counts):
         at = pd.Timestamp(f"{until} 22:00", tz="Asia/Shanghai") + n * pd.Timedelta(minutes=step)
-        flow_tables.add_reading(runs, {"SH": sh, "SZ": sz}, at, at)
+        flow_tables.add_reading(runs, {"SH": sh, "SZ": sz}, at, at, _over())
     return runs
 
 
@@ -601,7 +639,7 @@ def test_fewer_rows_than_on_any_day_of_the_study_mean_not_published(name, rows, 
 def test_no_row_in_shanghai_is_believed_the_next_morning_when_the_rest_is_there(name, at, shenzhen, unusual, published):
     day, runs = pd.Timestamp(LAST), _runs((0, shenzhen), (0, shenzhen))
     morning = pd.Timestamp(f"2024-10-12 {at}", tz="Asia/Shanghai")
-    flow_tables.add_reading(runs, {"SH": 0, "SZ": shenzhen}, morning, morning)
+    flow_tables.add_reading(runs, {"SH": 0, "SZ": shenzhen}, morning, morning, _over())
     readings = {name: {LAST: runs}, "unusual": {LAST: _runs((unusual, 17), (unusual, 17))}}
     lacking = set(flow_tables.lacks(name, readings, day, day, DAYS))
     assert lacking == (set() if published else {"SH"} if shenzhen == TABLES[name].least["SZ"] else {"SH", "SZ"})
@@ -614,7 +652,7 @@ def test_an_unusually_small_day_is_believed_when_the_fifth_session_after_still_s
         evening, runs = DAYS[DAYS.get_loc(day) + n], [dict(run) for run in runs]
         for k, count in enumerate(counts):
             at = pd.Timestamp(f"{evening.date()} 22:00", tz="Asia/Shanghai") + k * pd.Timedelta(minutes=31)
-            flow_tables.add_reading(runs, {"SH": count, "SZ": 17}, at, at)
+            flow_tables.add_reading(runs, {"SH": count, "SZ": 17}, at, at, _over())
         return not flow_tables.lacks("unusual", {"unusual": {f"{day.date()}": runs}}, day, evening, DAYS)
     assert not later(4, [3, 3]) and later(5, [3]) and later(6, [3])
     assert not later(1, [7])                                                          # it was read on its evening, so the new number has to be read twice
@@ -624,14 +662,73 @@ def test_an_unusually_small_day_is_believed_when_the_fifth_session_after_still_s
     assert later(5, [3], runs=[]) and not later(4, [3], runs=[]) and later(1, [7], runs=[])            # a day that nobody read on its evening: by the number alone
 
 
+def test_a_small_day_waits_for_a_reading_of_the_fifth_session():
+    """Judged on a later evening that did not read the table, or read it only before: the number is as old as its reading."""
+    day, fifth = pd.Timestamp(LAST), DAYS[DAYS.get_loc(pd.Timestamp(LAST)) + 5]
+
+    def lacking(at, evening):
+        at, runs = pd.Timestamp(at, tz="Asia/Shanghai"), _runs((3, 17), (3, 17))
+        flow_tables.add_reading(runs, {"SH": 3, "SZ": 17}, at, at, _over())
+        return set(flow_tables.lacks("unusual", {"unusual": {LAST: runs}}, day, evening, DAYS))
+    assert set(flow_tables.lacks("unusual", {"unusual": {LAST: _runs((3, 17), (3, 17))}}, day, fifth, DAYS)) == {"SH"}
+    assert lacking(f"{DAYS[DAYS.get_loc(fifth) - 1].date()} 23:59:59", DAYS[-9]) == {"SH"} and lacking(f"{fifth.date()} 00:00:00", fifth) == set()
+
+
+@pytest.mark.parametrize(("second", "its_own"), [(f"{'2024-10-14'} 09:14:59", True), (f"{'2024-10-14'} 09:15:00", False), ("2024-10-25 22:31:00", False)])
+def test_the_evening_ends_at_a_quarter_past_nine_of_the_next_session(tonight, second, its_own):
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    code, said, vendor = tonight(_all_rows(), second)
+    assert (code == 0) is its_own and vendor.asked
+    for name, one in said["tables"].items():
+        assert one["settled"] is its_own and (pd.Timestamp(one["began"]) == pd.Timestamp(f"{LAST} 22:00:00" if its_own else second, tz="Asia/Shanghai")), name
+        assert name == "margin" or one["sessions"][LAST]["published"] is its_own
+        assert its_own or one["ask again from"] is None
+    if not its_own:                                                                   # a third one, half an hour later: the table is filled, the day is not settled
+        at = pd.Timestamp(second, tz="Asia/Shanghai")
+        code, said, _ = tonight(_all_rows(), (at + pd.Timedelta(minutes=31)).tz_localize(None))
+        assert code == 4 and all(one["complete"] and not one["settled"] and one["began"] == at.isoformat() for one in said["tables"].values())
+        assert all(not one["sessions"][LAST]["published"] and one["sessions"][_before(LAST)]["published"] for name, one in said["tables"].items() if name != "margin")
+
+
+def test_what_was_settled_in_time_stays_so_and_the_next_evening_reads_the_day_again(second, tonight):
+    rows = _all_rows(NEXT)
+    code, said, vendor = tonight(rows, f"{NEXT} 11:00:00", LAST)
+    assert code == 0 and not vendor.asked and said["tables"]["unusual"]["sessions"][LAST]["published"]
+    assert second()[1]["tables"]["unusual"]["sessions"][LAST]["published"]             # the same number again: what was confirmed stays
+
+
+def test_a_day_read_once_is_not_confirmed_by_the_next_evening(tonight):
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    days = [tonight(_all_rows(NEXT), f"{NEXT} {at}", NEXT)[1]["tables"]["unusual"]["sessions"][LAST] for at in ("22:00:00", "22:31:00")]
+    assert [one["published"] for one in days] == [False, True] and [run["readings"] for run in days[1]["readings"]] == [1, 2]
+
+
+def test_half_an_hour_is_counted_from_the_end_of_the_first_reading_to_the_beginning_of_the_second(tonight):
+    for second, done in (("22:39:59", False), ("22:40:00", True)):
+        runs = []
+        for begins, ends in (("22:00:00", "22:10:00"), (second, "22:50:00")):
+            flow_tables.add_reading(runs, {"SH": 20, "SZ": 20}, *(pd.Timestamp(f"{LAST} {at}", tz="Asia/Shanghai") for at in (begins, ends)), _over())
+        assert flow_tables.apart(runs[0]) is done
+    tonight(_all_rows(), f"{LAST} 22:00:00", words=("--table", "holders"), takes=120)        # five pages, two minutes each
+    assert not tonight(_all_rows(), f"{LAST} 22:39:59", words=("--table", "holders"))[1]["tables"]["holders"]["complete"]
+    assert tonight(_all_rows(), f"{LAST} 22:40:00", words=("--table", "holders"))[1]["tables"]["holders"]["settled"]
+
+
 def test_margin_is_measured_by_the_session_before():
     day, last = pd.Timestamp(LAST), _before(LAST)
 
-    def lacking(now, before=(100, 100)):
+    def lacking(now, before=None, **stood):
         readings = {"margin": {last: _runs(now), **({_before(LAST, 2): _runs(before)} if before else {})}}
-        return set(flow_tables.lacks("margin", readings, pd.Timestamp(last), day, DAYS))
-    assert lacking((98, 98)) == set() and lacking((97, 98)) == {"SH"} and lacking((98, 97)) == {"SZ"} and lacking((100, 0)) == {"SZ"}
-    assert lacking((100, 100), None) == {"SH", "SZ"} and lacking((100, 100), (0, 100)) == {"SH"}
+        return set(flow_tables.lacks("margin", readings, pd.Timestamp(last), day, DAYS, stood={d: {"SH": sh, "SZ": sz} for d, (sh, sz) in stood.items()}))
+    two, three = _before(LAST, 2), _before(LAST, 3)
+    for stored in ({two: (100, 100)}, {three: (100, 100)}):                            # the newest session that is stored, the day before or not
+        assert lacking((98, 98), **stored) == set() and lacking((97, 98), **stored) == {"SH"} and lacking((98, 97), **stored) == {"SZ"} and lacking((100, 0), **stored) == {"SZ"}
+    assert lacking((100, 100), **{two: (0, 100)}) == {"SH"}
+    assert lacking((100, 100)) == lacking((100, 100), (100, 100)) == {"SH", "SZ"}      # nothing stored: nobody has judged the session before either
+    assert lacking((50, 100), (50, 100), **{three: (100, 100)}) == {"SH"} and lacking((98, 98), (99, 99), **{three: (100, 100)}) == set()
+    assert lacking((98, 98), (100, 100), **{three: (90, 90)}) == set() and lacking((97, 100), (100, 100), **{three: (90, 90)}) == {"SH"}
+    assert lacking((99, 99), (50, 100), **{two: (100, 100)}) == set() and lacking((50, 100), (50, 100), **{two: (100, 100)}) == {"SH"}       # what is stored of it, not the bad reading
+    assert lacking((50, 100), **{last: (50, 100)}) == set() and lacking((50, 100), **{last: (51, 100), two: (100, 100)}) == {"SH"}
 
 
 def test_large_holders_are_read_up_to_the_day_when_something_was_entered_on_it(tonight):
@@ -642,7 +739,7 @@ def test_large_holders_are_read_up_to_the_day_when_something_was_entered_on_it(t
     rows["holders"] += _evening_rows("holders", "2024-10-14", ["600519"], EITIME=f"{LAST} 20:15:00")      # dated to Monday, entered on Friday evening
     code, said, _ = tonight(rows, f"{LAST} 23:05:00")
     one = said["tables"]["holders"]
-    assert code == 0 and one["settled"] and one["newest entry"] == f"{LAST} 20:15:00" and not any("2024-10-14" in path for path in one["files"])
+    assert code == 0 and one["settled"] and one["newest entry"] == f"{LAST}T20:15:00+08:00" and not any("2024-10-14" in path for path in one["files"])
 
 
 def test_bonds_do_not_stand_in_for_the_stocks_of_an_exchange(tonight):
@@ -754,9 +851,32 @@ def test_a_question_without_an_answer_is_not_a_day_without_events(tonight):
     def busy(answer, asked):
         return {"message": "busy", "result": None}
     code, said, vendor = tonight(_all_rows(), f"{LAST} 22:00:00", serve=busy)
-    assert code == 4 and len(vendor.asked) == 3 and not any(one["complete"] for one in said["tables"].values())
+    assert code == 4 and len(vendor.asked) == 2 and not any(one["complete"] for one in said["tables"].values())
     assert "busy" in said["tables"]["block_trades"]["failed"][0] and "not asked" in said["tables"]["margin"]["failed"][0]
     assert said["tables"]["unusual"]["sessions"][LAST] == {"published": False, "why": "not read", "readings": []}
+
+
+@pytest.mark.parametrize("days", [(2, 1), (1,)])
+def test_half_an_exchange_does_not_pass_an_evening(script, tonight, tmp_path, days):
+    """Twice the same rows, and too few of them: measured by what was stored before, never by the other half day."""
+    rows, days, older = _all_rows(), [_before(LAST, n) for n in days], _before(LAST, 3)
+    rows["margin"] = [row for row in rows["margin"] if row["DATE"][:10] not in days or row["SCODE"] not in MANY[:80]]
+    _forget(tmp_path, _before(LAST, 2))
+    script.store(script.answer_path(tmp_path / "raw", "margin", (older, older)), _evening_rows("margin", older, MANY), "margin")
+    code, said, _ = _evening(tonight, rows)
+    one = said["tables"]["margin"]
+    assert code == 4 and not one["complete"] and not one["settled"] and {d for d, x in one["sessions"].items() if not x["published"]} == set(days)
+    assert all("SH has 80 rows" in one["sessions"][d]["why"] for d in days)
+
+
+@pytest.mark.parametrize("fewer_first", [True, False])
+def test_margin_that_nobody_stored_needs_two_readings_with_the_same_rows(tonight, fewer_first):
+    rows, fewer = _all_rows(), _all_rows()
+    _drop("margin", MANY[:1], day=_before(LAST))(fewer)
+    for change, at in zip((fewer, rows) if fewer_first else (rows, fewer), ("22:00:00", "22:31:00")):
+        one = tonight(change, f"{LAST} {at}")[1]["tables"]["margin"]
+    assert not one["complete"] and ("more rows than in the reading before" if fewer_first else "rows of the reading before are gone") in one["why not"]
+    assert tonight(change, f"{LAST} 23:02:00")[1]["tables"]["margin"]["settled"]
 
 
 def test_margin_that_is_not_there_yet_is_not_read(second):
@@ -778,12 +898,14 @@ SINCE = "2024-08-05"                                                            
 def check(script, tonight, tmp_path):
     """The monthly check on the morning of the 14th, against what was fetched once under raw/."""
     days = [day for day in _before_all(NEXT) if day >= SINCE]
-    for day in days:
-        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, SIXTY, RZYE=1.0), "margin")
+    for day in [_before(SINCE), *days]:
+        path = script.answer_path(tmp_path / "raw", "margin", (day, day))
+        path.unlink(missing_ok=True)
+        script.store(path, _evening_rows("margin", day, MANY, RZYE=1.0), "margin")
 
-    def run(change=lambda row: row, at=f"{NEXT} 10:00:00", serve=lambda answer, asked: answer):
-        rows = [new for day in days for row in _evening_rows("margin", day, SIXTY, RZYE=1.0) if (new := change(row))]
-        return (*tonight({"margin": rows}, at, NEXT, "margin", serve), rows, days)
+    def run(change=lambda row: row, at=f"{NEXT} 10:00:00", serve=lambda answer, asked: answer, takes=0):
+        rows = [new for day in days for row in _evening_rows("margin", day, MANY, RZYE=1.0) if (new := change(row))]
+        return (*tonight({"margin": rows}, at, NEXT, "margin", serve, takes=takes), rows, days)
     return run
 
 
@@ -798,7 +920,7 @@ def test_once_a_month_all_seventy_days_of_margin_are_compared(check):
     assert sum(len(one["changed"]) + len(one["gone"]) for one in said["sessions"].values()) == 1 and all(one["compared with"] for one in said["sessions"].values())
 
 
-@pytest.mark.parametrize(("codes", "complete"), [(SIXTY[:3], True), (SIXTY[:4], False)])
+@pytest.mark.parametrize(("codes", "complete"), [(MANY[:3], True), (MANY[:4], False)])
 def test_rows_that_are_gone_are_asked_for_again_at_once_and_named(check, codes, complete):
     code, said, vendor, _, days = check(lambda row: None if row["SCODE"] in codes and row["DATE"][:10] == "2024-09-02" else row)
     assert (code == 0) is said["complete"] is complete and len(vendor.asked) == len(days) + 1
@@ -810,17 +932,145 @@ def test_a_check_that_was_cut_short_is_none(check):
     assert code == 4 and not said["complete"] and len(said["sessions"]) == 5 and "busy" in said["why not"]
 
 
+def _less(codes, *days):
+    return lambda row: None if row["SCODE"] in codes and row["DATE"][:10] in days else row
+
+
+def test_a_check_whose_two_readings_lack_other_rows_is_none(check):
+    days = [day for day in _before_all(NEXT) if day >= SINCE]
+
+    def other(answer, asked):                                                         # of the last session: first one stock is not there, then another
+        gone = {len(days): "600000", len(days) + 1: "600001"}.get(asked)
+        rows = [row for row in answer["result"]["data"] if row["SCODE"] != gone]
+        return {**answer, "result": {**answer["result"], "count": len(rows), "data": rows}}
+    code, said, vendor, *_ = check(serve=other)
+    assert code == 4 and not said["complete"] and said["why not"] == f"{LAST}: two readings lack other rows" and len(vendor.asked) == len(days) + 1
+
+
+def _forget(tmp_path, *days):
+    for day in days:
+        (tmp_path / f"raw/margin/{day}.json.gz").unlink()
+
+
+def test_a_session_that_is_stored_nowhere_is_read_by_two_calls_half_an_hour_apart(check, tmp_path):
+    _forget(tmp_path, LAST)
+    code, said, _, _, days = check()
+    assert code == 4 and not said["complete"] and said["why not"].startswith(f"{LAST}: nothing is stored to compare it with") and said["ask again from"] == f"{NEXT}T10:30:00+08:00"
+    assert list(said["sessions"]) == days and [d for d, one in said["sessions"].items() if "why not" in one] == [LAST]
+    assert check(at=f"{NEXT} 10:29:59")[0] == 4
+    code, said, *_ = check(at=f"{NEXT} 10:30:00")
+    assert code == 0 and said["complete"] and said["sessions"][LAST]["compared with"].endswith("_100000.json.gz")
+
+
+def test_the_half_hour_of_a_check_runs_from_the_end_of_an_answer_to_the_next_question(check, tmp_path):
+    _forget(tmp_path, LAST)
+    first = check(takes=60)[1]                                                        # a minute for each session, and the last one is asked for last
+    assert pd.Timestamp(first["ask again from"]) == pd.Timestamp(first["ended"]) + pd.Timedelta(minutes=30)
+    assert check(at=f"{NEXT} 10:30:59", takes=60)[0] == 4 and check(at=f"{NEXT} 11:30:00")[0] == 0
+
+
+@pytest.mark.parametrize("fewer_first", [True, False])
+def test_two_calls_that_do_not_have_the_same_rows_do_not_stand_for_each_other(check, tmp_path, fewer_first):
+    _forget(tmp_path, LAST)
+    whole, fewer = (lambda row: row), _less(["600000"], LAST)
+    for change, at in zip((fewer, whole) if fewer_first else (whole, fewer), ("10:00:00", "10:31:00")):
+        code, said, *_ = check(change, at=f"{NEXT} {at}")
+    assert code == 4 and "of the reading before are gone" in said["why not"]
+    assert check(whole if fewer_first else fewer, at=f"{NEXT} 11:02:00")[0] == 0
+
+
+def test_half_an_exchange_does_not_pass_a_check_however_often_it_is_read(check, tmp_path):
+    days = [_before(NEXT, n) for n in (3, 2, 1)]
+    _forget(tmp_path, *days)
+    half = _less(MANY[:80], *days)
+    for at in ("10:00:00", "10:31:00"):
+        code, said, *_ = check(half, at=f"{NEXT} {at}")
+    stored = _before(NEXT, 4)
+    assert code == 4 and [d for d, one in said["sessions"].items() if "why not" in one] == days
+    assert all(said["sessions"][d]["why not"] == f"SH has 80 rows, {stored} 160" for d in days)         # never by a day that was not judged itself
+
+
+def test_without_one_stored_session_nothing_is_judged(check, tonight, tmp_path):
+    _forget(tmp_path, *(path.name[:10] for path in (tmp_path / "raw/margin").iterdir()))
+    for at in ("10:00:00", "10:31:00"):
+        code, said, *_ = check(at=f"{NEXT} {at}")
+    assert code == 4 and all("no earlier session is stored or judged" in one["why not"] for one in said["sessions"].values()) and "sessions more" in said["why not"]
+    one = _evening(tonight, _all_rows(NEXT), NEXT)[1]["tables"]["margin"]
+    assert not one["complete"] and not one["settled"] and "no earlier session is stored or judged" in one["why not"] and not any(x["published"] for x in one["sessions"].values())
+
+
+def test_a_check_is_held_against_answers_that_were_judged(check, tonight):
+    """The evening read half of Shanghai for the session before: it is stored, and nothing is measured by it."""
+    half = _all_rows()
+    half["margin"] = [row for row in half["margin"] if _less(MANY[:80], _before(LAST))(row)]
+    assert not _evening(tonight, half)[1]["tables"]["margin"]["complete"]
+    _, said, *_ = check()
+    assert said["complete"] and "/raw/margin/" in said["sessions"][_before(LAST)]["compared with"]
+    after = {**_all_rows(NEXT), "margin": [row for day in _before_all(NEXT) for row in _evening_rows("margin", day, MANY, RZYE=1.0)]}
+    assert _evening(tonight, after, NEXT)[1]["tables"]["margin"]["settled"]
+    _, said, *_ = check(at=f"{NEXT} 23:30:00")
+    assert said["complete"] and all("/out/" in one["compared with"] for one in said["sessions"].values())
+
+
+@pytest.mark.parametrize("what", ["margin", "evening"])
+def test_a_folder_of_answers_that_does_not_exist_is_refused(script, tmp_path, capsys, what):
+    vendor = Vendor([])
+    with pytest.raises(SystemExit) as refused:
+        script.run(what, "--allow-network", "--day", "2024-10-10", "--out", str(tmp_path / "out"), "--raw", str(tmp_path / "nowhere"), vendor=vendor)
+    assert refused.value.code == 2 and not vendor.asked and not (tmp_path / "out").exists() and "nowhere" in capsys.readouterr().err
+
+
 def test_what_a_check_found_goes_on_with_the_next_evening_and_only_once(check, tonight):
     _evening(tonight, _all_rows())
     _, _, _, margin, days = check(lambda row: {**row, "RZYE": 2.0} if row["DATE"][:10] == "2024-09-02" else row)
     one = _evening(tonight, {**_all_rows(NEXT), "margin": margin}, NEXT)[1]["tables"]["margin"]
     assert one["complete"] and one["settled"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == SINCE
     named = sorted(path.split("_margin_")[1][:10] for path in one["files"])
-    assert named == days and sum(one["sessions"][day]["published"] for day in days) == len(days) - 1           # nothing to measure the first by
+    assert named == days and all(one["sessions"][day]["published"] for day in days)
     after = "2024-10-15"
     rows = _all_rows(after)
-    one = _evening(tonight, {**rows, "margin": margin + _evening_rows("margin", NEXT, SIXTY)}, after)[1]["tables"]["margin"]
+    one = _evening(tonight, {**rows, "margin": margin + _evening_rows("margin", NEXT, MANY)}, after)[1]["tables"]["margin"]
     assert one["complete"] and one["checked whole"] == f"{NEXT}T10:00:00+08:00" and one["from"] == LAST and len(one["files"]) == 2
+
+
+@pytest.mark.parametrize("content", ["", '{"day": "2024-10-11", "comp', "[]", "{}"])
+@pytest.mark.parametrize("kind", ["status", "whole"])
+def test_a_broken_file_is_named(tonight, check, tmp_path, kind, content):
+    _evening(tonight, _all_rows())
+    check()
+    broken = max((tmp_path / "out").glob(f"*/*_{kind}_*.json"))
+    broken.write_text(content)
+    for what in ((lambda: tonight(_all_rows(NEXT), f"{NEXT} 22:00:00", NEXT)), check):
+        with pytest.raises(SystemExit, match=re.escape(str(broken))):
+            what()
+
+
+def test_a_status_file_is_there_as_a_whole_or_not_at_all(script, tonight, check, tmp_path, monkeypatch):
+    def killed(*what, **how):
+        raise KeyboardInterrupt
+    _evening(tonight, _all_rows())
+    there = set((tmp_path / "out").rglob("*.json"))
+    replace = script.os.replace
+    for what in ((lambda: tonight(_all_rows(NEXT), f"{NEXT} 22:00:00", NEXT)), check):
+        monkeypatch.setattr(script.os, "replace", lambda a, b: replace(a, b) if str(b).endswith(".gz") else killed())
+        with pytest.raises(KeyboardInterrupt):
+            what()
+        assert set((tmp_path / "out").rglob("*.json")) == there                        # the answers are there, and nothing that speaks of them
+        monkeypatch.setattr(script.os, "replace", replace)
+    assert tonight(_all_rows(NEXT), f"{NEXT} 22:31:00", NEXT)[0] == 0                   # and the next call goes on
+    status = next(iter(there))
+    with pytest.raises(FileExistsError):
+        script.write_down(status, {})
+
+
+def test_every_time_in_the_files_is_whole_seconds_in_china(script, check, tonight, tmp_path):
+    check()
+    _evening(tonight, _all_rows(NEXT), NEXT)
+    texts = [path.read_text() for path in (tmp_path / "out").rglob("*.json")]
+    texts += [script.gzip.decompress(path.read_bytes()).decode().partition('"rows"')[0] for path in (tmp_path / "out").rglob("*.json.gz")]
+    times = [at for text in texts for at in re.findall(r'"(\d{4}-\d\d-\d\d[T ][^"]+)"', text)]
+    assert len(times) > 50 and all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00", at) for at in times), set(times)
+    assert {"retrieved_at", "newest entry"} <= set(re.findall(r'"([^"]+)": "\d{4}-\d\d-\d\dT', " ".join(texts)))
 
 
 def test_times_are_whole_seconds_in_china(script, tonight):
@@ -866,7 +1116,7 @@ def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
             asked.append(params)
             return FetchOutcome(ok=False, endpoint=url, retry_class="RATE_LIMITED", error="HTTP 429")
     monkeypatch.setattr(script, "HttpClient", lambda **how: Refusing())
-    assert script.evening(list(TABLES), DAYS, pd.Timestamp(LAST), tmp_path / "out", script.Vendor()) == 4 and len(asked) == 1
+    assert script.evening(list(TABLES), DAYS, pd.Timestamp(LAST), tmp_path / "out", tmp_path / "raw", script.Vendor()) == 4 and len(asked) == 1
     said = json.loads(next((tmp_path / "out").rglob("*_status_*.json")).read_text())
     assert not any(one["complete"] or one["settled"] for one in said["tables"].values())
 
@@ -912,7 +1162,7 @@ def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeyp
     ("holders", _notice("2024-10-08"), "2024-10-09T15:59:00+00:00", False), ("holders", _notice("2024-10-08"), "2024-10-09T16:00:00+00:00", True),
     ("margin", None, "2024-10-10T00:59:00+00:00", False), ("margin", None, "2024-10-10T01:00:00+00:00", True)])
 def test_an_answer_from_before_its_last_day_was_over_is_not_built(script, tmp_path, monkeypatch, name, row, retrieved, good):
-    monkeypatch.setattr(script, "utc_now", lambda: retrieved)
+    monkeypatch.setattr(script, "china_now", lambda: pd.Timestamp(retrieved).tz_convert("Asia/Shanghai"))
     day = ("2024-10-01", "2024-10-09") if name == "holders" else ("2024-10-09",) * 2
     script.store(script.answer_path(tmp_path / "raw", name, day), [row] if row else _margin(CODES[:1], day[0]), name)
     words = ("build", "--table", name, "--start", day[0], "--end", day[1], "--out", str(tmp_path / "v1"))
@@ -964,7 +1214,7 @@ def test_a_value_that_became_empty_or_appeared_is_a_change():
         assert said["changed"] == 1 and said["changed by column"] == {name: 1} and not said["added"] and not said["removed"]
 
 
-def test_a_slower_pace_and_an_earlier_stop_can_be_asked_for_but_no_faster_one(script, monkeypatch):
+def test_a_slower_pace_and_an_earlier_stop_can_be_asked_for_but_no_faster_one(script, tmp_path, monkeypatch):
     class Refusing(Vendor):
         def get_json(self, url, params=None):
             self.asked.append(params)
@@ -973,6 +1223,11 @@ def test_a_slower_pace_and_an_earlier_stop_can_be_asked_for_but_no_faster_one(sc
     words, vendor = ("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09"), Refusing([])
     assert script.run(*words, "--pace", "3", "--failures", "2", vendor=vendor) == 4
     assert len(vendor.asked) == 2 and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 3
+    for what, pace, most in (("fetch", 1, 3), ("evening", 3, 2), ("margin", 3, 2)):       # when nothing is said
+        monkeypatch.setattr(script, "AFTER_A_FAILURE", 0)
+        other = Refusing([])
+        script.run(what, *(words[1:] if what == "fetch" else ("--allow-network", "--day", "2024-10-10")), *(("--out", str(tmp_path / "out")) if what != "fetch" else ()), vendor=other)
+        assert len(other.asked) == most and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == pace
     for wrong in (("--pace", "0.9"), ("--pace", "nan"), ("--failures", "4"), ("--failures", "0")):
         with pytest.raises(SystemExit) as refused:
             script.run(*words, *wrong, vendor=vendor)

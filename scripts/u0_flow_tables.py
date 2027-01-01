@@ -9,11 +9,13 @@
   evening  one reading of what the evening of the session --day needs: the event tables of the last 60 sessions (70 days at least),
            margin of the session before and the one before that. Stored in OUT/<Beijing day of the reading>/, nothing overwritten.
            Call it at 22:00 in Beijing or later, again half an hour after it ended, and where Shanghai had no rows once more from
-           07:30 the next morning: every call adds a reading and asks only for the tables that are not settled. Each call writes
+           07:30 the next morning: every call adds a reading and asks only for the tables that are not settled. The evening ends at
+           09:15 of the next session: what is read later may fill a table, but settles nothing. Each call writes
            <day>_status_<time>.json, which says by the rules of ALPHA_C37 section 12 (supplements 1 and 2) for each table whether
            what was read is complete, for each session whether the source had published it, and what the readings were
-  margin   once a month: the margin numbers of the last 70 days before --day once more, compared with what was stored under --out
-           or --raw: OUT/<Beijing day>/<day>_whole_<time>.json. Changed numbers go on with the next evening
+  margin   once a month, when the evening of --day is settled: the margin numbers of the last 70 days before it once more, compared with
+           what was judged under --out or is stored under --raw: OUT/<Beijing day>/<day>_whole_<time>.json. A session that is stored
+           nowhere needs a second call half an hour later. Changed numbers go on with the next evening
 
 For margin trading Shanghai's own files are fetched too: of the sessions the vendor lacks, and of 20 random others to compare.
 
@@ -22,6 +24,9 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py check --start 2012-01-01 --end 2025-08-29 --out runtime/data/u0/flows/v1
 
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py evening --allow-network --day 2027-01-04 --out runtime/data/u0/flows/evenings
+  AI_quant_venv/bin/python3 scripts/u0_flow_tables.py margin --allow-network --day 2027-01-04 --out runtime/data/u0/flows/evenings
+
+Evening and margin ask every 3 seconds and stop at the second failure in a row, and measure margin by runtime/data/u0/flows/_raw_present.
 
 Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
 written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
@@ -37,7 +42,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -54,12 +58,23 @@ from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
     APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, add_reading, apart, china, days_outside,
-    difference, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
-from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient, utc_now  # noqa: E402
+    difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
+from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
 
 RAW = REPO / "runtime/data/u0/flows/_raw"
+
+
+def main_checkout(repo: Path) -> Path:
+    """The checkout that holds the data, when ``repo`` is a worktree of it."""
+    mark = repo / ".git"
+    return Path(mark.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).parents[2] if mark.is_file() else repo
+
+
+FLOWS = main_checkout(REPO) / "runtime/data/u0/flows"
+#: what is stored since the study; evening and margin measure by it and never write to it
+PRESENT = FLOWS / "_raw_present"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 #: sessions drawn at random whose rows are compared with the exchange's own
 COMPARED, COMPARED_SEED = 20, 33
@@ -67,9 +82,10 @@ COMPARED, COMPARED_SEED = 20, 33
 MAX_FAILURES = 3
 REFUSED = re.compile(r"HTTP (3\d\d|401|403|429|501|555)\b")      # answers that mean: go away, or: ask elsewhere
 PACE, AFTER_A_FAILURE = 1.0, 5.0                 # seconds between two requests to the vendor, and before the same question again
+PACE_OF_A_DAY, FAILURES_OF_A_DAY = 3.0, 2        # the same for evening and margin, when nothing else is said
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
-#: one process at a time asks the vendor, whatever folder it writes to
-HOST_LOCK = Path(tempfile.gettempdir()) / "quantagent-datacenter-web.eastmoney.com.lock"
+#: one process at a time asks the vendor, whatever folder it writes to and from whichever checkout it runs
+HOST_LOCK = FLOWS / ".datacenter-web.eastmoney.com.lock"
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
 ACCESS = "access_log.jsonl"
@@ -82,7 +98,7 @@ def store(path: Path, rows: list, table: str, **more: str) -> None:
     if path.exists():
         raise FileExistsError(f"{path} is there; an answer is never overwritten")
     partial = path.with_name(f".{path.name}.tmp")
-    answer = {"report": TABLES[table].report, "columns": list(TABLES[table].columns), "retrieved_at": utc_now(), **more,
+    answer = {"report": TABLES[table].report, "columns": list(TABLES[table].columns), "retrieved_at": china_now().isoformat(), **more,
               "rows": [[row[name] for name in TABLES[table].columns] for row in rows]}
     partial.write_bytes(gzip.compress(json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode(), 6, mtime=0))
     os.replace(partial, path)
@@ -94,6 +110,26 @@ def stored(path: Path, table: str) -> dict:
     if answer["report"] != TABLES[table].report or answer["columns"] != list(TABLES[table].columns):
         raise SystemExit(f"{path} answers another question than the program asks today")
     return {**answer, "rows": [dict(zip(answer["columns"], row)) for row in answer["rows"]]}
+
+
+def write_down(path: Path, said: dict) -> None:
+    """A status or check file: there as a whole or not at all, and never overwritten."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"{path} is there; what was said is never overwritten")
+    partial = path.with_name(f".{path.name}.tmp")
+    partial.write_text(json.dumps(said, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(partial, path)
+
+
+def read_down(path: Path) -> dict:
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SystemExit(f"{path} is broken or empty ({exc}): look at it, move it away and ask again") from exc
+    if not isinstance(said, dict) or not {"day", "complete"} <= set(said):
+        raise SystemExit(f"{path} is no status or check file: look at it, move it away and ask again")
+    return said
 
 
 def answer_path(raw: Path, table: str, window: tuple[str, str]) -> Path:
@@ -199,7 +235,7 @@ def again(names: list[str], start: str, end: str, raw: Path, out: Path, vendor: 
     code = fetch_all(names, wanted, out, [], vendor)
     said = {name: difference(TABLES[name], [(stored(answer_path(raw, name, w), name), stored(answer_path(out, name, w), name))
                                             for w in wanted[name] if answer_path(out, name, w).exists()]) for name in names}
-    (out / f"differences_{utc_now().replace(':', '')[:17]}.json").write_text(json.dumps(said, indent=1, ensure_ascii=False))
+    (out / f"differences_{china_now():%Y-%m-%dT%H%M%S}.json").write_text(json.dumps(said, indent=1, ensure_ascii=False))
     for name, one in said.items():
         print(name, {key: value for key, value in one.items() if key != "examples"})
     return code
@@ -241,43 +277,67 @@ def first_day(sessions: pd.DatetimeIndex, day: pd.Timestamp) -> pd.Timestamp:
     return min(day - LOOK_BACK, sessions[max(0, sessions.get_loc(day) + 1 - JUDGED)])
 
 
+def rows_of_session(path: Path, d: str) -> dict[str, int]:
+    return rows_by_day(TABLES["margin"], stored(path, "margin")["rows"]).get(d, dict.fromkeys(PLACES, 0))
+
+
+def margin_that_stood(out: Path, until: str) -> dict[str, Path]:
+    """By session the newest answer of margin that was judged: of an evening whose margin was whole, or of a whole check."""
+    stood, said = {}, [path for kind in ("status", "whole") for path in out.glob(f"*/*_{kind}_*.json") if path.name[:10] <= until]
+    for path in sorted(said, key=lambda path: (path.parent.name, path.name[-11:])):
+        one = read_down(path)
+        margin = one["tables"]["margin"] if "tables" in one else {"complete": one["complete"], "files": [x["file"] for x in one["sessions"].values()]}
+        if margin["complete"]:
+            stood |= {days_of(name)[0]: out / name for name in margin["files"]}
+    return stood
+
+
 class Evening:
     """What is known on the evening of ``day``, from the files under ``out`` alone: its own readings, the last status of the evenings
-    before, and the last whole check of margin. The same files always give the same answer."""
+    before, and the last whole check of margin; and from the answers under ``raw`` how many rows margin had before the first evening.
+    The same files always give the same answer."""
 
-    def __init__(self, sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path) -> None:
-        self.sessions, self.day, self.out, self.here = sessions, day, out, sessions.get_loc(day)
+    def __init__(self, sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path) -> None:
+        self.sessions, self.day, self.out, self.here, self.over = sessions, day, out, sessions.get_loc(day), evening_over(day, sessions)
         self.judged = sessions[max(0, self.here + 1 - JUDGED):self.here + 1]
         status = [path for path in out.glob("*/*_status_*.json") if path.name[:10] < f"{day.date()}"]
         status.sort(key=lambda path: (path.name[:10], path.parent.name, path.name), reverse=True)
         self.held, self.readings = {}, {name: {} for name in TABLES}       # by table: the last evening whose reading was whole; the readings before tonight
+        #: rows of the sessions of margin that may measure others: the newest three under ``raw``, those judged before, those of the check
+        older = [(f"{d.date()}", path) for d in reversed(sessions[(sessions >= first_day(sessions, day)) & (sessions < day)])
+                 if (path := answer_path(raw, "margin", (f"{d.date()}",) * 2)).exists()][:3]
+        self.stood = {d: rows_of_session(path, d) for d, path in older}
         for path in status:
-            said = json.loads(path.read_text())
+            said = read_down(path)
             if path == status[0]:
+                self.stood |= {d: one["readings"][-1]["rows"] for d, one in said["tables"]["margin"]["sessions"].items() if one["published"]}
                 self.readings = {name: {d: one["readings"] for d, one in table["sessions"].items() if d >= f"{self.judged[0].date()}"} for name, table in said["tables"].items()}
             self.held |= {name: {**table, "day": said["day"]} for name, table in said["tables"].items() if table["complete"] and name not in self.held}
             if len(self.held) == len(TABLES):
                 break
-        checks = [json.loads(path.read_text()) for path in sorted(out.glob("*/*_whole_*.json")) if path.name[:10] <= f"{day.date()}"]
+        checks = [read_down(path) for path in sorted(out.glob("*/*_whole_*.json")) if path.name[:10] <= f"{day.date()}"]
         self.check = max((check for check in checks if check["complete"]), key=lambda check: pd.Timestamp(check["began"]), default=None)
         #: its files go on until an evening with a whole reading has handed them on
         self.new_check = self.check is not None and self.held.get("margin", {}).get("checked whole") != self.check["began"]
         for d, one in (self.check["sessions"].items() if self.new_check else ()):
-            add_reading(self.readings["margin"].setdefault(d, []), one["rows"], pd.Timestamp(self.check["began"]), pd.Timestamp(self.check["ended"]))
+            self._add("margin", d, one["rows"], pd.Timestamp(self.check["began"]), pd.Timestamp(self.check["ended"]))
+            self.stood[d] = one["rows"]
         self.margin_days = self._margin_days()
         self.tonight = {name: self._tonight(name) for name in TABLES}
         for name, found in self.tonight.items():
             for one in found:
                 counts = rows_by_day(TABLES[name], one.rows)
                 for d in (f"{d.date()}" for d in self.judged if one.window[0] <= f"{d.date()}" <= one.window[1]):
-                    add_reading(self.readings[name].setdefault(d, []), counts.get(d, dict.fromkeys(PLACES, 0)), one.began, one.ended)
+                    self._add(name, d, counts.get(d, dict.fromkeys(PLACES, 0)), one.began, one.ended)
         entries = [row["EITIME"] for one in self.tonight["holders"][-1:] for row in one.rows + self._ahead(one)]
         self.newest_entry = pd.to_datetime(pd.Series(entries, dtype="string").str[:19]).max() if entries else None
 
+    def _add(self, name: str, d: str, rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp) -> None:
+        add_reading(self.readings[name].setdefault(d, []), rows, began, ended, evening_over(pd.Timestamp(d), self.sessions))
+
     def _margin_days(self) -> list[pd.Timestamp]:
-        """The session before, whose numbers the evening takes, and the one before that; after an outage also those that nobody read."""
-        read = [pd.Timestamp(d) for d, runs in self.readings["margin"].items() if runs]
-        first = min(max(read), self.sessions[self.here - 2]) if read else self.sessions[self.here - 2]
+        """The session before, whose numbers the evening takes, and the one before that; after an outage all since the newest that is stored or judged."""
+        first = min([self.sessions[self.here - 2], *map(pd.Timestamp, sorted(self.stood)[-1:])])
         return [d for d in self.sessions[(self.sessions >= first) & (self.sessions < self.day)] if f"{d.date()}" not in TABLES["margin"].gaps]
 
     def _tonight(self, name: str) -> list[Reading]:
@@ -288,14 +348,15 @@ class Evening:
         return [row for path in one.path.parent.glob(f"{self.day.date()}_holders-ahead_*_{one.path.name[-14:]}") for row in written(path, "holders").rows]
 
     def lacks(self, name: str, session: pd.Timestamp) -> dict[str, str]:
-        return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry)
+        return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry, self.stood)
 
     def whole(self, name: str, found: list[Reading], held: list | None, until: str, last: pd.Timestamp) -> dict:
         """Whether the newest of ``found`` still has every row of the last 70 days that was stored before: ``held``, which reaches to
-        the day ``until``. For days that nobody has stored, an earlier reading of tonight takes its place, half an hour before."""
+        the day ``until``. For days that nobody has stored, an earlier reading of tonight takes its place, half an hour before; of
+        margin it has to have the same rows. A reading from after the evening and one from before its end do not stand for each other."""
         table, now = TABLES[name], found[-1]
         since = max(f"{(self.day - LOOK_BACK).date()}", now.window[0])
-        first = next((one for one in reversed(found[:-1]) if now.began >= one.ended + APART), None)
+        first = next((one for one in reversed(found[:-1]) if now.began >= one.ended + APART and (one.began < self.over) == (now.began < self.over)), None)
         unread = [d for d in self.sessions if max(since, now.window[0]) <= f"{d.date()}" < f"{last.date()}" and (held is None or f"{d.date()}" > until)]
 
         def part(rows: list, old: bool) -> list:
@@ -307,6 +368,8 @@ class Evening:
             why = f"{len(unread)} sessions were not stored before, since {unread[0].date()}: a second reading, {APART.seconds // 60} minutes after this one, takes their place"
         elif first and (fell_out := matched(table, part(first.rows, False), part(now.rows, False))[0]):
             why = f"rows of the reading before are gone, e.g. {named(table, fell_out[0])}"
+        elif first and table.by_session and matched(table, part(first.rows, False), part(now.rows, False))[2]:
+            why = f"{since}: more rows than in the reading before"
         elif len(lost) > MAY_BE_GONE:
             why = f"{len(lost)} rows that were stored before are gone, e.g. {lost[0]}"
         elif lost and (first is None or lost != sorted(named(table, row) for row in matched(table, part(held, True), part(first.rows, True))[0])):
@@ -325,6 +388,7 @@ class Evening:
             if self.new_check:
                 kept |= {d: one["file"] for d, one in self.check["sessions"].items()}
                 files = [path for d, path in kept.items() if d in self.check["sessions"] and pd.Timestamp(d) not in self.margin_days]
+            why += [f"{d.date()}: {'; '.join(dict.fromkeys(few.values()))}" for d in self.margin_days if (few := self.lacks(name, d)) and f"{d.date()}" in self.readings[name]]
             for d in self.margin_days:
                 mine, old = [one for one in found if one.window[0] == f"{d.date()}"], kept.get(f"{d.date()}")
                 if mine:
@@ -338,7 +402,8 @@ class Evening:
         else:
             why.append(f"no reading began at {EVENING_FROM.components.hours}:00 or later")
         why += [one["why not"] for one in parts if one["why not"]]
-        began = min((one["began"] for one in parts), default=now)
+        late = bool(found) and found[-1].began >= self.over                  # it may fill the table, and says its own hour
+        began = min((one["began"] for one in parts if not late or one["began"] >= self.over), default=now)
         run = (self.readings[name].get(f"{self.day.date()}") or [None])[-1]
         if name in TWICE and found and apart(run):
             began = pd.Timestamp(run["first began"])
@@ -347,21 +412,22 @@ class Evening:
         changed = [row for one in parts for row in one["changed"]]
         said = {"complete": not why, **({"why not": "; ".join(why)} if why else {}), "began": began.isoformat(), "from": min((days_of(path)[0] for path in files), default=None),
                 "files": files, "gone": [row for one in parts for row in one["gone"]], "changed": changed, "came": sum(one["came"] for one in parts), "sessions": sessions,
-                **({"failed": failed} if failed else {}), **({"newest entry": None if self.newest_entry is None else f"{self.newest_entry}"} if name == "holders" else {}),
+                **({"failed": failed} if failed else {}), **({"newest entry": None if self.newest_entry is None else self.newest_entry.tz_localize("Asia/Shanghai").isoformat()} if name == "holders" else {}),
                 **({"checked whole": self.check["began"]} if table.by_session and self.check else {})}
         open_ = self.lacks(name, last)
-        said["settled"] = said["complete"] and not open_
+        said["settled"] = said["complete"] and not open_ and not late
         if not said["settled"]:
             waits = said["complete"] and list(open_) == ["SH"] and now < china(self.day, NEXT_MORNING)
-            said["ask again from"] = (china(self.day, NEXT_MORNING) if waits else max([now, *(one.ended for one in found)]) + APART).isoformat()
+            then = china(self.day, NEXT_MORNING) if waits else max([now, *(one.ended for one in found)]) + APART
+            said["ask again from"] = then.isoformat() if then < self.over else None      # None: nothing settles the day any more
         return said
 
 
-def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, vendor: Vendor) -> int:
+def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path, vendor: Vendor) -> int:
     """Adds one reading of the tables that are not settled yet, and says what is known then."""
     now = china_now()
     last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
-    known, failed, begun, stopped = Evening(sessions, day, out), {name: [] for name in TABLES}, time.monotonic(), False
+    known, failed, begun, stopped = Evening(sessions, day, out, raw), {name: [] for name in TABLES}, time.monotonic(), False
     for name in names:
         if known.table(name, [], now)["settled"]:
             continue
@@ -378,59 +444,77 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
             except DatacenterError as exc:
                 stopped = isinstance(exc, Stopped)
                 failed[name].append(f"{window[0]}: {exc}")
-    known, now = Evening(sessions, day, out), china_now()
+    known, now = Evening(sessions, day, out, raw), china_now()
     said = {name: known.table(name, failed[name], now) for name in TABLES}
     complete = all(one["settled"] for one in said.values())
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / f"{last}_status_{stamp}.json").open("x") as file:
-        json.dump({"day": last, "complete": complete, "retrieved_at": utc_now(), "requests": vendor.requests, "seconds": round(time.monotonic() - begun, 1), "tables": said},
-                  file, indent=1, ensure_ascii=False)
+    write_down(folder / f"{last}_status_{stamp}.json", {"day": last, "complete": complete, "retrieved_at": now.isoformat(), "requests": vendor.requests,
+                                                        "seconds": round(time.monotonic() - begun, 1), "tables": said})
     for name, one in said.items():
         missing = {d: what["why"] for d, what in one["sessions"].items() if not what["published"]}
-        print(f"{name}: {'settled' if one['settled'] else 'ask again from ' + one['ask again from']} {one.get('why not', '')} {missing or ''} {failed[name] or ''}", flush=True)
+        then = "settled" if one["settled"] else f"ask again from {one['ask again from']}" if one["ask again from"] else f"not settled, and the evening ends at {known.over:%Y-%m-%d %H:%M}"
+        print(f"{name}: {then} {one.get('why not', '')} {missing or ''} {failed[name] or ''}", flush=True)
     print(f"{vendor.requests} requests, {time.monotonic() - begun:.0f} seconds")
     return 0 if complete else 4
 
 
 def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path, vendor: Vendor) -> int:
-    """Every session of margin of the 70 days before ``day`` once more, compared with the newest stored answer under ``out`` or ``raw``.
+    """Every session of margin of the 70 days before ``day`` once more, compared with the newest answer that was judged under ``out`` or is stored under ``raw``.
 
     Changed numbers are named and go on with the next evening. Up to three rows may be gone, when a second reading right after
-    the first says the same; more, or a session that could not be read, and it does not count as a check."""
+    the first says the same; more, or a session that could not be read, and it does not count as a check. Every session has to have as many
+    rows as the rules ask, by the one before. A session that nobody has stored has to be read by two calls, half an hour apart, with the same rows."""
     now = china_now()
     table, last, folder, stamp, begun = TABLES["margin"], f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}", time.monotonic()
-    earlier = {}
-    for path in sorted(out.glob("*/*_margin_*.json.gz"), key=lambda path: (path.parent.name, path.name[-14:])):
-        earlier[days_of(path.name)[0]] = path
+    judged = margin_that_stood(out, last)
+
+    def held(d: str) -> Path | None:
+        return judged.get(d) or next((path for path in [answer_path(raw, "margin", (d, d))] if path.exists()), None)
     days = [f"{d.date()}" for d in sessions[(sessions >= day - LOOK_BACK) & (sessions < day)] if f"{d.date()}" not in table.gaps]
-    said, why, ended = {}, "", now
+    before = next((d for d in (f"{d.date()}" for d in reversed(sessions[sessions < pd.Timestamp(days[0])][-5:])) if held(d)), None)
+    stood, runs, said, broken, again_from, ended = {before: rows_of_session(held(before), before)} if before else {}, {}, {}, "", None, now
     for d in days:
-        old = earlier.get(d) or (answer_path(raw, "margin", (d, d)) if answer_path(raw, "margin", (d, d)).exists() else None)
-        before = stored(old, "margin")["rows"] if old else []
+        old, why = held(d), ""
+        then = stored(old, "margin")["rows"] if old else []
         try:
             one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", stamp)
-            gone, changed, came = matched(table, before, one.rows)
-            if gone:                                 # read twice in a row: does the source say the same again?
+            if not old:                              # nobody has stored it: an earlier reading takes its place
+                earlier = [found for path in out.glob(f"*/*_margin_{d}_*.json.gz") if (found := written(path, "margin")).ended + APART <= one.began]
+                if earlier:
+                    first = max(earlier, key=lambda found: found.began)
+                    old, then = first.path, first.rows
+                else:
+                    why, again_from = f"nothing is stored to compare it with: a second reading, {APART.seconds // 60} minutes after this one, takes its place", one.ended + APART
+            gone, changed, came = matched(table, then, one.rows)
+            if held(d) is None and old and (gone or came):
+                why = f"{len(gone)} rows of the reading before are gone and {came} came"
+                again_from = one.ended + APART
+            elif gone:                               # read twice in a row: does the source say the same again?
                 one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_margin", f"{int(stamp) + 1:06d}")
-                again, changed, came = matched(table, before, one.rows)
+                again, changed, came = matched(table, then, one.rows)
                 if sorted(named(table, row) for row in again) != sorted(named(table, row) for row in gone):
-                    why = f"{d}: two readings lack other rows"
+                    why = "two readings lack other rows"
                 gone = again
         except DatacenterError as exc:
-            why = f"{d}: {exc}"
+            broken = f"{d}: {exc}"
             break
-        ended = one.ended
-        said[d] = {"rows": rows_by_day(table, one.rows).get(d, dict.fromkeys(PLACES, 0)), "file": one.path.relative_to(out).as_posix(), "compared with": str(old) if old else None,
+        ended, rows = one.ended, rows_by_day(table, one.rows).get(d, dict.fromkeys(PLACES, 0))
+        add_reading(runs.setdefault(d, []), rows, one.began, one.ended, evening_over(pd.Timestamp(d), sessions))
+        if held(d):
+            stood[d] = rows_by_day(table, then).get(d, dict.fromkeys(PLACES, 0))
+        few = lacks("margin", {"margin": runs}, pd.Timestamp(d), day, sessions, stood=stood)
+        why = "; ".join([*([why] if why else []), *dict.fromkeys(few.values())])
+        said[d] = {"rows": rows, "file": one.path.relative_to(out).as_posix(), "compared with": str(old) if old else None, **({"why not": why} if why else {}),
                    "gone": [named(table, row) for row in gone], "came": came,
                    "changed": [{"row": named(table, a), **{c: [a[c], b[c]] for c in table.columns if a[c] != b[c]}} for a, b in changed]}
-    gone = sum(len(one["gone"]) for one in said.values())
-    why = why or (f"{gone} rows are gone" if gone > MAY_BE_GONE else "")
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / f"{last}_whole_{stamp}.json").open("x") as file:
-        json.dump({"day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
-                   "seconds": round(time.monotonic() - begun, 1), "sessions": said}, file, indent=1, ensure_ascii=False)
+    gone, bad = sum(len(one["gone"]) for one in said.values()), {d: one["why not"] for d, one in said.items() if "why not" in one}
+    why = "; ".join([*([broken] if broken else []), *(f"{d}: {what}" for d, what in list(bad.items())[:3]), *([f"and {len(bad) - 3} sessions more"] if len(bad) > 3 else []),
+                     *([f"{gone} rows are gone"] if gone > MAY_BE_GONE else [])])
+    write_down(folder / f"{last}_whole_{stamp}.json", {
+        "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
+        "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), "sessions": said})
     print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
-          f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, {time.monotonic() - begun:.0f} seconds {why}")
+          f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, "
+          f"{time.monotonic() - begun:.0f} seconds {why}{f'; ask again from {again_from}' if again_from else ''}")
     return 4 if why else 0
 
 
@@ -508,9 +592,10 @@ def main() -> int:
     parser.add_argument("--end", help="last day, for all but evening and margin")
     parser.add_argument("--day", help="evening, margin: the session")
     parser.add_argument("--allow-network", action="store_true")
-    parser.add_argument("--pace", type=float, default=PACE, help="seconds between two requests to the vendor, at least 1")
-    parser.add_argument("--failures", type=int, choices=range(1, MAX_FAILURES + 1), default=MAX_FAILURES, help="failures in a row that end the run")
-    parser.add_argument("--raw", type=Path, help=f"folder of the answers; default: {RAW.relative_to(REPO)}, never for days of a quarantined window")
+    parser.add_argument("--pace", type=float, help=f"seconds between two requests to the vendor, at least {PACE:.0f}; default: {PACE:.0f}, of evening and margin {PACE_OF_A_DAY:.0f}")
+    parser.add_argument("--failures", type=int, choices=range(1, MAX_FAILURES + 1), help=f"failures in a row that end the run; default: {MAX_FAILURES}, of evening and margin {FAILURES_OF_A_DAY}")
+    parser.add_argument("--raw", type=Path, help=f"folder of the answers; default: {RAW.relative_to(REPO)}, never for days of a quarantined window; "
+                        f"evening and margin measure by what it holds and do not write to it, default: {PRESENT}")
     parser.add_argument("--calendar", type=Path, default=CALENDAR)
     parser.add_argument("--out", type=Path, help="new folder for the built tables, or the folder for the answers of again, evening and margin")
     parser.add_argument("--data", type=Path, default=REPO / "runtime/data")
@@ -519,9 +604,11 @@ def main() -> int:
     parser.add_argument("--allow-quarantined", metavar="REASON", help="fetch or build days of a quarantined window "
                         f"(configs/quarantined_windows.json); needs a reason, kept in {ACCESS} beside what is written. Inputs only, nothing is evaluated")
     args = parser.parse_args()
+    of_a_day = args.what in ("evening", "margin")
+    args.pace = args.pace if args.pace is not None else PACE_OF_A_DAY if of_a_day else PACE
+    args.failures = args.failures or (FAILURES_OF_A_DAY if of_a_day else MAX_FAILURES)
     if not args.pace >= PACE:
         parser.error(f"--pace is at least {PACE:.0f} second")
-    of_a_day = args.what in ("evening", "margin")
     if (args.day is None) == of_a_day or (not of_a_day and None in (args.start, args.end)):
         parser.error("evening and margin go with --day, the others with --start and --end")
     start, end = (f"{pd.Timestamp(day).date()}" for day in ((args.day, args.day) if args.day else (args.start, args.end)))
@@ -535,9 +622,11 @@ def main() -> int:
     hit, reason = check_window(start, end), (args.allow_quarantined or "").strip()
     if hit and not reason:
         parser.error(violation_message(start, end, hit))
-    if hit and args.raw is None and args.what != "evening":    # margin compares with what it holds
+    if hit and args.raw is None and not of_a_day:
         parser.error("days of a quarantined window need --raw: the default folder is the input of a registered study")
-    args.raw = args.raw or RAW
+    args.raw = args.raw or (PRESENT if of_a_day else RAW)
+    if of_a_day and not args.raw.is_dir():
+        parser.error(f"--raw: there is no folder {args.raw}; {args.what} measures margin by the answers that are stored in it")
     if args.what in ("fetch", "again", "margin"):          # an answer that is stored is taken as final
         for name in ["margin"] if args.what == "margin" else names:
             last = max(windows(TABLES[name], sessions, start, end), default=(None, end))[1]
@@ -577,6 +666,7 @@ def main() -> int:
         return 0
     target = args.raw if args.what == "fetch" else args.out
     target.mkdir(parents=True, exist_ok=True)
+    HOST_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with HOST_LOCK.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -586,7 +676,7 @@ def main() -> int:
         written_down(target)
         vendor = Vendor(args.pace, args.failures)
         if args.what == "evening":
-            return evening(names, sessions, day, args.out, vendor)
+            return evening(names, sessions, day, args.out, args.raw, vendor)
         if args.what == "margin":
             return margin_whole(sessions, day, args.out, args.raw, vendor)
         if args.what == "again":
