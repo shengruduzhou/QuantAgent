@@ -126,14 +126,15 @@ def test_vendor_check_counts_what_we_lack(tmp_path):
                           "dated": pd.to_datetime(["2019-01-10"]), "tab": ["notices"]})
     built = {("sz", "201901")}
     good = Session({"000001": [("2019-01-09", "董事会决议公告")]})
-    got = vc.run(table, master, built, tmp_path, SCOPE, session=good, sleep=lambda _: None)
+    got = vc.run(table, master, built, tmp_path, SCOPE, session=good, downloaded=built, sleep=lambda _: None)
     assert (got["status"], got["silent_company_months"], got["other_company_months"], got["found"]) == ("PASS", 1, 1, 1)
-    again = vc.run(table, master, built, tmp_path, SCOPE, session=Session({}), sleep=lambda _: None)
+    again = vc.run(table, master, built, tmp_path, SCOPE, session=Session({}), downloaded=built, sleep=lambda _: None)
     assert again["requests"] == 0 and again["status"] == "PASS"
 
     (tmp_path / "other").mkdir()
     bad = Session({"000002": [("2019-01-15", "重大合同公告")], "000001": [("2019-01-20", "另一公告")]})
-    got = vc.run(table, master, built, tmp_path / "other", SCOPE, session=bad, sleep=lambda _: None)
+    got = vc.run(table, master, built, tmp_path / "other", SCOPE, session=bad, downloaded=built,
+                 sleep=lambda _: None)
     assert (got["status"], got["silent_with_a_notice_we_lack"], got["found_share"]) == ("FAIL", 1, 0.0)
 
 
@@ -222,3 +223,134 @@ def test_a_record_found_on_the_second_tab_is_counted_apart():
     got = vc.compare([{"date": "2019-01-10", "title": "甲公司:投资者关系活动记录表", "name": "甲公司", "codes": 1}],
                      mine, "201901", {"201901"})
     assert (got["found"], got["found_only_on_relation_tab"]) == (1, 1)
+
+
+def month_case():
+    """Two months held, one drawn from; the vendor has a notice of the 1st of the drawn month."""
+    master = pd.DataFrame({"symbol": ["000001.SZ"], "listing_date": pd.to_datetime(["1991-01-01"]),
+                           "delisting_date": pd.to_datetime([None])})
+    table = pd.DataFrame({"master_symbol": ["000001.SZ"], "name": ["甲公司"], "title": ["董事会决议公告"],
+                          "dated": pd.to_datetime(["2019-01-10"]), "tab": ["notices"]})
+    return master, table, {("sz", "201901")}, {("sz", "201812"), ("sz", "201901"), ("sz", "201902")}
+
+
+def test_a_month_held_but_not_drawn_from_excuses_nothing(tmp_path):
+    master, table, built, downloaded = month_case()
+    session = Session({"000001": [("2019-01-01", "重大合同公告"), ("2019-01-31", "另一公告")]})
+    got = vc.run(table, master, built, tmp_path, SCOPE, session=session, downloaded=downloaded, sleep=lambda _: None)
+    assert (got["at_an_edge"], got["vendor_notices_judged"], got["found"], got["status"]) == (0, 2, 0, "NOT_RUN")
+    assert len(got["company_months"][0]["unseen"]) == 2
+
+
+class Short:
+    """States more than it gives."""
+
+    def __init__(self, total, items):
+        self.total, self.items, self.asked = total, items, 0
+
+    def get(self, url, params=None, **_):
+        self.asked += 1
+        answer = Answer(self.items if params["page_index"] == "1" else [])
+        answer.json = lambda: {"data": {"total_hits": self.total, "list": answer.rows}}
+        return answer
+
+
+@pytest.mark.parametrize("items", [0, 1])
+def test_fewer_items_than_stated_is_a_failed_request(items):
+    item = {"art_code": "a", "notice_date": "2019-01-09 00:00:00", "title": "公告", "codes": [{"stock_code": "000001"}]}
+    session = Short(3, [item] * items)
+    with pytest.raises(vc.Stopped, match=f"{items} of 3"):
+        vc.Vendor(session, sleep=lambda _: None, clock=lambda: 0.0).company_month("000001", "201901")
+    assert session.asked == 5 * (1 + items)
+
+
+def test_a_vendor_that_pages_in_smaller_steps_is_read_to_the_end():
+    class Pages:
+        def get(self, url, params=None, **_):
+            page = int(params["page_index"])
+            rows = [{"art_code": f"{page}", "notice_date": "2019-01-09", "title": "公告",
+                     "codes": [{"stock_code": "000001"}]}] if page <= 3 else []
+            answer = Answer(rows)
+            answer.json = lambda: {"data": {"total_hits": 3, "list": rows}}
+            return answer
+
+    got = vc.Vendor(Pages(), sleep=lambda _: None).company_month("000001", "201901")
+    assert [r["id"] for r in got] == ["1", "2", "3"]
+
+
+def test_the_report_counts_the_months_the_vendor_had_nothing_for(tmp_path):
+    master, table, built, downloaded = month_case()
+    got = vc.run(table, master, built, tmp_path, SCOPE, session=Session({}), downloaded=downloaded,
+                 sleep=lambda _: None)
+    assert got["other_company_months"] == 1
+    assert got["other_company_months_vendor_had_nothing"] == got["other_company_months_nothing_in_scope"] == 1
+
+
+def many():
+    master = pd.DataFrame({"symbol": [f"{i:06d}.SZ" for i in range(1, 61)],
+                           "listing_date": pd.to_datetime(["1991-01-01"] * 60),
+                           "delisting_date": pd.to_datetime([None] * 60)})
+    dated = [f"{2019 + m // 12}-{m % 12 + 1:02d}-10" for m in range(24) for _ in range(30)]
+    table = pd.DataFrame({"master_symbol": [f"{i:06d}.SZ" for i in range(1, 61, 2)] * 24,
+                          "dated": pd.to_datetime(dated), "name": "甲公司", "title": "公告", "tab": "notices"})
+    return master, table, {("sz", f"{2019 + m // 12}{m % 12 + 1:02d}") for m in range(24)}
+
+
+#: of ``many()``, computed before the repairs of 2027-01-01
+DRAWN = "636b68558fabf6c281ead3b586697ab86797893a387a104b87a9e5798501ec84"
+
+
+def test_the_draw_is_the_one_of_before_and_another_is_refused_unasked(tmp_path):
+    master, table, built = many()
+    assert vc.draw_sha256(vc.draw(vc.company_months(table, master, built))) == DRAWN
+    session = Session({})
+    with pytest.raises(ValueError, match="nothing asked"):
+        vc.run(table, master, built, tmp_path, SCOPE, session=session, downloaded=built, expect_draw="0" * 64)
+    assert session.asked == []
+    got = vc.run(table, master, built, tmp_path, SCOPE, session=session, downloaded=built, expect_draw=DRAWN,
+                 sleep=lambda _: None, clock=lambda: 0.0)
+    assert got["draw_sha256"] == DRAWN and len(session.asked) == 400
+
+
+class Dies(Session):
+    def __init__(self, after):
+        super().__init__({})
+        self.after = after
+
+    def get(self, url, params=None, **_):
+        if len(self.asked) == self.after:
+            raise KeyboardInterrupt
+        return super().get(url, params=params)
+
+
+def test_a_stopped_run_keeps_what_it_got_and_goes_on(tmp_path):
+    master, table, built = many()
+    folder = tmp_path / "v"
+    folder.mkdir()
+    how = {"downloaded": built, "sleep": lambda _: None, "clock": lambda: 0.0}
+    with pytest.raises(KeyboardInterrupt):
+        vc.run(table, master, built, folder, SCOPE, session=Dies(3), **how)
+    store = folder / "vendor_answers.jsonl.gz"
+    assert len(vc.read_store(store)[0]) == 3
+    whole = store.read_bytes()
+    store.write_bytes(whole[:-7])                                    # killed in the middle of a write
+    session = Session({})
+    got = vc.run(table, master, built, folder, SCOPE, session=session, **how)
+    assert got["requests"] == 398 and len(vc.read_store(store)[0]) == 400
+    kept = list(folder.glob("vendor_answers.jsonl.gz.cut-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == whole[:-7]
+    store.write_bytes(b"")                                           # stopped before anything was written
+    assert vc.run(table, master, built, folder, SCOPE, session=Session({}), **how)["requests"] == 400
+
+
+def test_two_runs_at_once_are_refused(tmp_path):
+    import fcntl
+
+    master, table, built, downloaded = month_case()
+    (tmp_path / "v").mkdir()
+    session = Session({})
+    with open(tmp_path / ".vendor_check.lock", "w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(vc.Stopped, match="another comparison"):
+            vc.run(table, master, built, tmp_path / "v", SCOPE, session=session, downloaded=downloaded)
+    assert session.asked == []

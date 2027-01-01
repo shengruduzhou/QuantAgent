@@ -224,7 +224,7 @@ def compare_tables(old: Path, new: Path, pairs: set[tuple[str, str]]) -> dict:
 
 # ---------------------------------------------------------------- the vendor draw, carried over
 
-def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, built: set, scope) -> list[dict]:
+def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, downloaded: set, scope) -> list[dict]:
     """The drawn company-months judged again from the stored answers, as ``vendor_check.run`` does."""
     rows_of = dict(tuple(table.groupby("master_symbol")))
     empty = table.iloc[:0]
@@ -235,7 +235,7 @@ def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, built: set, scope
         mine = rows_of.get(symbol, empty)
         mine = mine[(mine["dated"] >= first - pd.Timedelta(days=1))
                     & (mine["dated"] <= first + pd.offsets.MonthEnd(0) + pd.Timedelta(days=1))]
-        months = {m for p, m in built if p == symbol[-2:].lower()}
+        months = {m for p, m in downloaded if p == symbol[-2:].lower()}
         answer = held[symbol[:6], month]
         judged = [v for v in answer if not scope.out(v, symbol[-2:])]
         out.append({"symbol": symbol, "month": month, "silent": entry["silent"],
@@ -243,7 +243,8 @@ def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, built: set, scope
     return out
 
 
-def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame, built: set, scope) -> dict:
+def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame, downloaded: set,
+                 scope) -> dict:
     """``result`` and ``store``: the old table's draw and answers; ``old``, ``new``: rows of both tabs.
 
     No company-month is drawn and nothing is asked. The drawn groups (with or without a
@@ -251,14 +252,12 @@ def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame
     if both pass, the old table gives the old result again, and the old draw itself passed:
     a failed draw is not repaired by later rows.
     """
-    held = {}
-    with gzip.open(store, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            got = json.loads(line)
-            held[got["code"], got["month"]] = got["rows"]
+    held, good = vc.read_store(store)
+    if good < store.stat().st_size:
+        raise ValueError(f"{store} is cut off")
     drawn = result["company_months"]
-    again = _judge(drawn, held, old, built, scope)
-    as_drawn = _judge(drawn, held, new, built, scope)
+    again = _judge(drawn, held, old, downloaded, scope)
+    as_drawn = _judge(drawn, held, new, downloaded, scope)
     have = set(zip(new["master_symbol"], new["dated"].dt.strftime("%Y%m")))
     regrouped = [dict(r, silent=(r["symbol"], r["month"]) not in have) for r in as_drawn]
     first, second = vc.verdict(as_drawn), vc.verdict(regrouped)

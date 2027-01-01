@@ -278,12 +278,56 @@ def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used
         out.mkdir()
         for name in ("notices", "relation"):
             pd.DataFrame(columns).to_parquet(out / f"{name}.parquet")
-        (out / "notices.manifest.json").write_text(json.dumps(
-            {"raw_sha256": dict.fromkeys(windows, "x"), "relation_tab": relation}))
-    table, built, _ = build.vendor_inputs(tmp_path, "new", ["old"])
+        manifest = {"raw_sha256": dict.fromkeys(windows, "x"), "content_sha256": ni.file_sha256(out / "notices.parquet"),
+                    "relation_tab": relation and {**relation, "content_sha256": ni.file_sha256(out / "relation.parquet")}}
+        (out / "notices.manifest.json").write_text(json.dumps(manifest))
+    table, built, downloaded, _ = build.vendor_inputs(tmp_path, "new", ["old"])
     assert built == {("sz", "201902")} and sorted(table["tab"]) == ["notices", "relation"]
+    # what can be judged is all the build holds, not only what is drawn from
+    assert downloaded == {("sz", "201901"), ("sz", "201902"), ("sz", "201903")}
     with pytest.raises(SystemExit, match="second tab"):
         build.vendor_inputs(tmp_path, "old", [])
+    for name in ("relation", "notices"):
+        whole = (tmp_path / f"new/{name}.parquet").read_bytes()
+        pd.DataFrame(columns).head(0).to_parquet(tmp_path / f"new/{name}.parquet")
+        with pytest.raises(SystemExit, match=f"{name}.parquet is not the table"):
+            build.vendor_inputs(tmp_path, "new", ["old"])
+        (tmp_path / f"new/{name}.parquet").write_bytes(whole)
+
+
+def test_the_result_names_what_was_left_out_and_compare_takes_the_same(tmp_path, monkeypatch):
+    import argparse
+
+    build = builder()
+    monkeypatch.setattr(build, "code_state", lambda: {"commit": "x"})
+    manifest = {"content_sha256": "n", "relation_tab": {"content_sha256": "r"}}
+    monkeypatch.setattr(build, "vendor_inputs", lambda *a: (None, set(), set(), manifest))
+    asked = {}
+
+    def run(table, master, built, folder, scope, **how):
+        asked.update(how)
+        return {"status": "FAIL"}
+
+    monkeypatch.setattr(build.vendor_check, "run", run)
+    (tmp_path / "v2").mkdir()
+    (tmp_path / "v2/gates.json").write_text(json.dumps({"gates": {}}))
+    master = tmp_path / "master.parquet"
+    pd.DataFrame({"listing_date": ["1991-01-01"], "delisting_date": [None]}).to_parquet(master)
+    args = argparse.Namespace(root=tmp_path, tag="v2", allow_network=True, master=master, draw_sha256="abc",
+                              scope=REPO / "configs/notice_vendor_scope.json", exclude_tag=["trial_4", "trial_1"])
+    build.cmd_vendor_check(args)
+    result = json.loads((tmp_path / "v2/vendor_check.json").read_text())
+    assert result["exclude_tags"] == ["trial_1", "trial_4"] and asked["expect_draw"] == "abc"
+    assert (result["table_sha256"], result["relation_sha256"]) == ("n", "r")
+
+    for tag in ("v2", "v3"):
+        (tmp_path / tag).mkdir(exist_ok=True)
+        (tmp_path / tag / "notices.manifest.json").write_text("{}")
+    monkeypatch.setattr(build, "check_tables", lambda *a: None)
+    compare = argparse.Namespace(root=tmp_path, old="v2", tag="v3", gap=tmp_path / "none.csv",
+                                 exclude_tag=["trial_4"], scope=args.scope)
+    with pytest.raises(SystemExit, match="give the same"):
+        build.cmd_compare(compare)
 
 
 def test_the_cancel_mark_is_a_column_and_not_part_of_the_title(tmp_path):

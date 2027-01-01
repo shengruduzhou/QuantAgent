@@ -17,11 +17,15 @@ next draw is on the full table with a new seed.
 """
 from __future__ import annotations
 
+import fcntl
 import gzip
+import hashlib
 import json
+import os
 import re
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +37,7 @@ from quantagent.data.ashare.notice_classes import unmarked
 URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler", "Accept": "application/json"}
 PAGE_SIZE = 100
+MAX_PAGES = 100
 MIN_INTERVAL = 1.0
 
 # Limits (fixed before the first look-up).
@@ -94,6 +99,52 @@ def draw(months: pd.DataFrame, *, count: int = SAMPLE, seed: int = SEED) -> pd.D
             chosen += list(rng.choice(rest, size=min(count - len(chosen), len(rest)), replace=False))
         picked.append(pool.loc[sorted(chosen)])
     return pd.concat(picked, ignore_index=True)
+
+
+def draw_sha256(sample: pd.DataFrame) -> str:
+    """Of the lines "symbol,month,silent" of a draw, in its order."""
+    lines = (f"{s},{m},{bool(q)}" for s, m, q in zip(sample["symbol"], sample["month"], sample["silent"]))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def read_store(path: Path) -> tuple[dict, int]:
+    """(answers of the complete gzip members of a store, the bytes those members take)."""
+    data = path.read_bytes() if path.exists() else b""
+    held, good = {}, 0
+    while good < len(data):
+        member = zlib.decompressobj(wbits=31)
+        try:
+            text = member.decompress(data[good:])
+        except zlib.error:
+            break
+        if not member.eof:
+            break
+        for line in text.decode("utf-8").splitlines():
+            got = json.loads(line)
+            held[got["code"], got["month"]] = got["rows"]
+        good = len(data) - len(member.unused_data)
+    return held, good
+
+
+def mend_store(path: Path) -> dict:
+    """The answers of a store; a member cut off by a stop is taken out, the file as found is kept."""
+    held, good = read_store(path)
+    if path.exists() and good < path.stat().st_size:
+        data = path.read_bytes()
+        path.with_name(f"{path.name}.cut-{time.time_ns()}").write_bytes(data)
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(data[:good])
+        os.replace(part, path)
+    return held
+
+
+def keep_answer(store: Path, code: str, month: str, rows: list[dict]) -> None:
+    """One answer, one gzip member, on the disk before the next request."""
+    line = json.dumps({"code": code, "month": month, "rows": rows}, ensure_ascii=False) + "\n"
+    with open(store, "ab") as handle:
+        handle.write(gzip.compress(line.encode()))
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def name_forms(names) -> list[str]:
@@ -179,20 +230,29 @@ class Vendor:
         params = {"sr": "-1", "page_size": str(PAGE_SIZE), "page_index": "1", "ann_type": "A",
                   "client_source": "web", "f_node": "0", "s_node": "0", "stock_list": code,
                   "begin_time": f"{first:%Y-%m-%d}", "end_time": f"{first + pd.offsets.MonthEnd(0):%Y-%m-%d}"}
-        rows, page = [], 1
-        while True:
-            params["page_index"] = str(page)
-            data = self.page(params)
-            for item in data["list"]:
-                codes = [str(c.get("stock_code")) for c in item.get("codes") or []]
-                name = next((c.get("short_name") for c in item.get("codes") or [] if c.get("stock_code") == code), None)
-                if code in codes:
-                    rows.append({"id": item.get("art_code"), "date": str(item.get("notice_date"))[:10],
-                                 "title": item.get("title"), "name": name, "codes": len(codes),
-                                 "categories": [str(c.get("column_code")) for c in item.get("columns") or []]})
-            if page * PAGE_SIZE >= int(data["total_hits"]) or not data["list"]:
+        # an answer with fewer items than it states is a failed request, not a short month
+        for attempt in range(1, 6):
+            rows, received, page = [], 0, 1
+            while True:
+                params["page_index"] = str(page)
+                data = self.page(params)
+                total = int(data["total_hits"])
+                received += len(data["list"])
+                for item in data["list"]:
+                    codes = [str(c.get("stock_code")) for c in item.get("codes") or []]
+                    name = next((c.get("short_name") for c in item.get("codes") or []
+                                 if c.get("stock_code") == code), None)
+                    if code in codes:
+                        rows.append({"id": item.get("art_code"), "date": str(item.get("notice_date"))[:10],
+                                     "title": item.get("title"), "name": name, "codes": len(codes),
+                                     "categories": [str(c.get("column_code")) for c in item.get("columns") or []]})
+                if received >= total or not data["list"] or page >= MAX_PAGES:
+                    break
+                page += 1
+            if received >= total:
                 return rows
-            page += 1
+            self.sleep(5 * attempt)
+        raise Stopped(f"{code} {month}: {received} of {total} stated notices received, five times")
 
 
 def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) -> dict:
@@ -240,6 +300,9 @@ def verdict(results: list[dict]) -> dict:
     status = ("NOT_RUN" if silent_share is None or found_share is None else
               "PASS" if silent_share <= MAX_SILENT_WITH_UNSEEN and found_share >= MIN_VENDOR_FOUND else "FAIL")
     return {"status": status,
+            # how much of the other group the comparison could not see at all
+            "other_company_months_vendor_had_nothing": sum(not r["vendor"] + r["out_of_scope"] for r in other),
+            "other_company_months_nothing_in_scope": sum(not r["vendor"] for r in other),
             "limits": {"silent_with_unseen_at_most": MAX_SILENT_WITH_UNSEEN, "found_at_least": MIN_VENDOR_FOUND},
             "silent_company_months": len(silent), "silent_with_a_notice_we_lack": with_unseen,
             "silent_share": silent_share,
@@ -252,35 +315,41 @@ def verdict(results: list[dict]) -> dict:
 
 
 def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], folder: Path, scope: Scope,
-        session=None, **how) -> dict:
+        session=None, *, downloaded: set[tuple[str, str]], expect_draw: str | None = None, **how) -> dict:
     """Draw, ask, compare; answers are kept in ``folder`` so that a second run asks only what is missing.
 
-    ``table``: rows of both tabs, marked in a column ``tab``.
+    ``table``: rows of both tabs, marked in a column ``tab``. ``built``: the months drawn from.
+    ``downloaded``: every month the table holds, which may be more: a notice next to a month
+    that is held but not drawn from is judged. ``expect_draw``: refuse, before any request, a
+    draw with another ``draw_sha256``. One run at a time for all folders beside each other.
     """
     sample = draw(company_months(table, master, built))
-    store = folder / "vendor_answers.jsonl.gz"
-    held = {}
-    if store.exists():
-        with gzip.open(store, "rt", encoding="utf-8") as handle:
-            for line in handle:
-                got = json.loads(line)
-                held[(got["code"], got["month"])] = got["rows"]
-    vendor = Vendor(session or requests.Session(), **how)
-    rows_of = dict(tuple(table.groupby("master_symbol")))
-    empty = table.iloc[:0]
-    results = []
-    with gzip.open(store, "at", encoding="utf-8") as out:
+    drawn = draw_sha256(sample)
+    if expect_draw and drawn != expect_draw:
+        raise ValueError(f"the draw is {drawn}, not {expect_draw}: nothing asked")
+    with open(folder.parent / ".vendor_check.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Stopped("another comparison is running") from exc
+        store = folder / "vendor_answers.jsonl.gz"
+        held = mend_store(store)
+        vendor = Vendor(session or requests.Session(), **how)
+        rows_of = dict(tuple(table.groupby("master_symbol")))
+        empty = table.iloc[:0]
+        results = []
         for row in sample.itertuples():
             key = (row.symbol[:6], row.month)
             if key not in held:
                 held[key] = vendor.company_month(*key)
-                out.write(json.dumps({"code": key[0], "month": key[1], "rows": held[key]}, ensure_ascii=False) + "\n")
+                keep_answer(store, *key, held[key])
             first = pd.Timestamp(f"{row.month}01")
             mine = rows_of.get(row.symbol, empty)
             mine = mine[(mine["dated"] >= first - pd.Timedelta(days=1))
                         & (mine["dated"] <= first + pd.offsets.MonthEnd(0) + pd.Timedelta(days=1))]
-            months = {m for p, m in built if p == row.plate}
+            months = {m for p, m in downloaded if p == row.plate}
             judged = [v for v in held[key] if not scope.out(v, row.symbol[-2:])]
             results.append({"symbol": row.symbol, "month": row.month, "silent": bool(row.silent),
                             "out_of_scope": len(held[key]) - len(judged), **compare(judged, mine, row.month, months)})
-    return {**verdict(results), "seed": SEED, "requests": vendor.requests, "source": URL, "company_months": results}
+    return {**verdict(results), "seed": SEED, "draw_sha256": drawn, "requests": vendor.requests, "source": URL,
+            "company_months": results}

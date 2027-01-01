@@ -135,7 +135,7 @@ def test_the_drawn_reading_is_carried_over_and_checked(tmp_path):
                     ignore_index=True)
     built, scope = {("sz", "201901")}, vc.Scope(SCOPE_PATH)
     session = Session({"000001": [("2019-01-09", "董事会决议公告")], "000002": [("2019-01-15", "重大合同公告")]})
-    result = vc.run(old, master, built, tmp_path, scope, session=session, sleep=lambda _: None)
+    result = vc.run(old, master, built, tmp_path, scope, session=session, downloaded=built, sleep=lambda _: None)
     assert result["status"] == "FAIL"                    # a silent month with a notice we lack
     got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, built, scope)
     assert got["reproduces_the_old_result"] and got["company_months_that_change_group"] == 1
@@ -156,7 +156,8 @@ def test_a_failed_draw_is_not_repaired_by_later_rows(tmp_path, held_before, stat
             ("000001.SZ", "甲公司", "重大合同公告", "2019-01-15", "notices")]
     old, new, scope = table_of_both(rows[:held_before]), table_of_both(rows), vc.Scope(SCOPE_PATH)
     session = Session({"000001": [("2019-01-10", "董事会决议公告"), ("2019-01-15", "重大合同公告")]})
-    result = vc.run(old, master, {("sz", "201901")}, tmp_path, scope, session=session, sleep=lambda _: None)
+    result = vc.run(old, master, {("sz", "201901")}, tmp_path, scope, session=session,
+                    downloaded={("sz", "201901")}, sleep=lambda _: None)
     assert result["status"] == status
     got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, {("sz", "201901")}, scope)
     assert got["groups_as_drawn"]["status"] == got["groups_by_the_new_table"]["status"] == "PASS"

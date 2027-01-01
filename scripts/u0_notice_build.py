@@ -233,8 +233,11 @@ def cmd_compare(args) -> None:
         raise SystemExit(f"refusing to overwrite {target}")
     manifests = [json.loads((folder / "notices.manifest.json").read_text()) for folder in (old, new)]
     for folder, manifest in zip((old, new), manifests):
-        if ni.file_sha256(folder / "notices.parquet") != manifest["content_sha256"]:
-            raise SystemExit(f"{folder}/notices.parquet is not the table its manifest names")
+        check_tables(folder, manifest)
+    if (old / "vendor_check.json").exists():
+        drawn_with = json.loads((old / "vendor_check.json").read_text()).get("exclude_tags")
+        if sorted(args.exclude_tag) != drawn_with:
+            raise SystemExit(f"the draw of {args.old} had --exclude-tag {drawn_with}: give the same")
     pairs = {(c, day) for (_, day), group in notice_gap.read_pairs(args.gap).items() for c in group["codes"]}
     cells = notice_gap.compare_tables(old / "notices.parquet", new / "notices.parquet", pairs)
     relation = [ni.file_sha256(folder / "relation.parquet") for folder in (old, new)]
@@ -248,10 +251,10 @@ def cmd_compare(args) -> None:
         if result["table_sha256"] != manifests[0]["content_sha256"]:
             raise SystemExit("the vendor result is of another table")
         tables = [vendor_inputs(args.root, tag, args.exclude_tag) for tag in (args.old, args.tag)]
-        if tables[0][1] != tables[1][1]:
+        if tables[0][1:3] != tables[1][1:3]:
             raise SystemExit("the two builds do not have the same windows")
         vendor = notice_gap.carry_vendor(result, old / "vendor_answers.jsonl.gz", tables[0][0], tables[1][0],
-                                         tables[0][1], vendor_check.Scope(args.scope))
+                                         tables[0][2], vendor_check.Scope(args.scope))
         vendor["old_status"] = result["status"]
         vendor["old_result_sha256"] = ni.file_sha256(old / "vendor_check.json")
         vendor["scope_sha256"] = ni.file_sha256(args.scope)
@@ -309,28 +312,44 @@ def cmd_vendor_check(args) -> None:
     master = pd.read_parquet(args.master)
     for column in ("listing_date", "delisting_date"):
         master[column] = pd.to_datetime(master[column])
-    table, built, manifest = vendor_inputs(args.root, args.tag, args.exclude_tag)
+    table, built, downloaded, manifest = vendor_inputs(args.root, args.tag, args.exclude_tag)
     try:
-        result = vendor_check.run(table, master, built, out, vendor_check.Scope(args.scope))
+        result = vendor_check.run(table, master, built, out, vendor_check.Scope(args.scope),
+                                  downloaded=downloaded, expect_draw=args.draw_sha256)
     except vendor_check.Stopped as exc:
         raise SystemExit(f"the vendor stopped us: {exc}; not retried") from exc
     result = {**code, "table_sha256": manifest["content_sha256"],
+              "relation_sha256": manifest["relation_tab"]["content_sha256"],
+              "exclude_tags": sorted(args.exclude_tag), "scope_sha256": ni.file_sha256(args.scope),
               "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **result}
-    target.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    with open(target, "x", encoding="utf-8") as handle:
+        handle.write(json.dumps(result, ensure_ascii=False, indent=1))
     write_verdict(out, result["status"])
     print(json.dumps({k: v for k, v in result.items() if k != "company_months"}, indent=1))
 
 
-def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFrame, set, dict]:
-    """Rows of both tabs, and the windows the comparison may draw from.
+def check_tables(folder: Path, manifest: dict) -> None:
+    """Both tables are the ones the manifest of the build names."""
+    for name, sha in (("notices", manifest.get("content_sha256")),
+                      ("relation", (manifest.get("relation_tab") or {}).get("content_sha256"))):
+        if sha and ni.file_sha256(folder / f"{name}.parquet") != sha:
+            raise SystemExit(f"{folder}/{name}.parquet is not the table its manifest names")
+
+
+def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFrame, set, set, dict]:
+    """Rows of both tabs, the windows the comparison may draw from, and all windows of the build.
 
     A window is drawn from when the second tab's month is in the build too, and when no
-    build named in ``exclude`` had it.
+    build named in ``exclude`` had it. Which notices can be judged depends on all windows
+    the build holds, drawn from or not.
     """
     out = root / tag
     manifest = json.loads((out / "notices.manifest.json").read_text())
     if not manifest.get("relation_tab"):
         raise SystemExit("the build has no second tab: fetch --tab relation, then build a new tag")
+    if not (manifest.get("content_sha256") and manifest["relation_tab"].get("content_sha256")):
+        raise SystemExit("the manifest does not name the sha256 of both tables")
+    check_tables(out, manifest)
     columns = ["master_symbol", "name", "title", "dated"]
     table = pd.concat([pd.read_parquet(out / f"{name}.parquet", columns=columns).assign(tab=name)
                        for name in ("notices", "relation")], ignore_index=True)
@@ -341,7 +360,7 @@ def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFram
     used = set()
     for other in exclude:
         used |= ni.built_months(json.loads((root / other / "notices.manifest.json").read_text())["raw_sha256"])
-    return table, {(p, m) for p, m in built - used if m in relation}, manifest
+    return table, {(p, m) for p, m in built - used if m in relation}, built, manifest
 
 
 def write_verdict(out: Path, vendor_status: str, source: Path | None = None) -> str:
@@ -439,6 +458,7 @@ def main(argv=None) -> int:
             p.add_argument("--allow-network", action="store_true")
             p.add_argument("--scope", type=Path, default=SCOPE)
             p.add_argument("--exclude-tag", action="append", default=[], help="do not draw from its windows")
+            p.add_argument("--draw-sha256", help="refuse, before any request, another draw than this")
             p.add_argument("--master", type=Path, default=MASTER)
         if name == "categories":
             p.add_argument("--names", type=Path, default=NAMES)
