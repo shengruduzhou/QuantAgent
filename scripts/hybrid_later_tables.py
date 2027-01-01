@@ -194,14 +194,14 @@ class Folder:
         print(f"{what}: {self.spent[what]} s", flush=True)
 
 
-def add_again(folder: Folder, rows: pd.DataFrame) -> dict:
-    """The one list of what is asked again on the next evening, until it is settled (``later.asked_again``), and how a manifest names it."""
+def add_again(folder: Folder, rows: pd.DataFrame, day: pd.Timestamp) -> dict:
+    """The one list of what is open after the evening of ``day`` (``later.asked_again``), and how a manifest names it: what is asked on the next evening, and every step of another size."""
     rows.to_parquet(folder.at / AGAIN, index=False)
     disputed = rows[rows["why"].eq(later.SIZE)]
     sizes = [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]
     for (table, field_), names in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, sorted(rows.loc[rows["why"].eq(later.OTHER_SHARES), "symbol"]))):
         folder.more.setdefault(table, {})[field_] = names
-    return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows.groupby("why")},
+    return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows[later.asked_next(rows, day, folder.raw.sessions)].groupby("why")},
             "size disputed": sizes}
 
 
@@ -350,7 +350,7 @@ def left_by_the_panel(raw: Raw, differences: pd.DataFrame, rows: pd.DataFrame, c
     sessions, listed = raw.sessions[raw.sessions <= to], set(rows.loc[rows["trade_date"].eq(to) & ~rows["delisting_writeoff"].astype(bool), "symbol"])
     moved = differences[differences["check"].eq("previous_close")] if len(differences) else pd.DataFrame(columns=["symbol", "trade_date", "published"])
     moved = moved[moved["trade_date"].gt(raw.end) & moved["trade_date"].le(to) & moved["symbol"].isin(listed)]
-    recent = chain[chain["effective_date"].isin(sessions[sessions > raw.end][-later.SESSIONS_TO_ANSWER:]) & chain["symbol"].isin(listed)]
+    recent = chain[chain["effective_date"].isin(sessions[sessions > raw.end][-later.SESSIONS_ASKED:]) & chain["symbol"].isin(listed)]
     names = sorted({*moved["symbol"], *recent["symbol"]})
     closes = pd.concat([pd.read_parquet(raw.path("panel"), columns=["symbol", "trade_date", "close"], filters=[("trade_date", "==", raw.end), ("symbol", "in", names or [""])]), rows.loc[rows["symbol"].isin(names), ["symbol", "trade_date", "close"]]])
     closes, in_errata, terms = closes.set_index(["symbol", "trade_date"])["close"].astype(float), settled.groupby("symbol")["ex_date"].agg(set).to_dict(), later.terms_of(paid[paid["symbol"].isin(names)])
@@ -685,7 +685,7 @@ def cmd_base(args) -> int:
             for name in TABLES:
                 folder.add(name, None, end_of(to))
             add_ex_days(folder, None, end_of(to))
-            finish(folder, args.out, to, "base", **add_again(folder, later.nothing_open()))
+            finish(folder, args.out, to, "base", **add_again(folder, later.nothing_open(), to))
         return 0
     src = Sources.newest(raw.data, **{k: getattr(args, k) for k in ("forward", "shares", "industry", "reports", "lists", "delistings", "present", "flow_answers", "flows_from")})
     left = set(args.without)
@@ -704,7 +704,7 @@ def cmd_base(args) -> int:
                 make(folder, src, to, args.workers)
         ex_days = together(pages_not_joined(folder, to), folder.ex_days).drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
         add_ex_days(folder, ex_days, end_of(to))
-        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to)))
+        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to), to))
     print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "size disputed", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
@@ -959,7 +959,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     names = [*evidence["symbol"], *others]
     closes = past.filter(pl.col("symbol").is_in(names), pl.col("volume") > 0).sort("trade_date").group_by("symbol").agg(pl.col("trade_date", "close").last()).collect().to_pandas()
     pair = later.references(later.last_prices(closes, before), evidence, others)
-    why = later.to_ask(pair, before.dividends, before.again, before.session, day)
+    why = later.to_ask(pair, before.dividends, before.again, before.session, day, sessions)
     why["the errata name an ex-day"] = sorted(set(not_used_yet(wrong, before.factors)["symbol"]) & set(names))
     asked = sorted(set().union(*why.values()))
     (pages, no_factors), (table, no_records) = (whole_pages(vendor, kind, asked, stored, when, day) for kind, stored, when in (("adjust_factors", before.factors, "effective_date"), ("dividends", before.dividends, "ex_date")))
@@ -1122,7 +1122,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
         with folder.timed("shares"):
             evening_shares(folder, src, files["shares"], evidence, day, vendor, sorted(before.again.loc[before.again["why"].eq(later.OTHER_SHARES), "symbol"]))
             gone = master.loc[master["delisting_date"] <= day, "symbol"]
-            open_now = add_again(folder, later.asked_again(made["ex_days"], made["open"], sorted(folder.said["shares"]["still different"]), gone, day))
+            open_now = add_again(folder, later.asked_again(made["ex_days"], made["open"], sorted(folder.said["shares"]["still different"]), gone, day), day)
         with folder.timed("industry"):
             whole = pd.read_parquet(folder.source(src.industry))
             folder.add("industry", later.industry_after(whole, raw.end, day), begun(whole["retrieved_at"]), [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",

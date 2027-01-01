@@ -241,11 +241,14 @@ NO_CHANGE, UNMOVED = "no change after the fifth session", "the price did not mov
 OWN = (NO_CHANGE, UNMOVED)
 
 
-#: the one list of what is asked again on every evening until it is settled, a row for each reason: no step for an ex-day; a step of another size than the exchange's; a step without its terms; the shares
+#: the one list of what is open, a row for each reason, and asked again on the next evening where ``asked_next`` says so: no step for an ex-day; a step of another size than the exchange's; a step without its terms; the shares
 AGAIN_COLUMNS = ["symbol", "ex_date", "why", "close_before", "reference_price", "vendor", "exchange", "first_seen"]
 NO_STEP, SIZE, NO_TERMS, OTHER_SHARES = "the vendor had no step for an ex-day", "the vendor's step is not the exchange's", "a step without its terms", "another number of shares"
 #: for the statistician: from which relative difference on a disputed step makes the stock unresolved. Until he has said it none does
 SIZE_UNRESOLVED_FROM = np.inf
+#: for so many sessions after an ex-day the vendor is asked for a step of the exchange's size, or for its terms. Of 232 steps of two days in June 2025 its
+#: pages of December 2026 still had 27 otherwise than the exchange, and it never filled in terms later: after that a step of another size is only named. A day without any step is asked for until it is settled
+SESSIONS_ASKED = 5
 #: for the statistician: whether the capture's own numbers stand in while the register of shares has others. Until he has said so the stocks are only named
 SHARES_STAND_IN = False
 
@@ -265,6 +268,12 @@ def asked_again(ex_days: pd.DataFrame, steps: pd.DataFrame, shares: Sequence[str
     rows = [{**{c: row[c] for c in ("symbol", "ex_date", "close_before", "reference_price", "first_seen")}, "why": NO_STEP, "exchange": row["step_exchange"]} for row in waiting.to_dict("records")]
     rows += [*steps.to_dict("records"), *({"symbol": s, "why": OTHER_SHARES, "first_seen": day} for s in shares)]
     return _table([row for row in rows if row["symbol"] not in set(gone)], nothing_open()).sort_values(["why", "ex_date", "symbol"], kind="mergesort").reset_index(drop=True)
+
+
+def asked_next(again: pd.DataFrame, day: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Series:
+    """Which rows of the list after the evening of ``day`` are asked on the next one. The others are only named."""
+    passed = sessions.searchsorted(day, "right") - sessions.searchsorted(again["ex_date"].fillna(day), "right")
+    return ~again["why"].isin([SIZE, NO_TERMS]) | (passed < SESSIONS_ASKED)
 
 
 def no_ex_days() -> pd.DataFrame:
@@ -331,9 +340,10 @@ def references(closes: pd.Series, evidence: pd.DataFrame, others: Sequence[str] 
     return pair.assign(moved=(pair["close"] - pair["prev_close"]).abs() >= MOVED - 1e-9)
 
 
-def to_ask(pair: pd.DataFrame, records: pd.DataFrame, again: pd.DataFrame, previous: pd.Timestamp, day: pd.Timestamp) -> dict[str, list[str]]:
+def to_ask(pair: pd.DataFrame, records: pd.DataFrame, again: pd.DataFrame, previous: pd.Timestamp, day: pd.Timestamp, sessions: pd.DatetimeIndex) -> dict[str, list[str]]:
     """The stocks whose pages are read tonight, by the reason. ``records``: distributions that were announced before: a small one may not move the previous close by a fen.
-    The vendor may enter a step late, or mend it: whatever ``again`` says of a page is read again."""
+    The vendor may enter a step late, or mend it: what ``again`` says of a page is read again, as long as ``asked_next`` gives it."""
+    again = again[asked_next(again, previous, sessions)]
     announced = records.loc[records["ex_date"].gt(previous) & records["ex_date"].le(day), "symbol"]
     why = {"the previous close moved": pair.loc[pair["moved"], "symbol"], "first session": pair.loc[pair["close"].isna(), "symbol"], "no previous close": pair.loc[pair["close"].notna() & pair["prev_close"].isna(), "symbol"],
            "announced for today": announced, **{reason: again.loc[again["why"].eq(reason), "symbol"] for reason in (NO_STEP, SIZE, NO_TERMS)}}
@@ -417,7 +427,7 @@ def other_size(step: float, close: float, published: float) -> bool:
 
 def open_steps(s: str, steps: pd.DataFrame, days: Mapping[pd.Timestamp, Mapping], terms: pd.DataFrame, settled: Sequence[pd.Timestamp], day: pd.Timestamp, sessions: pd.DatetimeIndex) -> list[dict]:
     """What is still open of steps of the vendor that are there. ``steps``: the stock's factor rows; ``days``: the days to look at, each with the last close, the previous close that the exchange gave, and when it
-    was first seen; ``terms``: of ``terms_of``. The errata settle a day. For terms the vendor is asked as long as for a step: of 608 ex-days of 2024 to July 2026 that it had without terms, none had them in December.
+    was first seen; ``terms``: of ``terms_of``. The errata settle a day. Without terms it is open for ``SESSIONS_ASKED`` sessions only: of 608 ex-days of 2024 to July 2026 that it had without terms, none had them in December.
     """
     have, vendors, out = _real(steps_in(steps)), set(steps.loc[~steps["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"]), []
     for e, seen in sorted(days.items()):
@@ -428,7 +438,7 @@ def open_steps(s: str, steps: pd.DataFrame, days: Mapping[pd.Timestamp, Mapping]
         if other_size(have[e], close, published):
             out.append(row | {"why": SIZE})
         told = (s, e) in terms.index and terms.loc[(s, e)].gt(0).any()
-        if not told and ((sessions > e) & (sessions <= day)).sum() < SESSIONS_TO_ANSWER:
+        if not told and ((sessions > e) & (sessions <= day)).sum() < SESSIONS_ASKED:
             out.append(row | {"why": NO_TERMS})
     return out
 
@@ -479,7 +489,7 @@ def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, s
     settled = before.ex_days[~before.ex_days["symbol"].isin(asked) | before.ex_days["treated"].eq(KNOWN)]
     table = pd.concat([x for x in (settled, pd.DataFrame(rows, columns=EX_COLUMNS)) if len(x)] or [no_ex_days()], ignore_index=True)
     table = table.drop_duplicates(["symbol", "ex_date"], keep="last").astype(no_ex_days().dtypes.to_dict()).sort_values(["ex_date", "symbol"], kind="mergesort").reset_index(drop=True)
-    left += before.again[before.again["why"].isin([SIZE, NO_TERMS]) & ~before.again["symbol"].isin(asked)].to_dict("records")
+    left += before.again[(before.again["why"].eq(SIZE) | before.again["why"].eq(NO_TERMS) & asked_next(before.again, day, sessions)) & ~before.again["symbol"].isin(asked)].to_dict("records")
     known = pd.Series(day, index=pd.Index(pair["symbol"]), dtype="datetime64[ns]")
     for s, first in table[table["treated"].eq(UNRESOLVED)].groupby("symbol")["ex_date"].min().items():
         known[known.index == s] = sessions[sessions < first][-1]
@@ -661,5 +671,5 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
     return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
-__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
            "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_open", "open_steps", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "shares_standing_in", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]

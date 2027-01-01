@@ -537,6 +537,24 @@ def test_terms_that_do_not_come_are_asked_for_as_long_as_a_step(world):
     assert [NO_TERMS in asked_for(out) for out in sessions_after(world, quiet, 6, first)] == [True] * 4 + [False] * 2
 
 
+def test_a_step_of_another_size_is_only_named_after_five_sessions(world):
+    """Nobody is asked for it any more; the list, its file and more.json go on to name it, until a page that is read for another reason has the right one."""
+    vendor_says(world, 1.5)
+    _, first, _ = evening(world, FIRST, start(world))
+    quiet = {s: (c if c else p, c, False) for s, (p, c, _) in EVENINGS[FIRST].items()}
+    evenings = [first, *sessions_after(world, quiet, 6, first)]
+    said = [json.loads((out / "manifest.json").read_text()) for out in evenings]
+    assert [one["tables"]["panel"]["ex-days"]["asked because"][SIZE] for one in said] == [0, 1, 1, 1, 1, 1, 0]
+    assert [SIZE in one["asked again on the next evening"] for one in said] == [True] * 5 + [False] * 2
+    assert all(asked_for(out)[SIZE] == [CHAIN] for out in evenings) and all([x["symbol"] for x in one["size disputed"]] == [CHAIN] for one in said)
+    assert json.loads((evenings[-1] / "more.json").read_text())["adjust_factors"]["size disputed"] == said[0]["size disputed"]
+    vendor_says(world)
+    last = SESSIONS[SESSIONS > FIRST][6]
+    moved = quiet | {CHAIN: (quiet[CHAIN][0] - 0.5, quiet[CHAIN][0] - 0.5, False)}
+    _, out, now = evening(world, last, evenings[-1], states=moved)
+    assert now["size disputed"] == [] and factors_of(out, CHAIN)[FIRST] == pytest.approx(10 / 9.5)
+
+
 def test_what_is_open_stays_open_while_the_page_is_not_read_and_ends_with_the_stock(world):
     vendor_says(world, 1.5, paid=None)
     _, first, _ = evening(world, FIRST, start(world))
@@ -1351,7 +1369,7 @@ def test_a_stock_whose_later_page_is_not_used_goes_on_as_unresolved(world):
     found = program.pages_not_joined(folder, SECOND)
     assert found[["symbol", "ex_date", "treated"]].values.tolist() == [[CHAIN, SECOND, "unresolved"]] and "no level at the join" in found["reason"].iloc[0]                # the second has left, the third is nowhere
     program.add_ex_days(folder, found, SECOND)
-    assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, program.later.asked_again(found, program.later.nothing_open(), [], [], SECOND), SECOND, THIRD)["the vendor had no step for an ex-day"] == [CHAIN]
+    assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, program.later.asked_again(found, program.later.nothing_open(), [], [], SECOND), SECOND, THIRD, SESSIONS)["the vendor had no step for an ex-day"] == [CHAIN]
 
 
 def test_a_base_hands_on_the_stocks_whose_later_page_is_not_used(world, monkeypatch):

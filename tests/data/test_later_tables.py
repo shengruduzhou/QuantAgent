@@ -324,14 +324,26 @@ def test_the_vendor_is_asked_for_a_moved_price_an_announcement_a_first_session_a
     ex = ex_rows(("a", "2025-06-02", "stand-in"), ("c", "2025-05-27", "known since"), ("b", "2025-05-26", "no change after the fifth session"), ("gone", "2025-05-26", "unresolved"))
     steps = again_rows(("c", "2025-06-04", later.SIZE), ("a", PREVIOUS, later.NO_TERMS), ("gone", PREVIOUS, later.NO_TERMS))
     again = later.asked_again(ex, steps, ["new"], ["gone"], TO)
-    assert later.to_ask(pair, records, again, PREVIOUS, TO) == {"the previous close moved": ["b"], "first session": ["new", "z"], "no previous close": [], "announced for today": ["c"], later.NO_STEP: ["a", "b"], later.SIZE: ["c"], later.NO_TERMS: ["a"]}
+    assert later.to_ask(pair, records, again, PREVIOUS, TO, NIGHTS) == {"the previous close moved": ["b"], "first session": ["new", "z"], "no previous close": [], "announced for today": ["c"], later.NO_STEP: ["a", "b"], later.SIZE: ["c"], later.NO_TERMS: ["a"]}
     assert set(again["symbol"]) == {"a", "b", "c", "new"} and again.loc[again["why"].eq(later.OTHER_SHARES), ["symbol", "first_seen"]].values.tolist() == [["new", TO]] and list(again) == later.AGAIN_COLUMNS
+
+
+def test_a_step_of_another_size_is_asked_for_on_five_sessions_and_a_day_without_a_step_until_it_is_settled():
+    """Evening by evening after an ex-day; a weekend is no session."""
+    ex_day = NIGHTS[0]
+    pair = pd.DataFrame({"symbol": ["a", "b", "c"], "close": 1.0, "prev_close": 1.0, "moved": False})
+    none = pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"})
+    again = pd.concat([again_rows(("a", ex_day, later.SIZE), ("b", ex_day, later.NO_TERMS)), again_rows(("c", ex_day, later.NO_STEP))], ignore_index=True)
+    asked = [later.to_ask(pair, none, again, before, day, NIGHTS) for before, day in zip(NIGHTS[:7], NIGHTS[1:8])]
+    assert [[len(one[why]) for why in (later.SIZE, later.NO_TERMS, later.NO_STEP)] for one in asked] == [[1, 1, 1]] * 5 + [[0, 0, 1]] * 2
+    shares = later.asked_again(later.no_ex_days(), later.nothing_open(), ["a"], [], ex_day)
+    assert later.asked_next(shares, NIGHTS[7], NIGHTS).tolist() == [True]
 
 
 def test_a_page_is_read_for_a_stock_that_the_capture_gives_no_previous_close():
     closes, evidence = prices()
     pair = later.references(closes, evidence.assign(prev_close=evidence["prev_close"].mask(evidence["symbol"].eq("c"))))
-    assert later.to_ask(pair, pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"}), later.nothing_open(), PREVIOUS, TO)["no previous close"] == ["c"]
+    assert later.to_ask(pair, pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"}), later.nothing_open(), PREVIOUS, TO, NIGHTS)["no previous close"] == ["c"]
 
 
 def test_the_terms_of_a_day_are_all_that_is_paid_on_it():
