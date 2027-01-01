@@ -18,6 +18,8 @@ from quantagent.data.ashare.symbols import identify
 from quantagent.market_rules.ashare import half_up_cents
 
 KEYS = ["symbol", "trade_date"]
+#: steps and dividends that no page of the vendor has; the name stands as the source of the row
+ERRATA = "factor_errata.csv"
 #: 22:00 in Beijing: what was published later does not count for the list of an evening
 LATEST = pd.Timedelta(hours=22)
 PROVIDER = "tencent_eod_snapshot"
@@ -308,5 +310,5 @@ def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timesta
     return sorted(s for s, row in found.items() if list(answered.get(s, [None, None]))[:2] != row[:2]), found
 
 
-__all__ = ["Before", "EX_COLUMNS", "KEYS", "LATEST", "PROVIDER", "Reading", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
+__all__ = ["Before", "ERRATA", "EX_COLUMNS", "KEYS", "LATEST", "PROVIDER", "Reading", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
            "night_bars", "no_ex_days", "no_longer_there", "read_twice", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]

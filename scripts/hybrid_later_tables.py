@@ -69,6 +69,8 @@ FLOWS = ("margin", "block_trades", "unusual", "institutions", "holders")
 #: where a row comes from and when it was read: two sources say the same about a day although these differ
 ORIGIN = ("source", "source_endpoint", "retrieved_at", "available_at", "serving_provider", "amount_source", "quality_status", "confirmed_by", "vendor_entry")
 DIVIDENDS = ["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]
+#: what of a panel row follows from the steps of the stock; the price of a halted one is carried over them
+OF_A_STEP = ["open", "high", "low", "close", "adjust_factor", "is_limit_up", "is_limit_down", "limit_up_status", "limit_down_status", "ca_cash_per_share", "ca_share_ratio", "ca_basis", "buy_excluded", "buy_excluded_reason"]
 BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "serving_provider", "available_at"]
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
@@ -256,6 +258,14 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
     join, last = map(pd.Timestamp, about["window"])
 
     open_gaps = forward.gaps(*(pd.read_parquet(src.forward / f) for f in (forward.MISSING_FILE, forward.DIFFERENCES_FILE)), about)
+    with folder.timed("steps and dividends"):
+        before, newer = (pd.read_parquet(used[name]) for name in ("certified_factors", "adjust_factors"))
+        chain, moved, doubtful = forward.continue_factors(before, newer, join)
+        ledger = used["adjust_factors"].with_name("adjust_factors_ledger.csv")
+        empty = pd.read_csv(ledger, dtype=str).query("retry_class == 'EMPTY'")["recorded_at"] if ledger.exists() else pd.Series(dtype=object)
+        chain, by_notice = with_notices(chain, pl.scan_parquet(used["bars"]), join, to, pq.read_schema(raw.path("adjust_factors")).names)
+        paid_before, paid_newer = (pd.read_parquet(used[name]) for name in ("certified_corporate_actions", "corporate_actions"))
+        paid = pd.concat([paid_before[paid_before["ex_date"] <= join], paid_newer[paid_newer["ex_date"] > join]], ignore_index=True)
     with folder.timed("panel"):
         panel = forward.load_forward_panel(src.forward, accepted=open_gaps)[0]
         folder.source(src.forward / forward.PANEL_FILE)
@@ -264,7 +274,8 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         corrected = bars.filter(pl.col("quality_status") == extend.QUALITY_CORRECTED, pl.col("trade_date") > end).select(BARS).collect().to_pandas()
         certified, mended = with_corrections(certified, corrected)
         rows = pd.concat([x for x in (certified, panel[(panel["trade_date"] > end) & (panel["trade_date"] <= to)]) if len(x)], ignore_index=True)
-        folder.add("panel", rows, end_of(min(last, to)), certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
+        rows, chain, paid, added = with_errata(raw, rows, chain, paid, bars, to)
+        folder.add("panel", rows, end_of(min(last, to)), from_the_errata=added, certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
                    holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()})
     with folder.timed("bars"):
         old = pl.scan_parquet(raw.path("bars")).filter(pl.col("trade_date") <= end)
@@ -275,18 +286,11 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         folder.source(raw.path("bars"))
         folder.add("bars", rows, end_of(min(last, to)), older_rows=counts.row(0, named=True), without_an_amount=int(rows["amount"].isna().sum()))
     with folder.timed("adjust_factors, dividends"):
-        old, new = (pd.read_parquet(used[name]) for name in ("certified_factors", "adjust_factors"))
-        chain, moved, doubtful = forward.continue_factors(old, new, join)
-        ledger = used["adjust_factors"].with_name("adjust_factors_ledger.csv")
-        empty = pd.read_csv(ledger, dtype=str).query("retry_class == 'EMPTY'")["recorded_at"] if ledger.exists() else pd.Series(dtype=object)
-        chain, by_notice = with_notices(chain, bars, join, to, pq.read_schema(raw.path("adjust_factors")).names)
-        folder.add("adjust_factors", chain[(chain["effective_date"] > end) & (chain["effective_date"] <= to)], min(begun(pd.concat([new["retrieved_at"], empty])), end_of(to)),
-                   joined_on=str(join.date()), older_rows=older_rows(new, old, "adjust_factors", min(end, join)), rescaled={str(s): float(v) for s, v in moved.items()},
-                   not_joined=doubtful.to_dict(), from_notices=by_notice)
-        old, new = (pd.read_parquet(used[name]) for name in ("certified_corporate_actions", "corporate_actions"))
-        rows = pd.concat([old[old["ex_date"] <= join], new[new["ex_date"] > join]], ignore_index=True)
-        folder.add("dividends", rows[(rows["ex_date"] > end) & (rows["ex_date"] <= to)], min(begun(new["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
-                   older_rows=older_rows(new, old, "dividends", min(end, join)), not_in_the_vendors_table=by_notice)
+        folder.add("adjust_factors", chain[(chain["effective_date"] > end) & (chain["effective_date"] <= to)], min(begun(pd.concat([newer["retrieved_at"], empty])), end_of(to)),
+                   joined_on=str(join.date()), older_rows=older_rows(newer, before, "adjust_factors", min(end, join)), rescaled={str(s): float(v) for s, v in moved.items()},
+                   not_joined=doubtful.to_dict(), from_notices=by_notice, from_the_errata=added)
+        folder.add("dividends", paid[(paid["ex_date"] > end) & (paid["ex_date"] <= to)], min(begun(paid_newer["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
+                   older_rows=older_rows(paid_newer, paid_before, "dividends", min(end, join)), not_in_the_vendors_table=by_notice, from_the_errata=added)
     return join
 
 
@@ -307,16 +311,88 @@ def with_corrections(panel: pd.DataFrame, corrected: pd.DataFrame) -> tuple[pd.D
 
 
 def with_notices(chain: pd.DataFrame, bars: pl.LazyFrame, join: pd.Timestamp, to: pd.Timestamp, columns: list[str]) -> tuple[pd.DataFrame, dict]:
-    """A stock whose factor page is empty has its steps from its own notices, as in the forward panel."""
+    """A stock whose factor page is empty has its steps from its own notices, as in the forward panel. Those up to the end of the study, which the study's rows lack, stay out (rule 9)."""
     dividends, searched = notice_distributions.load_notice_distributions()
     searched = searched[~searched.index.isin(chain["symbol"])]
     closes = bars.filter(pl.col("symbol").is_in(list(searched.index)), pl.col("trade_date") > join - pd.Timedelta(days=gold.LIMIT_LOOKBACK_DAYS), pl.col("trade_date") <= to, pl.col("volume") > 0).select("symbol", "trade_date", "close").collect().to_pandas()
     pages = notice_distributions.factor_pages(dividends[dividends["ex_date"] <= to], searched, closes)
-    pages = pages[pages["hfq_factor"].ne(1.0) & pages["effective_date"].gt(join)]
+    pages = pages[pages["hfq_factor"].ne(1.0) & pages["effective_date"].gt(max(join, END))]
     if not len(pages):
         return chain, {}
     rows = pages.assign(adjustment_method="hfq", source=NOTICES, source_endpoint=notice_distributions.TABLE.name, available_at=pages["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
     return pd.concat([chain, rows[columns]], ignore_index=True), {str(s): [str(d.date()) for d in days] for s, days in pages.groupby("symbol")["effective_date"]}
+
+
+def errata(data: Path, after: pd.Timestamp, to: pd.Timestamp) -> pd.DataFrame:
+    """Rule (9): distributions of ordinary holders that the vendor's pages lack, found since and read in the company's notice. Only ex-days after the study: its own rows stay what they are."""
+    path = data / "u0/second_source" / later.ERRATA
+    rows = pd.read_csv(path, parse_dates=["ex_date"])
+    rows = rows[rows["problem"].eq("step missing") & (rows["ex_date"] > max(after, END)) & (rows["ex_date"] <= to)].reset_index(drop=True)
+    told = pd.to_datetime(rows["notice"].astype(str).str.extract(r"/(\d{4}-\d{2}-\d{2})/")[0]).astype("datetime64[ns]").fillna(rows["ex_date"])
+    return pd.DataFrame({"symbol": rows["symbol"], "ex_date": rows["ex_date"], "step": rows["step_notice"], "cash": rows["our_cash"].fillna(0.0), "new": rows["our_new_shares"].fillna(0.0), "told": told, "notice": rows["notice"],
+                         "read": json.loads(path.with_name("manifest.json").read_text())["retrieved_at"] if len(rows) else ""})
+
+
+def errata_factors(wrong: pd.DataFrame) -> pd.DataFrame:
+    """Their steps with the origin of the row, on no level yet."""
+    return pd.DataFrame({"symbol": wrong["symbol"], "effective_date": wrong["ex_date"], "step": wrong["step"], "adjustment_method": "hfq", "source": later.ERRATA, "source_endpoint": wrong["notice"], "retrieved_at": wrong["read"],
+                         "available_at": wrong["ex_date"].dt.strftime("%Y-%m-%d"), "quality_status": "OK"})
+
+
+def errata_dividends(wrong: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
+    return pd.DataFrame({"symbol": wrong["symbol"], "ex_date": wrong["ex_date"], "action_type": "dividend", "cash_dividend_per_share": wrong["cash"], "stock_dividend_ratio": wrong["new"], "rights_ratio": 0.0, "announce_date": wrong["told"],
+                         "record_date": pd.NaT, "source": later.ERRATA, "source_endpoint": wrong["notice"], "retrieved_at": wrong["read"], "available_at": wrong["told"].dt.strftime("%Y-%m-%d"), "quality_status": "OK"})[list(columns)]
+
+
+def made_again(old: pd.DataFrame, since: dict[str, pd.Timestamp], bars: pl.LazyFrame, master: pd.DataFrame, factors: pd.DataFrame, dividends: pd.DataFrame, known: pd.Series, sessions: pd.DatetimeIndex) -> pd.DataFrame:
+    """Panel rows of stocks whose steps are known otherwise now, each from ``since`` on, made by the functions that made them. ``old``: their rows, those of the session before included.
+
+    What the exchanges said of these days (halts, risk warnings, delisting periods) is taken from the rows themselves; only what follows from a step is taken from the new ones.
+    """
+    mine = bars.filter(pl.col("symbol").is_in(list(since)))
+    valued = dividends[dividends["symbol"].isin(since) & dividends[DIVIDENDS].fillna(0.0).gt(0).any(axis=1)]
+    rows, out = old[old["symbol"].isin(since)].copy(), []
+    for day in sorted(d for d in rows["trade_date"].unique() if d >= min(since.values())):
+        names = [s for s, first in since.items() if first <= day]
+        previous = sessions[sessions < day][-1]
+        was, before = (rows[rows["trade_date"].eq(d) & rows["symbol"].isin(names)] for d in (day, previous))
+        evidence = capture_of(was, before, day, pd.Series(dtype=object))[1]
+        then = later.Before(previous, before, master[master["symbol"].isin(names)], factors[factors["symbol"].isin(names)], valued, {})
+        now = evening_panel(then, mine.filter(pl.col("trade_date") <= day, pl.col("symbol").is_in(names)), evidence, factors.iloc[:0], valued, known, day, sessions)[0].set_index("symbol")
+        fresh = was.set_index("symbol")
+        if set(fresh.index) != set(now.index):
+            raise Refused(f"the rows of {day.date()} cannot be made again: {sorted(set(fresh.index) ^ set(now.index))[:3]}")
+        fresh[OF_A_STEP] = now.loc[fresh.index, OF_A_STEP].to_numpy()
+        fresh = fresh.reset_index()[list(rows)].astype(rows.dtypes.to_dict())
+        rows = pd.concat([rows[~(rows["trade_date"].eq(day) & rows["symbol"].isin(names))], fresh], ignore_index=True)
+        out.append(fresh)
+    return pd.concat(out, ignore_index=True)
+
+
+def with_errata(raw: Raw, rows: pd.DataFrame, chain: pd.DataFrame, paid: pd.DataFrame, bars: pl.LazyFrame, to: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+    """(panel rows, steps and dividends after the end with what the errata add, which these are)."""
+    wrong = errata(raw.data, raw.end, to)
+    wrong = wrong[~pd.MultiIndex.from_frame(wrong[["symbol", "ex_date"]]).isin(pd.MultiIndex.from_frame(chain[["symbol", "effective_date"]]))]
+    master = pd.read_parquet(raw.path("master"))
+    for n in range(len(wrong)):
+        one = wrong.iloc[[n]]
+        s, day, step = one["symbol"].iloc[0], one["ex_date"].iloc[0], float(one["step"].iloc[0])
+        own = chain[chain["symbol"].eq(s)].sort_values("effective_date")
+        level = own.loc[own["effective_date"] < day, "hfq_factor"]
+        behind = chain["symbol"].eq(s) & (chain["effective_date"] > day)
+        row = errata_factors(one).rename(columns={"step": "hfq_factor"}).assign(hfq_factor=(level.iloc[-1] if len(level) else 1.0) * step)[list(chain)]
+        chain = together(chain.assign(hfq_factor=chain["hfq_factor"].where(~behind, chain["hfq_factor"] * step)), row)
+        if not (paid["symbol"].eq(s) & paid["ex_date"].eq(day)).any():                     # the vendor may have the dividend and only lack the step
+            paid = together(paid, errata_dividends(one, list(paid)))
+        previous = raw.sessions[raw.sessions < day][-1]
+        mine = rows["symbol"].eq(s)
+        if previous <= raw.end:
+            raise Refused(f"the ex-day {s} {day.date()} of the errata is the first session after the end: its row needs the one before")
+        fresh = made_again(rows[mine & rows["trade_date"].between(previous, day)], {s: day}, as_bars(bars.filter(pl.col("symbol") == s)), master, chain, paid, pd.Series({s: to}), raw.sessions)
+        later_rows = mine & (rows["trade_date"] > day)
+        rows = rows.assign(adjust_factor=rows["adjust_factor"].where(~later_rows, rows["adjust_factor"] * step))
+        rows = together(rows[~(mine & rows["trade_date"].eq(day))], fresh)
+    return rows, chain, paid, [f"{s} {d.date()}" for s, d in zip(wrong["symbol"], wrong["ex_date"])]
 
 
 def base_histories(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
@@ -750,9 +826,9 @@ def notices_tonight(pages: pd.DataFrame, none: dict[str, str], past: pl.LazyFram
     if not len(searched):
         return pages, []
     closes = past.filter(pl.col("symbol").is_in(list(searched.index)), pl.col("trade_date") > previous - pd.Timedelta(days=gold.LIMIT_LOOKBACK_DAYS), pl.col("volume") > 0).select("symbol", "trade_date", "close").collect().to_pandas()
-    own = notice_distributions.factor_pages(dividends[(dividends["ex_date"] <= day) & (dividends["ex_date"] > previous)], searched, closes)
+    own = notice_distributions.factor_pages(dividends[(dividends["ex_date"] <= day) & (dividends["ex_date"] > max(previous, END))], searched, closes)
     own = own.assign(adjustment_method="hfq", source=NOTICES, source_endpoint=notice_distributions.TABLE.name, available_at=own["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
-    return pd.concat([x for x in (pages, own) if len(x)], ignore_index=True), sorted(own.loc[own["hfq_factor"].ne(1.0), "symbol"])
+    return together(own, pages), sorted(own.loc[own["hfq_factor"].ne(1.0), "symbol"])
 
 
 def capture_files(args, day: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, dict]:

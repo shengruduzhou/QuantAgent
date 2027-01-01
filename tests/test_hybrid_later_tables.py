@@ -59,7 +59,7 @@ VENDOR_DIVIDENDS = dividend_rows((CHAIN, "2025-06-05", 0.5), (HALT, "2025-06-05"
 
 def register_rows() -> pd.DataFrame:
     rows = pd.DataFrame({"symbol": [*STOCKS, "600009.SH", "900957.SH"]})                                     # one that leaves later, and a B share
-    return rows.assign(code=rows["symbol"].str[:6], exchange=rows["symbol"].str[-2:].map({"SH": "SSE", "SZ": "SZSE"}), board="main", security_type=np.where(rows["symbol"].eq("900957.SH"), "B_share", "A_share"), name=rows["symbol"], status="listed", listing_date=D("2010-01-04"), delisting_date=pd.NaT,
+    return rows.assign(code=rows["symbol"].str[:6], exchange=rows["symbol"].str[-2:].map({"SH": "SSE", "SZ": "SZSE"}), board=[program.later.identify(s).board for s in rows["symbol"]], security_type=np.where(rows["symbol"].eq("900957.SH"), "B_share", "A_share"), name=rows["symbol"], status="listed", listing_date=D("2010-01-04"), delisting_date=pd.NaT,
                        current_st=False, bse_legacy_code=False, total_shares=1e8, float_shares=1e8, tick_size=0.01, vendor_limit_up=11.0, vendor_limit_down=9.0, origin="x", source="x", available_at=D("2010-01-04"), source_timestamp="x", master_build="x")
 
 
@@ -87,6 +87,15 @@ def put(path: Path, frame: pd.DataFrame) -> Path:
     return path
 
 
+def put_errata(data: Path, *found) -> None:
+    """Ex-days that the vendor's pages lack: (stock, day, problem, step, cash)."""
+    folder = data / "u0/second_source"
+    folder.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(found, columns=["symbol", "ex_date", "problem", "step_notice", "our_cash"]).assign(our_new_shares=0.0, notice="http://static.example.invalid/finalpage/2025-05-28/1.PDF")
+    frame.to_csv(folder / "factor_errata.csv", index=False)
+    (folder / "manifest.json").write_text('{"retrieved_at": "2025-07-01T00:00:00+00:00"}')
+
+
 @pytest.fixture()
 def world(tmp_path):
     """A data folder whose registered files reach beyond END, as those of the study reach beyond a pretended end, and the later sources beside it."""
@@ -107,6 +116,7 @@ def world(tmp_path):
     put(data / "u0/pit/trading_calendar.parquet", pd.DataFrame({"trade_date": SESSIONS, "is_open": True}))
     (data / TABLES["reports"].file).with_name("announcements.manifest.json").write_text('{"end_date": "2025-06-30"}')
     (data / TABLES["holder_counts"].file).with_suffix(".manifest.json").write_text('{"end_date": "2025-06-29"}')
+    put_errata(data)
     later = tmp_path / "later"
     put(later / "reports/periodic_reports.parquet", late), put(later / "reports/first_reported_values.parquet", late)
     (later / "reports/manifest.json").write_text('{"covered_to": "2025-06-30"}')
@@ -558,6 +568,47 @@ def test_the_steps_after_the_join_come_from_the_later_pages(world, monkeypatch):
     assert dict(zip(steps["symbol"], steps["hfq_factor"])) == pytest.approx({CHAIN: 10 / 9.5, HALT: 10 / 9.0, QUIET: 10 / 9.998, NEW: 1.0}) and sorted(paid["symbol"]) == [QUIET, HALT, CHAIN]
 
 
+def test_an_ex_day_from_the_errata_goes_into_the_steps_the_dividends_and_the_panel(world, monkeypatch):
+    """Rule (9): from its day on and under its own name, in all three tables alike; not one up to the end of the study, none twice, and no other stock moves."""
+    monkeypatch.setattr(program, "END", END)
+    folder, src = folder_of(world)
+    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4), (HALT, str(END.date()), "step missing", 1.1, 1.0), (QUIET, str(SECOND.date()), "step too large", 1.1, 1.0), (CHAIN, str(THIRD.date()), "step missing", 1.1, 1.0))
+    old = panel_rows([FIRST, SECOND, THIRD], 1.25)
+    unknown = old["symbol"].eq(OPEN) & old["trade_date"].eq(SECOND)
+    old = old.assign(limit_up_status=old["limit_up_status"].mask(unknown, "UNKNOWN"), is_limit_up=unknown)                                  # as the study's panel has a day whose reference price nobody knew
+    chain = pd.concat([factor_rows((OPEN, "1900-01-01", 1.0), (OPEN, "2025-05-01", 1.25), (OPEN, "2025-06-09", 1.5)), VENDOR_FACTORS[VENDOR_FACTORS["symbol"].ne(OPEN)]], ignore_index=True)
+    bars = pl.from_pandas(panel_rows(SESSIONS[SESSIONS <= THIRD]).assign(available_at="2025-06-10 16:30:00")[program.BARS]).lazy()
+    rows_now, steps, paid, added = program.with_errata(folder.raw, old, chain, VENDOR_DIVIDENDS, bars, SECOND)
+    now = rows_now[rows_now["symbol"].eq(OPEN)].set_index("trade_date").sort_index()
+    assert added == [f"{OPEN} 2025-06-06"] and now["adjust_factor"].tolist() == pytest.approx([1.25, 1.25 * 10 / 9.6, 1.25 * 10 / 9.6]) and now["ca_cash_per_share"].tolist() == [0.0, 0.4, 0.0]
+    assert now.loc[SECOND, ["ca_basis", "limit_up_status", "is_limit_up", "serving_provider", "close"]].tolist() == ["corporate_action", "FALSE", False, "tickflow", 10.0]
+    others = [f[f["symbol"].ne(OPEN)].sort_values(["symbol", "trade_date"]).reset_index(drop=True) for f in (rows_now, old)]
+    pd.testing.assert_frame_equal(*others)
+    own = steps[steps["symbol"].eq(OPEN)].set_index("effective_date").sort_index()
+    assert own["hfq_factor"].tolist() == pytest.approx([1.0, 1.25, 1.25 * 10 / 9.6, 1.5 * 10 / 9.6]) and own.loc[SECOND, ["source", "available_at"]].tolist() == ["factor_errata.csv", "2025-06-06"]
+    assert paid.iloc[-1][["symbol", "cash_dividend_per_share", "source", "available_at"]].tolist() == [OPEN, 0.4, "factor_errata.csv", "2025-05-28"] and len(paid) == len(VENDOR_DIVIDENDS) + 1
+    had = pd.concat([VENDOR_DIVIDENDS, dividend_rows((OPEN, SECOND, 0.4))], ignore_index=True)                                       # as it is with the one real case: the vendor has the dividend, but no step
+    both = program.with_errata(folder.raw, old, chain, had, bars, SECOND)
+    assert len(both[2]) == len(had) and both[0]["ca_cash_per_share"].max() == 0.4
+    again = program.with_errata(folder.raw, rows_now, steps, paid, bars, SECOND)
+    assert again[3] == [] and len(again[1]) == len(steps) and len(again[0]) == len(rows_now)
+    for name, frame in (("panel", rows_now), ("adjust_factors", steps), ("dividends", paid)):
+        folder.add(name, frame, SECOND)                                                                                               # the types are those of the registered files
+
+
+def test_the_errata_of_a_base_stand_in_its_files(world, monkeypatch):
+    monkeypatch.setattr(program, "END", END)
+    folder, src = folder_of(world)
+    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4))
+    src = program.replace(src, forward=forward_panel(world, join=SECOND))
+    monkeypatch.setattr(program.forward, "gaps", lambda *a: {})
+    monkeypatch.setattr(program.forward, "load_forward_panel", lambda place, accepted: (pd.read_parquet(place / program.forward.PANEL_FILE), None))
+    program.base_prices(folder, src, SECOND)
+    assert all(folder.said[name]["from_the_errata"] == [f"{OPEN} 2025-06-06"] for name in ("panel", "adjust_factors", "dividends"))
+    assert rows(folder.at, "adjust_factors").loc[OPEN, "hfq_factor"] == pytest.approx(10 / 9.6) and rows(folder.at, "dividends").loc[OPEN, "cash_dividend_per_share"] == 0.4
+    assert pd.read_parquet(folder.at / "panel.parquet").query("symbol == @OPEN and trade_date == @SECOND")["ca_cash_per_share"].tolist() == [0.4]
+
+
 def test_a_correction_with_another_close_is_refused():
     bars = panel_rows([FIRST])[["symbol", "trade_date", "close", "volume", "amount", "serving_provider"]].iloc[:1]
     with pytest.raises(Refused, match="another close"):
@@ -773,6 +824,7 @@ def test_the_other_rows_of_a_replaced_file_stay(world):
 
 def test_a_stock_without_a_vendor_has_its_step_from_its_notices(monkeypatch):
     name = "689009.SH"
+    monkeypatch.setattr(program, "END", D("2025-05-30"))                                            # what its notices say of the study's own days stays out of them
     rows = pd.DataFrame({"symbol": [name] * 2, "ex_date": [D("2024-05-24"), FIRST], "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.5})
     monkeypatch.setattr(notice_distributions, "load_notice_distributions", lambda: (rows, pd.Series({name: "2025-07-01T00:00:00+00:00"})))
     monkeypatch.setattr(notice_distributions, "factor_pages", lambda given, searched, closes: pd.DataFrame({"symbol": name, "effective_date": given["ex_date"], "hfq_factor": 10 / 9.5, "retrieved_at": "x"}))
@@ -780,6 +832,8 @@ def test_a_stock_without_a_vendor_has_its_step_from_its_notices(monkeypatch):
     pages, by = program.notices_tonight(pd.DataFrame(), {name: "an empty page"}, past, END, FIRST)
     assert by == [name] and pages["effective_date"].tolist() == [FIRST]
     assert program.notices_tonight(pd.DataFrame(), {OPEN: "an empty page"}, past, END, FIRST)[1] == []
+    monkeypatch.setattr(program, "END", D("2025-08-29"))
+    assert program.notices_tonight(pd.DataFrame(), {name: "an empty page"}, past, END, FIRST)[1] == []
 
 
 def test_the_volumes_of_a_capture_are_counted_as_the_last_reconciled_one():
