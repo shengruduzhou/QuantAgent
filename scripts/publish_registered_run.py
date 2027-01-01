@@ -110,6 +110,7 @@ def factor_round(run: str, trust_class: str, benchmark_of: str | None = None) ->
     def read(ledger: TrialLedger) -> tuple[dict[str, dict[str, str]], dict]:
         row = verdict_of(ledger, "alpha_discovery", f"{run}:verdict", "net values")
         found = row["metrics"]
+        needed(found, hybrid=run.startswith(f"{HYBRID}:"))
         excess, gap = found["net excess a year, pp"], found["difference of yearly growth, pp"]
         if unknown := found["gates"].keys() ^ GATES.keys():
             raise Refused(f"the conditions in the verdict entry are not the {len(GATES)} of the registration: {', '.join(sorted(unknown))}")
@@ -130,6 +131,36 @@ def factor_round(run: str, trust_class: str, benchmark_of: str | None = None) ->
     return read
 
 
+def needed(found: dict, hybrid: bool) -> None:
+    """Every figure the page says is there, before anything is computed from it or written: otherwise "refused: <the field>"."""
+    def figure(value: object, field: str) -> None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise Refused(f"{field} is {value!r}, not a figure")
+
+    def interval(one: object, field: str) -> None:
+        for key in ("estimate", "low", "high"):
+            figure(one.get(key) if isinstance(one, dict) else None, f"{field}: {key}")
+
+    interval(found.get("net excess a year, pp"), "net excess a year, pp")
+    figure(found.get("difference of yearly growth, pp"), "difference of yearly growth, pp")
+    if not isinstance(found.get("gates"), dict):
+        raise Refused("gates are missing")
+    if not hybrid:
+        return
+    parts = found.get(CONTRIBUTIONS)
+    for name in WITHOUT:
+        interval(parts.get(name) if isinstance(parts, dict) else None, f"{CONTRIBUTIONS}: {name}")
+    limits = found.get("limits of section 10")
+    if not isinstance(limits, dict) or "kept" not in limits:          # null is a word of its own: not known
+        raise Refused("limits of section 10: kept is missing")
+    newest = [key for key in found if key.startswith(LESS_NEWEST)]
+    if len(newest) != 1:
+        raise Refused(f"{LESS_NEWEST}...: {len(newest)} entries, not one")
+    interval(found[newest[0]], newest[0])
+    if LESS_FIRST in found:
+        interval(found[LESS_FIRST], LESS_FIRST)
+
+
 def beyond(found: dict) -> dict:
     """What a verdict entry may say beside its verdict, in the units of ``excess``; nothing where the entry has none, so that the file of an
     earlier round stays as it was. None of it decides anything."""
@@ -147,7 +178,7 @@ def beyond(found: dict) -> dict:
         if "limits of section 10" in found:
             out["limits_kept"] = found["limits of section 10"]["kept"]
         if "earlier verdicts" in found:
-            out["earlier_verdicts"] = list(found["earlier verdicts"].values())
+            out["earlier_verdicts"] = dict(found["earlier verdicts"])
         for key, one in found.items():
             if key.startswith(LESS_NEWEST):
                 out["less_newest_round"] = units(one)

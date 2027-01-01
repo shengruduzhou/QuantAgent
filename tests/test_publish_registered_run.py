@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import sys
@@ -15,6 +17,8 @@ from quantagent.data.manifest import hash_file
 from quantagent.research import alpha_result
 from quantagent.research.trial_ledger import TrialLedger, TrialRecord
 from services.quant_api.adapters.backtests import BacktestAdapter
+from services.quant_api.adapters.standing import _criterion
+from services.quant_api.language import translate_json
 from services.quant_api.adapters.model_result import published_result
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings
@@ -238,7 +242,7 @@ def test_the_factor_study_shows_every_condition_in_plain_words(home: Path) -> No
     assert [item["passed"] for item in judged["criteria"]] == [True, False, *(gate["pass"] for gate in gates.values())]
     measured = {item["id"]: item["measured"] for item in judged["criteria"]}
     assert len(measured) == 16 and None not in measured.values()
-    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("与对照相差 6.50 个百分点", "约 456.79 百万元", "最少 196 只", "换手 2.14%")
+    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("比对照高 6.50 个百分点（扣除成本后；这个差没有算区间）", "约 4.57 亿元", "最少 196 只", "换手 2.14%")
     assert judged["measure"] == f"每日对数收益之差的平均，乘以 {publish.alpha_result.SESSIONS}"
     words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"] + [judged["measure"]]
     assert [text for text in words if CHINESE.search(translate(text))] == []
@@ -379,7 +383,7 @@ def test_a_round_that_lost_shows_its_difference_and_no_share_of_a_loss(home: Pat
     register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
     publish.main(["ALPHA_C33"])
     shown = {item["id"]: item["measured"] for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
-    assert shown["growth_10_above"] == "与对照相差 −1.20 个百分点" and shown["other_days"] == "主结果没有多赚，无从比较"
+    assert shown["growth_10_above"] == "比对照低 1.20 个百分点（扣除成本后；这个差没有算区间）" and shown["other_days"] == "主结果没有多赚，无从比较"
     assert not CHINESE.search(translate(shown["growth_10_above"]) + translate(shown["other_days"]))
 
 
@@ -513,6 +517,10 @@ def test_a_run_that_breaks_off_while_it_is_written_leaves_nothing(home: Path, mo
 PARTS = {name: {"estimate": at - 2.0, "low": at - 4.0, "high": at, "sessions": 1615, "standard_error": 1.0} for at, name in enumerate(publish.WITHOUT)}
 
 
+NEWEST = publish.LESS_NEWEST + "ALPHA_C34, pp (decides nothing)"
+EARLIER = {"ALPHA_C33": "EFFECTIVE", "ALPHA_C34": "EFFECTIVE", "ALPHA_C35 问题一": "THE MORNING IS WORSE", "ALPHA_C35 问题二": "none: see section 11"}
+
+
 def hybrid(home: Path, change=lambda found: None, outcome: str = "EFFECTIVE") -> Path:
     """The hybrid as its runner leaves it: its own main book with its list, the first round's benchmark, and what each part added."""
     searched(home, "EFFECTIVE")
@@ -522,7 +530,8 @@ def hybrid(home: Path, change=lambda found: None, outcome: str = "EFFECTIVE") ->
     days = pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"])
     nav = priced(folder / "main_0_8", folder.parent / "lists/main_0.parquet", 3e7, 1.7, days)
     found = {**first, "net excess a year, pp": {"estimate": 7.0, "low": 2.0, "high": 12.0}, "folder": str(folder), "net values": {"main_0_8": nav},
-             publish.CONTRIBUTIONS: {name: dict(one) for name, one in PARTS.items()}, publish.LESS_FIRST: {"estimate": 1.5, "low": -0.5, "high": 3.5}}
+             publish.CONTRIBUTIONS: {name: dict(one) for name, one in PARTS.items()}, publish.LESS_FIRST: {"estimate": 1.5, "low": -0.5, "high": 3.5},
+             "limits of section 10": {"kept": True}, "earlier verdicts": dict(EARLIER), NEWEST: {"estimate": 0.8, "low": -1.2, "high": 2.8}}
     change(found)
     lists = {"main_0": hash_file(folder.parent / "lists/main_0.parquet")}
     TrialLedger().record_trials([TrialRecord("alpha_discovery", f"ALPHA_C37:hybrid:{kind}#1", "run", "c0ffee", "config", window, metrics, said, trials=0)
@@ -736,7 +745,7 @@ def test_the_model_page_gets_the_result_only_from_the_published_run(home: Path) 
     publish.main(["ALPHA_C37"])
     said = result(home)
     assert (said["state"], said["verdict"], said["inconclusive"], said["trustClass"]) == ("published", "EFFECTIVE", False, "searched_validation")
-    assert said["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and len(said["conditions"]) == 14
+    assert said["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and len(said["conditions"]) == 16
     assert [part["id"] for part in said["contributions"]] == list(publish.WITHOUT) and said["contributions"][3] == {"id": "no_own", "point": 1.0, "low": -1.0, "high": 3.0}
     assert said["lessFirstRound"] == {"id": "first", "point": 1.5, "low": -0.5, "high": 3.5}
     assert said["measure"] and said["backtestId"] and said["sourcePath"] == "runtime/research/ALPHA_C37/verdict.json"
@@ -822,18 +831,16 @@ def test_the_register_may_round_to_two_decimals_of_a_point(home: Path) -> None:
 def test_the_model_page_is_told_both_books_the_gap_and_what_section_10_and_7_ask(home: Path) -> None:
     def change(found: dict) -> None:
         found["limits of section 10"] = {"kept": False, "machine, GiB": 50.0}
-        found["earlier verdicts"] = {"ALPHA_C33": "EFFECTIVE", "ALPHA_C34": "EFFECTIVE", "ALPHA_C35 问题一": "CANNOT TELL", "ALPHA_C35 问题二": "none: see section 11"}
-        found["net excess less that of the newest round before, ALPHA_C34, pp (decides nothing)"] = {"estimate": 0.8, "low": -1.2, "high": 2.8}
-
     hybrid(home, change)
     publish.main(["ALPHA_C37"])
     said, rows = result(home), page(home)
-    assert said["limitsKept"] is False and said["earlier"] == {"effective": 2, "unknown": 1, "none": 1}
+    assert said["limitsKept"] is False and said["earlier"] == [{"title": "因子研究第一轮", "said": "EFFECTIVE"}, {"title": "因子研究第二轮", "said": "EFFECTIVE"},
+                                                             {"title": "上午成交的检验", "said": "THE MORNING IS WORSE"}, {"title": "按上午重新训练", "said": "not run by the rule"}]
     assert said["lessNewestRound"] == {"id": "newest", "point": 0.8, "low": -1.2, "high": 2.8}
     assert said["growthGap"] == 6.5 and said["goal"]["passed"] is False
     assert said["model"] == {"growth": rows["main_0_8"]["annualReturn"], "fall": rows["main_0_8"]["maxDrawdown"]}
     assert said["comparison"] == {"growth": rows["everyone_0_8"]["annualReturn"], "fall": rows["everyone_0_8"]["maxDrawdown"]}
-    assert said["model"] != said["comparison"] and said["worstYear"]["id"] == "worst_fall"
+    assert said["model"] != said["comparison"] and said["worstYear"]["passed"] is True
     assert "ALPHA_C" not in json.dumps({key: said[key] for key in ("earlier", "limitsKept", "lessNewestRound")}, ensure_ascii=False)
 
 
@@ -896,3 +903,131 @@ def test_a_manifest_left_half_written_by_a_stopped_program_stands_in_no_one_s_wa
     full(out)
     publish.main(["ALPHA_C37", "--add-where-from"])
     assert not (published(home) / ".manifest.tmp").exists() and result(home)["whereFrom"]["state"] == "published"
+
+
+@pytest.mark.parametrize("break_it, field", [
+    (lambda found: found["net excess a year, pp"].update(estimate=None), "net excess a year, pp: estimate"),
+    (lambda found: found["net excess a year, pp"].pop("high"), "net excess a year, pp: high"),
+    (lambda found: found.update({"difference of yearly growth, pp": None}), "difference of yearly growth, pp"),
+    (lambda found: found.pop("difference of yearly growth, pp"), "difference of yearly growth, pp"),
+    (lambda found: found.pop("limits of section 10"), "limits of section 10: kept"),
+    (lambda found: found["limits of section 10"].pop("kept"), "limits of section 10: kept"),
+    (lambda found: found[NEWEST].update(low=None), NEWEST + ": low"),
+    (lambda found: found.pop(NEWEST), "0 entries"),
+    (lambda found: found.pop(publish.CONTRIBUTIONS), "no_company: estimate"),
+    (lambda found: found[publish.CONTRIBUTIONS]["no_nets"].update(estimate=float("nan")), "no_nets: estimate"),
+], ids=["excess-null", "excess-missing", "gap-null", "gap-missing", "limits-missing", "kept-missing", "newest-null", "newest-missing", "parts-missing", "part-nan"])
+def test_a_figure_the_page_needs_and_has_not_is_refused_and_nothing_is_written(home: Path, capsys, break_it, field: str) -> None:
+    hybrid(home, break_it)
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    said = capsys.readouterr().err
+    assert stopped.value.code == 3 and said.startswith("refused: ") and field in said
+    assert not published(home).exists() and not list((home / "research").glob(".new_*"))
+
+
+def test_a_limit_nobody_could_tell_is_published_as_not_known(home: Path) -> None:
+    hybrid(home, lambda found: found["limits of section 10"].update(kept=None))
+    publish.main(["ALPHA_C37"])
+    assert result(home)["limitsKept"] is None
+
+
+@pytest.mark.parametrize("explains, left, slopes, told", [
+    # two parts reach half: neither is "most of it"
+    ({"small size": 6.0, "reversal": -3.0}, (5.0, 1.0, 9.0), {"small size": (0.1, 0.3)}, (None, False)),
+    # exactly half is not most
+    ({"small size": 3.5}, (1.0, 0.5, 2.0), {"small size": (0.1, 0.3)}, (None, False)),
+    # the book leaned against a style that lost: the gain is from the opposite side
+    ({"small size": 5.0}, (1.0, -1.0, 3.0), {"small size": (-0.3, -0.1)}, ("small size", True)),
+])
+def test_the_main_source_is_more_than_half_and_alone_and_names_the_side(home: Path, explains, left, slopes, told) -> None:
+    assert (sources(home, slopes, explains, left), result(home)["whereFrom"]["against"]) == told
+
+
+def test_the_goal_is_all_sixteen_conditions_and_the_worst_year_has_its_figure(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    said = result(home)
+    ids = [item["id"] for item in said["conditions"]]
+    assert len(ids) == 16 and {"lower_end_95_above_0", "growth_10_above"} <= set(ids)
+    verdict = json.loads((published(home) / "verdict.json").read_text(encoding="utf-8"))
+    assert said["worstYear"] == {"value": round(verdict["criteria"]["worst_fall"]["value"], 4), "passed": verdict["criteria"]["worst_fall"]["pass"]}
+
+
+@pytest.mark.parametrize("first, one, two", [
+    ("EFFECTIVE", "THE MORNING IS WORSE", "not run by the rule"), ("EFFECTIVE", "THE MORNING IS BETTER", "no verdict"), ("EFFECTIVE", "CANNOT TELL", "no verdict"),
+    ("CLOSED (this configuration)", "CANNOT TELL", "not run by the rule"), ("CLOSED (this configuration)", "THE MORNING IS BETTER", "no verdict"),
+    ("GOAL REACHED IN DEVELOPMENT", "THE MORNING IS BETTER", "not run by the rule"), ("EFFECTIVE", "none: see section 11", "no verdict"),
+])
+def test_an_earlier_test_without_a_verdict_is_told_apart_from_one_the_rule_left_out(home: Path, first: str, one: str, two: str) -> None:
+    said = {"ALPHA_C33": first, "ALPHA_C34": "none: see section 11", "ALPHA_C35 问题一": one, "ALPHA_C35 问题二": "none: see section 11", "ALPHA_C99": "A NEW WORD"}
+    hybrid(home, lambda found: found.update({"earlier verdicts": said}))
+    publish.main(["ALPHA_C37"])
+    rows = {row["title"]: row["said"] for row in result(home)["earlier"]}
+    assert rows["按上午重新训练"] == two and rows["因子研究第一轮"] == first and rows["ALPHA_C99"] == "A NEW WORD"
+    assert rows["上午成交的检验"] == (one if not one.startswith("none") else "no verdict")
+
+
+def test_where_from_of_another_verdict_gives_no_figure(home: Path) -> None:
+    full(hybrid(home))
+    publish.main(["ALPHA_C37"])
+    path = published(home) / publish.WHERE
+    gained = json.loads(path.read_text(encoding="utf-8"))
+    gained["verdict"]["record_hash"] = "0" * 64
+    path.write_text(json.dumps(gained), encoding="utf-8")
+    publish.seal(published(home), "ALPHA_C37", ["2019-01-01", "2025-08-29"])          # sealed again: only the record hash is wrong
+    said = result(home)
+    assert said["whereFrom"]["state"] == "unreadable" and said["priceSteps"] == {"state": "unreadable"}
+
+
+def test_who_asks_while_the_files_are_walked_waits_and_a_walk_that_failed_is_tried_again(home: Path, monkeypatch) -> None:
+    out = hybrid(home)
+    settings = ApiSettings(project_root=home.parent, runtime_root=home, cache_root=home / "cache", jobs_root=home / "jobs").ensure()
+    backtests = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings))
+    backtests.list()
+    publish.main(["ALPHA_C37"])
+    scan, started, release = backtests.indexer.scan, threading.Event(), threading.Event()
+
+    def failing(*, force: bool = False, **more):
+        if force:
+            raise OSError("the walk failed")
+        return scan(force=force, **more)
+
+    monkeypatch.setattr(backtests.indexer, "scan", failing)
+    with pytest.raises(OSError):
+        published_result(backtests)
+
+    def slow(*, force: bool = False, **more):
+        if force:
+            started.set()
+            release.wait(30)
+        return scan(force=force, **more)
+
+    monkeypatch.setattr(backtests.indexer, "scan", slow)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(published_result, backtests)
+        assert started.wait(30)                               # the failed walk did not count: the files are walked again
+        second = pool.submit(published_result, backtests)
+        assert not second.done()
+        release.set()
+        assert [first.result(60)["state"], second.result(60)["state"]] == ["published", "published"]
+
+
+@pytest.mark.parametrize("name, item, said", [
+    ("growth_10_above", {"pass": False, "value": -3.54}, "比对照低 3.54 个百分点（扣除成本后；这个差没有算区间）"),
+    ("growth_10_above", {"pass": False, "value": 3.54}, "比对照高 3.54 个百分点（扣除成本后；这个差没有算区间）"),
+    ("above_at_15_bps", {"pass": False, "value": -0.22}, "比对照低 0.22 个百分点"),
+    ("holding", {"pass": True, "value": 16.72}, "平均约持有 33 个交易日（按登记的算法，1 ÷ 日换手，得 16.72，要求不少于 3）"),
+    ("capacity", {"pass": True, "value": 122.48}, "约 1.22 亿元"),
+    ("capacity", {"pass": False, "value": 12.5}, "约 1,250 万元"),
+])
+def test_a_condition_says_its_sign_its_holding_and_one_unit_of_money(name: str, item: dict, said: str) -> None:
+    found = _criterion(name, item)["measured"]
+    assert found == said.replace("-", "−") and not CHINESE.search(translate(found))
+
+
+def test_the_names_of_the_studies_are_read_in_english_too(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    said = json.loads(translate_json(json.dumps({"earlier": result(home)["earlier"]}).encode()))
+    assert [row["title"] for row in said["earlier"]] == ["Factor study, round one", "Factor study, round two", "The test of trading in the morning", "Retrained on morning trading"]
