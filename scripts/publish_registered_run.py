@@ -59,6 +59,7 @@ BESIDE = ["000300", "000905", "000852"]
 CONTRIBUTIONS = "contribution of a group: main less the model without it, pp (decides nothing; they do not add up)"
 WITHOUT = ("no_company", "no_published", "no_flows", "no_own", "no_nets")
 LESS_FIRST = "less the main model of the first round, pp (decides nothing)"
+LESS_NEWEST = "net excess less that of the newest round before, "
 HYBRID, WHERE = "ALPHA_C37", "where_from.json"
 #: section 12 of the hybrid's registration: the correction for the price steps is published together with the verdict
 STEPS = "known differences of the price steps (section 12)"
@@ -142,6 +143,14 @@ def beyond(found: dict) -> dict:
         out["contributions"] = {name: units(parts[name]) for name in WITHOUT}
     if (one := found.get(LESS_FIRST)) is not None:
         out["less_first_round"] = units(one)
+    if CONTRIBUTIONS in found:                    # the hybrid: also what section 10 and section 7 of its registration have it say
+        if "limits of section 10" in found:
+            out["limits_kept"] = found["limits of section 10"]["kept"]
+        if "earlier verdicts" in found:
+            out["earlier_verdicts"] = list(found["earlier verdicts"].values())
+        for key, one in found.items():
+            if key.startswith(LESS_NEWEST):
+                out["less_newest_round"] = units(one)
     return out
 
 
@@ -262,9 +271,10 @@ def write(path: Path, content: dict) -> None:
 
 def seal(folder: Path, name: str, window: list[str]) -> None:
     """Every folder lists the checksums of its files: the page shows nothing of a run once one of them has changed."""
-    files = sorted(path.name for path in folder.iterdir() if path.is_file() and path.name != "manifest.json")          # sealed a second time, it is there
+    files = sorted(path.name for path in folder.iterdir() if path.is_file() and path.name not in ("manifest.json", ".manifest.tmp"))          # sealed a second time, it is there
     DataManifest(dataset_name=f"judged run {name}", vendor="scripts/publish_registered_run.py", fetch_time=utc_now_iso(), start_date=window[0], end_date=window[1],
-                 output_paths=tuple(files), quality_status="ok", content_hashes={file: hash_file(folder / file) for file in files}).write(folder / "manifest.json")
+                 output_paths=tuple(files), quality_status="ok", content_hashes={file: hash_file(folder / file) for file in files}).write(folder / ".manifest.tmp")
+    (folder / ".manifest.tmp").replace(folder / "manifest.json")               # never half a manifest, whenever the program is stopped
 
 
 def measured(register: dict, asked: dict, verdict: dict) -> None:
@@ -288,7 +298,7 @@ def add_where_from(out: Path, books: dict[str, dict[str, str]], verdict: dict) -
     """One more file in a published run, and its checksum. The run's files must be what they were: a new manifest must not vouch for a change."""
     try:
         hashes = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["content_hashes"]
-        there = {path.name for path in out.iterdir() if path.is_file()} - {"manifest.json", WHERE}
+        there = {path.name for path in out.iterdir() if path.is_file()} - {"manifest.json", ".manifest.tmp", WHERE}
         changed = sorted(there ^ (hashes.keys() - {WHERE})) or sorted(name for name in there if hash_file(out / name) != hashes[name])
     except (OSError, KeyError, ValueError) as broken:
         raise Refused(f"the manifest of {out} cannot be read: {broken!r}") from None
