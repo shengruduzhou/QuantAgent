@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from zlib import crc32
 
 import numpy as np
 import torch
@@ -61,13 +62,15 @@ class Known(Plain):
     """Control 3: the store as it was on the evening of session ``day``, on the same stocks. ``fields`` are built anew from the source files up to that day; a stock that came later is missing in them.
 
     ``ranks``: those of the library on that day, from values its builders made of cut inputs (``hybrid_sources.library_on``). The first round's own are never read here.
+    ``beyond``, a seed: the sessions after the day are there as well, so that arrays can be as long as those of the study, and hold numbers drawn at random from the field's own.
     """
 
-    def __init__(self, store: Plain, day: int, fields: Fields, ranks: np.ndarray | None = None):
+    def __init__(self, store: Plain, day: int, fields: Fields, ranks: np.ndarray | None = None, beyond: int | None = None):
         super().__init__(store.folder, store.more)
         if not fields.sessions.equals(store.sessions[:day + 1]):
             raise ValueError("the fields of the control do not end on its day")
-        self.whole, self.sessions, self.symbols, self.ranks = store, fields.sessions, store.symbols, ranks
+        self.whole, self.sessions, self.symbols, self.ranks = store, fields.sessions if beyond is None else store.sessions, store.symbols, ranks
+        self.day, self.beyond = day, beyond
         self.known, self.row = {**fields.values, "universe": fields.universe, "industry": fields.industry}, fields.symbols.get_indexer(store.symbols)
         if (store.symbols.get_indexer(fields.symbols) < 0).any():
             raise ValueError("the fields of the control have a stock that the store lacks")
@@ -78,16 +81,37 @@ class Known(Plain):
         return self.whole.windows
 
     def library(self, days: np.ndarray) -> np.ndarray:
-        if self.ranks is None or list(days) != [len(self.sessions) - 1]:
+        if self.ranks is None or list(days) != [self.day] and (self.beyond is None or self.day not in days):
             raise ValueError("the library is known here on the day of the control alone")
-        return self.ranks
+        if self.beyond is None:
+            return self.ranks
+        out = np.random.default_rng([self.beyond, self.day]).random((*self.ranks.shape[:2], len(days)), dtype=np.float32) - np.float32(0.5)
+        out[:, :, list(days).index(self.day)] = self.ranks[:, :, 0]
+        return out
 
     def __getitem__(self, name: str) -> np.ndarray:
         x = self.known[name]                     # a name that is no field of that day, a label for one, is an error
-        if len(x) == 1:
+        if len(x) > 1:
+            gone = False if x.dtype == bool else -1 if name == "industry" else np.nan
+            x = np.where((self.row >= 0)[:, None], x[np.maximum(self.row, 0)], np.asarray(gone, dtype=x.dtype))
+        if self.beyond is None:
             return x
-        gone = False if x.dtype == bool else -1 if name == "industry" else np.nan
-        return np.where((self.row >= 0)[:, None], x[np.maximum(self.row, 0)], np.asarray(gone, dtype=x.dtype))
+        return np.concatenate([x, _drawn_from(x, (len(x), len(self.sessions) - self.day - 1), np.random.default_rng([self.beyond, self.day, crc32(name.encode())]))], axis=1)
+
+
+def _drawn_from(x: np.ndarray, shape: tuple[int, int], draw: np.random.Generator) -> np.ndarray:
+    return x.ravel()[draw.integers(0, x.size, shape)]
+
+
+def beside(window: Window, day: int) -> np.ndarray:
+    """The sessions computed in one go with ``day``: its test year, or, for a day before the tests, as many from the first training day on. On the card the last bits of a formula
+    depend on how many there are, so control 3 takes as many as the scores of the books were made from."""
+    first, last = window.test
+    days = np.arange(first, last + 1)
+    days = days if first <= day <= last else days - first + window.first
+    if day not in days:
+        raise ValueError("the day of the control lies neither in the test year nor in the first year of training")
+    return days
 
 
 class Garbled(Plain):
@@ -279,13 +303,25 @@ def gru_year(year: Year, blocks: Sequence[int], garbled: int | None = None, sett
     return fitted, gru_on(year.store, fitted, year.test_days, year.device, settings)
 
 
-def gru_twice(store: Store, known: Mapping[str, np.ndarray], fitted: nets.Fitted, day: int, device: str, settings: nets.GruSettings = nets.GruSettings()) -> None:
-    """Control 3 for the GRU. ``known``: the bars of the 60 sessions that end with ``day``, from the data of that day."""
-    last = nets.LOOK_BACK - 1
+def gru_twice(year: Year, known: Mapping[str, np.ndarray], fitted: nets.Fitted, raw: torch.Tensor, day: int, settings: nets.GruSettings = nets.GruSettings()) -> int:
+    """Control 3 for the GRU: the day alone, and the day within as many sessions as the stored ``raw`` was made from, every other number drawn at random.
+
+    ``known``: the bars of the 60 sessions that end with ``day``, from the data of that day. Returned is on how many stocks the day alone gives other bits than the year; that decides nothing."""
+    store, last, when = year.store, nets.LOOK_BACK - 1, year.store.sessions[day].date()
     if any(x.shape[1] != last + 1 for x in known.values()):
         raise ValueError("the bars of the control are not those of 60 sessions")
-    if not torch.equal(gru_on(store, fitted, np.array([day]), device, settings), nets.score_gru(fitted, nets.Bars(known, device), [last], settings)):
-        raise ValueError(f"control 3: from what was known on {store.sessions[day].date()} the score of the GRU is another one")
+    alone = gru_on(store, fitted, np.array([day]), year.device, settings)
+    if not torch.equal(alone, nets.score_gru(fitted, nets.Bars(known, year.device), [last], settings)):
+        raise ValueError(f"control 3: from what was known on {when} the score of the GRU is another one")
+    days, draw = beside(year.window, day), np.random.default_rng(day)
+    at, (fields, start) = int(day - days[0]), bars(store, int(days[0]), int(days[-1]))
+    stored = (raw if day in year.test_days else gru_on(store, fitted, days, year.device, settings))[:, at]
+    for name, x in fields.items():
+        x[:] = _drawn_from(x, x.shape, draw)
+        x[:, day - start - last:day - start + 1] = known[name]
+    if not torch.equal(stored, nets.score_gru(fitted, nets.Bars(fields, year.device), days - start, settings)[:, at]):
+        raise ValueError(f"control 3: in arrays as long as the stored ones the score of the GRU on {when} is another one")
+    return int((alone[:, 0] != stored).sum())
 
 
 def gru_on(store: Store, fitted: nets.Fitted, days: np.ndarray, device: str, settings: nets.GruSettings = nets.GruSettings()) -> torch.Tensor:
@@ -295,44 +331,93 @@ def gru_on(store: Store, fitted: nets.Fitted, days: np.ndarray, device: str, set
 
 @dataclass(frozen=True)
 class Twice:
-    """Control 3 on one day: the features as they are stored and as they come out again from what was known then, features x stocks x 1."""
+    """Control 3 on one day: the features as they are stored and as they come out again from what was known then, features x stocks x 1, both computed for the day alone."""
     day: str
     stored: torch.Tensor
     again: torch.Tensor
+    place: int | None = None                     # of the day in the test year; none where no book is scored on it
+    together: torch.Tensor | None = None         # from what was known then as well, computed in arrays as long as the stored ones
+
+
+def twice_on(year: Year, day: int, alone: torch.Tensor, together: torch.Tensor) -> tuple[Twice, dict]:
+    """Control 3 for the inputs of one session. ``alone``: all of them, from what was known on its evening; ``together``: 戊 once more, computed with the other sessions of ``beside``.
+
+    The latter have the very bits that the study reads, or nothing goes on. What the day alone gives instead is only told."""
+    days, own, when = beside(year.window, day), len(together), str(year.store.sessions[day].date())
+    at, within, stored = int(day - days[0]), day in year.test_days, year.on(np.array([day]))
+    read = year.test[:, :, [at]] if within else torch.cat([own_features(year.store, int(days[0]), int(days[-1]), 1, year.texts, year.device)[:, :, [at]], stored[own:]])
+    now = torch.cat([together, alone[own:]])
+    if other := (read != now).any((1, 2)).nonzero()[:, 0].tolist():
+        raise ValueError(f"control 3: in arrays as long as the stored ones these inputs of {when} are not what was known then: {other}")
+    differ = (read != stored)
+    return Twice(when, stored, alone, at if within else None, now), {"cells": int(differ.sum()), "inputs": int(differ.any((1, 2)).sum()), "largest": float((read - stored).abs().max())}
+
+
+def _then_unknown(x: torch.Tensor, at: int) -> torch.Tensor:
+    """``x`` with random numbers on every day after ``at``, in place."""
+    draw, later = torch.Generator(x.device).manual_seed(at), x[..., at + 1:]
+    later.random_(0, 2, generator=draw) if x.dtype == torch.bool else later.uniform_(-0.5, 0.5, generator=draw)
+    return x
+
+
+def _and_days(x: torch.Tensor, which: torch.Tensor, more: Sequence[torch.Tensor]) -> torch.Tensor:
+    """The features ``which`` of ``x`` and, behind its days, of the single days ``more``."""
+    if not more:
+        return _of(x, which)
+    out = torch.empty((len(which), x.shape[1], x.shape[2] + len(more)), dtype=x.dtype, device=x.device)
+    for n, feature in enumerate(which.tolist()):                                   # one at a time: x is not in memory three times
+        out[n] = torch.cat([x[feature], *(one[feature] for one in more)], dim=1)
+    return out
 
 
 def year_scores(year: Year, out_of_gru: torch.Tensor, settings: nets.Settings, blocks: Sequence[int], models: Mapping[str, Model] = MODELS, garbled: int | None = None,
                 twice: Sequence[Twice] = ()) -> tuple[dict[str, np.ndarray], dict]:
     """The score of every model on every session of the test year, and the ranks of the main model's four learners as ``main_ridge`` and so on.
 
-    ``twice``: days on which every fitted model of ``main`` is asked for both versions of the inputs; other bits stop the study.
+    ``twice``: days on which every fitted model of ``main`` is asked for both versions of the inputs, and every model for its score once more in an array of the whole year
+    that ends, as far as anybody knew, with that day; other bits stop the study.
     """
     there = torch.tensor(np.asarray(year.store["universe"][:, year.test_days]), device=year.device)
     rows, out, story = rows_of(year.target, year.days, year.exits, blocks, garbled), {}, {}
-    known: dict[str, torch.Tensor] = {}
+    within, n = [t for t in twice if t.place is not None], len(year.test_days)
+    every: list[dict[str, torch.Tensor]] = []                                      # what the learners say of the test year, and what they say once more for each day of ``within``
+    of_main = every
     for name, model in models.items():
         plain, whole = year.columns(model, False), year.columns(model, True)
         if name == "no_nets" and MAIN in models:                                   # the same two learners on the same inputs
-            raw = {k: known[k] for k in (RIDGE, TREES)}
+            every = [{k: raw[k] for k in (RIDGE, TREES)} for raw in of_main]
         else:
             weights = ridge(year.train[plain], year.target)
             asked = twice if name == MAIN else ()
-            x, days = _of(year.train, whole), [_of(year.test, whole), *(v[whole] for t in asked for v in (t.stored, t.again))]
-            grown = forest(x, year.target, torch.cat(days, dim=2) if asked else days[0])
-            raw = {RIDGE: line(weights, year.test[plain]), TREES: grown[:, :len(year.test_days)]}
+            x, days = _of(year.train, whole), _and_days(year.test, whole, [*(v for t in asked for v in (t.stored, t.again)), *(t.together for t in within)])
+            grown, test = forest(x, year.target, days), days[:, :, :n]
+            every = [{RIDGE: line(weights, year.test[plain]), TREES: grown[:, :n]}]
             story[name] = {"features": len(plain)}
             if model.nets:
                 fitted = small_net(x, rows, settings)
-                raw |= {SMALL: nets.score_small(fitted, days[0]), GRU: out_of_gru}
+                every[0] |= {SMALL: nets.score_small(fitted, test), GRU: out_of_gru}
                 story[name][SMALL] = fitted.story
-                for n, t in enumerate(asked):
-                    both = [(line(weights, v[plain]), grown[:, len(year.test_days) + 2 * n + k:][:, :1], nets.score_small(fitted, v[whole])) for k, v in enumerate((t.stored, t.again))]
-                    if differ := [learner for learner, a, b in zip(LEARNERS, *both) if not torch.equal(a, b)]:
-                        raise ValueError(f"control 3: from what was known on {t.day} the score is another one: {differ}")
-            del x, days
+            for k, t in enumerate(asked):
+                both = [{RIDGE: line(weights, v[plain]), TREES: grown[:, [n + 2 * k + i]], SMALL: nets.score_small(fitted, v[whole])} for i, v in enumerate((t.stored, t.again))]
+                if differ := [learner for learner, a in both[0].items() if not torch.equal(a, both[1][learner])]:
+                    raise ValueError(f"control 3: from what was known on {t.day} the score is another one: {differ}")
+                if t.place is not None:                                            # only told
+                    story[name].setdefault("stocks with other bits when the day is computed alone", {})[t.day] = {learner: int((a[:, 0] != every[0][learner][:, t.place])[there[:, t.place]].sum()) for learner, a in both[0].items()}
+            for k, t in enumerate(within):                                         # in the place of the features of the year, which the scores above were made from
+                test[:, :, t.place] = t.together[whole, :, 0]
+                _then_unknown(test, t.place)
+                trees_ = grown[:, :n].clone()
+                trees_[:, t.place] = grown[:, n + 2 * len(asked) + k]
+                every.append({RIDGE: line(weights, test[:len(plain)].contiguous()), TREES: _then_unknown(trees_, t.place)})
+                if model.nets:                                                     # of the GRU ``gru_twice`` has shown the day itself
+                    every[-1] |= {SMALL: nets.score_small(fitted, test), GRU: _then_unknown(out_of_gru.clone(), t.place)}
+            del x, days, test
         if name == MAIN:
-            known = raw
-        ranks, score = mean_rank(raw, there)
+            of_main = every
+        (ranks, score), *again = (mean_rank(raw, _then_unknown(there.clone(), t.place) if t else there) for raw, t in zip(every, (None, *within)))
+        for t, (own, mean) in zip(within, again):
+            if differ := [what for what, a, b in (*((learner, ranks[learner], own[learner]) for learner in ranks), ("the mean", score, mean)) if not torch.equal(a[:, t.place], b[:, t.place])]:
+                raise ValueError(f"control 3: in arrays of the whole year the score of {name} from what was known on {t.day} is another one: {differ}")
         out[name] = score.cpu().numpy()
         if name == MAIN:
             out |= {f"{MAIN}_{learner}": r.cpu().numpy() for learner, r in ranks.items()}
@@ -354,5 +439,5 @@ def as_the_first_round(store: Plain, year: int, texts: Sequence[str], before: Ma
     return found
 
 
-__all__ = ["GRU", "Garbled", "HORIZONS", "Known", "LEARNERS", "MAIN", "MODELS", "Model", "Plain", "RIDGE", "Rows", "SMALL", "TREES", "Twice", "Year", "as_the_first_round", "bars", "blind_to_late_labels", "forest", "gru", "gru_on",
-           "gru_twice", "gru_year", "line", "mean_rank", "own_features", "rank_target", "ridge", "rows_of", "small_net", "year_scores"]
+__all__ = ["GRU", "Garbled", "HORIZONS", "Known", "LEARNERS", "MAIN", "MODELS", "Model", "Plain", "RIDGE", "Rows", "SMALL", "TREES", "Twice", "Year", "as_the_first_round", "bars", "beside", "blind_to_late_labels", "forest", "gru", "gru_on",
+           "gru_twice", "gru_year", "line", "mean_rank", "own_features", "rank_target", "ridge", "rows_of", "small_net", "twice_on", "year_scores"]

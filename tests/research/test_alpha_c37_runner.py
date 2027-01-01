@@ -1047,6 +1047,67 @@ def test_what_python_or_a_named_library_opens_is_refused_or_written_down(opened)
     assert before == (pyarrow.parquet.read_table, pyarrow.dataset.dataset, polars.read_parquet, polars.scan_parquet)
 
 
+@pytest.fixture
+def first_round(tmp_path, monkeypatch):
+    """A first round of one year in a folder of its own, beside what stays closed."""
+    made, folder, texts = world.study(tmp_path / "first/store"), tmp_path / "first", ["rank(ts_mean(ret1, 5))"]
+    for name in ("y60", "exit60"):
+        (made.folder / f"{name}.npy").unlink()
+    first.keep_json(folder / "sealed/found/2019.json", {"main": {"accepted": [{"text": t} for t in texts]}})
+    scores = steps.scores(steps.Training(steps.Store(made.folder), 2019, "cpu"), {"main": texts})
+    for name in ("sealed/lists/main_0.parquet", "sealed/attempt1/main_0_8/nav.parquet"):
+        first.keep(folder / name, lambda p: p.write_text("closed"))
+    first.keep(tmp_path / "data/inputs.parquet", lambda p: p.write_text("closed"))
+    monkeypatch.setattr(runner, "TEST_YEARS", (2019,))
+    monkeypatch.setattr(first, "DATA", tmp_path / "data")
+
+    def run(scores=scores, out="again"):
+        with open(folder / "sealed/scores.npz", "wb") as file:
+            np.savez(file, **scores)
+        (folder / "sealed/scores").mkdir(exist_ok=True)
+        (folder / "sealed/scores.npz").replace(folder / "sealed/scores/2019.npz")
+        with pytest.raises(SystemExit) as ended:
+            runner.main(["first-again", "--first", str(folder), "--out", str(tmp_path / out), "--device", "cpu"])
+        return ended.value.code, first.read_json(tmp_path / out / "first_again.json")
+
+    return run, folder, scores, monkeypatch
+
+
+def test_control_1_by_itself_says_one_word_a_year(first_round, capfd):
+    run, folder, scores, _ = first_round
+    code, said = run()
+    assert code == 0 and said["years"] == {"2019": "same"} and capfd.readouterr().out == "2019 same\n"
+    assert said["commit"] == first.current_git_hash() and said["code"] == runner.learned_by()
+    assert set(said["files"]) == {*(f"store/{path.name}" for path in (folder / "store").iterdir()), "sealed/found/2019.json", "sealed/scores/2019.npz"}
+    code, said = run({**scores, "ridge": -scores["ridge"]}, "other")
+    assert code == 5 and said["years"] == {"2019": "another"} and capfd.readouterr() == ("2019 another\n", "")                 # and no figure anywhere
+    assert set(said) == {"commit", "code", "device", "card", "versions", "first round", "files", "years"}
+
+
+def test_control_1_by_itself_opens_nothing_of_this_round_and_no_book(first_round, tmp_path):
+    run, folder, _, patch = first_round
+    whole, also = model.as_the_first_round, (tmp_path / "ledger.jsonl", tmp_path / "audits/another_round/verdict.json")
+    patch.setattr(first, "LEDGER", also[0])
+    patch.setattr(earlier, "FIRST", tmp_path / "audits/alpha_c33_run")
+    for path in also:
+        first.keep(path, lambda p: p.write_text("closed"))
+    for closed in (folder / "sealed/lists/main_0.parquet", folder / "sealed/attempt1/main_0_8/nav.parquet", tmp_path / "data/inputs.parquet", *also):
+        patch.setattr(model, "as_the_first_round", lambda *given: [closed.read_bytes(), whole(*given)][1])
+        with pytest.raises(PermissionError, match="not to be opened"):
+            run(out=f"out_{closed.name}")
+
+    def stops(*given):
+        raise ValueError("a stock of the universe has no output")
+
+    patch.setattr(model, "as_the_first_round", stops)
+    with pytest.raises(ValueError, match="has no output"):                                # that is no answer to the question
+        run(out="stopped")
+    assert not (tmp_path / "stopped/first_again.json").exists()
+    for out in (folder / "sealed/new", tmp_path, folder):
+        with pytest.raises(runner.guard.Refused):
+            runner.main(["first-again", "--first", str(folder), "--out", str(out)])
+
+
 def test_the_calibration_closes_labels_ledger_and_every_audit_folder(tmp_path, monkeypatch):
     made = []
 
@@ -1098,7 +1159,7 @@ def built(tmp_path_factory):
         patch = SimpleNamespace(setattr=put)
         patch.setattr(inputs, "STATE_HISTORY", 200)
         made = world.study(folder / "first/store")
-        days = {str(made.sessions[made.windows[2019].test[0] + n].date()).replace("-", ""): 2019 for n in (-170, 60)}
+        days = {str(made.sessions[made.windows[2019].test[0] + n].date()).replace("-", ""): 2019 for n in (-320, 60)}
         for name in ("y60", "exit60"):
             (folder / "out/store").mkdir(parents=True, exist_ok=True)
             shutil.move(made.folder / f"{name}.npy", folder / f"out/store/{name}.npy")
@@ -1163,7 +1224,7 @@ def test_the_small_study_leaves_the_runner_as_it_was(built):
 def test_the_steps_leave_their_controls_and_scores(small):
     study, out, days, _ = small
     found = first.read_json(out / "sealed/found/2019.json")
-    assert set(found["control 1"]) == {"main", "ridge"} and found["control 3"] == list(days) and all(found["control 6"].values()) and set(found["fits"]) == set(model.MODELS) - {"no_nets"}
+    assert set(found["control 1"]) == {"main", "ridge"} and found["control 3"]["compared with what the study reads"] == [str(pd.Timestamp(day).date()) for day in days] and all(found["control 6"].values()) and set(found["fits"]) == set(model.MODELS) - {"no_nets"}
     assert all(first.read_json(out / "sealed/gru/2019.json")["control 6"].values())
     with np.load(out / "sealed/scores/2019.npz") as own:
         assert set(own.files) == {*model.MODELS, *(f"main_{learner}" for learner in model.LEARNERS)}
@@ -1173,6 +1234,30 @@ def test_the_steps_leave_their_controls_and_scores(small):
     study().make_second(2019)                                                            # every model a second time
     with np.load(out / "sealed/second/2019.npz") as again, np.load(out / "sealed/scores/2019.npz") as own:
         assert all(np.array_equal(own[name], again[name]) for name in own.files) and set(again.files) - set(own.files) == {"gru"}
+
+
+def test_control_3_is_computed_in_arrays_of_the_whole_year(small, tmp_path, monkeypatch):
+    """With formulas that depend on the length of their arrays, as on the card: the year passes, and a day before the tests too; what the day alone gives is told and stops nothing."""
+    _, out, days, _ = small
+    study = lambda: small[0](out=tmp_path / "out")
+    shutil.copytree(out, tmp_path / "out")
+    ranks = model.formula_ranks
+    monkeypatch.setattr(model, "formula_ranks", lambda engine, texts: ranks(engine, texts) + engine.universe.shape[1] / 2 ** 14)
+    monkeypatch.setattr(model, "as_the_first_round", lambda *given: {})
+    for day in days:
+        study().make_known(int(day))
+    study().make_gru(2019)
+    study().make_year(2019)
+    alone = first.read_json(tmp_path / "out/sealed/found/2019.json")["control 3"]["what the day computed alone gives instead"]
+    assert set(alone) == set(days) and all(one["inputs"] == 1 and one["cells"] == world.STOCKS and one["largest"] > 0 for one in alone.values())
+    assert first.read_json(tmp_path / "out/sealed/gru/2019.json")["stocks with other bits when the day is computed alone"] == dict.fromkeys(days, 0)
+    known, file = {}, tmp_path / f"out/sealed/known/{list(days)[1]}.npz"
+    with np.load(file) as stored:
+        known |= stored
+    assert known["together"].shape == known["features"][:world.FACTORS + 1].shape and (known["together"] != known["features"][:world.FACTORS + 1]).any()
+    np.savez(file, **known | {"together": known["features"][:world.FACTORS + 1]})
+    with pytest.raises(ValueError, match="as long as the stored ones these inputs"):
+        study().make_year(2019)
 
 
 def test_two_whole_fits_of_a_rehearsal_are_compared(small, monkeypatch, capfd):
@@ -1376,24 +1461,9 @@ def test_the_notices_are_asked_for_only_when_an_item_of_them_takes_part(proofs, 
     monkeypatch.setattr(runner, "named", lambda: own | {name: (Path(name), "0") for name in ("gates, notices", "gates, notice classes", "notices of 丁")})
     monkeypatch.setattr(runner.files, "notices_open", lambda verdict, classes, table, items: asked.append((str(verdict), str(classes), str(table), items)) or ["shut"])
     monkeypatch.setattr(runner, "switches", lambda: on)
-    proofs.part["files"] = {"notices": {"file": "n.parquet", "sha256": "1" * 64}}
-    proofs.part["gates"] = {"notices": {"file": "verdict.json", "sha256": "2" * 64}, "notice classes": {"file": "read.json", "sha256": "3" * 64}}
-    proofs.part["items"] = {item: {"on": item == "inquiry", "evidence": "n_gates.json"} for item in inputs.NOTICES}
-    said = {"table": {"sha256": "1" * 64}, "verdict": {"sha256": "2" * 64}, "notice classes": {"sha256": "3" * 64}, "items": {"inquiry": {"passed": True}, "investigation": {"passed": False}}}
-
-    def ask(content):
-        first.keep_json(proofs.data / "n_gates.json", content)
-        return runner.shut_gates()
-
-    assert ask(said) == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
-    why = "the gates of inquiry: its evidence"                                                  # its own evidence besides, and about each of the three files
-    assert ask({**said, "items": {"inquiry": {"passed": False}, "investigation": {"passed": True}}}) == [f"{why} does not say that it has passed", "shut"]
-    for part in ("table", "verdict", "notice classes"):
-        for other in ({"sha256": "4" * 64}, {"sha256": None}, {}, None):
-            assert ask({**said, part: other}) == [f"{why} is about another {part} than {runner.TAKES_PART.name} names", "shut"]
-    assert len(ask([])) == 5
-    on["inquiry"], asked[:] = False, []
-    assert runner.shut_gates() == [] == asked
+    assert runner.shut_gates() == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
+    on["inquiry"] = False
+    assert runner.shut_gates() == [] and len(asked) == 1
 
 
 def test_an_item_of_the_shareholders_takes_part_only_with_its_own_gates(proofs, monkeypatch):
@@ -1409,7 +1479,7 @@ def test_an_item_of_the_shareholders_takes_part_only_with_its_own_gates(proofs, 
     failed = [f"the gates of {name}: its evidence does not say that it has passed"]
     for passed in ({"passed": False}, {"passed": "yes"}, {}, None):
         assert ask({**said, "items": {**said["items"], name: passed}}) == failed
-    about = f"its evidence is about another table than {runner.TAKES_PART.name} names"
+    about = "its evidence is about another table than the holders of 丁"
     assert ask({**said, "table": {"sha256": "2" * 64}}) == [f"the gates of {item}: {about}" for item in (name, other)]
     for unrelated in ({"passed": True, "gates": {}}, [1], {}):
         assert len(ask(unrelated)) == 4

@@ -47,7 +47,8 @@ def _scores(store, own, garbled=None, models=("main",), **more):
 
 @pytest.fixture(scope="module")
 def whole(made):
-    return _scores(made[0], made[1], models=tuple(model.MODELS))
+    out, fitted = _scores(made[0], made[1], models=tuple(model.MODELS))
+    return out, fitted, model.gru_on(made[0], fitted, _year(*made[:2]).test_days, "cpu", TINY)
 
 
 def test_the_window_ends_with_its_last_whole_label(made):
@@ -220,28 +221,120 @@ def test_a_score_knows_nothing_of_the_days_after_it(made, whole, tmp_path):
     assert np.abs(out["main"][:, 41:] - whole[0]["main"][:, 41:]).max() > 0.1
 
 
-def test_control_3_asks_the_fitted_models_twice(made, whole, tmp_path):
+ALONE = "stocks with other bits when the day is computed alone"
+
+
+@pytest.fixture(scope="module")
+def evening(made, tmp_path_factory):
+    """What was known on the evening of a day of the test year: its features, 戊 computed in arrays of the whole year, and its bars."""
     store, own, sources, _ = made
-    day = store.windows[2019].test[0] + 60
-    year, cut = _year(store, own), world.cut(store, day, library=world.values(store, day, tmp_path / "values.parquet"))
+    day, path = store.windows[2019].test[0] + 60, tmp_path_factory.mktemp("evening") / "values.parquet"
+    cut = world.cut(store, day, library=world.values(store, day, path))
     x, states, differ = inputs.as_known_on(day, own, cut, world.tables(store, day), world.known(sources, store.sessions[day]), world.ON)
     assert differ == []
-    stored = year.on(np.array([day]))
-    first = model.own_features(cut, day, day, 1, TEXTS, "cpu")
-    again = torch.cat([first, torch.tensor(x), torch.tensor(states)])
-    fine = model.Twice("a day", stored, again)
-    out, _ = _scores(store, own, twice=[fine])
-    assert _bits(out, whole[0], ["main"])
-    bars = model.bars(cut, day, day)[0]
-    model.gru_twice(store, bars, whole[1], day, "cpu", TINY)
-    with pytest.raises(ValueError, match="of the GRU is another one"):
-        model.gru_twice(store, bars | {"high": bars["high"] * 1.01}, whole[1], day, "cpu", TINY)
-    other = again.clone()
+    alone = torch.cat([model.own_features(cut, day, day, 1, TEXTS, "cpu"), torch.tensor(x), torch.tensor(states)])
+    return day, alone, lambda texts=TEXTS: _together(store, day, cut.ranks, texts), model.bars(cut, day, day)[0], cut
+
+
+def _together(store, day, ranks, texts):
+    days, longer = model.beside(store.windows[2019], day), model.Known(store, day, world.fields(store, day), ranks, beyond=5)
+    return model.own_features(longer, int(days[0]), int(days[-1]), 1, texts, "cpu")[:, :, [day - days[0]]]
+
+
+def test_control_3_asks_the_fitted_models_twice(made, whole, evening):
+    store, own, _, _ = made
+    day, alone, together, bars, cut = evening
+    year = _year(store, own)
+    fine, said = model.twice_on(year, day, alone, together())
+    assert fine.place == 60 and said == {"cells": 0, "inputs": 0, "largest": 0}                        # a processor rounds alike
+    out, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])
+    assert story["main"][ALONE] == {fine.day: {"ridge": 0, "trees": 0, "small": 0}}
+    assert _bits(out, whole[0], ["main"])                                                              # and what was asked beside leaves the scores as they are
+    assert model.gru_twice(year, bars, whole[1], whole[2], day, TINY) == 0
+    with pytest.raises(ValueError, match="what was known on .* of the GRU is another one"):
+        model.gru_twice(year, bars | {"high": bars["high"] * 1.01}, whole[1], whole[2], day, TINY)
+    other = alone.clone()
     other[0] = -other[0]
-    with pytest.raises(ValueError, match="control 3: from what was known on a day.*ridge"):
-        _scores(store, own, twice=[fine, model.Twice("a day", stored, other)])
+    with pytest.raises(ValueError, match="control 3: from what was known on 20.* the score is another one.*ridge"):
+        _scores(store, own, twice=[fine, model.Twice(fine.day, fine.stored, other)])
     with pytest.raises(ValueError, match="not those of 60 sessions"):
-        model.gru_twice(store, model.bars(cut, day - 1, day)[0], whole[1], day, "cpu", TINY)
+        model.gru_twice(year, model.bars(cut, day - 1, day)[0], whole[1], whole[2], day, TINY)
+
+
+def test_control_3_takes_arrays_as_long_as_those_the_books_are_scored_from(made, whole, evening, monkeypatch):
+    """On the card a formula has other last bits in arrays of another length. Here it has, on a processor: what is computed for the day alone is then another number and only told, and arrays
+    that are one session short stop the study."""
+    store, own, _, _ = made
+    day, _, together, bars, cut = evening
+    ranks, gru = model.formula_ranks, nets.score_gru
+    monkeypatch.setattr(model, "formula_ranks", lambda engine, texts: ranks(engine, texts) + engine.universe.shape[1] / 2 ** 14)
+    monkeypatch.setattr(nets, "score_gru", lambda fitted, own, days, *more: gru(fitted, own, days, *more) + own.x.shape[2] / 2 ** 14)
+    year = _year(store, own)
+    alone = torch.cat([model.own_features(cut, day, day, 1, TEXTS, "cpu"), evening[1][world.FACTORS + len(TEXTS):]])
+    fine, said = model.twice_on(year, day, alone, together())
+    assert said["inputs"] == len(TEXTS) and said["largest"] > 0
+    _, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])
+    assert story["main"][ALONE][fine.day]["ridge"] == int(np.asarray(store["universe"][:, day]).sum())
+    raw = model.gru_on(store, whole[1], year.test_days, "cpu", TINY)
+    assert model.gru_twice(year, bars, whole[1], raw, day, TINY) == world.STOCKS
+    monkeypatch.setattr(model, "beside", lambda window, day, all_=model.beside: all_(window, day)[:-1])
+    with pytest.raises(ValueError, match="as long as the stored ones these inputs"):
+        model.twice_on(year, day, alone, together())
+    with pytest.raises(ValueError, match="as long as the stored ones the score of the GRU"):
+        model.gru_twice(year, bars, whole[1], raw, day, TINY)
+
+
+def test_control_3_sees_a_later_day(made, whole, evening, monkeypatch):
+    """A formula, a learner or the GRU that looks one session ahead looks at nothing when the day is the last of its arrays; here the next one holds random numbers."""
+    store, own, _, _ = made
+    day, alone, together, bars, _ = evening
+    year, late = _year(store, own), lambda x: x + torch.cat([x[..., 1:], x[..., -1:]], dim=-1)
+    fine, _ = model.twice_on(year, day, alone, together())
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "formula_ranks", lambda engine, texts, ranks=model.formula_ranks: late(ranks(engine, texts)))
+        other = _year(store, own)
+        with pytest.raises(ValueError, match="as long as the stored ones these inputs"):
+            model.twice_on(other, day, alone, together())
+    for where, name in ((model, "line"), (nets, "score_small")):
+        with monkeypatch.context() as patch:
+            patch.setattr(where, name, lambda fitted, x, plain=getattr(where, name): late(plain(fitted, x)))
+            with pytest.raises(ValueError, match="in arrays of the whole year the score of main"):
+                _scores(store, own, twice=[fine])
+    for ranks in (lambda x, there, plain=model.centred_ranks: tuple(late(a) for a in plain(x, there)),
+                  lambda x, there, plain=model.centred_ranks: (plain(x, there)[0] + late(there.float()), there)):                # the ranks of the next day, or who is scored on it
+        with monkeypatch.context() as patch:
+            patch.setattr(model, "centred_ranks", ranks)
+            with pytest.raises(ValueError, match="in arrays of the whole year the score of main"):
+                _scores(store, own, twice=[fine])
+    with monkeypatch.context() as patch:
+        patch.setattr(nets, "score_gru", lambda *given, plain=nets.score_gru: late(plain(*given)))
+        raw = model.gru_on(store, whole[1], year.test_days, "cpu", TINY)
+        with pytest.raises(ValueError, match="as long as the stored ones the score of the GRU"):
+            model.gru_twice(year, bars, whole[1], raw, day, TINY)
+
+
+def test_control_3_asks_every_model_and_each_learner(made, evening):
+    store, own, _, _ = made
+    day, alone, together, _, _ = evening
+    year = _year(store, own)
+    fine, _ = model.twice_on(year, day, alone, together())
+    wrong = model.Twice(fine.day, fine.stored, fine.again, fine.place, -fine.together)
+    for name, one in model.MODELS.items():
+        learners = ".*".join(model.LEARNERS[:3] if one.nets else model.LEARNERS[:2])                  # the GRU has a control of its own
+        with pytest.raises(ValueError, match=f"the score of {name} from what was known .*{learners}.*the mean"):
+            _scores(store, own, models=[name], twice=[wrong])
+    scored, _ = _scores(store, own, models=list(model.MODELS), twice=[fine])
+    assert set(model.MODELS) < set(scored)
+
+
+def test_a_day_before_the_tests_has_a_year_of_training_beside_it(made):
+    window = made[0].windows[2019]
+    first, last = window.test
+    assert list(model.beside(window, first)) == list(model.beside(window, last)) == list(range(first, last + 1))
+    early = model.beside(window, window.first + 9)
+    assert early[0] == window.first and len(early) == last - first + 1
+    with pytest.raises(ValueError, match="neither in the test year"):
+        model.beside(window, window.first - 1)
 
 
 def test_the_store_of_the_control_ends_on_its_day_and_knows_no_label(made, tmp_path):
@@ -258,5 +351,16 @@ def test_the_store_of_the_control_ends_on_its_day_and_knows_no_label(made, tmp_p
     for one, days in ((known, [day]), (world.cut(store, day, library=world.values(store, day, tmp_path / "v.parquet")), [day - 1])):
         with pytest.raises(ValueError, match="on the day of the control alone"):                      # never the first round's own ranks
             one.library(np.array(days))
+    ranks = world.cut(store, day, library=world.values(store, day, tmp_path / "v.parquet")).ranks
+    longer = model.Known(store, day, world.fields(store, day, (5,)), ranks, beyond=5)                       # the same up to the day, and then as many sessions as the study has, of random numbers
+    for name in ("close", "universe", "industry", "market_ret1"):
+        assert longer[name].dtype == known[name].dtype and longer[name].shape == store[name].shape
+        np.testing.assert_array_equal(longer[name][:, :day + 1], known[name])
+        assert (longer[name][:, day + 1:] != store[name][:, day + 1:]).any()
+    got = longer.library(np.arange(day - 2, day + 3))
+    np.testing.assert_array_equal(got[:, :, 2], ranks[:, :, 0])
+    assert np.abs(got).max() <= 0.5 and not np.isin(got[:, :, 3], store.library(np.array([day + 1]))[:, :, 0]).all()
+    with pytest.raises(ValueError, match="on the day of the control alone"):
+        longer.library(np.array([day + 1]))
     with pytest.raises(ValueError, match="do not end"):
         model.Known(store, day - 1, world.fields(store, day))

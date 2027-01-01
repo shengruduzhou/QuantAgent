@@ -41,7 +41,9 @@ refresh_evidence calendar          # first: the ST register below reads it
 # table by default; a failed refresh keeps the previous one, whose as-of date
 # then makes the catch-up refuse sessions it does not cover. The register needs
 # www.szse.cn, which at times refuses this machine (2026-12-23): while a source
-# does not answer (rc 75), ask again every half hour. The last attempt must have
+# does not answer (rc 75), ask again every half hour. cninfo refuses too, since
+# 2026-12-30, with an answer (rc 77): that is not asked again before the next day,
+# and the backup below needs cninfo as well. The last attempt must have
 # ended by ST_DEADLINE: one day's fetch takes ~7 h and has to finish before 16:30.
 ST_LOG=runtime/data/u0/pit/_st_announcements/refresh.log
 ST_RETRY_WAIT=${ST_RETRY_WAIT:-1800}

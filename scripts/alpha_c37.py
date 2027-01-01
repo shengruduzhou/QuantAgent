@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Runner of ALPHA_C37, the hybrid model (docs/research/preregistrations/ALPHA_C37_preregistration.md).
 
+  first-again  control 1 by itself before the registration, by the very program of it: for each year "same" or "another", and no figure. It opens the store, the formulas
+             and the scores of the first round and nothing of this one
   calibrate  before the registration, on made-up labels alone (section 9): the settings of the small net, the time on the card, control 2
   pin        after the verdict of the first round: write down which of its files this round reads, with their sha256
   check      say what keeps the study from running
@@ -15,7 +17,9 @@ known by 22:00 of that day. They are ranked here within that day's universe, mus
 included, and are what the stored models score a second time. The result files name every column, the hashes of builder, inputs and
 outputs, and the cells compared; a missing column, or a hash that is not the registered one, stops the study." It shows that nobody looks
 ahead; it does not show that the rows of the panel were never revised. 甲 is treated in the same way (his second reading). The gates of the tables
-of 甲 and 乙 must have passed for the very files that are read.
+of 甲 and 乙 must have passed for the very files that are read. Section 12 adds: the formulas of the first round, whose last bits on the card depend on how many sessions are
+computed together, and the GRU come out once more in arrays as long as the stored ones, random numbers on the sessions after the day; the inputs of the day must equal the stored
+ones cell by cell, and in the three test years the scores those of the books bit for bit. What the day computed alone gives instead is only told.
 
 Control 6: "For all seven years the features, the target, and each member's rows with the target values on them are built from the garbled
 labels and must equal the study's own bit for bit. The number of garbled labels is recorded, separately for exits after the cutoff and for
@@ -177,18 +181,18 @@ def shut_gates() -> list[str]:
     """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads, and those of the shareholders and of the notices for each item of them that takes part."""
     given, on = {name: path for name, (path, _) in named().items()}, [name for name in inputs.NOTICES if switches()[name]]
     found = [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"], files.GATES[name])]
-    for name in (*inputs.HOLDERS, *inputs.NOTICES):
+    for name in inputs.HOLDERS:
         if switches()[name]:
-            found += [f"the gates of {name}: {why}" for why in item_open(read_json(first.DATA / takes_part()["items"][name]["evidence"]), name)]
+            found += [f"the gates of {name}: {why}" for why in holders_open(read_json(first.DATA / takes_part()["items"][name]["evidence"]), name)]
     return found + (files.notices_open(given["gates, notices"], given["gates, notice classes"], given["notices of 丁"], on) if on else [])
 
 
-def item_open(said: object, name: str) -> list[str]:
-    """Why ``said``, what scripts/alpha_c37_item_gates.py wrote, does not let this item of the numbers of shareholders or of the notices take part."""
-    said, given = said if isinstance(said, dict) else {}, takes_part()
-    about = {"table": ("files", "holders")} if name in inputs.HOLDERS else {"table": ("files", "notices"), "verdict": ("gates", "notices"), "notice classes": ("gates", "notice classes")}
-    return ([] if ((said.get("items") or {}).get(name) or {}).get("passed") is True else ["its evidence does not say that it has passed"]) + [
-        f"its evidence is about another {part} than {TAKES_PART.name} names" for part, (kind, file) in about.items() if (said.get(part) or {}).get("sha256") != given[kind][file]["sha256"]]
+def holders_open(said: object, name: str) -> list[str]:
+    """Why ``said``, what scripts/alpha_c37_holder_gates.py wrote, does not let this item of the numbers of shareholders take part."""
+    said = said if isinstance(said, dict) else {}
+    one, table = (said.get("items") or {}).get(name) or {}, said.get("table") or {}
+    return ([] if one.get("passed") is True else ["its evidence does not say that it has passed"]) + (
+        [] if table.get("sha256") == takes_part()["files"]["holders"]["sha256"] else ["its evidence is about another table than the holders of 丁"])
 
 
 def other_builder(which: str) -> list[str]:
@@ -701,8 +705,11 @@ class Study(earlier.Study):
         x, states, differ = inputs.as_known_on(at, self.columns, known, now, files.sources_until(sources(), when), switches())
         if differ:
             raise ValueError(f"control 3: these inputs are not what was known on {when.date()}: {differ}")
-        features_ = np.concatenate([model.own_features(known, at, at, 1, self.texts(KNOWN[str(day)]), self.device).cpu().numpy(), x, states])
-        keep(self.kept / f"known/{day}.npz", lambda p: np.savez(p, features=features_, **model.bars(known, at, at)[0]))
+        year = KNOWN[str(day)]
+        features_ = np.concatenate([model.own_features(known, at, at, 1, self.texts(year), self.device).cpu().numpy(), x, states])
+        days, longer = model.beside(self.store.windows[year], at), model.Known(self.store, at, fields, ranks, GARBLED)        # the first round's columns once more, in arrays as long as those of the year
+        together = model.own_features(longer, int(days[0]), int(days[-1]), 1, self.texts(year), self.device)[:, :, [at - days[0]]].cpu().numpy()
+        keep(self.kept / f"known/{day}.npz", lambda p: np.savez(p, features=features_, together=together, **model.bars(known, at, at)[0]))
         keep_json(self.kept / f"known/{day}.json", {"cells of each input": int(universe.sum()), "inputs": len(features_), "library": said})
 
     def proven(self, which: str) -> Path:
@@ -719,11 +726,11 @@ class Study(earlier.Study):
     def make_gru(self, year: int) -> None:
         window = model.Year(self.store, year, [], None, self.device)
         garbled = model.blind_to_late_labels(window, GARBLED, self.chosen.gru_blocks, features=False)
-        fitted, raw = model.gru_year(window, self.chosen.gru_blocks)
+        (fitted, raw), alone = model.gru_year(window, self.chosen.gru_blocks), {}
         for day in (day for day, of in KNOWN.items() if of == year):
             with np.load(self.kept / f"known/{day}.npz") as known:
-                model.gru_twice(self.store, {name: known[name] for name in model.nets.BARS}, fitted, int(self.store.sessions.get_loc(pd.Timestamp(day))), self.device)
-        keep_json(self.kept / f"gru/{year}.json", {"control 6": garbled, "members": fitted.story})
+                alone[day] = model.gru_twice(window, {name: known[name] for name in model.nets.BARS}, fitted, raw, int(self.store.sessions.get_loc(pd.Timestamp(day))))
+        keep_json(self.kept / f"gru/{year}.json", {"control 6": garbled, "stocks with other bits when the day is computed alone": alone, "members": fitted.story})
         keep(self.kept / f"gru/{year}.npz", lambda p: np.savez(p, gru=raw.cpu().numpy()))
 
     def make_year(self, year: int) -> None:
@@ -734,14 +741,15 @@ class Study(earlier.Study):
             with np.load(before) as own:
                 said["control 1"] = model.as_the_first_round(self.store, year, texts, {name: own[name] for name in (MAIN, "ridge")}, self.device)
         window = model.Year(self.store, year, texts, self.columns, self.device)
-        said["control 6"], twice = model.blind_to_late_labels(window, GARBLED, self.chosen.small_blocks), []
+        said["control 6"], twice, alone = model.blind_to_late_labels(window, GARBLED, self.chosen.small_blocks), [], {}
         for day in (day for day, of in KNOWN.items() if of == year):
             with np.load(self.kept / f"known/{day}.npz") as known:
-                twice.append(model.Twice(day, window.on(np.array([self.store.sessions.get_loc(pd.Timestamp(day))])), torch.tensor(known["features"], device=self.device)))
+                one, alone[day] = model.twice_on(window, int(self.store.sessions.get_loc(pd.Timestamp(day))), *(torch.tensor(known[name], device=self.device) for name in ("features", "together")))
+                twice.append(one)
         with np.load(self.kept / f"gru/{year}.npz") as raw:
             of_gru = torch.tensor(raw["gru"], device=self.device)
         scores, story = model.year_scores(window, of_gru, self.chosen.small, self.chosen.small_blocks, twice=twice)
-        keep_json(self.kept / f"found/{year}.json", {"accepted by the first round": texts, **said, "control 3": [t.day for t in twice], "fits": story})
+        keep_json(self.kept / f"found/{year}.json", {"accepted by the first round": texts, **said, "control 3": {"compared with what the study reads": [t.day for t in twice], "what the day computed alone gives instead": alone}, "fits": story})
         keep(self.kept / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
 
     def refit(self, year: int, garbled: int | None, models: Mapping[str, model.Model]) -> dict[str, np.ndarray]:
@@ -928,14 +936,15 @@ class Study(earlier.Study):
 # -- before the registration ----------------------------------------------------------------------------------
 
 class Opened:
-    """What this process opens from now on. ``closed`` can not be opened at all, but for the features in ``store`` and what lies under ``own``; files under ``roots`` are written down.
+    """What this process opens from now on. ``closed`` can not be opened at all, but for the features in ``store``, what lies under ``own`` and the files ``but``; files under ``roots``
+    are written down.
 
     Files opened by Python are refused or recorded; a library that opens files itself is covered only where it is named here (``BY_THEMSELVES``), and only while the ``with`` lasts.
     """
     BY_THEMSELVES = (("pyarrow.parquet", "read_table"), ("pyarrow.dataset", "dataset"), ("polars", "read_parquet"), ("polars", "scan_parquet"))
 
-    def __init__(self, store: Path, own: Path, closed: Sequence[Path], roots: Sequence[Path]):
-        self.store, self.own, self.closed, self.roots, self.seen, self.on = store, own, (store.parent, *closed), (store, *roots), set(), False
+    def __init__(self, store: Path, own: Path, closed: Sequence[Path], roots: Sequence[Path], but: Sequence[Path] = ()):
+        self.store, self.own, self.closed, self.roots, self.but, self.seen, self.on = store, own, (store.parent, *closed), (store, *roots), frozenset(but), set(), False
         sys.addaudithook(lambda event, about: self.ask(about[0]) if event == "open" and self.on else None)                # stays until the process ends
 
     def __enter__(self) -> set[str]:
@@ -963,11 +972,37 @@ class Opened:
             return
         named = Path(os.path.abspath(os.fsdecode(what)))
         for path in {named, Path(os.path.realpath(named))}:                          # a link is what it leads to as well
-            fine = path.is_relative_to(self.own) or path.parent == self.store and not path.name.startswith(("y", "exit"))
+            fine = path in self.but or path.is_relative_to(self.own) or path.parent == self.store and not path.name.startswith(("y", "exit"))
             if not fine and any(path.is_relative_to(shut) or whole and shut.is_relative_to(path) for shut in self.closed):
                 raise PermissionError(f"not to be opened before the registration: {path}")
         if any(named.is_relative_to(root) for root in self.roots):
             self.seen.add(str(named))
+
+
+def first_again(args: argparse.Namespace) -> None:
+    """Control 1 for the seven years from the first round's folder alone. What is found is one word a year: a figure would say something about scores that nobody may know yet."""
+    folder, out = args.first.resolve(), args.out.resolve()
+    if out.exists() or out.is_relative_to(folder) or folder.is_relative_to(out):
+        raise guard.Refused("give a new folder that lies outside the first round as --out")
+    if folder == earlier.FIRST and (wrong := [name for name, digest in read_json(earlier.STORE).items() if hash_file(folder / "store" / name) != digest]):
+        raise guard.Refused(f"not the store the searches of the first round read: {wrong}")
+    sealed = {year: (folder / f"sealed/found/{year}.json", folder / f"sealed/scores/{year}.npz") for year in TEST_YEARS}
+    read, store, said = [*sorted((folder / "store").iterdir()), *(path for both in sealed.values() for path in both)], model.Plain(folder / "store", out / "nothing"), {}
+    about = {"commit": first.current_git_hash(), "code": learned_by(), **machine(args.device), "first round": str(folder), "files": {str(path.relative_to(folder)): hash_file(path) for path in read}}
+    with Opened(folder / "store", out, (first.DATA, first.LEDGER, earlier.FIRST.parent), (), read):
+        for year, (found, scores) in sealed.items():
+            with np.load(scores) as own:
+                before = {name: own[name] for name in (MAIN, "ridge")}
+            try:
+                model.as_the_first_round(store, year, [a["text"] for a in read_json(found)[MAIN]["accepted"]], before, args.device)
+                said[str(year)] = "same"
+            except ValueError as error:
+                if not str(error).startswith("control 1:"):
+                    raise
+                said[str(year)] = "another"
+            print(year, said[str(year)], flush=True)
+    keep_json(out / "first_again.json", {**about, "years": said})
+    raise SystemExit(0 if set(said.values()) == {"same"} else 5)
 
 
 def calibrate(args: argparse.Namespace) -> None:
@@ -1017,7 +1052,7 @@ def _calibrate(args: argparse.Namespace, opened: set[str]) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["calibrate", "pin", "check", "run", "twice", "after", "end", "step", "book"])
+    parser.add_argument("command", choices=["first-again", "calibrate", "pin", "check", "run", "twice", "after", "end", "step", "book"])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--first", type=Path, default=earlier.FIRST, help="folder of the first round")
     parser.add_argument("--calibration", type=Path, default=CALIBRATION, help="written by calibrate, read by all others")
@@ -1028,7 +1063,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--name", help="step or book, for the child processes")
     parser.add_argument("--made-from", type=Path, help="hashes the parent has computed, for the child processes")
     args = parser.parse_args(argv)
-    calibrate(args) if args.command == "calibrate" else getattr(Study(args), args.command)()
+    alone = {"first-again": first_again, "calibrate": calibrate}
+    alone[args.command](args) if args.command in alone else getattr(Study(args), args.command)()
 
 
 if __name__ == "__main__":

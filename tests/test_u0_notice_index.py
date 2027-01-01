@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests as ni_requests
 
 REPO = Path(__file__).resolve().parents[1]
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -33,7 +34,8 @@ class Answer:
 
 
 class FakeSite:
-    """100 pages at most, then page 1 again; a company list above 50 is ignored."""
+    """100 pages at most, then page 1 again; a company list above 50 is ignored; of two ids
+    of one code in a list only the later one counts."""
 
     def __init__(self, notices, listed=(), status=200):
         self.notices, self.listed, self.status, self.sent = notices, listed, status, []
@@ -51,8 +53,8 @@ class FakeSite:
                      or (data["tabName"] == "relation" and not data["plate"] and n["plate"] == "sz"))]
         wanted = [s for s in data["stock"].split(";") if s]
         if 0 < len(wanted) <= 50:
-            codes = {s.split(",")[0] for s in wanted}
-            rows = [n for n in rows if n["secCode"] in codes]
+            kept = dict(s.split(",") for s in wanted)
+            rows = [n for n in rows if kept.get(n["secCode"]) == n["orgId"]]
         if data["sortName"]:
             rows = sorted(rows, key=lambda n: n["secCode"], reverse=data["sortType"] == "desc")
         page = int(data["pageNum"])
@@ -312,3 +314,55 @@ def test_the_second_tab_has_its_own_folder_and_asks_beijing_by_name(ni, tmp_path
     assert json.loads((tmp_path / "raw_relation/bj_201201.json").read_text())["unique_ids"] == 2
     assert not (tmp_path / "raw").exists()
     assert {(q["tabName"], q["plate"]) for q in fake.sent if q} == {("relation", ""), ("relation", "bj")}
+
+
+def test_a_code_with_two_ids_is_asked_in_two_lists(ni, tmp_path):
+    """The stale id sorts after the right one; in one list it would hide the company."""
+    listed = [(f"{300000 + i:06d}", f"gssz{i}") for i in range(210)] + [("300105", "gssz9999")]
+    fake = FakeSite(notices("2019-04-29", 6300, 210), listed=listed)
+    ni.fetch(site_of(ni, fake, tmp_path), tmp_path, dt.date(2019, 4, 1), dt.date(2019, 4, 30), seed=None)
+    got = record(tmp_path, "sz_201904")
+    assert (got["stated"], got["unique_ids"], got["complete"]) == (6300, 6300, True)
+    lists = [dict(x.split(",") for x in q["stock"].split(";")) for q in fake.sent if q and q["stock"]]
+    assert all(len(x) == len(q["stock"].split(";")) for x, q in
+               zip(lists, [q for q in fake.sent if q and q["stock"]]))
+    assert {x["300105"] for x in lists if "300105" in x} == {"gssz105", "gssz9999"}
+
+
+class Text(Answer):
+    def json(self):
+        raise ValueError("not json")
+
+
+class Fails:
+    def __init__(self, what):
+        self.what, self.sent = what, 0
+
+    def request(self, *_, **__):
+        self.sent += 1
+        if self.what == "down":
+            raise ni_requests.ConnectionError("down")
+        return Text(None) if self.what == "page" else Answer({}, self.what)
+
+
+@pytest.mark.parametrize("what, marked", [(555, True), (403, True), ("page", True), ("down", False)])
+def test_the_gap_fetch_stops_at_the_first_refusal(ni, tmp_path, what, marked):
+    fake = Fails(what)
+    site = ni.OneTry(fake, per_second=1, marker=tmp_path / "HOST_REFUSED.json", gate=lambda: None,
+                     sleep=lambda _: None)
+    with pytest.raises(ni.Refused):
+        site.call("POST", "u", "totalAnnouncement", {})
+    assert fake.sent == 1 and (tmp_path / "HOST_REFUSED.json").exists() == marked
+
+
+@pytest.mark.parametrize("status", [201, 302, 500, 555])
+def test_the_gap_fetch_takes_nothing_but_a_200(ni, tmp_path, status):
+    """The body looks like an answer; the status is not one."""
+    class Looks:
+        def request(self, *_, **__):
+            return Answer({"totalAnnouncement": 0, "announcements": None}, status)
+
+    site = ni.OneTry(Looks(), per_second=1, marker=tmp_path / "HOST_REFUSED.json", gate=lambda: None,
+                     sleep=lambda _: None)
+    with pytest.raises(ni.Refused, match=str(status)):
+        site.call("POST", "u", "totalAnnouncement", {})

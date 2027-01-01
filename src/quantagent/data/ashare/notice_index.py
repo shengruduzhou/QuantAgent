@@ -216,10 +216,19 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict], rules: Rules) -> dict:
-    """Write the table window by window (by month), to ``path``. Returns what the raw files showed."""
+def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict], rules: Rules,
+                gap: list[dict] = ()) -> dict:
+    """Write the table window by window (by month), to ``path``. Returns what the raw files showed.
+
+    ``gap`` (``notice_gap.gap_parts``): answers fetched later for companies the download's
+    lists hid. Their rows of the listed codes and day go after all windows, so the rows of
+    the windows stay as they were; each takes the quality of its window.
+    """
     stats = {"rows_outside_filter_day": 0, "hash_mismatch": [], "uploaded_before_session": Counter()}
     order = sorted(records, key=lambda n: (n[-6:], n[:2]))
+    hidden: dict[str, set] = {answer["window"]: set() for answer in gap}
+    if gap:
+        stats["gap_rows"] = {}
     part = path.with_name(path.name + ".part")
     with pq.ParquetWriter(part, SCHEMA, compression="zstd") as writer:
         for name in order:
@@ -228,14 +237,38 @@ def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dic
                 stats["hash_mismatch"].append(name)
             rows, outside = read_window(raw, name)
             stats["rows_outside_filter_day"] += outside
+            if name in hidden:
+                hidden[name] = set(zip(rows["announcement_id"], rows["sec_code"]))
             if not len(rows):
                 continue
             table = table_of(rows, name=name, record=records[name], digest=digest, by_code=maps[0], by_org=maps[1],
                              rules=rules, folder=raw.name)
             stats["uploaded_before_session"].update(upload_order(table))
             writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
+        for answer in gap:
+            table = gap_rows(answer, hidden[answer["window"]], records[answer["window"]], maps, rules)
+            stats["gap_rows"][f"{answer['window']} {answer['day']}"] = len(table)
+            if len(table):
+                writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
     os.replace(part, path)
     return stats
+
+
+def gap_rows(answer: dict, have: set, record: dict, maps: tuple[dict, dict], rules: Rules) -> pd.DataFrame:
+    """Table rows of one later answer: the listed codes, the listed day, not in the window already."""
+    folder, stem = answer["folder"], answer["stem"]
+    digest = file_sha256(folder / f"{stem}.jsonl.gz")
+    if digest != answer["raw_sha256"]:
+        raise ValueError(f"{folder / stem}: the file is not the one its record names")
+    rows, _ = read_window(folder, stem)
+    day = (pd.to_datetime(rows["ms"].astype("int64"), unit="ms", utc=True)
+           .dt.tz_convert("Asia/Shanghai").dt.strftime("%Y-%m-%d"))
+    new = pd.Series([key not in have for key in zip(rows["announcement_id"], rows["sec_code"])], index=rows.index, dtype=bool)
+    rows = rows[rows["sec_code"].isin(answer["codes"]) & day.eq(answer["day"]) & new]
+    if not len(rows):
+        return pd.DataFrame(columns=SCHEMA.names)
+    return table_of(rows, name=stem, record=record, digest=digest, by_code=maps[0], by_org=maps[1],
+                    rules=rules, folder=folder.name)
 
 
 def upload_order(table: pd.DataFrame) -> dict[str, int]:
@@ -363,8 +396,8 @@ def month_counts(index: pd.DataFrame, held: pd.DataFrame, vendor: pd.DataFrame, 
                 share_with_notice=share, replaced=REPLACED, months=months)
 
 
-def gate_delisted(index: pd.DataFrame, delisted: pd.DataFrame, records: dict) -> dict:
-    """``delisted``: (symbol, delisting_date) since 2012."""
+def delisted_by_code(index: pd.DataFrame, delisted: pd.DataFrame, records: dict) -> dict:
+    """Each delisted code by itself, as the gate was first written: kept beside the gate."""
     built = built_months(records)
     last = index.dropna(subset=["master_symbol"]).groupby("master_symbol")["dated"].max()
     judged, missed, not_yet = 0, [], 0
@@ -380,10 +413,59 @@ def gate_delisted(index: pd.DataFrame, delisted: pd.DataFrame, records: dict) ->
             missed.append({"symbol": symbol, "delisted": str(day.date()),
                            "last_notice": None if seen is None else str(seen.date())})
     share = 1 - len(missed) / judged if judged else None
+    return {"delisted": int(len(delisted)), "judged": judged, "months_not_yet_downloaded": not_yet,
+            "covered_share": share, "not_covered": missed}
+
+
+def gate_delisted(index: pd.DataFrame, delisted: pd.DataFrame, records: dict, master: pd.DataFrame) -> dict:
+    """Delisted companies with a notice in the 31 days up to their delisting.
+
+    The registered text says companies (ALPHA_C36, the statistician's reading of
+    2027-01-01): the codes of one company count once, and a company that changed its code
+    or still has a stock listed is not delisted. A company is the site's company id on the
+    code's notices (a B share carries its A share's). It has a stock listed when another of
+    its stocks is listed on the delisting day, or starts within 31 days after it (a changed
+    code); a relisting years later does not undo a delisting. Stocks listed outside the
+    mainland are not in our reference tables: 200002, turned into H shares, is left out
+    because 000002 goes on.
+    """
+    ids = index[index["org_id"].notna() & ~index["org_id"].astype(str).str.startswith("cninfo")]
+    org_of = ids.groupby("sec_code")["org_id"].agg(lambda s: s.value_counts().index[0]).to_dict()
+    stocks = ids.dropna(subset=["master_symbol"]).groupby("org_id")["master_symbol"].agg(set).to_dict()
+    dates = master.drop_duplicates("symbol").set_index("symbol")
+    companies: dict[str, list] = {}
+    for symbol, day in zip(delisted["symbol"], delisted["delisting_date"]):
+        companies.setdefault(org_of.get(symbol[:6], symbol), []).append((symbol, day))
+    built = built_months(records)
+    notices = index.dropna(subset=["dated"])
+    judged, missed, not_yet, going_on, relisted = 0, [], 0, [], []
+    for org, codes in sorted(companies.items()):
+        names = sorted(s for s, _ in codes)
+        day = max(d for _, d in codes)
+        others = [s for s in stocks.get(org, ()) if s not in names and s in dates.index
+                  and not dates.at[s, "delisting_date"] <= day]
+        now = [s for s in others if not dates.at[s, "listing_date"] > day + pd.Timedelta(days=31)]
+        if now:
+            going_on.append({"codes": names, "delisted": str(day.date()), "listed": sorted(now)})
+            continue
+        if others:
+            relisted.append({"codes": names, "delisted": str(day.date()), "listed_later": sorted(others)})
+        needed = {(s[-2:].lower(), f"{d:%Y%m}") for s in names for d in (day, day - pd.Timedelta(days=31))}
+        if not needed <= built:
+            not_yet += 1
+            continue
+        judged += 1
+        seen = notices.loc[(notices["org_id"] == org) | notices["master_symbol"].isin(names), "dated"]
+        seen = seen[seen <= day].max()
+        if pd.isna(seen) or seen < day - pd.Timedelta(days=31):
+            missed.append({"codes": names, "delisted": str(day.date()),
+                           "last_notice": None if pd.isna(seen) else str(seen.date())})
+    share = 1 - len(missed) / judged if judged else None
     status = (NOT_RUN if share is None or (not_yet and share >= MIN_DELISTED_COVERED) else
               PASS if share >= MIN_DELISTED_COVERED else FAIL)
-    return gate(status, delisted=int(len(delisted)), judged=judged, months_not_yet_downloaded=not_yet,
-                covered_share=share, not_covered=missed)
+    return gate(status, companies=len(companies), judged=judged, months_not_yet_downloaded=not_yet,
+                covered_share=share, not_covered=missed, not_delisted_as_companies=going_on,
+                relisted_later_and_counted=relisted, by_code=delisted_by_code(index, delisted, records))
 
 
 def gate_listing(index: pd.DataFrame, master: pd.DataFrame) -> dict:
@@ -536,11 +618,11 @@ def run_gates(raw: Path, table: Path, records: dict, stats: dict, refs: dict, ma
     gates = {"1_windows": gate_windows(records, expected, stats), "7_cut": gate_cut(
         raw, records, table, maps, rules, cut_dates(records)), "8_code_names": gate_names(table, names),
         "2c_vendor": gate(NOT_RUN, note="run vendor-check on this table")}
-    index = read("announcement_id", "sec_code", "master_symbol", "dated")
-    index = index.astype({c: object for c in ("announcement_id", "sec_code", "master_symbol")})
+    index = read("announcement_id", "sec_code", "master_symbol", "org_id", "dated")
+    index = index.astype({c: object for c in ("announcement_id", "sec_code", "master_symbol", "org_id")})
     gates["2_known_notices"] = gate_known(index, refs["known"], records)
     gates["2b_company_months"] = month_counts(index, refs["held"], refs["vendor"], refs["master"], records)
-    gates["3_delisted"] = gate_delisted(index, refs["delisted"], records)
+    gates["3_delisted"] = gate_delisted(index, refs["delisted"], records, refs["master"])
     gates["4_listing"] = gate_listing(index, refs["master"])
     gates["6_duplicates"] = gate_duplicates(index)
     del index

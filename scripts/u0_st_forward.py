@@ -289,9 +289,8 @@ def _org_ids() -> dict:
         path = out_dir / name
         fresh = path.exists() and (time.time() - path.stat().st_mtime) < 7 * 86400
         if not fresh:
-            resp = requests.get(f"http://www.cninfo.com.cn/new/data/{name}",
-                                headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
-            resp.raise_for_status()
+            resp = st30.answered(requests.get(f"http://www.cninfo.com.cn/new/data/{name}",
+                                              headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60))
             path.write_bytes(resp.content)
         for row in json.loads(path.read_text(encoding="utf-8")).get("stockList", []):
             mapping.setdefault(str(row["code"]).zfill(6), row["orgId"])
@@ -376,6 +375,8 @@ def cmd_company_names(args: argparse.Namespace) -> int:
             continue
         try:
             rows = _fetch_company(symbol, org_id, fetch_lo, hi, args.sleep)
+        except _st30().SiteRefused:    # the others would be refused too, one request each
+            raise
         except Exception as exc:  # noqa: BLE001 - recorded; the symbol keeps its older cache
             failed += 1
             print(f"{symbol}: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
@@ -782,7 +783,12 @@ def main() -> int:
     pb.add_argument("--as-of", default=None)
     pb.set_defaults(func=cmd_publish)
     args = parser.parse_args()
-    return args.func(args)
+    st30 = _st30()
+    try:
+        return args.func(args)
+    except st30.SiteRefused as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return st30.REFUSED_EXIT
 
 
 if __name__ == "__main__":
