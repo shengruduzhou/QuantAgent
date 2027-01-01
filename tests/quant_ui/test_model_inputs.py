@@ -465,7 +465,7 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     data, items = view()
     count = data["count"]
     assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "waiting", "out", "unknown"))
-    assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 1, 0), "no table is there"
+    assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 7, 0), "no table is there; the six of the daily panel are unknown"
     assert items["own:value_per_holder"]["now"] == "waiting" and items["own:industry_attention"]["now"] == "unknown"
 
     holders = settings.runtime_root / HOLDERS
@@ -503,7 +503,8 @@ def test_the_panel_is_checked_only_by_a_certificate_of_the_same_build_and_the_ve
 
     good = panel(certificate, manifest)
     assert (good["state"], good["sameBuild"]) == ("checked", True)
-    assert panel(certificate | {"granted": False}, manifest)["state"] == "failed"
+    assert (panel(certificate | {"granted": False}, manifest)["state"], panel(certificate | {"granted": False}, manifest)["unmet"]) == ("failed", "certificate")
+    assert panel(certificate, manifest | {"source_commit": "def"})["unmet"] == "build" and panel(certificate, manifest | {"file_sha256_16": "0" * 16})["unmet"] == "hash"
     assert panel(certificate, manifest | {"source_commit": "def"})["state"] == "built"
     assert panel({"granted": True}, {"file_sha256_16": manifest["file_sha256_16"]})["state"] == "built", "two missing builds are not the same build"
     assert panel(certificate, manifest | {"file_sha256_16": "0" * 16})["state"] == "otherVersion"
@@ -546,7 +547,7 @@ def test_large_files_are_read_by_one_worker_and_a_path_is_not_begun_twice(tmp_pa
 
 
 @pytest.mark.parametrize("error", [OSError, MemoryError])
-def test_a_failed_read_is_not_kept_and_does_not_stay_verifying(tmp_path, monkeypatch, error) -> None:
+def test_a_small_file_that_could_not_be_read_is_tried_again(tmp_path, monkeypatch, error) -> None:
     monkeypatch.setattr(model_inputs, "_HASHES", {})
     path = tmp_path / "file"
     path.write_bytes(b"x")
@@ -555,15 +556,54 @@ def test_a_failed_read_is_not_kept_and_does_not_stay_verifying(tmp_path, monkeyp
     def failing(*_: object) -> None:
         raise error()
 
-    for at_once in (1 << 28, 0):
-        monkeypatch.setattr(model_inputs, "_AT_ONCE", at_once)
-        model_inputs._HASHES.clear()
-        monkeypatch.setattr(model_inputs.hashlib, "file_digest", failing)
-        model_inputs._digests([path])
-        _wait(lambda: not model_inputs._READING)
-        assert not model_inputs._HASHES
-        monkeypatch.setattr(model_inputs.hashlib, "file_digest", real)
-        _wait(lambda: model_inputs._digests([path]) == [_sha(b"x")])
+    monkeypatch.setattr(model_inputs.hashlib, "file_digest", failing)
+    assert model_inputs._digests([path]) == [None] and not model_inputs._HASHES
+    monkeypatch.setattr(model_inputs.hashlib, "file_digest", real)
+    assert model_inputs._digests([path]) == [_sha(b"x")]
+
+
+def test_a_large_file_that_cannot_be_read_says_so_and_is_read_again_once_it_changes(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    monkeypatch.setattr(model_inputs, "_FAILED", set())
+    path = tmp_path / "file"
+    path.write_bytes(b"x")
+    real, tried = hashlib.file_digest, []
+
+    def failing(*_: object) -> None:
+        tried.append(1)
+        raise PermissionError()
+
+    monkeypatch.setattr(model_inputs.hashlib, "file_digest", failing)
+    assert model_inputs._digests([path]) is None
+    _wait(lambda: model_inputs._digests([path]) == [None])
+    assert model_inputs._digests([path]) == [None] and len(tried) == 1
+    monkeypatch.setattr(model_inputs.hashlib, "file_digest", real)
+    path.write_bytes(b"yz")
+    _wait(lambda: model_inputs._digests([path]) == [_sha(b"yz")])
+
+
+@pytest.mark.parametrize(("windows", "april"), [(("sh_202004", "sz_202504"), True), (("sh_202004", "sz_202507"), False), (("sz_202501",), False)])
+def test_the_months_of_the_missing_notices_come_from_the_file(empty_quant_ui_settings, windows, april) -> None:
+    folder = empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2"
+    folder.mkdir(parents=True)
+    gates = {"1_windows": {"stated": 100, "short_windows": {name: {"short_by": 1} for name in windows}}}
+    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "gates": gates}))
+    said = _tables(empty_quant_ui_settings)["notices"]["notice"]
+    assert (said["allApril"], said["shortWindows"]) == (april, len(windows))
+
+
+def test_the_daily_panel_is_unknown_when_a_condition_fails(empty_quant_ui_settings) -> None:
+    _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "execution_panel.parquet").write_bytes(b"days")
+    for granted, named, unmet in ((False, _sha(b"days")[:16], "certificate"), (True, "0" * 16, "hash")):
+        (folder / "quality_certificate.json").write_text(json.dumps({"granted": granted, "source_commit": "abc"}))
+        (folder / "execution_panel_manifest.json").write_text(json.dumps({"source_commit": "abc", "file_sha256_16": named}))
+        data = _view(empty_quant_ui_settings)["data"]
+        assert data["groups"]["F"]["tables"][0]["unmet"] == unmet
+        assert {item["now"] for item in data["items"] if item["group"] == "F" and item["verdict"] == "in"} == {"unknown"}
 
 
 def test_the_open_checks_of_the_notices_carry_their_figures(empty_quant_ui_settings) -> None:

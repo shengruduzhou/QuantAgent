@@ -226,10 +226,10 @@ test("the library says exactly what its one check shows, and a table being read 
 });
 
 test("the top line keeps the sampled table apart from the passed ones", async () => {
-  open({ inputs: { ...INPUTS, progress: { ready: 4, sampled: 1, open: 3, program: true, settings: false } } });
+  open({ inputs: { ...INPUTS, progress: { noticeTable: false, noticeItems: 4, ready: 4, sampled: 1, open: 3, program: true, settings: false } } });
   const line = (await screen.findByText("进度：")).closest("p")!;
   expect(line.textContent).toContain("数据表 8 张：4 张通过了自己的检查，1 张只抽查过是否用到未来，3 张还没有");
-  expect(line.textContent).toContain("开始检验前还差：公司公告的数据、用人造数据做最后一次定参、两项独立审计和登记");
+  expect(line.textContent).toContain("开始检验前还差：公司公告这张数据表通过核对、4 项公告指标各自的核对、用人造数据做最后一次定参、两项独立审计和登记");
 });
 
 test("the notices say in figures what is open and what happens next, with no code word", async () => {
@@ -240,7 +240,7 @@ test("the notices say in figures what is open and what happens next, with no cod
     F: { columns: 6, taking: 6, tables: [{ ...INPUTS.groups.F!.tables[0], state: "checked", sameBuild: true }] } } } });
   const groups = await screen.findByRole("table", { name: "六组信息" });
   const row = within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
-  for (const said of ["还不能用", "7,215,917 条公告，其中 187 条没有给出（11 个拥挤时段）", "每年 4 月", "要等网站能重新查询", "两项抽样核对还没做", "4 列自动加入", "到 2027-01-31 还没全部通过"]) expect(row).toContain(said);
+  for (const said of ["还不能用", "7,215,917 条公告，其中 187 条没有给出（11 个拥挤时段）", "每年 4 月", "要等网站能重新查询", "两项抽样核对还没做", "各自过一次核对", "到 2027-01-31 还没走到这一步的项"]) expect(row).toContain(said);
   expect(row).not.toMatch(/BLOCKED|PASS|FAIL/);
   expect(within(groups).getByRole("row", { name: /公司财报/ }).textContent).toContain("1 个是“最新报告有多旧”");
   expect(within(groups).getByRole("row", { name: /市场状态/ }).textContent).toContain("证书按同一次构建签发，文件指纹与清单相同。");
@@ -281,4 +281,17 @@ test("columns whose files are being checked are counted apart, and every open ch
   const row = within(screen.getByRole("table", { name: "六组信息" })).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
   for (const said of ["两个人互不商量", "退市前最后一个月有没有公告", "分类代号，常见的每一个"]) expect(row).toContain(said);
   expect(row).not.toContain("盲读");
+});
+
+test("after the notice table has passed, what is still open is the items' own checks, in the card and in the top line", async () => {
+  const notices = { ...INPUTS.groups.D!.tables[1], state: "noticesPass" as const, notice: null };
+  const panel = { ...INPUTS.groups.F!.tables[0], state: "built" as const, unmet: "build" };
+  open({ inputs: { ...INPUTS, progress: { ...INPUTS.progress, program: true, settings: false, noticeTable: true, noticeItems: 3 },
+    groups: { ...INPUTS.groups, D: { columns: 30, taking: 25, tables: [notices] }, F: { columns: 6, taking: 0, tables: [panel] } } } });
+  const line = (await screen.findByText("进度：")).closest("p")!.textContent;
+  expect(line).toContain("开始检验前还差：3 项公告指标各自的核对、用人造数据做最后一次定参、两项独立审计和登记");
+  expect(line).not.toContain("公司公告这张数据表");
+  const groups = screen.getByRole("table", { name: "六组信息" });
+  expect(within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent).toContain("还有 3 项要过自己的核对");
+  expect(within(groups).getByRole("row", { name: /市场状态/ }).textContent).toContain("证书和文件清单不是同一次构建");
 });

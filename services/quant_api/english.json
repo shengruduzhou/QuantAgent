@@ -1702,8 +1702,8 @@
  "前馈网络": "Feed-forward network",
  "这个文件的内容不合格式，整张不用": "The contents of this file are not in the expected form; none of it is used",
  "读不到这个文件": "This file cannot be read",
- "公司公告网站（巨潮资讯网）自 {0} 起拒绝本机，ST 名单已连续 {1} 次刷新被拒。网站重新回答之前，行情和打分停在最后一天。": "The company-notice site (cninfo) has refused this computer since {0}; {1} {1:refresh|refreshes} of the ST list in a row {1:was|were} refused. Prices and scores stay at the last day until the site answers again.",
- "公司公告网站（巨潮资讯网）至少自 {0} 起拒绝本机，ST 名单已连续至少 {1} 次刷新被拒。网站重新回答之前，行情和打分停在最后一天。": "The company-notice site (cninfo) has refused this computer since {0} or earlier; at least {1} {1:refresh|refreshes} of the ST list in a row {1:was|were} refused. Prices and scores stay at the last day until the site answers again.",
  "不用做什么：网站恢复后，下一次自动更新会自己补齐。不要手工多试，试得越多网站越不放行。": "Nothing to do: once the site answers, the next automatic update catches up by itself. Do not try more often by hand; the more tries, the longer the site keeps refusing.",
- "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00 开始），网站回答后它先刷新 ST 名单，再补行情和打分。不要手工运行刷新，也不要反复重试。": "Wait for the next automatic run (scripts/catchup_supervisor.sh, from 05:00 Beijing time): once the site answers it refreshes the ST list first, then the prices and scores. Do not run the refresh by hand and do not retry again and again."
+ "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00 开始），网站回答后它先刷新 ST 名单，再补行情和打分。不要手工运行刷新，也不要反复重试。": "Wait for the next automatic run (scripts/catchup_supervisor.sh, from 05:00 Beijing time): once the site answers it refreshes the ST list first, then the prices and scores. Do not run the refresh by hand and do not retry again and again.",
+ "公司公告网站（巨潮资讯网）自 {0} 起拒绝本机，ST 名单的刷新已连续 {1} 天被拒。网站重新回答之前，行情和打分停在最后一天。": "The company-notice site (cninfo) has refused this computer since {0}; refreshes of the ST list have been refused on {1} {1:day|days} in a row. Prices and scores stay at the last day until the site answers again.",
+ "公司公告网站（巨潮资讯网）至少自 {0} 起拒绝本机，ST 名单的刷新已连续至少 {1} 天被拒。网站重新回答之前，行情和打分停在最后一天。": "The company-notice site (cninfo) has refused this computer since {0} or earlier; refreshes of the ST list have been refused on at least {1} {1:day|days} in a row. Prices and scores stay at the last day until the site answers again."
 }

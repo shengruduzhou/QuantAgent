@@ -233,15 +233,18 @@ _DEADLINES: dict[str, tuple[str, str, str]] = {
 _ST_REFRESH = Path("data/u0/pit/_st_announcements/refresh.log")
 _TAIL = 256 * 1024
 _STARTED, _ENDED = "=== ST register refresh start ", "=== ST register refresh end "
+#: The closing line of a refresh that failed; rc 77 says that the site refused.
+_STOPPED = re.compile(r"^=== ST register refresh stopped .*\brc=(\d+) ===")
+_REFUSED_RC = "77"
+#: Lines that only a refresh writes which the site has answered.
+_ANSWERS = ("crawl complete:", '{"plate":')
 #: A refresh that the company-notice site refused; a timeout or a server's own failure is not a refusal.
 _REFUSAL = re.compile(r"cninfo .*HTTPError: (?:403|429|555)\b")
-#: The last line of a refresh that failed for some other reason. Without one, the newest refresh is still being written.
-_OTHER_FAILURE = re.compile(r"^(?:[\w.]*(?:Error|Exception)\b|SZSE register fetch failed)")
 #: The causes that a refusal of the site explains.
 _ST_CAUSES = {"st_evidence_missing", "st_evidence_behind"}
-#: {0} the day of the first refused refresh in China, {1} how many in a row were refused.
-_REFUSED_SINCE = ("公司公告网站（巨潮资讯网）自 {0} 起拒绝本机，ST 名单已连续 {1} 次刷新被拒。网站重新回答之前，行情和打分停在最后一天。")
-_REFUSED_AT_LEAST = ("公司公告网站（巨潮资讯网）至少自 {0} 起拒绝本机，ST 名单已连续至少 {1} 次刷新被拒。网站重新回答之前，行情和打分停在最后一天。")
+#: {0} the day of the first refused refresh in China, {1} on how many days in a row refreshes were refused.
+_REFUSED_SINCE = ("公司公告网站（巨潮资讯网）自 {0} 起拒绝本机，ST 名单的刷新已连续 {1} 天被拒。网站重新回答之前，行情和打分停在最后一天。")
+_REFUSED_AT_LEAST = ("公司公告网站（巨潮资讯网）至少自 {0} 起拒绝本机，ST 名单的刷新已连续至少 {1} 天被拒。网站重新回答之前，行情和打分停在最后一天。")
 _REFUSED_TODO = "不用做什么：网站恢复后，下一次自动更新会自己补齐。不要手工多试，试得越多网站越不放行。"
 _REFUSED_ACTION = ("等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00 开始），网站回答后它先刷新 ST 名单，再补行情和打分。"
                    "不要手工运行刷新，也不要反复重试。")
@@ -558,8 +561,8 @@ def _outage(runs: list[PipelineRun], sessions: list[date]) -> dict[str, Any] | N
 
 
 def _refused(path: Path) -> tuple[date, int, bool] | None:
-    """The unbroken row of refreshes the site refused, up to now: its first day, its length, and whether its beginning
-    was read. None when the newest finished refresh was not refused, or the record cannot be read."""
+    """The unbroken row of refused refreshes up to now: its first day, how many days it covers, and whether its beginning
+    was read. None when the newest refresh that tells anything was not refused, or the record cannot be read."""
     try:
         with path.open("rb") as handle:
             cut = max(handle.seek(0, 2) - _TAIL, 0)
@@ -567,24 +570,33 @@ def _refused(path: Path) -> tuple[date, int, bool] | None:
             text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return None
-    blocks = re.split(f"(?m)^(?={_STARTED})", text)
-    blocks = [block for block in blocks if block.startswith(_STARTED)]
-    since, times = None, 0
+    # A line still being written is no line yet.
+    text = text[:text.rfind("\n") + 1]
+    blocks = [block for block in re.split(f"(?m)^(?={_STARTED})", text) if block.startswith(_STARTED)]
+    days: set[date] = set()
+    whole = cut == 0
     for age, block in enumerate(reversed(blocks)):
         lines = [line for line in block.splitlines() if line.strip()]
-        unfinished = age == 0 and not block.endswith("\n")
-        ended = any(line.startswith(_ENDED) for line in lines)
-        if not ended and not unfinished and _REFUSAL.search(lines[-1]):
-            try:
-                since = datetime.fromisoformat(lines[0][len(_STARTED):].split()[0]).astimezone(CHINA).date()
-            except (ValueError, IndexError):
-                break
-            times += 1
-        elif age or ended or (not unfinished and _OTHER_FAILURE.search(lines[-1])):
+        if any(line.startswith(_ENDED) for line in lines):
+            whole = True
             break
-    else:
-        return (since, times, cut == 0) if since else None
-    return (since, times, True) if since else None
+        stopped = next((found[1] for line in lines if (found := _STOPPED.match(line))), None)
+        answered = any(line.startswith(_ANSWERS) for line in lines)
+        refused = stopped == _REFUSED_RC if stopped is not None else bool(_REFUSAL.search(lines[-1]))
+        if not refused:
+            if stopped is None and not answered and age == 0:
+                continue  # running, or killed: it tells nothing
+            whole = True
+            break
+        try:
+            days.add(datetime.fromisoformat(lines[0][len(_STARTED):].split()[0]).astimezone(CHINA).date())
+        except (ValueError, IndexError, OverflowError):
+            whole = True
+            break
+        if answered:  # the row begins with this one
+            whole = True
+            break
+    return (min(days), len(days), whole) if days else None
 
 
 def _signature(run: PipelineRun) -> tuple[str, str] | None:

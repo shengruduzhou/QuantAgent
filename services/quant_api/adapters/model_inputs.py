@@ -112,7 +112,11 @@ class ModelInputsAdapter:
         states = [table["state"] for group in groups.values() for table in group["tables"]]
         sampled = states.count("cutChecked")
         ready = sum(state in _PASSED for state in states) - sampled
-        progress = {"ready": ready, "sampled": sampled, "open": len(states) - ready - sampled,
+        notices = next((table for table in (groups.get("D") or {}).get("tables", []) if table["id"] == "notices"), {})
+        recorded = _json(self.settings.project_root / TAKES_PART).get("items")
+        recorded = recorded if isinstance(recorded, dict) else {}
+        off = sum(not (isinstance(recorded.get(name), dict) and recorded[name].get("on") is True) for name in _NOTICE_ITEMS)
+        progress = {"noticeTable": notices.get("state") == "noticesPass", "noticeItems": off, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
@@ -200,7 +204,9 @@ class ModelInputsAdapter:
             else:
                 table = by_id.get(_TABLE_OF.get(item["group"], ""), {})
                 # A table without a check of its own says nothing either way; any other that has not passed is waited for.
-                now = {"built": "unknown", "verifying": "verifying"}.get(table.get("state"), "in" if table.get("state") in _PASSED else "waiting")
+                # The daily panel has nothing to wait for: it stands on its three conditions, or nothing can be said of it.
+                other = "unknown" if table.get("id") == "panel" else "waiting"
+                now = {"built": "unknown", "verifying": "verifying"}.get(table.get("state"), "in" if table.get("state") in _PASSED else other)
             dropped = by_id.get(_TABLE_OF.get(item["group"], ""), {}).get("dropped", []) if now == "in" else []
             item["gone"] = [column for column in item["columns"] if column in dropped]
             item["now"] = "coverage" if item["columns"] and len(item["gone"]) == len(item["columns"]) else now
@@ -221,7 +227,7 @@ class ModelInputsAdapter:
             ends = [_end(folder / manifest) for manifest in manifests]
             through = min(ends) if ends and all(ends) and state != "absent" else None
             return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [],
-                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, "sameBuild": False, "aside": 0, "notice": None, **more}
+                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, "sameBuild": False, "unmet": "", "aside": 0, "notice": None, **more}
 
         if group == "A":
             # Every build has its own folder r<N>; what lies beside them is superseded.
@@ -250,12 +256,12 @@ class ModelInputsAdapter:
         if group == "E":
             state, more = _library_state(folder, root / _LIBRARY_PROOF)
             return [table("library", folder, state, ("manifest.json",), **more)]
-        state = _panel_state(folder)
-        return [table("panel", folder, state, ("execution_panel_manifest.json",), sameBuild=state == "checked")]
+        state, unmet = _panel_state(folder)
+        return [table("panel", folder, state, ("execution_panel_manifest.json",), sameBuild=state == "checked", unmet=unmet)]
 
 
 # A group with several parts is as far as its least finished one.
-_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "otherVersion", "building", "blocked", "awaitingGates", "verifying", "unchecked", "built", "checked"]
+_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "cannotRead", "otherVersion", "building", "blocked", "awaitingGates", "verifying", "unchecked", "built", "checked"]
 
 
 def _json(path: Path) -> dict:
@@ -286,31 +292,33 @@ def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | No
 
 #: Files above this size together are read by one worker in the background; until then their table is "verifying".
 _AT_ONCE = 256 * 1024 * 1024
-_HASHES: dict[tuple[Path, int, int], str] = {}
+_HASHES: dict[tuple[Path, int, int, int], str] = {}
 _LOCK = threading.Lock()
-_QUEUE: list[tuple[Path, int, int]] = []
-_READING: set[tuple[Path, int, int]] = set()
+_QUEUE: list[tuple[Path, int, int, int]] = []
+_READING: set[tuple[Path, int, int, int]] = set()
+#: What the worker could not read: not tried again before the file changes (its content, or who may read it).
+_FAILED: set[tuple[Path, int, int, int]] = set()
 _WORKER: threading.Thread | None = None
 
 
 def _digests(paths: list[Path]) -> list[str | None] | None:
     """sha256 of every file, None for one that cannot be read; None for the whole while large files are still being read.
-    A failed read is not kept: the next request reads again."""
+    A large file that the worker could not read stays None until it changes; a small one is tried at every request."""
     global _WORKER
-    keys: list[tuple[Path, int, int] | None] = []
+    keys: list[tuple[Path, int, int, int] | None] = []
     for path in paths:
         try:
             stat = path.stat()
-            keys.append((path, stat.st_mtime_ns, stat.st_size))
+            keys.append((path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns))
         except OSError:
             keys.append(None)
-    missing = [key for key in keys if key is not None and key not in _HASHES]
-    if sum(size for _, _, size in missing) <= _AT_ONCE:
+    missing = [key for key in keys if key is not None and key not in _HASHES and key not in _FAILED]
+    if sum(key[2] for key in missing) <= _AT_ONCE:
         for key in missing:
             _hash_one(key)
         return [_HASHES.get(key) if key else None for key in keys]
     with _LOCK:
-        busy = {path for path, _, _ in _READING}
+        busy = {key[0] for key in _READING}
         new = [key for key in missing if key[0] not in busy]
         _READING.update(new)
         _QUEUE.extend(new)
@@ -331,11 +339,13 @@ def _work() -> None:
         try:
             _hash_one(key)
         finally:
+            if key not in _HASHES:
+                _FAILED.add(key)
             with _LOCK:
                 _READING.discard(key)
 
 
-def _hash_one(key: tuple[Path, int, int]) -> None:
+def _hash_one(key: tuple[Path, int, int, int]) -> None:
     try:
         with key[0].open("rb") as handle:
             _HASHES[key] = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -343,20 +353,23 @@ def _hash_one(key: tuple[Path, int, int]) -> None:
         pass
 
 
-def _panel_state(folder: Path) -> str:
-    """The certificate of the panel names no file. It counts for the daily panel only when it is of the same build as the
-    panel's manifest (one source_commit) and that manifest names the very file that is there."""
+def _panel_state(folder: Path) -> tuple[str, str]:
+    """The certificate of the panel names no file. It counts for the daily panel only when it is granted, of the same build
+    as the panel's manifest (one source_commit), and that manifest names the very file that is there. With the state comes
+    the condition that does not hold: certificate, build, hash or file."""
     state = _certified(folder, ("execution_panel.parquet",))
     if state != "checked":
-        return state
+        return state, "file" if state == "absent" else "certificate"
     certificate, manifest = _json(folder / "quality_certificate.json"), _json(folder / "execution_panel_manifest.json")
     commit, named = certificate.get("source_commit"), manifest.get("file_sha256_16")
-    if not (isinstance(commit, str) and commit and commit == manifest.get("source_commit") and isinstance(named, str)):
-        return "built"
+    if not (isinstance(commit, str) and commit and commit == manifest.get("source_commit")):
+        return "built", "build"
     found = _digests([folder / "execution_panel.parquet"])
     if found is None:
-        return "verifying"
-    return "checked" if (found[0] or "")[:16] == named else "otherVersion"
+        return "verifying", ""
+    if found[0] is None:
+        return "cannotRead", "hash"
+    return ("checked", "") if found[0][:16] == named else ("otherVersion", "hash")
 
 
 def _library_state(folder: Path, proof: Path) -> tuple[str, dict[str, Any]]:
@@ -375,6 +388,8 @@ def _library_state(folder: Path, proof: Path) -> tuple[str, dict[str, Any]]:
     found = _digests([folder / name for name in _LIBRARY_FILES])
     if found is None:
         return "verifying", {}
+    if None in found:
+        return "cannotRead", {}
     if found != [named.get(name) for name in _LIBRARY_FILES]:
         return "otherVersion", {}
     return "cutChecked", {"proofDays": len(days), "proofFactors": len(factors)}
@@ -507,6 +522,8 @@ def _published(folder: Path) -> tuple[str, dict[str, Any]]:
         found = _digests([folder / file for file in files])
         if found is None:
             return "verifying", said[1]
+        if None in found:
+            return "cannotRead", {}
         return said if found == list(files.values()) else ("otherVersion", {})
     return ("failed" if of_this_table and _a_check_failed(checks) else "awaitingGates"), {}
 
