@@ -147,6 +147,19 @@ def test_the_log_says_how_every_refresh_ended(tmp_path, step, code, ends_with):
     assert ends_with == 0 or last.endswith(f" rc={ends_with} ===")
 
 
+@pytest.mark.parametrize(("step", "code", "answers", "asked"), [
+    ("crawl", 77, 0, ["refresh-szse --alone"]), ("crawl", 1, 0, ["refresh-szse --alone"]),
+    ("pdf", 77, 1, ["refresh-szse --alone"]), ("nothing", 0, 0, ["refresh-szse --cache"])])
+def test_an_attempt_that_ends_at_cninfo_still_asks_shenzhen_once(tmp_path, step, code, answers, asked):
+    """cninfo's refusal is not the exchange's (ENG_ST36 §3.3); the exit code stays cninfo's."""
+    command, env = _refresh(tmp_path, f'echo "$2 $3" >> {tmp_path}/asked\n'
+                                      f'case " $* " in *" refresh-szse "*) exit {answers} ;; *" {step} "*) exit {code} ;; esac\n')
+    done = subprocess.run(command, env=env, timeout=60, check=False, capture_output=True, text=True)
+    assert [line for line in (tmp_path / "asked").read_text().splitlines() if "szse" in line] == asked
+    assert done.returncode == {77: 77, 1: 75, 0: 0}[code]
+    assert ("WARN: the Shenzhen register was not read either" in done.stdout) == bool(answers)
+
+
 def test_an_attempt_ended_from_outside_is_on_record_too(tmp_path):
     command, env = _refresh(tmp_path, 'case "$*" in *crawl*) echo asking; sleep 30 ;; esac\n')
     with (tmp_path / "log").open("w") as log:

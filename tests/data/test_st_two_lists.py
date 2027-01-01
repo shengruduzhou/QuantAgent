@@ -135,11 +135,19 @@ class TwoLists(Market):
         self.run_at(instant.isoformat(), as_of=as_of or str((pd.Timestamp(day) - pd.Timedelta(days=1)).date()),
                     names=names)
 
+    def alone(self, stamp: str, at: str, extra=()) -> None:
+        """The Shenzhen register read on a morning without cninfo."""
+        ordinary, self.cache = self.cache, self.cache / self.st30.SZSE_ALONE
+        self.cache.mkdir(exist_ok=True)
+        self.read_register(stamp, at, extra)
+        path = self.cache / f"szse_register_{stamp}.parquet"
+        pd.read_parquet(path).assign(source_endpoint="https://www.szse.cn/x").to_parquet(path)
+        self.cache = ordinary
+
     def crawl(self) -> None:
         """cninfo refuses after the last read: the rule must not need a single announcement."""
         if self.answers:
             super().crawl()
-
 
     def cninfo_answers(self) -> None:
         """Once it does, ENG_ST31 reads that 000002.SZ is under a warning from 12-23 on."""
@@ -306,6 +314,164 @@ def test_the_health_record_says_that_it_is_in_use_and_names_no_limit(market, mon
     seen = health.st_register_check(pd.Timestamp("2026-12-23 08:00", tz="Asia/Shanghai"))
     assert seen["status"] == "WARN" and "ST_TWO_LISTS_IN_USE 1 sessions" in seen["detail"]
     assert seen["evidence"]["limit"] is None and "backup_ends" not in seen["evidence"]
+
+
+# --- the Shenzhen register without cninfo (§3.3) -------------------------------------
+
+VANKE = ("000002", "2026-12-23", "万科", "ST万科")
+NEW = {"000002.SZ": "ST万科"}
+
+
+def _two_days(market, names=NEW) -> None:
+    """12-22 and 12-23 with their lists; 000002.SZ changes on 12-23."""
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    market.capture("2026-12-23", names)
+    market.morning("2026-12-24", names)
+
+
+def test_shenzhen_is_from_the_register_that_was_read_and_the_others_from_the_two_lists(market):
+    _two_days(market)
+    market.capture("2026-12-24", NEW)
+    market.morning("2026-12-25", {**NEW, "000001.SZ": "ST平安"})              # here the lists differ about 12-24
+    market.alone("20261225", "2026-12-24T21:05:00+00:00", [VANKE])
+    assert market.publish() == 0
+    status, book = market.status(), market.journal()
+    assert status["shenzhen_from_the_register"] == ["2026-12-22", "2026-12-23", "2026-12-24"] and status["unknown_rows"] == 0
+    assert [market.st("000002.SZ", d) for d in ("2026-12-22", "2026-12-23", "2026-12-24")] == [False, True, True]
+    assert market.st("000001.SZ", "2026-12-24") is False and market.st("600002.SH", "2026-12-24") is True
+    shenzhen = book["symbol"].str.endswith(".SZ")
+    assert set(book.loc[shenzhen, "source"]) == {rule.REGISTER_SOURCE} and set(book.loc[~shenzhen, "source"]) == {rule.SOURCE}
+    assert book.loc[shenzhen, "name_list"].str.startswith("szse_without_cninfo/szse_register_20261225.parquet ").all()
+    assert set(book.loc[shenzhen, "retrieved_at"]) == {"2026-12-24T21:05:00+00:00"}
+    table = pd.read_parquet(market.cmd.EVIDENCE)
+    assert set(table.loc[table["evidence_id"].eq("szse_register_ENG_ST36"), "symbol"]) == {s for s in NAMES if s.endswith("SZ")}
+
+
+def test_a_morning_on_which_the_register_was_not_read_either_goes_on_with_the_lists(market):
+    """What the register gave for the earlier sessions stays, also where the lists of that day say nothing."""
+    market.capture("2026-12-22", {"000001.SZ": "ST平安"})                     # one list alone: no row by the lists
+    market.morning("2026-12-23")
+    market.alone("20261223", "2026-12-22T21:05:00+00:00")
+    assert market.publish() == 0 and market.st("000001.SZ", "2026-12-22") is False
+    market.capture("2026-12-23", NEW)
+    market.morning("2026-12-24", NEW)
+    assert market.publish() == 0 and market.status()["shenzhen_from_the_register"] == ["2026-12-22"]
+    assert [market.st("000002.SZ", d) for d in ("2026-12-22", "2026-12-23")] == [False, True]
+    table = pd.read_parquet(market.cmd.EVIDENCE)
+    last = table[table["symbol"].eq("000002.SZ")].sort_values("start_date").iloc[-2:]
+    assert last["evidence_id"].tolist() == ["szse_register_ENG_ST36", "two_lists_ENG_ST36"]
+    assert len(market.journal()) == 12
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_one_contradiction_stops_all_exchanges_and_ends_the_rule(market, published):
+    """Both vendors showed the new name a day late. It counts whether or not the row was in force."""
+    _two_days(market, {})
+    if published:
+        assert market.publish() == 0
+    market.capture("2026-12-24", NEW)
+    market.morning("2026-12-25", NEW)
+    market.alone("20261225", "2026-12-24T21:05:00+00:00", [VANKE])
+    _refused(market, "contradicts 1 rows of the two lists, e.g. 000002.SZ 2026-12-23")
+    for symbol in ("000001.SZ", "600001.SH", "920001.BJ"):
+        _no_row(market, symbol, "2026-12-23")
+    ended = json.loads(market.names.ended_path().read_text())
+    assert ended["contradicted"] == [["000002.SZ", "2026-12-23", "FALSE"]] and "szse_register_20261225" in ended["register"]
+    if published:
+        wrong = backup.wrong_rows(market.journal(), "ENG_ST36")
+        assert wrong[["symbol", "register_is_st"]].values.tolist() == [["000002.SZ", True]]
+    else:
+        assert not market.cmd.JOURNAL.exists()
+    (market.cache / market.st30.SZSE_ALONE / "szse_register_20261225.parquet").unlink()
+    _refused(market, "ENG_ST36 ended")                                        # for good, whatever is read later
+
+
+def test_a_register_that_lost_changes_is_no_register(market):
+    _two_days(market)
+    market.alone("20261223", "2026-12-22T21:05:00+00:00", [("000001", "2026-12-22", "ST平安", "平安")])
+    market.alone("20261224", "2026-12-23T21:05:00+00:00", [VANKE])
+    _refused(market, "lacks 1 changes of earlier reads")
+
+
+def test_a_register_older_than_the_last_complete_read_is_not_used(market):
+    _two_days(market)
+    market.alone("20261222", "2026-12-21T20:00:00+00:00", [VANKE])
+    assert market.publish() == 0 and "shenzhen_register" not in market.status()
+
+
+def test_with_the_switch_off_the_stored_register_changes_nothing(market, monkeypatch, tmp_path):
+    health = importlib.import_module("fresh_blind_healthcheck")
+    panel = tmp_path / "panel.parquet"
+    pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [DAY], "is_st": [False]}).to_parquet(panel)
+    for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
+        monkeypatch.setattr(health, name, value)
+    _two_days(market)
+    market.allow(enabled=False)
+    before = market.cmd.last_read()["path"]
+    said = health.st_register_check(pd.Timestamp("2026-12-24 08:00", tz="Asia/Shanghai"))
+    assert said["detail"] == ["SZSE_REGISTER_NOT_READ since 2026-12-22"]
+    market.alone("20261224", "2026-12-23T21:05:00+00:00", [VANKE])
+    assert market.publish() == 3 and market.files() == market.last_read and not market.cmd.JOURNAL.exists()
+    assert market.cmd.last_read()["path"] == before                           # nor for ENG_ST33 and the next publish
+    said = health.st_register_check(pd.Timestamp("2026-12-24 08:00", tz="Asia/Shanghai"))
+    assert said["status"] == "WARN" and said["detail"] == ["SZSE_REGISTER_ALONE 2026-12-24 table 2026-12-22"]
+
+
+@pytest.fixture()
+def exchange(market, monkeypatch):
+    """``refresh-szse`` with a clock to set; every download is counted, and fails while ``fails``."""
+    import datetime as dt
+    from types import SimpleNamespace
+
+    pit = importlib.import_module("u0_pit_intervals")
+    seen = SimpleNamespace(asked=0, fails=False, now=None)
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return pd.Timestamp(seen.now, tz="Asia/Shanghai").tz_convert(tz).to_pydatetime()
+
+    def download():
+        seen.asked += 1
+        history = pd.DataFrame([("000002", pd.Timestamp("2026-12-23"), "万科", "ST万科")],
+                               columns=["code", "change_date", "name_before", "name_after"])
+        return (pd.DataFrame(), {"error": "reset"}) if seen.fails else (history, {"endpoint": "https://www.szse.cn/x"})
+
+    def run(now: str, alone: bool) -> int:
+        seen.now = now
+        return market.st30.cmd_refresh_szse(argparse.Namespace(cache=str(market.cache), alone=alone))
+    monkeypatch.setattr(pit, "_szse_name_history", download)
+    monkeypatch.setattr(market.st30, "dt", SimpleNamespace(datetime=Clock, timezone=dt.timezone, timedelta=dt.timedelta))
+    seen.run, seen.cache, seen.alone = run, market.cache, market.cache / market.st30.SZSE_ALONE
+    return seen
+
+
+def test_the_exchange_is_asked_once_a_day_when_it_answered(exchange):
+    for clock in ("05:06", "05:36", "06:07", "19:00"):
+        assert exchange.run(f"2026-12-30 {clock}", alone=True) == 0
+    assert exchange.asked == 1
+    assert sorted(p.name for p in exchange.alone.iterdir()) == ["szse_name_history_20261230.parquet", "szse_register_20261230.parquet"]
+    assert not (exchange.cache / "szse_register_20261230.parquet").exists()
+    assert exchange.run("2026-12-31 05:06", alone=True) == 0 and exchange.asked == 2
+
+
+def test_when_cninfo_answers_later_that_morning_the_stored_register_is_taken_over(exchange):
+    exchange.run("2026-12-30 05:06", alone=True)
+    assert exchange.run("2026-12-30 05:40", alone=False) == 0 and exchange.asked == 1
+    for name in ("szse_register_20261230.parquet", "szse_name_history_20261230.parquet"):
+        pd.testing.assert_frame_equal(pd.read_parquet(exchange.cache / name), pd.read_parquet(exchange.alone / name))
+    # it was read before the session's pre-open and cannot vouch for that session
+    assert exchange.run("2026-12-30 09:25", alone=False) == 0 and exchange.asked == 2
+    assert exchange.run("2026-12-30 10:00", alone=True) == 0 and exchange.asked == 2
+
+
+def test_a_register_that_did_not_answer_is_asked_by_the_next_attempt_and_leaves_no_file(exchange):
+    exchange.fails = True
+    for clock in ("05:06", "05:36"):
+        with pytest.raises(SystemExit, match="SZSE register fetch failed"):
+            exchange.run(f"2026-12-30 {clock}", alone=True)
+    assert exchange.asked == 2 and not list(exchange.alone.iterdir())
 
 
 # --- the replay --------------------------------------------------------------------

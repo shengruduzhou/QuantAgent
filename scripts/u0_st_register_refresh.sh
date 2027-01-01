@@ -18,6 +18,9 @@
 # A failed build or publish will not go away by itself.
 # Every request passes quantagent.data.ashare.cninfo_door, where this chain has a count of
 # its own and goes before every other program of this machine.
+# cninfo's refusal is not www.szse.cn's: an attempt that ends at cninfo still asks Shenzhen for
+# its register (ENG_ST36 §3.3), one download, not again that day once it is stored. It is only
+# stored; the exit code stays cninfo's.
 # Whatever ends this script short of a kill -9, the log says so and with which code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,6 +36,9 @@ ask_cninfo() {
   local rc=0
   $PY scripts/u0_st_announcements.py "$@" || rc=$?
   [ $rc -eq 0 ] && return
+  # --foreground: what ends this script must end the download too
+  timeout --foreground 300 $PY scripts/u0_st_announcements.py refresh-szse --alone --cache "$C" \
+      || echo "WARN: the Shenzhen register was not read either"
   [ $rc -eq 77 ] && exit 77
   exit 75
 }

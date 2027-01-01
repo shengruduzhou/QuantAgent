@@ -607,7 +607,7 @@ def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) 
     ("nothing", "1", 0, "u0_st_sz_backup.py reconcile"),       # the register answered after all
     ("refresh-szse", "1", 0, "u0_st_sz_backup.py publish"),
     ("refresh-szse", "0", 75, "refresh-szse"),
-    ("crawl", "1", 75, "crawl"),                               # the backup needs the announcements
+    ("crawl", "1", 75, "refresh-szse --alone"),                # the backup needs the announcements; only a file is kept
     ("backup.py begin", "1", 0, "u0_st_sz_backup.py reconcile"),    # the backup never stops the register
     ("reconcile", "0", 0, "u0_st_sz_backup.py reconcile")])    # the table is published already
 def test_the_refresh_uses_the_backup_only_for_a_silent_register(tmp_path, failing, allowed, code, last) -> None:
@@ -652,7 +652,8 @@ def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
     assert calls[:3] == ["sleep", "sleep", "scripts/u0_st_forward.py snapshot"]
     # then yesterday's backup rows leave the table, before the first site can end this attempt
     assert calls[3] == "scripts/u0_st_sz_backup.py begin"
-    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 5
+    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 6
+    assert calls[5].startswith("scripts/u0_st_announcements.py refresh-szse --alone")
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):

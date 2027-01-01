@@ -255,7 +255,12 @@ def st_register_check(now=None) -> dict:
                  "backup_sessions": sorted(str(d.date()) for d in present["trade_date"].unique())
                  if len(present) else [], "uncompared_rows": len(late), "wrong_rows": len(wrong)}
         if behind:
-            warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
+            # read on a morning without cninfo (ENG_ST36 §3.3): stored, but the table in force is older
+            alone = max((p.stem[-8:] for p in (PIT / "_st_announcements/szse_without_cninfo").glob(
+                "szse_register_*.parquet")), default="")
+            facts["read_without_cninfo"] = str(pd.Timestamp(alone).date()) if alone > read.replace("-", "") else None
+            warn.append(f"SZSE_REGISTER_ALONE {facts['read_without_cninfo']} table {read}"
+                        if facts["read_without_cninfo"] else f"SZSE_REGISTER_NOT_READ since {read}")
             if enabled and not len(rule.wrong_rows(journal, rule.REGISTRATION)):
                 usable = days.sessions[days.sessions > settled][:rule.MAX_SESSIONS]
                 facts["backup_ends"] = str(min(usable[-1], rule.LAST_SESSION).date())
@@ -278,7 +283,8 @@ def st_register_check(now=None) -> dict:
         fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
                  for r in held.head(5).itertuples()]
         on = "ENG_ST36" if two_lists else rule.REGISTRATION if enabled else None
-        if on and len(rule.wrong_rows(journal, on)) and not len(held):
+        ended = len(rule.wrong_rows(journal, on)) or (PIT / f"_st_sz_backup/ended_{on}.json").exists()
+        if on and ended and not len(held):
             warn.append(f"ST_BACKUP_ENDED {on}: a new registration is needed")
     except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
         fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")

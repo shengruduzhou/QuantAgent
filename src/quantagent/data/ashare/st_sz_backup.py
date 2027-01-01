@@ -253,16 +253,21 @@ def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str
     return out
 
 
-def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of,
-           source: str = SOURCE, evidence_id: str = EVIDENCE_ID) -> pd.DataFrame:
-    """The table of the last complete read up to the first backup session, ``rows`` from there on."""
+def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> pd.DataFrame:
+    """The table of the last complete read up to the first backup session, ``rows`` from there on.
+
+    ``rows`` carry ``source`` and ``evidence_id``; a run of one state ends where these change.
+    """
     first, kept = rows["trade_date"].min(), table.copy()
     kept[["start_date", "end_date"]] = kept[["start_date", "end_date"]].apply(pd.to_datetime)
     kept = kept[kept["start_date"].lt(first)]
     kept["end_date"] = kept["end_date"].clip(upper=first - pd.Timedelta(days=1))
-    backup = fwd.rows_to_intervals(rows, calendar, as_of=as_of, source=source)
-    backup["evidence_id"] = evidence_id
-    return pd.concat([kept, backup], ignore_index=True)
+    newest, backup = rows["trade_date"].max(), []
+    for (source, evidence_id), own in rows.groupby(["source", "evidence_id"]):
+        last = own["trade_date"].max()
+        until = as_of if last == newest else calendar.next_session_after(last) - pd.Timedelta(days=1)
+        backup.append(fwd.rows_to_intervals(own, calendar, as_of=until, source=source).assign(evidence_id=evidence_id))
+    return pd.concat([kept, *backup], ignore_index=True)
 
 
 def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame:

@@ -190,6 +190,7 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照抓到了但没有采用，理由：{1}"),
     (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
     (r"SZSE_REGISTER_NOT_READ since (\S+)", "{0} 之后还没有读到深交所的 ST 登记"),
+    (r"SZSE_REGISTER_ALONE (\S+) table (\S+)", "{0} 读到了深交所的 ST 登记，但巨潮没有回答，生效的 ST 状态还停在 {1}"),
     (r"ST_BACKUP_IN_USE (\d+) of (\d+) sessions", "深市 ST 状态暂时来自限时后备，已用 {0} 个交易日，上限 {1} 个"),
     (r"ST_TWO_LISTS_IN_USE (\d+) sessions", "ST 状态暂时取自当天的两份全市场名单，已用 {0} 个交易日；登记恢复后逐行核对"),
     (r"ST_BACKUP_NOT_IN_FORCE (\d+)", "后备发布过的 {0} 行已经撤下，还没有与深交所登记核对"),
@@ -198,7 +199,7 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"ST_BACKUP_REFUSED (.+)", "后备没有采用。理由：{0}"),
     (r"ST_BACKUP_READ_INCOMPLETE (.+)", "新读到的深交所登记不完整，后备数据还不能核对：{0}"),
     (r"ST_BACKUP_WRONG_ROW (\S+) (\S+) still in the panel", "{0} 在 {1} 的 ST 状态与深交所登记不同，面板里还没有更正"),
-    (r"ST_BACKUP_ENDED", "后备发布过错误的行，已经永久停用，但开关还开着"),
+    (r"ST_BACKUP_ENDED", "后备与登记不符，已经永久停用，但开关还开着"),
     (r"ST_REGISTER_UNKNOWN (\w+)", "不知道深市 ST 登记和后备的状态（{0}）"),
 )
 

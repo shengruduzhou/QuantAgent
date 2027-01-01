@@ -66,7 +66,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   - 名称快照与推算状态不一致、或快照里没有的证券，不发布该行；收盘快照里的简称也算当日证据，同样须一致。
   - 后备行 `evidence_id = sz_backup_ENG_ST33`，记入 `pit/_st_sz_backup/journal.parquet`。登记恢复后逐行核对（沪/北只能与当天的 ENG_ST31 核对）；有一行不同即停用，直到重新预注册。
 - **两份当日名单**（ENG_ST36，`scripts/u0_st_two_lists.py`；**草案，未启用**）：巨潮或深交所拒绝或不回答时，交易日 D 的状态取自 D 的收盘快照与 D 之后 05:00 至 06:00 之间取得的第一份 TickFlow 名单（不晚于下一交易日）；
-  两份一致才有行，缺一份的日子不能补。不发任何请求；与 ENG_ST33 共用台账、撤回、核对与更正，启用后代替它。行的 `evidence_id = two_lists_ENG_ST36`。
+  两份一致才有行，缺一份的日子不能补。刷新停在巨潮时，晨链仍读一次深交所登记（每天至多成功一次），另存 `_st_announcements/szse_without_cninfo/`；规则启用后深市用它，并先用它核对两份名单给出的深市行，开关关着时只存不用。与 ENG_ST33 共用台账、撤回、核对与更正，启用后代替它。行的 `evidence_id = two_lists_ENG_ST36`。
 
 ### 第二来源对照 / Second source（ENG_DATA34、ENG_ST34、ENG_ST35）
 

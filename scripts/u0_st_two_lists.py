@@ -6,7 +6,8 @@
             after the last complete read to its table, or leave that table in force (exit 3)
   replay    the registration's test on stored files, once; refuses while it is a draft
 
-No command asks any site. The journal, the restoring of the table before each refresh, the
+No command asks any site. A Shenzhen register that the refresh could still read is used for
+Shenzhen, and first judges what the two lists have said of Shenzhen so far. The journal, the restoring of the table before each refresh, the
 comparison once the registers answer and the correction of the price table are those of
 u0_st_sz_backup.py. Rules: docs/research/preregistrations/ENG_ST36_preregistration.md.
 """
@@ -24,6 +25,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import u0_eod_snapshot as eod  # noqa: E402
+import u0_st_announcements as st30  # noqa: E402
 import u0_st_forward as st31  # noqa: E402
 import u0_st_sz_backup as daily  # noqa: E402
 from quantagent.data.ashare import st_sz_backup as backup  # noqa: E402
@@ -36,6 +38,11 @@ ENDPOINT = f"{eod.eod.ENDPOINT}; tickflow.exchanges.get_instruments"
 
 def result_path() -> Path:
     return daily.HOME / f"replay_{rule.REGISTRATION}.json"
+
+
+def ended_path() -> Path:
+    """Written once, when a register contradicts a Shenzhen row of the two lists, published or not."""
+    return daily.HOME / f"ended_{rule.REGISTRATION}.json"
 
 
 def decision() -> str:
@@ -68,7 +75,60 @@ def read_lists(sessions, calendar) -> tuple[dict, dict, dict]:
     return both, morning, seen
 
 
+def shenzhen_alone(main: dict) -> dict | None:
+    """The newest register read without cninfo, if it is newer than the last complete read."""
+    reads = sorted((st31.ST30_CACHE / st30.SZSE_ALONE).glob("szse_register_*.parquet"))
+    newer = [p for p in reads if pd.Timestamp(pd.read_parquet(p, columns=["retrieved_at"]).iloc[0, 0]) > main["read_at"]]
+    return daily.newest_of([*sorted(st31.ST30_CACHE.glob("szse_register_*.parquet")), *newer]) if newer else None
+
+
+def _end(facts: dict, gap, truth: pd.DataFrame, settled, wrong: pd.DataFrame) -> None:
+    """Record the contradiction for good: in a file, and in the journal for the rows that were published."""
+    rows = [[r.symbol, str(r.trade_date.date()), r.state] for r in wrong.itertuples()]
+    daily._replace(ended_path(), lambda p: p.write_text(json.dumps(
+        {"registration": rule.REGISTRATION, "at": gap.now.isoformat(timespec="seconds"),
+         "register": facts["shenzhen_register"], "contradicted": rows}, ensure_ascii=False, indent=1)))
+    if len(gap.pending):
+        judged = backup.compare(gap.book, truth.assign(source=Path(facts["shenzhen_register"]).name), settled)
+        daily._replace(daily.JOURNAL, lambda p: judged.to_parquet(p, index=False))
+    raise daily.Refused(f"{rule.REGISTRATION} ended: the Shenzhen register contradicts {len(rows)} rows of the two "
+                        f"lists, e.g. {rows[0][0]} {rows[0][1]}")
+
+
+def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
+    """``out`` with Shenzhen from a register read without cninfo, as far as that read vouches for it."""
+    read = shenzhen_alone(gap.read)
+    if read is None:
+        return out
+    facts |= {"shenzhen_register": read["path"], "shenzhen_register_read_at": read["read_at"].isoformat()}
+    if read["lost"]:
+        raise daily.Refused(f"the Shenzhen register read without cninfo lacks {read['lost']} changes of earlier reads")
+    settled = backup.settled_session(read["read_at"], gap.calendar)
+    known = gap.sessions[gap.sessions <= settled]
+    if not len(known):
+        return out
+    here = out["symbol"].str.endswith(".SZ") & out["trade_date"].isin(known)
+    said = [out.loc[here, [*backup.KEYS, "state"]]]
+    if len(gap.pending):
+        said.append(gap.pending.assign(state=gap.pending["is_st"].map(backup._BOOL_STATE))[[*backup.KEYS, "state"]])
+    said = pd.concat(said, ignore_index=True).drop_duplicates()
+    shenzhen = sorted({s for s in said["symbol"] if s.endswith(".SZ")})
+    truth = daily._truth(read["register"], shenzhen, gap.calendar, known[0], known[-1])
+    if len(wrong := backup.contradictions(said, truth)):
+        _end(facts, gap, truth, settled, wrong)
+    facts["shenzhen_from_the_register"] = [str(s.date()) for s in known]
+    path = Path(read["path"])
+    own = truth[truth["symbol"].isin(set(out["symbol"]))]
+    own = own[backup.KEYS].assign(
+        state=own["truth"].map(backup._BOOL_STATE), source=rule.REGISTER_SOURCE, evidence_id=rule.REGISTER_EVIDENCE_ID,
+        source_endpoint=read["register"]["source_endpoint"].iloc[0], retrieved_at=read["read_at"].isoformat(),
+        name_list=f"{st30.SZSE_ALONE}/{path.name} {daily.sha256_file(path)[:16]}")
+    return pd.concat([out[~here], own], ignore_index=True)
+
+
 def _publish(facts: dict) -> None:
+    if ended_path().exists():
+        raise daily.Refused(f"{rule.REGISTRATION} ended: a register contradicted it, see {ended_path()}")
     gap = daily.interruption(facts)
     reasons = list(gap.problems)
     result = json.loads(result_path().read_text())["verdict"] if result_path().exists() else "NOT_RUN"
@@ -78,12 +138,16 @@ def _publish(facts: dict) -> None:
         raise daily.Refused(*reasons)
     both, _, seen = read_lists(gap.sessions, gap.calendar)
     facts["sessions_without_both_lists"] = [str(s.date()) for s in gap.sessions if s not in both]
+    out = rule.state_rows(gap.sessions, rule.covered_on(gap.table, gap.settled), both)
+    out = out.assign(source=rule.SOURCE, evidence_id=rule.EVIDENCE_ID, source_endpoint=ENDPOINT,
+                     retrieved_at=out["trade_date"].map({s: at for s, (at, _) in seen.items()}),
+                     name_list=out["trade_date"].map({s: files for s, (_, files) in seen.items()}))
+    out = _by_the_register(facts, gap, out)                # first of all: may the rule go on at all
     if not both:
         raise daily.Refused("no session after the last complete read has both of its name lists")
-    out = rule.state_rows(gap.sessions, rule.covered_on(gap.table, gap.settled), both)
     if gone := daily.not_reproduced(gap.pending, out):
         raise daily.Refused(*gone)
-    daily.put_in_force(facts, gap, out, source=rule.SOURCE, evidence_id=rule.EVIDENCE_ID, endpoint=ENDPOINT, seen=seen)
+    daily.put_in_force(facts, gap, out)
 
 
 def _truth(read: dict, calendar, sessions) -> pd.DataFrame:

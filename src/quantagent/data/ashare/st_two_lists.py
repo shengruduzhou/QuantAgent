@@ -20,6 +20,9 @@ from quantagent.data.ashare.st_announcements import STATE_UNKNOWN, Calendar
 REGISTRATION = "ENG_ST36"
 EVIDENCE_ID = f"two_lists_{REGISTRATION}"
 SOURCE = f"{REGISTRATION}: closing capture (Tencent) and morning name list (TickFlow) show the same state"
+#: Shenzhen rows of a register read on a morning on which cninfo did not answer (§3.3).
+REGISTER_EVIDENCE_ID = f"szse_register_{REGISTRATION}"
+REGISTER_SOURCE = f"{REGISTRATION}: SZSE short-name register, read while cninfo did not answer"
 CLOSE = pd.Timedelta(hours=15)
 #: A morning list is one taken from 05:00 to before 06:00 China time: a later one may already show that day's names.
 LIST_FROM, LIST_BY = pd.Timedelta(hours=5), pd.Timedelta(hours=6)
