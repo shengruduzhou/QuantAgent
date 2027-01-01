@@ -59,6 +59,8 @@ NOTICES = REPO / "configs/s4_quality_notices.csv"
 INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was taken on this day
 LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
 CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
+#: of one company in one renewal: its notices, and when there are none, the longer period that shows the known report
+QUERIES_EACH = 2
 CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
 #: a change of accounting policy, in whichever order its title puts it
 POLICY = "会计政策.*变更|变更.*会计政策"
@@ -578,6 +580,11 @@ def ask_all(companies: pd.DataFrame, day: pd.Timestamp, folder: Path) -> dict[st
     ``day``; a run that broke off asks only for the rest. An empty answer counts when the same query, begun on the
     day of the known report, shows that report.
     """
+    rest = sum(not (folder / f"{symbol}.json").exists() for symbol in companies["symbol"])
+    print(f"{rest} of {len(companies)} companies are still to be asked: {rest} to {QUERIES_EACH * rest} requests to cninfo", flush=True)
+    if short := cninfo_door.too_few_for(QUERIES_EACH * rest, "renew of the quality figures for S4"):
+        print(f"STOPPED: {short}", flush=True)
+        raise SystemExit(3)
     answers, failed = {}, 0
     for company in companies.itertuples(index=False):
         path = folder / f"{company.symbol}.json"

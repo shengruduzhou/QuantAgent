@@ -39,7 +39,8 @@ HOSTS = ("www.cninfo.com.cn", "static.cninfo.com.cn")
 REFUSALS = (403, 429, 555)
 SECONDS = 1.0
 #: Requests a day. The morning chain sends some 260 to 280, at most some 400 when it has to begin again five times. The
-#: month-end list needs up to 2,363 in an ordinary month; only April, August and October need more (docs/DATA.md).
+#: month-end list needs up to 2,363 in an ordinary month; only April, August, October and the ``renew`` of
+#: scripts/u0_quality_features.py need more (docs/DATA.md).
 LIMITS = {"morning": 1000, "other": 2500}
 MORNING_GOES_FIRST = 30.0        # the others wait until it has asked nothing for so many seconds
 ANSWER_WITHIN = 300.0            # a request that asks whether a refusal is over and never comes back is forgotten then
@@ -105,6 +106,11 @@ def _state() -> Iterator[dict[str, Any]]:
             os.replace(part, path)
 
 
+def _limit(state: dict, who: str, now: float) -> int:
+    counted = state["days"].get(_when(now)[:10], {})
+    return max(LIMITS[who], counted.get("allowed", {}).get("requests", 0) if who == "other" else 0)
+
+
 def _today(state: dict, now: float) -> dict[str, Any]:
     return state["days"].setdefault(_when(now)[:10], {"morning": 0, "other": 0})
 
@@ -121,7 +127,7 @@ def _closed(state: dict, who: str, now: float) -> NotNow | None:
         return NotNow(f"cninfo refused this machine at {known.get('at')} ({known.get('reason')}); only the morning chain asks it until "
                       f"{marker()} has been looked at and removed by hand", refused=True)
     counted = state["days"].get(day, {"morning": 0, "other": 0})
-    limit = max(LIMITS[who], counted.get("allowed", {}).get("requests", 0) if who == "other" else 0)
+    limit = _limit(state, who, now)
     if counted[who] >= limit:
         return NotNow(f"today's {limit} requests to cninfo are used up; it may go on on {tomorrow}" + (
             ", or today after: python -m quantagent.data.ashare.cninfo_door allow --requests <number> --reason <why>" if who == "other" else ""),
@@ -191,6 +197,17 @@ def why_not() -> str | None:
     with _state() as state:
         closed = _closed(state, caller(), time.time())
     return str(closed) if closed else None
+
+
+def too_few_for(requests: int, purpose: str) -> str | None:
+    """What a job says that has to be finished within one day when the day's rest is less than its ``requests``."""
+    with _state() as state:
+        now, who = time.time(), caller()
+        sent, limit = state["days"].get(_when(now)[:10], {}).get(who, 0), _limit(state, who, now)
+    if limit - sent >= requests:
+        return None
+    return (f"this needs up to {requests} requests to cninfo today and only {max(0, limit - sent)} of {limit} are left; nothing was asked. First: "
+            f"python -m quantagent.data.ashare.cninfo_door allow --requests {sent + requests} --reason \"{purpose}\"")
 
 
 def allow(requests: int, reason: str) -> None:

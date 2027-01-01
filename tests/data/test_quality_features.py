@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import gzip
 import json
+import shlex
 
 import numpy as np
 import pandas as pd
@@ -546,6 +547,22 @@ def test_cninfo_is_asked_through_its_door_and_never_while_the_daily_jobs_ask_it(
         with pytest.raises(SystemExit) as stop:
             program.cninfo(lambda url: pytest.fail("asked"), "u")
         assert stop.value.code == 3 and "daily jobs" in capsys.readouterr().out
+
+
+def test_a_renewal_that_does_not_fit_into_the_day_asks_nothing_and_says_what_to_type(monkeypatch, tmp_path, capsys):
+    """2,842 companies and a limit of 2,500: it stopped in the middle every day, and every day begins anew."""
+    door, companies = program.cninfo_door, pd.concat([COMPANY.assign(symbol=s) for s in NAMES[:6]])
+    answers = {"2026-12-22": [], "2026-10-30": [("77", "2026年第三季度报告")]}                 # two requests for each
+    monkeypatch.setattr(door, "LIMITS", {"morning": 0, "other": 8})
+    (tmp_path / f"{NAMES[0]}.json").write_text('{"notices": {}}')
+    with pytest.raises(SystemExit) as stop:
+        _ask(monkeypatch, tmp_path, answers, companies)
+    said = capsys.readouterr().out
+    assert stop.value.code == 3 and "5 of 6 companies" in said and "up to 10 requests" in said and door.why_not() is None
+    command = said[said.index("allow --requests"):].strip()
+    door.main(shlex.split(command))
+    answer, server = _ask(monkeypatch, tmp_path, answers, companies)
+    assert len(server.asked) == 10 and len(answer) == 6
 
 
 def test_the_first_refusal_ends_the_run_and_the_next_one_asks_nothing(monkeypatch, tmp_path, capsys):
