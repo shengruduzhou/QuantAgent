@@ -36,7 +36,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     register.write_text(json.dumps({"questions": [
         {"id": "FUND_C33", "question": "只用财报选股？", "status": "passed", "result": "通过，但有限制。", "comparison": "同一批股票等权"},
         {"id": "ALPHA_C33", "question": "搜索出的新因子？", "status": "running", "result": "有结果。", "comparison": "可交易股票的等权组合"},
-        {"id": "ALPHA_C34", "question": "第二轮？", "status": "closed", "result": "第二轮的结果。", "comparison": "可交易股票的等权组合"}]}))
+        {"id": "ALPHA_C34", "question": "第二轮？", "status": "closed", "result": "第二轮的结果。", "comparison": "可交易股票的等权组合"},
+        {"id": "ALPHA_C37", "question": "混合模型？", "status": "running", "result": "混合模型的结果。", "comparison": "可交易股票的等权组合"}]}))
     monkeypatch.setattr(publish, "REGISTER", register)
     return home
 
@@ -506,3 +507,145 @@ def test_a_run_that_breaks_off_while_it_is_written_leaves_nothing(home: Path, mo
     with pytest.raises(OSError, match="no space left"):
         publish.main(["ALPHA_C33"])
     assert not list((home / "research").glob("*"))
+
+
+PARTS = {name: {"estimate": at - 2.0, "low": at - 4.0, "high": at, "sessions": 1615, "standard_error": 1.0} for at, name in enumerate(publish.WITHOUT)}
+
+
+def hybrid(home: Path, change=lambda found: None, outcome: str = "EFFECTIVE") -> Path:
+    """The hybrid as its runner leaves it: its own main book with its list, the first round's benchmark, and what each part added."""
+    searched(home, "EFFECTIVE")
+    first, window = TrialLedger().read("alpha_discovery")[-1]["metrics"], {"start": "2019-01-01", "end": "2025-08-29"}
+    folder = home / "archives/hybrid/sealed/attempt1"
+    (folder.parent / "lists").mkdir(parents=True)
+    days = pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"])
+    nav = priced(folder / "main_0_8", folder.parent / "lists/main_0.parquet", 3e7, 1.7, days)
+    found = {**first, "net excess a year, pp": {"estimate": 7.0, "low": 2.0, "high": 12.0}, "folder": str(folder), "net values": {"main_0_8": nav},
+             publish.CONTRIBUTIONS: {name: dict(one) for name, one in PARTS.items()}, publish.LESS_FIRST: {"estimate": 1.5, "low": -0.5, "high": 3.5}}
+    change(found)
+    lists = {"main_0": hash_file(folder.parent / "lists/main_0.parquet")}
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", f"ALPHA_C37:hybrid:{kind}#1", "run", "c0ffee", "config", window, metrics, said, trials=0)
+                                 for kind, metrics, said in (("books", {"folder": str(folder), "lists": lists}, "started"), ("verdict", found, outcome))])
+    register = home.parent / "configs/register.json"
+    asked = json.loads(register.read_text())
+    asked["questions"][-1]["status"] = "effective"
+    register.write_text(json.dumps(asked))
+    return folder.parent.parent
+
+
+def after(out: Path, record_hash: str | None = None) -> Path:
+    """What ``scripts/alpha_c37.py after`` leaves beside the sealed books, as far as the publishing program reads it."""
+    entry = next(row for row in TrialLedger().read("alpha_discovery") if row["trial_id"].startswith("ALPHA_C37:hybrid:verdict"))
+    path = out / "after.json"
+    path.write_text(json.dumps({"decides": "nothing", "verdict": {"verdict": entry["verdict"], "record_hash": record_hash or entry["record_hash"], "git_hash": "c0ffee"},
+                                "five styles": {"share of the variance explained": 0.5}, "size": {"mean share of the book": {"small": 0.4}}, "indexes and futures": {}}))
+    return path
+
+
+def published(home: Path) -> Path:
+    return home / "research/ALPHA_C37"
+
+
+def test_the_hybrid_says_what_each_part_added_and_stands_beside_the_first_round(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    verdict = json.loads((published(home) / "verdict.json").read_text(encoding="utf-8"))
+    assert list(verdict["contributions"]) == list(publish.WITHOUT) and verdict["contributions"]["no_own"] == {"point": 0.01, "ci95": [-0.01, 0.03]}
+    assert verdict["less_first_round"] == {"point": 0.015, "ci95": [-0.005, 0.035]} and verdict["excess"] == {"point": 0.07, "ci95": [0.02, 0.12]}
+    rows = page(home)
+    strategy, control = rows["main_0_8"], rows["everyone_0_8"]
+    assert (strategy["title"], strategy["trustClass"], strategy["standing"], control["standing"]) == ("混合模型？", "searched_validation", "effective", "control")
+    assert strategy["validationStatus"] == "verified" and len(strategy["preregistration"]["criteria"]) == 16
+    assert (published(home) / "against_indexes.json").is_file() and not (published(home) / publish.WHERE).exists()
+
+
+def test_an_earlier_round_is_written_as_before(home: Path) -> None:
+    second_round(home)
+    publish.main(["ALPHA_C34"])
+    verdict = json.loads((home / "research/ALPHA_C34/verdict.json").read_text(encoding="utf-8"))
+    assert list(verdict) == ["experiment", "verdict", "said", "inconclusive", "ledger", "control", "window", "trust_class", "excess", "criteria"]
+
+
+def no_part(found: dict) -> None:
+    del found[publish.CONTRIBUTIONS]["no_flows"]
+
+
+def no_condition(found: dict) -> None:
+    found["gates"] = {name: gate for name, gate in found["gates"].items() if "worst fall" not in name}
+
+
+@pytest.mark.parametrize("change, outcome, why", [(no_part, "EFFECTIVE", "no_flows"), (no_condition, "EFFECTIVE", "worst fall"),
+                                                  (lambda found: None, "GOAL REACHED IN DEVELOPMENT", "its own figures give EFFECTIVE")])
+def test_a_hybrid_entry_that_does_not_hold_together_is_not_shown(home: Path, capsys, change, outcome: str, why: str) -> None:
+    hybrid(home, change, outcome)
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    assert stopped.value.code == 3 and why in capsys.readouterr().err and not published(home).exists()
+
+
+def test_a_hybrid_book_that_was_changed_is_not_shown(home: Path, capsys) -> None:
+    out = hybrid(home)
+    pd.DataFrame({"nav": [2e8, 3e8, 4e8]}, index=DAYS).to_parquet(out / "sealed/attempt1/main_0_8/nav.parquet")
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    assert stopped.value.code == 3 and "net values or the list of main_0_8" in capsys.readouterr().err and not published(home).exists()
+
+
+@pytest.mark.parametrize("closed", ["NOT RUN", "BLOCKED"])
+def test_a_hybrid_that_was_closed_without_figures_has_nothing_to_show(home: Path, capsys, closed: str) -> None:
+    window = {"start": "2019-01-01", "end": "2025-08-29"}
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", "ALPHA_C37:hybrid:verdict#1", "end", "c0ffee", "config", window, {"why": "a person decided"}, closed, trials=0)])
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    assert stopped.value.code == 3 and f"the verdict is {closed}: there is no figure to show" in capsys.readouterr().err and not published(home).exists()
+
+
+def test_where_the_gain_came_from_is_published_with_the_run_when_it_is_there(home: Path) -> None:
+    source = after(hybrid(home))
+    publish.main(["ALPHA_C37"])
+    said = json.loads((published(home) / publish.WHERE).read_text(encoding="utf-8"))
+    assert list(said) == ["decides", "verdict", "from", "five styles", "size"] and said["from"]["sha256"] == hash_file(source)
+    assert json.loads((published(home) / "manifest.json").read_text())["content_hashes"][publish.WHERE] == hash_file(published(home) / publish.WHERE)
+
+
+def test_where_the_gain_came_from_can_be_added_later_and_only_that(home: Path, capsys) -> None:
+    out = hybrid(home)
+    with pytest.raises(SystemExit):
+        publish.main(["ALPHA_C37", "--add-where-from"])
+    assert "not published yet" in capsys.readouterr().err
+    publish.main(["ALPHA_C37"])
+    with pytest.raises(SystemExit):
+        publish.main(["ALPHA_C37", "--add-where-from"])
+    assert "run scripts/alpha_c37.py after first" in capsys.readouterr().err
+    before = {path: path.read_bytes() for path in published(home).rglob("*") if path.is_file()}
+    after(out)
+    publish.main(["ALPHA_C37"])
+    assert "already published" in capsys.readouterr().out and not (published(home) / publish.WHERE).exists()
+    publish.main(["ALPHA_C37", "--add-where-from"])
+    now = {path: path.read_bytes() for path in published(home).rglob("*") if path.is_file()}
+    assert set(now) - set(before) == {published(home) / publish.WHERE}
+    assert [path.name for path in before if now[path] != before[path]] == ["manifest.json"]
+    assert page(home)["main_0_8"]["validationStatus"] == "verified"
+    publish.main(["ALPHA_C37", "--add-where-from"])
+    assert "is there already" in capsys.readouterr().out
+
+
+def test_nothing_is_added_to_a_run_that_changed_or_from_another_verdict(home: Path, capsys) -> None:
+    out = hybrid(home)
+    publish.main(["ALPHA_C37"])
+    after(out, "0" * 64)
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37", "--add-where-from"])
+    assert stopped.value.code == 3 and "after another verdict" in capsys.readouterr().err
+    after(out)
+    verdict = published(home) / "verdict.json"
+    verdict.write_text(verdict.read_text(encoding="utf-8").replace("0.07", "0.17"), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        publish.main(["ALPHA_C37", "--add-where-from"])
+    assert "is not what was published: verdict.json" in capsys.readouterr().err and not (published(home) / publish.WHERE).exists()
+
+
+def test_only_the_hybrid_says_where_its_gain_came_from(home: Path, capsys) -> None:
+    with pytest.raises(SystemExit):
+        publish.main(["ALPHA_C34", "--add-where-from"])
+    assert "only ALPHA_C37" in capsys.readouterr().err

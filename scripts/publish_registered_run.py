@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Show a judged run on the workstation's backtest page.
 
-    python scripts/publish_registered_run.py FUND_C33 | ALPHA_C33 | ALPHA_C34
+    python scripts/publish_registered_run.py FUND_C33 | ALPHA_C33 | ALPHA_C34 | ALPHA_C37
+    python scripts/publish_registered_run.py ALPHA_C37 --add-where-from   # later, once scripts/alpha_c37.py after has run
 
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
@@ -9,7 +10,10 @@ Every figure comes from the ledger or from the evaluator's own record. A round o
 again is shown beside the one of the round before, by the hash of that round's own verdict. Beside the verdict of such a
 round it writes what its registration promises as a description (section 6 of ALPHA_C33, which the second round keeps): the judged books
 beside three indexes, and with their market risk sold in index futures (against_indexes.json, from the tables of
-scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
+scripts/u0_index_futures.py). For the hybrid (ALPHA_C37) verdict.json also has what each of five parts added and the difference to the
+first round's model, and where_from.json says where the gain came from (styles, size), copied from after.json beside the sealed books;
+without that file there is none, and --add-where-from adds it later, to an unchanged published run of the same verdict and to nothing else.
+It refuses (exit 3) without a verdict or with two of them,
 when the verdict of the factor study is not the one its own figures give, when a list or a net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
 those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
 record's costs and turnover cannot be checked against another file.
@@ -51,6 +55,11 @@ GATES = {
 FOLLOWS = {"IC": "000905", "IM": "000852"}
 HEDGES = {"IC": ["IC"], "IM_then": ["IM", "IC"]}
 BESIDE = ["000300", "000905", "000852"]
+#: the hybrid's verdict entry (section 8 of its registration): the main model less each of five without a part, and less the first round's
+CONTRIBUTIONS = "contribution of a group: main less the model without it, pp (decides nothing; they do not add up)"
+WITHOUT = ("no_company", "no_published", "no_flows", "no_own", "no_nets")
+LESS_FIRST = "less the main model of the first round, pp (decides nothing)"
+HYBRID, WHERE = "ALPHA_C37", "where_from.json"
 
 
 class Refused(SystemExit):
@@ -110,12 +119,44 @@ def factor_round(run: str, trust_class: str, benchmark_of: str | None = None) ->
         if excess["estimate"] <= 0:              # the share of a loss says nothing; the ledger keeps the figure
             gates["other_days"].update(value=None, no_excess=True)
         return books, {
-            **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": trust_class,
+            **beyond(found), **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": trust_class,
             "excess": {"point": excess["estimate"] / 100, "ci95": interval},
             "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
                          "growth_10_above": {"pass": gap >= 10, "value": gap}, **gates},
         }
     return read
+
+
+def beyond(found: dict) -> dict:
+    """What a verdict entry may say beside its verdict, in the units of ``excess``; nothing where the entry has none, so that the file of an
+    earlier round stays as it was. None of it decides anything."""
+    def units(one: dict) -> dict:
+        return {"point": one["estimate"] / 100, "ci95": [one["low"] / 100, one["high"] / 100]}
+
+    out = {}
+    if (parts := found.get(CONTRIBUTIONS)) is not None:
+        if unknown := parts.keys() ^ set(WITHOUT):
+            raise Refused(f"the contributions in the verdict entry are not those of the {len(WITHOUT)} models of the registration: {', '.join(sorted(unknown))}")
+        out["contributions"] = {name: units(parts[name]) for name in WITHOUT}
+    if (one := found.get(LESS_FIRST)) is not None:
+        out["less_first_round"] = units(one)
+    return out
+
+
+def where_from(books: dict[str, dict[str, str]], record_hash: str) -> dict | None:
+    """Where the gain of the hybrid came from, as ``scripts/alpha_c37.py after`` wrote it down beside the sealed books (section 8 of its
+    registration): the parts on styles and size. None as long as that command has not run."""
+    path = Path(books["main_0_8"]["folder"]).parents[2] / "after.json"
+    if not path.is_file():
+        return None
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+        if found["verdict"]["record_hash"] != record_hash:
+            raise Refused(f"{path} was written after another verdict than the one in the ledger")
+        return {"decides": "nothing", "verdict": found["verdict"], "from": {"path": str(path), "sha256": hash_file(path)},
+                "five styles": found["five styles"], "size": found["size"]}
+    except (KeyError, TypeError, ValueError) as broken:
+        raise Refused(f"{path} cannot be read: {broken!r}") from None
 
 
 def shown(value: float | None, factor: float) -> float | int | None:
@@ -143,8 +184,9 @@ def said(ledger: TrialLedger, row: dict) -> dict:
 
 
 RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": factor_round("ALPHA_C33:round1", "walk_forward_oos"),
-        "ALPHA_C34": factor_round("ALPHA_C34:round2", "searched_validation", benchmark_of="ALPHA_C33:round1")}      # years the first round had used
-DESCRIBED = {"ALPHA_C33", "ALPHA_C34"}
+        "ALPHA_C34": factor_round("ALPHA_C34:round2", "searched_validation", benchmark_of="ALPHA_C33:round1"),      # years the first round had used
+        HYBRID: factor_round("ALPHA_C37:hybrid", "searched_validation", benchmark_of="ALPHA_C33:round1")}
+DESCRIBED = {"ALPHA_C33", "ALPHA_C34", "ALPHA_C37"}
 
 
 def checked(book: dict[str, str]) -> tuple[dict, pd.Series]:
@@ -216,28 +258,58 @@ def write(path: Path, content: dict) -> None:
 
 def seal(folder: Path, name: str, window: list[str]) -> None:
     """Every folder lists the checksums of its files: the page shows nothing of a run once one of them has changed."""
-    files = sorted(path.name for path in folder.iterdir() if path.is_file())
+    files = sorted(path.name for path in folder.iterdir() if path.is_file() and path.name != "manifest.json")          # sealed a second time, it is there
     DataManifest(dataset_name=f"judged run {name}", vendor="scripts/publish_registered_run.py", fetch_time=utc_now_iso(), start_date=window[0], end_date=window[1],
                  output_paths=tuple(files), quality_status="ok", content_hashes={file: hash_file(folder / file) for file in files}).write(folder / "manifest.json")
+
+
+def add_where_from(out: Path, books: dict[str, dict[str, str]], verdict: dict) -> None:
+    """One more file in a published run, and its checksum. The run's files must be what they were: a new manifest must not vouch for a change."""
+    try:
+        hashes = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["content_hashes"]
+        there = {path.name for path in out.iterdir() if path.is_file()} - {"manifest.json", WHERE}
+        changed = sorted(there ^ (hashes.keys() - {WHERE})) or sorted(name for name in there if hash_file(out / name) != hashes[name])
+    except (OSError, KeyError, ValueError) as broken:
+        raise Refused(f"the manifest of {out} cannot be read: {broken!r}") from None
+    if changed:
+        raise Refused(f"{out} is not what was published: {', '.join(changed)}; nothing is added")
+    if WHERE in hashes:
+        print(f"{WHERE} is there already: {out}")
+        return
+    if not (gained := where_from(books, verdict["ledger"]["record_hash"])):
+        raise Refused("there is no after.json beside the sealed books yet: run scripts/alpha_c37.py after first")
+    write(out / WHERE, gained)
+    seal(out, out.name, verdict["window"])
+    print(f"added {WHERE}: {out}")
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("experiment", choices=sorted(RUNS))
-    experiment, ledger = parser.parse_args(argv).experiment, TrialLedger()
+    parser.add_argument("--add-where-from", action="store_true", help=f"add {WHERE} to the published {HYBRID} and change nothing else")
+    args, ledger = parser.parse_args(argv), TrialLedger()
+    experiment = args.experiment
+    if args.add_where_from and experiment != HYBRID:
+        raise Refused(f"only {HYBRID} has a {WHERE}")
     books, verdict = RUNS[experiment](ledger)
     out = ledger.path.parent.parent / "research" / experiment
     if out.exists():
         shown = json.loads((out / "verdict.json").read_text(encoding="utf-8"))["ledger"]["record_hash"]
         if shown != verdict["ledger"]["record_hash"]:
             raise Refused(f"{out} shows another verdict; look at it before you remove it")
-        print(f"already published: {out}")
+        if args.add_where_from:
+            add_where_from(out, books, verdict)
+        else:
+            print(f"already published: {out}")
         return
+    if args.add_where_from:
+        raise Refused(f"{experiment} is not published yet; publishing it copies {WHERE} by itself")
     status = {row["id"]: row["status"] for row in json.loads(REGISTER.read_text(encoding="utf-8"))["questions"]}.get(experiment)
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
     judged = {name: checked(book) for name, book in books.items()}
     beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
+    gained = where_from(books, verdict["ledger"]["record_hash"]) if experiment == HYBRID else None
     new = out.with_name(f".new_{experiment}")
     shutil.rmtree(new, ignore_errors=True)
     try:
@@ -248,6 +320,8 @@ def main(argv: list[str] | None = None) -> None:
         write(new / "verdict.json", {"experiment": experiment, **verdict})
         if beside:
             write(new / "against_indexes.json", beside)
+        if gained:
+            write(new / WHERE, gained)
         seal(new, experiment, verdict["window"])
         new.rename(out)
     finally:
