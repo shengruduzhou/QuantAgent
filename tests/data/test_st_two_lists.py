@@ -649,7 +649,10 @@ def test_what_no_wrong_row_still_allows():
 
 
 def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be_published(market, monkeypatch, tmp_path):
-    """Dry run on invented lists: 12-22 to 12-24, one change on 12-23, one list that is late with it."""
+    """Dry run on invented lists: 12-22 to 12-24, one change on 12-23, one list that is late with it.
+
+    Before it, everything that must stop it without a result.
+    """
     cu = importlib.import_module("catchup_panel_chunked")
     panel = tmp_path / "panel.parquet"                                        # the catch-up's stocks: three of the six
     pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "600001.SH", "000009.SZ"],
@@ -666,7 +669,7 @@ def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be
     market.morning("2026-12-23")
     market.capture("2026-12-23", {**new, **ST})                               # 600001.SH only in the evening list
     market.morning("2026-12-24", new)
-    market.morning("2026-12-25", new)                                         # no capture of 12-24
+    market.morning("2026-12-25", new)                                         # no capture of 12-24 yet
     market.read_register("20261225", "2026-12-24T21:00:30+00:00", extra=[("000002", "2026-12-23", "万科", "ST万科")])
     market.cninfo_answers()
     market.st31.cmd_publish(argparse.Namespace(as_of=None))
@@ -679,13 +682,42 @@ def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be
     with pytest.raises(SystemExit, match="commit the code"):
         market.names.cmd_replay(None)
     monkeypatch.setattr(market.st31, "_git", lambda *args: "")
-    assert market.names.cmd_replay(None) == 3                                 # too few sessions to tell
+
+    def stops(words: str) -> None:
+        with pytest.raises(SystemExit, match=words):
+            market.names.cmd_replay(None)
+        assert not market.names.result_path().exists()
+    stops("no result: no published capture of the evening of 2026-12-24")
+    folder = market.capture("2026-12-24", new)
+    manifest = (folder / "manifest.json").read_bytes()
+    (folder / "manifest.json").unlink()                                       # a folder without its manifest is no capture
+    stops("no result: no published capture of the evening of 2026-12-24")
+    (folder / "manifest.json").write_bytes(manifest)
+    rows = market.st31.CACHE / "forward_rows.parquet"
+    whole = pd.read_parquet(rows)
+    beijing, that_day = whole["symbol"].str.endswith(".BJ"), whole["trade_date"].eq(pd.Timestamp("2026-12-23"))
+    for left, where in ((whole[~beijing], "2026-12-21 BJ, 2026-12-22 BJ"), (whole.iloc[:0], "2026-12-21 SH"),
+                        (whole[~(beijing & that_day)], "2026-12-23 BJ .1 gaps"),
+                        (whole.assign(state=whole["state"].mask(beijing & that_day, "UNKNOWN")), "2026-12-23 BJ .1 gaps")):
+        left.to_parquet(rows)
+        stops(f"no result: the registers give no state at all on {where}")
+    whole.to_parquet(rows)
+    history = market.cache / "szse_name_history_20261225.parquet"
+    complete = pd.read_parquet(history)
+    complete[complete["change_date"].lt("2026-12-01")].to_parquet(history)    # the last read lost a change
+    earlier = market.cache / "szse_name_history_20261222.parquet"
+    before = pd.read_parquet(earlier)
+    complete.to_parquet(earlier)
+    stops("lacks 1 changes of earlier reads")
+    complete.to_parquet(history)
+    before.to_parquet(earlier)
+    assert market.names.cmd_replay(None) == 3                                 # too few changes to tell
     report = json.loads(market.names.result_path().read_text())
     both, morning = report["parts"]["both_lists"], report["parts"]["morning_list"]
     assert report["verdict"] == "CANNOT_TELL" and report["sessions"] == ["2026-12-22", "2026-12-23", "2026-12-24"]
-    assert (both["sessions"], both["rows"], both["wrong"], both["changes"]) == (2, 12, 0, 1)
+    assert (both["sessions"], both["rows"], both["wrong"], both["changes"]) == (3, 18, 0, 1)
     assert both["without_row"] == [["600001.SH", "2026-12-23", "UNKNOWN"]]
-    assert both["demanded"] == {"2026-12-22": 3, "2026-12-23": 3} and both["demanded_without_row"] == {"2026-12-23": ["600001.SH"]}
+    assert set(both["demanded"].values()) == {3} and both["demanded_without_row"] == {"2026-12-23": ["600001.SH"]}
     assert morning["demanded_without_row"] == {} and (both["halted"]["rows"], morning["halted"]["rows"]) == (2, 2)
     assert (morning["sessions"], morning["rows"], morning["wrong"], morning["no_row"]) == (3, 18, 0, 0)
     assert "almost no new evidence" in report["meaning"] and both["share_of_changes_that_may_still_be_wrong"] == 0.95

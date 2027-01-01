@@ -53,6 +53,14 @@ def decision() -> str:
     return daily.decision_in(CONFIG, rule.REGISTRATION)
 
 
+def evening_list(session) -> pd.DataFrame | None:
+    """The published capture of that evening; one that fails its hashes stops the caller."""
+    if session not in set(eod.published_sessions()):
+        return None
+    capture = backup.evening_names(eod.load_published(session)[1])
+    return capture if rule.of_the_evening(capture, session) else None
+
+
 def read_lists(sessions, calendar) -> tuple[dict, dict, dict]:
     """Per session: what both lists show, what the morning list alone shows, and where they are from.
 
@@ -61,16 +69,13 @@ def read_lists(sessions, calendar) -> tuple[dict, dict, dict]:
     """
     lists = st31._snapshots([f for f in st31._snapshot_files() if f.name >= f"instruments_{sessions[0]:%Y%m%d}"])
     lists = lists.assign(taken=pd.to_datetime([backup.china_time(t) for t in lists["retrieved_at"]]), evening=False)
-    captured, both, morning, seen = set(eod.published_sessions()), {}, {}, {}
+    both, morning, seen = {}, {}, {}
     for session in sessions:
         full = rule.morning_list(lists, session, calendar)
         if full.empty:
             continue
         morning[session] = rule.shown(full, session, calendar)
-        if session not in captured:
-            continue
-        capture = backup.evening_names(eod.load_published(session)[1])
-        if rule.of_the_evening(capture, session):
+        if (capture := evening_list(session)) is not None:
             both[session] = rule.shown(pd.concat([full, capture], ignore_index=True), session, calendar)
             name = full["snapshot_file"].iloc[0]
             sha = daily.sha256_file(st31.CACHE / "instrument_snapshots" / name)
@@ -168,16 +173,22 @@ def _publish(facts: dict) -> None:
 
 
 def _truth(read: dict, calendar, sessions) -> pd.DataFrame:
-    """The registers on ``sessions``: Shenzhen's own, and for Shanghai and Beijing what ENG_ST31 published."""
+    """The registers on ``sessions``: Shenzhen's own, and for Shanghai and Beijing what ENG_ST31 published.
+
+    A session on which one of the three exchanges has no state at all stops the caller.
+    """
     master = st31._master()
     listed = {s: backup.covered_securities(master, s) for s in sessions}
     shenzhen = daily._truth(read["register"], set().union(*listed.values()), calendar, sessions[0], sessions[-1])
     shenzhen = shenzhen[[symbol in listed[day] for symbol, day in zip(shenzhen["symbol"], shenzhen["trade_date"])]]
     others = daily._forward_truth(read, unknown=True)
     others = others[others["trade_date"].isin(sessions)]
-    if others.empty:
-        raise SystemExit("ENG_ST31 has published nothing with the last register read; Shanghai and Beijing cannot be judged")
-    return pd.concat([shenzhen, others[shenzhen.columns]], ignore_index=True)
+    truth = pd.concat([shenzhen, others[shenzhen.columns]], ignore_index=True)
+    known = truth[truth["truth"].notna()]
+    have = set(zip(known["trade_date"], known["symbol"].str[-2:]))
+    if short := [f"{s.date()} {exchange}" for s in sessions for exchange in ("SZ", "SH", "BJ") if (s, exchange) not in have]:
+        raise SystemExit(f"no result: the registers give no state at all on {', '.join(short[:6])} ({len(short)} gaps)")
+    return truth
 
 
 def _demanded(sessions, calendar, dated: set[str]) -> dict[pd.Timestamp, set[str]]:
@@ -231,6 +242,8 @@ def cmd_replay(_args) -> int:
     settled = backup.settled_session(read["read_at"], calendar)
     sessions = backup.interruption(rule.REPLAY_FROM - pd.Timedelta(days=1), settled, calendar)
     before = calendar.sessions[calendar.sessions < sessions[0]][-1:]
+    if lacking := [str(s.date()) for s in sessions if s >= rule.CAPTURES_FROM and evening_list(s) is None]:
+        raise SystemExit(f"no result: no published capture of the evening of {', '.join(lacking)}")
     both, morning, seen = read_lists(sessions, calendar)
     truth = _truth(read, calendar, before.append(sessions))
     dated = set(pd.read_parquet(daily.EVIDENCE, columns=["symbol"])["symbol"])
