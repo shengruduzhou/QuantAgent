@@ -23,6 +23,8 @@ Exit codes: 2 refused, 4 written, but a table does not reach the day or a stock 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import fcntl
 import gzip
 import json
 import os
@@ -56,7 +58,7 @@ from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES, normalise 
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_EMPTY, RETRY_OK, HttpClient, utc_now  # noqa: E402
 from quantagent.data.ashare.panel_states import LIMIT_EXCEPTIONS  # noqa: E402
 from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps  # noqa: E402
-from quantagent.data.ashare.sources import SinaSource  # noqa: E402
+from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research.hybrid_evening_tables import END, TABLES, Raw, Refused, check, may_read, read_more  # noqa: E402
@@ -72,6 +74,10 @@ BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amoun
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
 TOO_LATE = pd.Timedelta(hours=9, minutes=15)      # rule (4): on the next session nothing counts for an evening from then on
 NOTICES = "company notices"
+#: rule (6): where the bar of a stock on an evening comes from. The first that has the stock counts, whole, and its name stands in the row (serving_provider). Measured on 2026-12-23 to 12-31 (docs/DATA.md).
+#: The minute bars are no third one: their highest and lowest minute is not the highest and lowest price of the day
+PRICE_SOURCES = (later.PROVIDER, "tickflow")
+SECOND_PAUSE, SECOND_MOST = 7.5, 60      # its quota is ten questions a minute for everybody here; more stocks than this are no gap in the capture but no capture
 MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
 FIRST_SHARES = "1984-01-01"      # the register has nothing older
 PAUSE = 1.0                      # seconds between two questions to the share register, as in the flow tables
@@ -552,6 +558,29 @@ class Network(Vendor):
                 none[symbol] = "an empty page" if answer.retry_class == RETRY_EMPTY else f"not read: {answer.error}"
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(), none
 
+    def bars(self, symbols: Sequence[str], day: pd.Timestamp) -> tuple[pd.DataFrame, dict[str, str]]:
+        """(the daily bars of some stocks from the second source, why a stock has none). One question for a stock; the quota is shared with the program that extends the panel, and its lock says who has it."""
+        parts, none = [], {}
+        with (DATA / "u0/bars/tickflow_quota.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                owner = extend.quota_owner_running() or (extend.in_reserved_window(dt.datetime.now(extend.JST)) and "the morning run")
+            except BlockingIOError:
+                owner = "the program that extends the panel"
+            if owner:
+                return pd.DataFrame(), dict.fromkeys(symbols, f"not read: {owner} has the quota of the source")
+            source = TickFlowSource(max_retries=0)
+            for n, symbol in enumerate(symbols):
+                time.sleep(SECOND_PAUSE if n else 0)
+                answer = source.daily_bars(symbol, day - pd.Timedelta(days=3), day)                                           # its bounds are midnights of another zone
+                self.count("tickflow")
+                rows = answer.frame[answer.frame["trade_date"].eq(day) & answer.frame["volume"].gt(0)] if answer.rows else answer.frame
+                if len(rows):
+                    parts.append(rows)
+                else:
+                    none[symbol] = "no bar of the day" if answer.rows or answer.retry_class == RETRY_EMPTY else f"not read: {answer.error}"
+        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(), none
+
     def shares(self, symbols: Sequence[str]) -> pd.DataFrame:
         client, parts = HttpClient(timeout=30, max_attempts=3, follow_redirects=False, max_bytes=MAX_PAGE_BYTES), []
         for n in range(0, len(symbols), AT_ONCE):
@@ -580,6 +609,12 @@ class Stored(Vendor):
         rows = pd.read_parquet(self.pit / f"{name}.parquet", filters=[("symbol", "in", [s for s in symbols if s not in self.silent] or [""])])
         self.count(f"stored {name}", len(symbols))
         return rows, {s: "an empty page" for s in sorted(set(symbols) - set(rows["symbol"]))}
+
+    def bars(self, symbols: Sequence[str], day: pd.Timestamp) -> tuple[pd.DataFrame, dict[str, str]]:
+        path = self.pit / "second_bars.parquet"
+        rows = pd.read_parquet(path, filters=[("symbol", "in", list(symbols) or [""]), ("trade_date", "==", day)]) if path.exists() else pd.DataFrame(columns=["symbol"])
+        self.count("stored second bars", len(symbols))
+        return rows, {s: "no bar of the day" for s in sorted(set(symbols) - set(rows["symbol"]))}
 
     def shares(self, symbols: Sequence[str]) -> pd.DataFrame:
         self.count("stored shares", -(-len(symbols) // AT_ONCE))
@@ -646,6 +681,21 @@ def history(raw: Raw, until: pd.Timestamp) -> pl.LazyFrame:
     return pl.concat([as_bars(p) for p in parts])
 
 
+def with_second_source(bars: pd.DataFrame, evidence: pd.DataFrame, stocks: pd.DataFrame, vendor: Vendor, day: pd.Timestamp) -> tuple[pd.DataFrame, dict]:
+    """(the bars of the capture and behind them those of the stocks that it does not have, what was found). A stock that the capture calls halted has no bar and is not missing."""
+    alive = stocks["listing_date"].le(day) & ~stocks["delisting_date"].le(day)
+    lacking = sorted(set(stocks.loc[alive, "symbol"]) - set(evidence["symbol"]))
+    if len(lacking) > SECOND_MOST:
+        raise Refused(f"the closing capture of {day.date()} lacks {len(lacking)} stocks: that is no capture, and the second source cannot be asked for so many")
+    found, none = vendor.bars(lacking, day) if lacking else (pd.DataFrame(), {})
+    first = bars.assign(serving_provider=PRICE_SOURCES[0], available_at=later.moments(bars["available_at"]).dt.strftime("%Y-%m-%d %H:%M:%S"))
+    said = {"order": list(PRICE_SOURCES), "not in the capture": lacking, "from the second": sorted(found["symbol"]) if len(found) else [], "in no source": none}
+    if not len(found):
+        return first, said
+    read = pd.to_datetime(found["retrieved_at"], utc=True, format="ISO8601").dt.tz_convert("Asia/Shanghai").dt.strftime("%Y-%m-%d %H:%M:%S")
+    return pd.concat([first, found.assign(serving_provider=PRICE_SOURCES[1], available_at=read).reindex(columns=list(first))], ignore_index=True), said
+
+
 def evening_panel(before: later.Before, bars: pl.LazyFrame, evidence: pd.DataFrame, steps: pd.DataFrame, records: pd.DataFrame, known: pd.Series, day: pd.Timestamp,
                   sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     """(the panel rows of ``day``, what the checks say), by the functions that made the forward panel. ``bars``: everything up to ``day``, the evening's own included."""
@@ -684,7 +734,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     announced = before.dividends[(before.dividends["ex_date"] > before.session) & (before.dividends["ex_date"] <= day) & before.dividends["symbol"].isin(no_records)]
     dividends = pd.concat([x for x in (window, announced) if len(x)], ignore_index=True) if len(window) or len(announced) else before.dividends.iloc[:0]
     valued = dividends[dividends[DIVIDENDS].fillna(0.0).gt(0).any(axis=1)]
-    night = bars.assign(serving_provider=later.PROVIDER, available_at=later.moments(bars["available_at"]).dt.strftime("%Y-%m-%d %H:%M:%S"))
+    night = bars if "serving_provider" in bars else with_second_source(bars, evidence, before.master.iloc[:0], vendor, day)[0]
     both = pl.concat([past, as_bars(pl.from_pandas(night[BARS]))])
     panel, checks = evening_panel(before, both, evidence, steps, valued, known, day, sessions)
     disagree = [x for x in checks["differences"] if " previous_close: " in x]
@@ -759,11 +809,12 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             before = later.Before(previous, session_rows(raw, "panel", previous), master, public(raw, "adjust_factors", previous), public(raw, "dividends", previous), on.get("open", {}))
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
+            bars, sources = with_second_source(bars, evidence, master, vendor, day)
             asked_at = vendor.now(day)
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions)
             folder.add("panel", made["panel"], captured, files["panel"], **made["said"])
             bar_columns = pq.read_schema(raw.path("bars")).names
-            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], without_an_amount=int(made["bars"]["amount"].isna().sum()))
+            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, without_an_amount=int(made["bars"]["amount"].isna().sum()))
             for name, rows_of_it in (("adjust_factors", made["steps"]), ("dividends", made["dividends"])):
                 reading = made["readings"][name]
                 folder.add(name, rows_of_it, raw.more[name].up_to if reading.why else asked_at, files[name], **folder.read(name, reading))

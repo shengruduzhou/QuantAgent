@@ -380,6 +380,55 @@ def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(wo
         program.cmd_evenings(SimpleNamespace(**vars(given) | {"days": [str(SECOND.date())]}))
 
 
+# -- where a price comes from -------------------------------------------------------------------------------------
+
+def test_a_stock_that_the_capture_lacks_has_its_bar_from_the_second_source(world):
+    """The first source that has a stock gives all of its bar; the second is asked only for the stocks that are listed and that the capture does not know, and a halted one is not missing."""
+    second = panel_rows([FIRST]).assign(open=7.0, high=7.2, low=6.9, close=7.1, volume=300.0, amount=2130.0, **ORIGIN).assign(retrieved_at="2025-06-05T14:20:00+00:00")
+    put(world.later / "vendor/second_bars.parquet", second[["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "source", "source_endpoint", "retrieved_at", "quality_status"]])
+    _, first, said = evening(world, FIRST, start(world), states={s: v for s, v in EVENINGS[FIRST].items() if s != QUIET})
+    bars, sources = rows(first, "bars"), said["tables"]["bars"]["sources"]
+    assert sources == {"order": ["tencent_eod_snapshot", "tickflow"], "not in the capture": [QUIET, "600009.SH"], "from the second": [QUIET], "in no source": {"600009.SH": "no bar of the day"}}
+    assert bars.loc[QUIET, ["open", "high", "low", "close", "volume", "amount"]].tolist() == [7.0, 7.2, 6.9, 7.1, 300.0, 2130.0] and bars.loc[QUIET, "serving_provider"] == "tickflow"
+    assert bars.loc[QUIET, "available_at"] == "2025-06-05 22:20:00" and bars.loc[OPEN, "close"] == 10.2 and bars.loc[OPEN, "serving_provider"] == "tencent_eod_snapshot" and HALT not in bars.index
+    row = rows(first, "panel").loc[QUIET]
+    assert row["close"] == 7.1 and row["serving_provider"] == "tickflow" and row["st_status"] == "UNKNOWN" and row["buy_excluded"]                         # nobody said tonight whether it is a risk stock
+    assert json.loads((first / "more.json").read_text())["bars"]["fetched up to"] == "2025-06-05T17:13:00+08:00"
+
+
+def test_a_capture_without_most_stocks_is_none(world, monkeypatch):
+    monkeypatch.setattr(program, "SECOND_MOST", 2)
+    with pytest.raises(Refused, match="lacks 3 stocks: that is no capture"):
+        evening(world, FIRST, start(world), states={s: EVENINGS[FIRST][s] for s in (OPEN, CHAIN)})
+
+
+def test_the_second_source_is_asked_slowly_and_not_while_another_program_has_its_quota(tmp_path, monkeypatch):
+    (tmp_path / "u0/bars").mkdir(parents=True)
+    waited, given = [], []
+    bar = panel_rows([END, FIRST]).query("symbol == @OPEN").assign(**ORIGIN)
+
+    def asked(symbol, first, last):
+        given.append((symbol, first, last))
+        return SimpleNamespace(rows=2, frame=bar, retry_class="OK", error=None) if symbol == OPEN else SimpleNamespace(rows=0, frame=bar.iloc[:0], retry_class="EMPTY" if symbol == HALT else "BLOCKED", error="HTTP 403")
+
+    monkeypatch.setattr(program, "DATA", tmp_path)
+    monkeypatch.setattr(program, "TickFlowSource", lambda max_retries: SimpleNamespace(daily_bars=asked))
+    monkeypatch.setattr(program.time, "sleep", waited.append)
+    monkeypatch.setattr(program.extend, "quota_owner_running", lambda: None)
+    monkeypatch.setattr(program.extend, "in_reserved_window", lambda now: False)
+    vendor = program.Network()
+    frame, none = vendor.bars([OPEN, HALT, QUIET], FIRST)
+    assert frame["trade_date"].tolist() == [FIRST] and none == {HALT: "no bar of the day", QUIET: "not read: HTTP 403"} and waited == [0, 7.5, 7.5] and vendor.asked == {"tickflow": 3}
+    assert given[0][1] < FIRST == given[0][2]
+    for name, answer in (("quota_owner_running", lambda: "fresh_blind_daily.py"), ("in_reserved_window", lambda now: True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(program.extend, name, answer)
+            assert "has the quota" in vendor.bars([OPEN], FIRST)[1][OPEN]
+    with (tmp_path / "u0/bars/tickflow_quota.lock").open("a") as other:
+        program.fcntl.flock(other, program.fcntl.LOCK_EX)
+        assert vendor.bars([OPEN], FIRST)[1] == {OPEN: "not read: the program that extends the panel has the quota of the source"} and len(given) == 3
+
+
 # -- the two commands of the other program -----------------------------------------------------------------------
 
 def test_the_events_of_an_evening_are_those_that_are_not_there_yet(world, monkeypatch):
