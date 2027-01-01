@@ -291,7 +291,7 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "ab5a5691970a726a5a7994d453cb18c261860a48aa599e3598add928e3dc4982"
+SENTENCES = "c15b33fdc05baa918f70fa09d7d5cbe53031954568957f26b5d6a86256b40fb8"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
