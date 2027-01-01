@@ -1,0 +1,459 @@
+"""The commands of scripts/hybrid_evening.py on made-up tables: each builder gives the day that its table has, and the four commands hold together."""
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("lightgbm")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import hybrid_evening as program  # noqa: E402
+
+from quantagent.data.ashare.slow_characteristics import quarter_number  # noqa: E402
+from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_model as model  # noqa: E402
+from tests.data.test_panel_build import store  # noqa: E402, F401
+from tests.factors import test_company_items as companies  # noqa: E402
+from tests.factors import test_published_items as measures  # noqa: E402
+from tests.factors.test_library_cuts import data, ready  # noqa: E402, F401
+from tests.research import hybrid_world as world  # noqa: E402
+from tests.test_label_end_dates import register_inputs  # noqa: E402
+from tests.research.test_alpha_c37_runner import built, small  # noqa: E402, F401
+
+company_world, measure_files, measure_world, measures_built = companies.world, measures.files, measures.world, measures.built
+keep_json, hash_file = program.first.keep_json, program.hash_file
+NOBODY = {"decision": None}
+
+
+def _raw(data, **more):
+    return evening.Raw(data, data / "flows", data / program.published.CALENDAR, NOBODY, **more)
+
+
+# -- the builders ----------------------------------------------------------------------------------------
+
+def test_the_library_of_a_day_is_that_of_the_stored_files(ready, tmp_path):  # noqa: F811
+    day = pd.Timestamp("2025-03-31")
+    found = program.library_part(_raw(ready), day, tmp_path)
+    assert list(found) == ["symbol", "trade_date", *(n for some in program.cuts.FACTORS.values() for n in some)] and len(found) == 14 and list(tmp_path.iterdir()) == []
+    for file, names in program.cuts.FACTORS.items():
+        stored = pd.read_parquet(ready / program.cuts.PANEL / f"{file}.parquet", columns=["symbol", *names], filters=[("trade_date", "==", day)]).set_index("symbol")
+        pd.testing.assert_frame_equal(found.set_index("symbol")[names], stored.loc[found["symbol"]], check_exact=True)
+
+
+def test_only_the_files_behind_the_values_must_be_the_registered_ones(ready, tmp_path, monkeypatch):  # noqa: F811
+    """A daily job rewrites the notices of delistings, which give states and no value."""
+    shutil.copytree(ready / "u0", tmp_path / "u0")
+    register_inputs(tmp_path / "u0", monkeypatch)
+    names = program.cuts.gold.INPUT_FILES
+    (tmp_path / "u0" / names["delisting_notices"]).write_bytes(b"another")
+    assert set(program.bars_as_registered(tmp_path / "u0")) == {f"u0/{names[name]}" for name in program.cuts.CUT_FILES}
+    (tmp_path / "u0" / names["adjust_factors"]).write_bytes(b"another")
+    with pytest.raises(SystemExit, match="adjust_factors"):
+        program.bars_as_registered(tmp_path / "u0")
+
+
+@pytest.fixture(scope="module", name="world_of_companies")
+def _world_of_companies():
+    return companies.world.__wrapped__()
+
+
+@pytest.mark.parametrize("day", ["2018-06-08", "2019-05-06"])
+def test_the_company_figures_of_a_day_are_those_of_the_table(world_of_companies, monkeypatch, day):
+    daily, _, (reports, readings, panel, shares, member, listed) = world_of_companies
+    when, script = pd.Timestamp(day), program.company
+    monkeypatch.setattr(script, "accounts", lambda data: {"reports": reports, "readings": readings, "shares": shares, "splits": companies._splits(panel), "per_share_from": program.ci.SPLITS_KNOWN})
+    raw = SimpleNamespace(data=None, end=program.tables.END, splits=lambda d: companies._splits(panel), later=lambda *a: [], shares=lambda d: shares[shares["available_at"] <= d + program.cuts.DECISION], membership=member, listed=listed, sessions=companies.CALENDAR,
+                          panel=lambda a, b, columns: panel.loc[panel["trade_date"].between(a, b), columns])
+    found = program.company_part(raw, when).set_index("symbol")
+    at = daily.prices.sessions.get_loc(when)
+    for name in program.ci.ITEMS:
+        np.testing.assert_array_equal(found[name], daily.item(name)[daily.prices.symbols.get_indexer(found.index), at], err_msg=name)
+    newest = quarter_number(reports[reports["available_at"] <= when].groupby("symbol")["report_period"].max())
+    assert found[program.QUARTER].notna().sum() == len(newest) > 5 and (found[program.QUARTER].dropna() == newest.reindex(found[program.QUARTER].dropna().index)).all()
+
+
+@pytest.fixture(scope="module", name="world_of_measures")
+def _world_of_measures():
+    w = measures._world()
+    return w, measures._built(w)
+
+
+@pytest.mark.parametrize("day", [measures.IN_THE_HALT, "2016-08-31"])
+def test_the_measures_of_a_day_are_those_of_the_table(world_of_measures, tmp_path, monkeypatch, day):
+    w, (p, items) = world_of_measures
+    at = measures.files.__wrapped__(tmp_path, w, monkeypatch)
+    monkeypatch.setattr(program, "WORKERS", 1)
+    raw = _raw(at.data)
+    found = program.published_part(raw, pd.Timestamp(day)).set_index("symbol")
+    column = measures.SESSIONS[measures.FIRST:].get_loc(day)
+    for name, x in items.items():
+        np.testing.assert_array_equal(found[name], x[p.symbols.get_indexer(found.index), column], err_msg=name)
+
+
+# -- the commands ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def study(small, tmp_path, monkeypatch):  # noqa: F811
+    """A finished small study as the registered program leaves it, with the record of what it was made from."""
+    _, out, _, _ = small
+    first_round = out.parent / "first"
+    shutil.copytree(out, tmp_path / "study")
+    study, calibration = tmp_path / "study", tmp_path / "calibration.json"
+    calibration.write_text("{}")
+    made = {step: {name: hash_file(study / name) for name in names} for step, names in (
+        ("store", ["store/y60.npy", "store/exit60.npy"]), ("inputs", [f"inputs/{p.name}" for p in (study / "inputs").iterdir()]), ("year_2019", ["sealed/scores/2019.npz", "sealed/found/2019.json"]), ("gru_2019", ["sealed/gru/2019.npz"]))}
+    for step, names in made.items():
+        keep_json(study / f"done/{step}.json", {"made": names})
+    keep_json(study / "pins.json", {"files": {f"store/{p.name}": hash_file(p) for p in (first_round / "store").iterdir()}})
+    keep_json(study / "made_from.json", {"inputs": {"calibration": hash_file(calibration)}, "code": {name: hash_file(program.REPO / name) for name in program.runner.FITTED_BY}, "versions": {"numpy": "1"}})
+    monkeypatch.setattr(program.runner.calibration, "read", lambda said, items: vars(program.runner.Study)["chosen"])
+    return SimpleNamespace(study=study, first=first_round, calibration=calibration, tmp=tmp_path)
+
+
+def _keep(s, out, *more):
+    program.main(["keep", *more, "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(out), "--device", "cpu"])
+
+
+@pytest.fixture
+def evening_of(study, monkeypatch):
+    """A day of the small study as its builders would leave it, and what the commands read beside it. The year's model is not fitted: the columns come from the study."""
+    s = study
+    store = s.store = model.Plain(s.first / "store", s.study / "store")
+    whole, at = world.sources(store), store.windows[2019].test[0] + 60
+    day, work, table = store.sessions[at], s.tmp / "day.unfinished", world.tables(store, at)
+    work.mkdir()
+    world.values(store, at, work / "library.parquet")
+    for name, group in (("company", program.inputs.COMPANY), ("published", program.inputs.PUBLISHED)):
+        x = pd.DataFrame({"symbol": store.symbols, **{n: v[:, -1] for n, v in table.values[group].items()}, **({program.QUARTER: table.quarter[:, -1]} if name == "company" else {})})
+        x.to_parquet(work / f"{name}.parquet", index=False)
+    for name in program.PARTS:
+        keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet"), "inputs": {"raw": name}, "code": {"scripts/hybrid_evening.py": hash_file(Path(program.__file__))}})
+    monkeypatch.setattr(program, "PARTS", {name: (None, lambda raw, name=name: {"raw": name}, ()) for name in program.PARTS})
+    raw, stored = s.tmp / "a raw file", s.tmp / "stored 乙"
+    raw.write_text("x")
+    stored.mkdir()
+    for name, x in table.values[program.inputs.PUBLISHED].items():             # the table of 乙 as its builder stores it: every session of the study
+        np.save(stored / f"{name}.npy", x)
+    store.symbols.to_frame(index=False, name="symbol").to_parquet(stored / program.published.STOCKS, index=False)
+    store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
+    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
+                                (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
+                                (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
+        monkeypatch.setattr(module, name, value)
+    s.reference = s.tmp / "reference.json"
+    some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
+    keep_json(s.reference, {"coverage": dict.fromkeys(some, 0.0), "already on the newer one": {"reports": {}, "holder_counts": {}}})
+    was = program.main
+    monkeypatch.setattr(program, "main", lambda argv: was([*argv, "--reference", str(s.reference)]))
+    s.day, s.out, s.stored = str(day.date()), s.tmp / "day", stored
+    s.build = lambda *more: program.main(["inputs", "--day", s.day, *(more or ("--study", str(s.study), "--first", str(s.first), "--year", "2019")), "--out", str(s.out)])
+    s.compare = lambda: program.main(["compare", "--inputs", str(s.out), "--study", str(s.study), "--first", str(s.first)])
+    return s
+
+
+def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
+    s, read = evening_of, program.read_json
+    kept, out, scored = s.tmp / "kept", s.out, s.tmp / "scored"
+    _keep(s, kept)
+    said = read(kept / "manifest.json")
+    for what in ("what was read back against the study", "the fit itself against the study", "what was read back against the fit itself"):
+        assert {name: one["different"] for name, one in said[what].items()} == dict.fromkeys(["main", *(f"main_{x}" for x in model.LEARNERS)], 0)
+    assert set(said["files"]) == {"ridge.npz", "trees.txt", "small.npz", "gru.npz", "columns.json"} and said["year"] == 2019 and said["code of the study"] and said["device"] == "cpu"
+    with pytest.raises(SystemExit, match="refusing to write"):
+        _keep(s, kept)
+
+    s.build("--model", str(kept))
+    assert not (s.tmp / "day.unfinished").exists() and read(out / "manifest.json")["inputs"] == {"raw": hash_file(s.tmp / "a raw file")}
+    capsys.readouterr()
+    s.compare()
+    compared = read(out / "compared.json")
+    assert {name: one["different"] for name, one in compared["found"].items()} == dict.fromkeys(compared["found"], 0) and compared["raw files that are others than the study's"] == ["raw"]
+    assert all(one["cells"] == one["expected"] for one in compared["found"].values()) and compared["found"]["乙, the values themselves"]["cells"] == 2 * world.STOCKS and compared["not allowed by rule 1"] == []
+    columns = len(read(s.study / "inputs/columns.json")["columns"])
+    assert f"columns of 甲 to 丁 and flags: compared {columns * world.STOCKS} of {columns * world.STOCKS} expected, 0 differ" in capsys.readouterr().out
+    program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(scored), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
+    told = read(scored / "score.json")
+    assert set(told["against the study"]) == {"score", *(f"rank_{x}" for x in model.LEARNERS)} and all(one["largest"] < 1e-6 for one in told["against the study"].values())
+    assert told["rule 3"] == {"score": True, "against": [], "marks": [], "told": []} and told["reference figures"] == hash_file(s.reference)
+    assert told["what the numbers are"] == evening.MEANING and told["stocks"] == len(pd.read_parquet(scored / "scores.parquet")) and told["model of the test year"] == 2019
+    assert list(pd.read_parquet(scored / "contributions.parquet")) == ["symbol", "learner", "group", "contribution"]
+
+    (kept / "trees.txt").write_text((kept / "trees.txt").read_text() + "\n")
+    with pytest.raises(SystemExit, match="not those of its manifest"):
+        program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(s.tmp / "again"), "--device", "cpu"])
+    with (out / "inputs.npz").open("ab") as f:
+        f.write(b"x")
+    with pytest.raises(SystemExit, match="is not the file its manifest names"):
+        s.compare()
+
+
+def _say(s, **other):
+    keep_json(s.out / "manifest.json", program.read_json(s.out / "manifest.json") | other)
+
+
+def test_what_there_must_be_says_the_study_and_not_the_day(evening_of):
+    """A day that lacks a column of the study, has other formulas or none, or holds them in another order: not one of them is "0 differ"."""
+    s = evening_of
+    s.build()
+    said = program.read_json(s.out / "manifest.json")
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    factors, texts = world.FACTORS, len(said["formulas"])
+    lost = factors + texts + 3                                                                                       # a column of 甲 to 丁
+    others = {"lacks": ({"columns of 甲 to 丁 and flags": said["columns of 甲 to 丁 and flags"][:3] + said["columns of 甲 to 丁 and flags"][4:]},
+                        {"names": np.delete(day["names"], lost), "places": np.delete(day["places"], 3, 0), "values": np.delete(day["values"], 3, 0)}),
+              "no formula": ({"formulas": []}, {"names": np.delete(day["names"], slice(factors, factors + texts)), "own": day["own"][:factors]}),
+              "another formula": ({"formulas": ["rank(close)", *said["formulas"][1:]]}, {"names": np.where(np.arange(len(day["names"])) == factors, "rank(close)", day["names"])}),
+              "another order": ({}, {"names": day["names"][::-1]})}
+    assert texts
+    for what, (manifest, arrays) in others.items():
+        np.savez(s.out / "inputs.npz", **{**day, **arrays})
+        _say(s, **{**said, **manifest, "files": {**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")}})
+        with pytest.raises(ValueError, match="not the columns of the study in their order"):
+            s.compare()
+            pytest.fail(what)
+
+
+def test_a_cell_that_may_not_differ_ends_the_comparison_with_1(evening_of):
+    s = evening_of
+    s.build()
+    x = np.load(s.stored / "beta_250.npy")
+    x[7, -1] += 1                                                                                                     # in the stored table of 乙 alone: the place is the same file
+    np.save(s.stored / "beta_250.npy", x)
+    with pytest.raises(SystemExit, match="not the evening of the study.*乙, the values themselves") as ended:
+        s.compare()
+    compared = program.read_json(s.out / "compared.json")
+    assert ended.value.code not in (0, None) and compared["not allowed by rule 1"] == ["乙, the values themselves"] and compared["found"]["乙, the values themselves"]["by name"] == {"beta_250": 1}
+
+
+def test_a_model_whose_scores_are_not_those_of_the_study_is_not_left_to_be_used(evening_of, capsys):
+    """Here the study says the opposite of what the year's model says, and the record of what it made names that file, so that only the comparison can find it."""
+    s = evening_of
+    path = s.study / "sealed/scores/2019.npz"
+    with np.load(path) as stored:
+        scores = {name: -x for name, x in stored.items()}
+    np.savez(path, **scores)
+    made = program.read_json(s.study / "done/year_2019.json")["made"]
+    keep_json(s.study / "done/year_2019.json", {"made": made | {"sealed/scores/2019.npz": hash_file(path)}})
+    with pytest.raises(SystemExit, match="not the model of the study.*read back against the study, main: [1-9][0-9]* of [0-9]+ scores differ, at most by 0.*the fit itself against the study, main_gru") as ended:
+        _keep(s, s.tmp / "kept")
+    assert isinstance(ended.value.code, str) and not (s.tmp / "kept/manifest.json").exists()                      # a text as the code is the 1 of the shell
+    said = program.read_json(s.tmp / "kept/manifest.refused.json")
+    assert said[evening.HELD[0]]["main"]["different"] > 1000 and said[evening.HELD[2]]["main"]["different"] == 0
+    s.build()
+    score = ["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"]
+    with pytest.raises(SystemExit, match="has no manifest.json"):
+        program.main(score)
+    shutil.copy(s.tmp / "kept/manifest.refused.json", s.tmp / "kept/manifest.json")                             # under the name of a good one it still says what it is
+    with pytest.raises(SystemExit, match="has not passed the comparison with its study"):
+        program.main(score)
+    assert not (s.tmp / "scored").exists()
+
+
+def test_a_model_passes_only_when_every_score_was_compared():
+    good = {what: {name: {"cells": 10, "different": 0, "largest": 0.0} for name in evening.HELD_SCORES} for what in evening.HELD}
+    assert evening.not_the_study(good) == []
+    assert evening.not_the_study({}) != [] and len(evening.not_the_study({what: one for what, one in good.items() if what != evening.HELD[0]})) == 5
+    assert evening.not_the_study(good | {evening.HELD[1]: good[evening.HELD[1]] | {"main_trees": {"cells": 0, "different": 0, "largest": 0.0}}}) == [f"{evening.HELD[1]}, main_trees: not compared"]
+    assert evening.not_the_study(good | {evening.HELD[1]: good[evening.HELD[1]] | {"main_trees": {"cells": 10, "different": 1, "largest": 1e-9}}})
+
+
+@pytest.mark.parametrize("what", ["inputs", "scores", "store", "calibration", "code"])
+def test_nothing_is_fitted_from_other_files_than_the_study_was(study, monkeypatch, what):
+    s = study
+    monkeypatch.setattr(program.evening, "fit", lambda *a: pytest.fail("fitted"))
+    if what == "code":
+        made = program.read_json(s.study / "made_from.json")
+        keep_json(s.study / "made_from.json", made | {"code": made["code"] | {"scripts/alpha_c37.py": "0"}})
+    elif what == "store":
+        pins = program.read_json(s.study / "pins.json")
+        keep_json(s.study / "pins.json", {"files": pins["files"] | {"store/close.npy": "0"}})
+    else:
+        with {"inputs": s.study / "inputs/states.npy", "scores": s.study / "sealed/scores/2019.npz", "calibration": s.calibration}[what].open("ab") as f:
+            f.write(b"x")
+    with pytest.raises(SystemExit, match="not what the study was made from.*" + {"store": "close", "code": "alpha_c37"}.get(what, what)):
+        _keep(s, s.tmp / "kept")
+    assert not (s.tmp / "kept").exists()
+
+
+def test_a_changed_file_of_the_fitting_code_must_be_named_and_is_written_down(study):
+    name = "src/quantagent/data/ashare/minute_bars.py"
+    args = SimpleNamespace(study=study.study, first=study.first, calibration=study.calibration, year=2019, other_code=[name])
+    with pytest.raises(SystemExit, match="not what the study was made from.*minute_bars"):                       # named, but it is the registered one
+        program.same_study(args)
+    made = program.read_json(study.study / "made_from.json")
+    keep_json(study.study / "made_from.json", made | {"code": made["code"] | {name: "0"}})
+    assert program.same_study(args)["code that has changed since, as told"] == {name: hash_file(program.REPO / name)}
+
+
+def test_a_later_day_is_refused_by_every_way_in(study, capsys):
+    for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+        with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
+            program.main(command)
+    assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
+
+
+def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, monkeypatch):
+    s = evening_of
+    s.build()
+    _say(s, day="2026-05-19")
+    monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
+    with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
+        program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
+
+
+def test_an_evening_that_rule_3_does_not_let_be_scored_has_no_score(evening_of, monkeypatch, capsys):
+    """A column that no stock has today, and that every day of the study had."""
+    s = evening_of
+    s.build()
+    said = program.read_json(s.out / "manifest.json")
+    name = said["columns of 甲 to 丁 and flags"][0]["name"]
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    day["places"][0] = program.inputs.MISSING
+    np.savez(s.out / "inputs.npz", **day)
+    _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
+    reference = program.read_json(s.reference)
+    program.main(["ask", "--inputs", str(s.out)])
+    keep_json(s.reference, {**reference, "coverage": {**reference["coverage"], name: 0.95}})
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ended:
+        program.main(["ask", "--inputs", str(s.out)])
+    out = capsys.readouterr().out
+    assert ended.value.code == 3 and "今晚不打分 / no score tonight" in out and f"{name} 0.00% / 95.00%" in out
+    _accepted(s, monkeypatch)
+    with pytest.raises(SystemExit, match="rule 3 does not let this evening be scored"):
+        program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
+    assert not (s.tmp / "scored").exists()
+
+
+def _accepted(s, monkeypatch):
+    """A kept model whose manifest says that it is the study's; what it would say is not asked here."""
+    (s.tmp / "kept").mkdir()
+    keep_json(s.tmp / "kept/manifest.json", {"files": {}, "year": 2019, **{what: {name: {"cells": 1, "different": 0, "largest": 0.0} for name in evening.HELD_SCORES} for what in evening.HELD}})
+    monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
+
+
+def test_what_moves_further_than_rule_1_allows_stops_the_program():
+    fine = {"stocks": 500, "stocks on another place": 5, "furthest move in places": 10}
+    assert not program.too_far(fine) and program.too_far({**fine, "stocks on another place": 6}) and program.too_far({**fine, "furthest move in places": 11})
+
+
+def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study(evening_of, monkeypatch):
+    s, store = evening_of, evening_of.store
+    data = s.tmp / "data"
+    window = [store.windows[y].test for y in program.TEST_YEARS]
+    rows = pd.DataFrame({"symbol": store.symbols[:6], "report_period": pd.Timestamp("2018-12-31"), "available_at": pd.Timestamp("2019-02-01")})
+    for path in (*program.company.REPORTS, program.tables.TABLES["holder_counts"].file):
+        (data / path).parent.mkdir(parents=True, exist_ok=True)
+        rows.to_parquet(data / path, index=False)
+    days = np.arange(window[0][0], window[-1][1] + 1)
+    grid = pd.MultiIndex.from_product([store.symbols, store.sessions[days]], names=["symbol", "trade_date"]).to_frame(index=False)
+    library = {}
+    for n, (path, names) in enumerate(program.first.LIBRARY.items()):
+        x = grid.assign(**{name: 1.0 for name in names})
+        x.loc[x["symbol"].isin(store.symbols[:40]) & x["trade_date"].isin(store.sessions[days[:60]]), names[0]] = np.nan
+        x.to_parquet(data / f"{n}.parquet", index=False)
+        library[data / f"{n}.parquet"] = names
+    for name, value in (("DATA", data), ("LIBRARY", library)):
+        monkeypatch.setattr(program.first, name, value)
+    program.main(["reference", "--study", str(s.study), "--first", str(s.first), "--year", "2019", "--out", str(s.tmp / "figures.json")])
+    found, universe = program.read_json(s.tmp / "figures.json"), np.asarray(store["universe"][:, days])
+    names = next(iter(library.values()))
+    missing = np.zeros_like(universe)
+    missing[:40, :60] = True
+    assert found["coverage"][names[0]] == pytest.approx(np.quantile((universe & ~missing).sum(0) / universe.sum(0), 0.01), abs=1e-6) and found["coverage"][names[1]] == 1
+    columns = program.inputs.Inputs(s.study / "inputs", store)
+    some = (columns.raw(days, "bp") != program.inputs.MISSING) & universe
+    assert found["coverage"]["bp"] == pytest.approx(np.quantile(some.sum(0) / universe.sum(0), 0.01), abs=1e-6) and not [name for name in found["coverage"] if name.startswith("missing_")]
+    assert found["days"]["number"] == len(days) and 0 < found["already on the newer one"]["reports"]["02-01"] <= 6 / universe[:, 0].sum() * 1.2 and found["already on the newer one"]["reports"]["01-31"] >= 0
+    assert set(found["already on the newer one"]["holder_counts"]) == set(found["already on the newer one"]["reports"]) and len(found["already on the newer one"]["reports"]) == 121
+
+
+def test_what_the_scores_of_a_day_are_held_against(study):
+    """Another year has another model, the last session of the data has no score, and a stock that the evening left out is told and not passed over."""
+    args, store = SimpleNamespace(first=study.first, study=study.study), model.Plain(study.first / "store", study.study / "store")
+    first_, last = store.windows[2019].test
+    with np.load(study.study / "sealed/scores/2019.npz") as own:
+        scores = {name: own[name][:, 5] for name in own.files}
+    there = np.asarray(store["universe"][:, first_ + 5])
+    table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
+    found = program.against_the_study(args, 2019, store.sessions[first_ + 5], table)
+    assert all(one["different"] == 0 and one["stocks"] == there.sum() for one in found.values())
+    with pytest.raises(SystemExit, match="1 stocks were scored by only one"):
+        program.against_the_study(args, 2019, store.sessions[first_ + 5], table.iloc[1:])
+    assert "another model: it lies in 2018, and this is the model of the test year 2019" in program.against_the_study(args, 2019, store.sessions[first_ - 1], table)
+
+
+@pytest.mark.parametrize("what", ["nothing", "day", "values", "code", "code that is gone", "no code", "raw files"])
+def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evening_of, monkeypatch, what):
+    s, ran = evening_of, []
+    work = s.tmp / "day.unfinished"
+    path = work / "published.json"
+    said = program.read_json(path)
+    now = (work / "published.parquet").read_bytes()
+
+    def again(command, check):                                                                                      # the builder in its own process
+        ran.append(command[command.index("--name") + 1])
+        assert not path.exists()
+        (work / "published.parquet").write_bytes(now)
+        keep_json(path, said)
+
+    monkeypatch.setattr(program.subprocess, "run", again)
+    if what == "values":
+        (work / "published.parquet").write_bytes(b"another")
+    else:
+        keep_json(path, said | {"nothing": {}, "day": {"day": "2019-01-04"}, "code": {"code": {"scripts/hybrid_evening.py": "0"}}, "code that is gone": {"code": {"scripts/gone.py": "0"}}, "no code": {"code": {}}, "raw files": {"inputs": {"raw": "0"}}}[what])
+    s.build()
+    assert ran == ([] if what == "nothing" else ["published"]) and (s.out / "inputs.npz").exists()
+
+
+def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypatch):
+    hashes = iter([{"a": "1"}, {"a": "2"}])
+    monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes), ())})
+    with pytest.raises(SystemExit, match="an input changed during the run"):
+        program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path)])
+    assert [p.name for p in tmp_path.iterdir()] == []
+
+
+def test_a_raw_file_that_changes_while_the_day_is_joined_leaves_no_day(evening_of, monkeypatch):
+    s, was = evening_of, program.evening.fields_on
+
+    def meanwhile(raw, day):
+        (s.tmp / "a raw file").write_text("another")
+        return was(raw, day)
+
+    monkeypatch.setattr(program.evening, "fields_on", meanwhile)
+    with pytest.raises(SystemExit, match="an input changed meanwhile"):
+        s.build()
+    assert not s.out.exists()
+
+
+def test_two_runs_do_not_write_one_folder(evening_of):
+    s = evening_of
+    with program.alone(s.out):
+        with pytest.raises(SystemExit, match="another run is writing"):
+            s.build()
+        assert (s.tmp / "day.unfinished/library.json").exists()
+    s.build()
+    assert (s.out / "manifest.json").exists() and not list(s.tmp.glob(".*.lock"))
+
+
+def test_the_formulas_come_from_the_file_that_the_study_pinned(tmp_path):
+    keep_json(tmp_path / "first/sealed/found/2025.json", {"main": {"accepted": [{"text": "close"}]}})
+    keep_json(tmp_path / "study/pins.json", {"files": {"sealed/found/2025.json": hash_file(tmp_path / "first/sealed/found/2025.json")}})
+    assert program.formulas(tmp_path / "study", 2025, tmp_path / "first") == ["close"]
+    with pytest.raises(SystemExit, match="--first"):
+        program.formulas(tmp_path / "study", 2025, None)
+    keep_json(tmp_path / "first/sealed/found/2025.json", {"main": {"accepted": []}})
+    with pytest.raises(SystemExit, match="pinned"):
+        program.formulas(tmp_path / "study", 2025, tmp_path / "first")
+    keep_json(tmp_path / "study/sealed/found/2025.json", {"accepted by the first round": ["open"]})
+    assert program.formulas(tmp_path / "study", 2025, None) == ["open"]
