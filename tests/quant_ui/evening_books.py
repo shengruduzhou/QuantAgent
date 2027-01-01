@@ -1,0 +1,77 @@
+"""Made-up books of evening lists, in the form the evening's program writes them. Nothing here is a real list, score or stock figure."""
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from quantagent.data.manifest import hash_file
+from quantagent.research.trial_ledger import TrialLedger
+
+LEARNERS = ("ridge", "trees", "small", "gru")
+GROUPS = ("甲", "乙", "丙", "丁", "戊", "己", "标志")
+
+
+def pair(zh: str, en: str) -> dict:
+    return {"zh": zh, "en": en}
+
+
+SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade."),
+        pair("模型只学到 2025-08-22，离今晚 330 个交易日。", "The model learned up to 2025-08-22, 330 sessions before tonight.")]
+
+
+def calendar(runtime: Path) -> None:
+    """Weekdays as sessions: the list days counted from 2019-01-08 are then Tuesdays."""
+    days = pd.bdate_range("2019-01-02", "2027-12-31")
+    path = runtime / "data/u0/pit/trading_calendar.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(path, index=False)
+
+
+def industries(runtime: Path) -> None:
+    path = runtime / "data/u0/pit/industry_sw/industry_sw.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"industry": ["SW2021:银行", "SW2021:电子", "SW2014:化工"], "industry_code": ["480301", "270101", "220501"], "system": ["SW2021", "SW2021", "SW2014"]}).to_parquet(path, index=False)
+
+
+def symbol(at: int) -> str:
+    return f"{600000 + at:06d}.SH"
+
+
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=()) -> Path:
+    """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
+    book = runtime / "paper/hybrid_evening"
+    folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
+    folder.mkdir(parents=True)
+    if verdict == "LIST":
+        at = range(names)
+        table = pd.DataFrame({
+            "symbol": [symbol(i) for i in at], "score": [0.4 - 0.05 * i for i in at], "place": [i + 1 for i in at],
+            "rank_ridge": [0.49 - 0.1 * i for i in at], "rank_trees": [0.3] * names, "rank_small": [-0.2] * names, "rank_gru": [0.5] + [0.0] * (names - 1),
+            "on_the_last_list": [before is not None and i % 2 == 0 for i in at],
+            "industry": ["480000" if i % 3 else "270101" for i in at], "size_third": [("small", "middle", "large")[i % 3] for i in at],
+            # a column the page must never pass on
+            "close_price": [12.34] * names,
+        })
+        table.to_parquet(folder / "list.parquet", index=False)
+        table[["symbol", "score"]].to_parquet(folder / "scores.parquet", index=False)
+        pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}
+                      for i in at for learner in LEARNERS[:3] for group in GROUPS]
+                     + [{"symbol": symbol(i), "learner": "gru", "group": "the price path of sixty days", "contribution": -0.002} for i in at]).to_parquet(folder / "contributions.parquet", index=False)
+    (folder / "list.json").write_text(json.dumps({
+        "day": day, "verdict": verdict, "why there is no list": None if verdict == "LIST" else "no selection", "names": names, "the list before": before,
+        "last session of its training": "2025-08-22", "to be said": SAID, "rule 3": {"score": True, "against": [], "marks": list(marks), "told": list(told)},
+        "made at": f"{day}T14:30:00+00:00"}, ensure_ascii=False), encoding="utf-8")
+    TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
+                                                    {"sha256": {p.name: hash_file(p) for p in sorted(folder.glob("*"))}}, verdict, trials=0)
+    return folder
+
+
+def status(runtime: Path, state: str, day: str, *, at: str | None = None, why=(), step=None, next_try: str | None = None, next_day: str | None = None) -> Path:
+    path = runtime / "paper/hybrid_evening/status.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"day": day, "state": state, "step": step, "why": list(why), "next try": next_try,
+                                "next list day": next_day or (date.fromisoformat(day) + timedelta(days=7)).isoformat(), "at": at or f"{day}T22:05:00+08:00"}, ensure_ascii=False), encoding="utf-8")
+    return path

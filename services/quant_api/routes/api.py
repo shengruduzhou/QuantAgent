@@ -544,6 +544,27 @@ def model_result(request: Request) -> dict:
     return response(published_result(services(request).backtests))
 
 
+@router.get("/factors/evening-list")
+def evening_list(request: Request, day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")) -> dict:
+    """The hybrid's list of an evening (the newest by default) and what became of the evenings since."""
+    try:
+        data = services(request).evening_list.view(day)
+    except KeyError as exc:
+        raise HTTPException(404, f"no list of {day}") from exc
+    return response(data, status="empty" if data["state"] == "none" else "partial" if data["state"] == "unreadable" else "ready")
+
+
+@router.get("/factors/evening-list/contributions")
+def evening_list_contributions(request: Request, day: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"), symbol: str = Query(max_length=16)) -> dict:
+    """What the groups of inputs gave each learner for one stock of that list."""
+    try:
+        return response(services(request).evening_list.contributions(day, symbol))
+    except KeyError as exc:
+        raise HTTPException(404, f"{symbol} is not on a list of {day}") from exc
+    except ValueError as exc:
+        raise HTTPException(409, "the files of that evening do not hold") from exc
+
+
 @router.get("/factors/discoveries")
 def factor_discoveries(request: Request) -> dict:
     svc = services(request)
