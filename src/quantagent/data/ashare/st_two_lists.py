@@ -1,7 +1,7 @@
 """The ST state of a session from two vendors' name lists of that session (ENG_ST36).
 
 Rules: ``docs/research/preregistrations/ENG_ST36_preregistration.md`` §3. Session D is described
-by the closing capture of D and by the first full name list taken after D's close. Every
+by the closing capture of D and by the first morning list after D. Every
 session stands on its own two lists; nothing is carried from one to the next. Pure functions;
 files and commands are in ``scripts/u0_st_two_lists.py``.
 
@@ -21,25 +21,32 @@ REGISTRATION = "ENG_ST36"
 EVIDENCE_ID = f"two_lists_{REGISTRATION}"
 SOURCE = f"{REGISTRATION}: closing capture (Tencent) and morning name list (TickFlow) show the same state"
 CLOSE = pd.Timedelta(hours=15)
-LIST_BY = pd.Timedelta(hours=6)          # on the next session's day: a later list may already show that session's names
+#: A morning list is one taken from 05:00 to before 06:00 China time: a later one may already show that day's names.
+LIST_FROM, LIST_BY = pd.Timedelta(hours=5), pd.Timedelta(hours=6)
 REPLAY_FROM = pd.Timestamp("2026-11-24")
 #: §5: with less than this the replay cannot tell.
 ENOUGH = {"both_lists": {"sessions": 3, "changes": 1}, "morning_list": {"sessions": 15, "changes": 10}}
 MAX_NO_ROW, MAX_CHANGES_WITHOUT_ROW = 0.005, 0.1
-_BEFORE_THE_MARK = re.compile(r"^(?:XD|XR|DR|N|C)(?=S?\*?ST)")
+_BEFORE_THE_MARK, _MARK = re.compile(r"^(?:XD|XR|DR|N|C)(?=S?\*?ST)"), re.compile(r"S?\*?ST")
 
 
 def plain(name: object) -> str:
-    """A short name without spaces, full-width forms and what an exchange day puts before the ST mark."""
-    return _BEFORE_THE_MARK.sub("", re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(name))).upper())
+    """A short name without spaces, full-width forms and what an exchange day puts before the ST mark.
+
+    Empty, which is no evidence, if ST stands anywhere else in it: nobody knows that form.
+    """
+    bare = _BEFORE_THE_MARK.sub("", re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(name))).upper())
+    return "" if "ST" in bare and not _MARK.match(bare) else bare
 
 
 def morning_list(lists: pd.DataFrame, session, calendar: Calendar) -> pd.DataFrame:
-    """The first full list after the close of ``session`` and before 06:00 on the next session's day."""
+    """The first morning list after ``session``, at the latest that of the next session's day."""
     session, following = pd.Timestamp(session), calendar.next_session_after(session)
     if following is None:
         return lists.iloc[:0]
-    own = lists[lists["taken"].ge(session + CLOSE) & lists["taken"].lt(following + LIST_BY)]
+    clock = lists["taken"] - lists["taken"].dt.normalize()
+    own = lists[clock.ge(LIST_FROM) & clock.lt(LIST_BY) & lists["taken"].ge(session + CLOSE)
+                & lists["taken"].lt(following + LIST_BY)]
     return own[own["taken"].eq(own["taken"].min())]
 
 

@@ -33,10 +33,13 @@ def _list(taken: str, evening=False, **names) -> pd.DataFrame:
     ("2026-12-22", "2026-12-23 05:01", True),
     ("2026-12-22", "2026-12-22 05:01", False),       # the morning of the session still shows the day before
     ("2026-12-22", "2026-12-22 14:59", False),
-    ("2026-12-22", "2026-12-22 16:06", True),
+    ("2026-12-22", "2026-12-22 16:06", False),       # fetched by hand in the afternoon
+    ("2026-12-22", "2026-12-23 04:59", False),
+    ("2026-12-22", "2026-12-23 05:00", True),
     ("2026-12-22", "2026-12-23 05:59", True),
     ("2026-12-22", "2026-12-23 06:00", False),       # may already show the names of 12-23
-    ("2026-12-25", "2026-12-26 11:00", True),        # a Saturday speaks for its Friday
+    ("2026-12-25", "2026-12-26 05:01", True),        # a Saturday speaks for its Friday
+    ("2026-12-25", "2026-12-26 11:00", False),
     ("2026-12-25", "2026-12-28 05:01", True),
     ("2026-12-31", "2027-01-01 05:01", True),        # a holiday
     ("2026-12-31", "2027-01-05 05:01", False)])
@@ -49,6 +52,11 @@ def test_the_first_list_counts_so_that_a_later_one_changes_no_published_row():
                        _list("2026-12-22 05:01", s1="ST甲")])
     assert rule.morning_list(lists, DAY, CAL)["name"].tolist() == ["甲", "乙"]
     assert rule.morning_list(lists, CAL.sessions[-1], CAL).empty              # no next session: nothing is known
+
+
+def test_a_list_fetched_in_the_afternoon_does_not_take_the_place_of_the_next_morning():
+    lists = pd.concat([_list("2026-12-23 16:06", s1="甲"), _list("2026-12-24 05:01", s1="ST甲")])
+    assert rule.morning_list(lists, "2026-12-23", CAL)["name"].tolist() == ["ST甲"]
 
 
 @pytest.mark.parametrize(("taken", "good"), [
@@ -75,7 +83,9 @@ def _shown(evening, morning) -> bool | None:
     (None, "甲", None), ("甲", None, None), (" ", "甲", None), ("甲", "", None), ("甲", None, None),
     ("XDST甲", "ST甲", True), ("ＸＤ＊ＳＴ甲", "* S T 甲", True), ("DR*ST甲", "XR*ST甲", True),
     ("NST甲", "CST甲", True), ("XD中国平", "中国平安", False), ("N甲", "甲", False),
-    ("甲退", "退市甲", False), ("甲ST", "甲ST", False)])
+    ("甲退", "退市甲", False),
+    # ST somewhere else in the name of both: a form nobody knows
+    ("甲ST", "甲ST", None), ("DST甲", "DST甲", None), ("XRXDST甲", "XRXDST甲", None), ("甲", "DST甲", None)])
 def test_a_row_needs_both_lists_to_show_the_same_state(evening, morning, state):
     assert _shown(evening, morning) is state
 
