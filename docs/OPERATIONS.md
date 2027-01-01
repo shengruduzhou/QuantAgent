@@ -280,6 +280,7 @@ $PY scripts/hybrid_tonight.py --allow-network --rehearse    # 演练：任何交
   例外是收盘快照，它不能补：回答是“太快”或“现在不行”（429、456、501、5xx、连接断开或没有回音）时每半小时再问一次，最多六次，到 23:30 为止；明确拒绝（401、403、451）就不再问，状态 `stopped`，数据链到此为止，须用 `hybrid_later_tables.py base` 重新开始。
   `www.szse.cn` 每晚最多问六个问题（按退市名单日志里实际问的次数，跨启动累计，记在 `tonight/counts/`），断线重问也算。
 - **每月整张重读**：每份状态都写明股本、行业、融资融券上次整张重读是几天前、还有几天到期（35 天起名单带标记，70 天以后不打分）。这条命令不替你运行，到期前要自己起：`hybrid_later_tables.py monthly` 与 `u0_flow_tables.py margin`。
+- **显卡打不开**：`list`、`late` 以 4 结束时什么都没有算，十分钟后用同样的输入再试，一次启动最多再试十二次。
 - **重算核对**：名单要再算一遍才算完成；两遍不同，这一晚作废，不再重算，退出码 75。
 - **看进展**：`runtime/paper/hybrid_evening/status.json`（中英两种文字；状态、正在做的步骤、原因、下次再试的时刻）。工作时 `at` 至少每五分钟更新一次：状态是 `collecting` 或 `refused for now` 而 `at` 更旧，就是它已经不在了。
   演练的状态在 `runtime/data/u0/hybrid_evening/tonight/<日期>_rehearsal_<第几次>/status.json`，同一文件夹的 `rehearsal.json` 写明所用模型与各程序的 sha256；每次演练都重新计算、重新询问，旧的演练文件夹可以删。各程序的原始输出在 `tonight/<日期>/logs/<步骤>.log`。

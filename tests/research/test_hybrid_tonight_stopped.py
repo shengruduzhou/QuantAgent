@@ -61,6 +61,34 @@ def test_a_computer_that_slept_until_the_evening_was_over(world):
     assert world.run() == 75 and world.steps == QUIET[:6] and world.status["state"] == "no list"
 
 
+def test_a_card_that_cannot_be_opened_just_now(world):
+    """Nothing was computed, so the same inputs are given again after ten minutes, for the list and for the second computation; the short runs say nothing of how long a list takes."""
+    world.plan(list=[{"code": 4}, {"code": 4}, {"minutes": 9}, {"code": 4}, {"minutes": 9}])
+    seen = world.watch()
+    assert world.run() == 0 and world.steps == [*QUIET[:7], *["list"] * 5] and world.status["state"] == "listed" and world.status["why"] == []
+    assert len({tuple(one["argv"][:6]) for one in world.calls if one["step"] == "list"}) == 1
+    assert any(one["state"] == "refused for now" and "tried again in 10 minutes. the card could not be opened just now" in english(one) for one in seen)
+    times = json.loads((world.work / "times.json").read_text())
+    assert times["list"] == times["again"] == {LIST_DAY: 540.0}
+
+
+@pytest.mark.parametrize("before, state", [(0, "no list"), (1, "listed")])
+def test_a_card_that_stays_shut(world, before, state):
+    """Thirteen times in one start, then somebody has to look; the next start asks again, and at 09:15 the evening has ended."""
+    world.plan(list=[*[{}] * before, {"code": 4}])
+    assert world.run() == 4 and world.steps.count("list") == before + 13 and "the card could not be opened just now" in english(world.status)
+    world.clock("2027-01-08T08:50:00+08:00")
+    assert world.run() == 75 and world.status["state"] == state and world.steps.count("list") == before + 16
+
+
+def test_late_entries_wait_for_the_card(world):
+    with_a_list(world)
+    world.plan(late=[{"code": 4, "words": "the card could not be opened"}, {}])
+    seen = world.watch()
+    assert world.run() == 0 and world.steps == ["capture", "register", "flows", "day", "late", "late"] and world.status["state"] == "waiting"
+    assert any("In the program's words: the card could not be opened" in english(one) for one in seen)
+
+
 # -- stopped, killed, started again --------------------------------------------------------------------------------------
 
 def test_started_again_after_every_single_step(world):

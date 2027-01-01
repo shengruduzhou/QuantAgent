@@ -154,6 +154,8 @@ if step == "ask":
 if step in ("list", "late"):
     book = Path(given("book"))
     day = json.loads((Path(given("inputs")) / "manifest.json").read_text())["day"]
+if step in ("list", "late") and code == 4 and step == "list":
+    say([{"zh": "显卡现在打不开", "en": "the card could not be opened just now"}])
 if step in ("list", "late") and (code in (0, 7) or do.get("void")):
     import hashlib, importlib.util
     spec = importlib.util.spec_from_file_location("trial_ledger", os.environ["TONIGHT_LEDGER"])

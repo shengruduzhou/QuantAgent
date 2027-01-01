@@ -13,6 +13,8 @@ time confirms it, bit for bit, or makes the evening void, and that is final. Whe
 minutes, or after six hours once the first morning is over, as long as a try with everything behind it can still end by 09:15, by the longest times of the last five evenings: six times on one evening at most, twelve when days without a session follow. On the sessions after
 a list day: how the trades of large shareholders that were entered late change the columns of the last list, once.
 
+When `list` or `late` ends with 4, the card could not be opened and nothing was computed: the same is begun again after ten minutes, twelve times in one start.
+
 A site that has refused a question is asked nothing more before 07:30 of the next morning, by no step and by no later start: <work>/refused.json names it. Only the closing capture, which cannot wait for the morning, is asked
 for again every half hour, six times at most and until 23:30, when the answer was "not now" (too fast, a server error, a cut or silent connection); after a plain refusal (401, 403, 451) the chain ends there. www.szse.cn is asked
 six questions on one evening at most, as the log of the register shows them, counted over all starts in <work>/counts. Without the one model that configs/hybrid_evening_model.json names,
@@ -41,9 +43,9 @@ What is finished is not done again after a stop; what was left half done is move
                                                 which the evening's program does not refuse the tables
   inputs    hybrid_evening.py inputs            <work>/D/inputs_n/manifest.json                                             0; 4 is a refusal for now           90 minutes
   ask       hybrid_evening.py ask               <work>/D/steps/ask_n.json, written here when it has ended                   0; 3, 4 are refusals for now        20 minutes
-  list      hybrid_evening.py list              a line LIST or NO LIST WITHIN THE LIMITS of D in <book>/ledger.jsonl        0, 7                                45 minutes
-  again     hybrid_evening.py list              a line THE SAME AGAIN of D there                                            0, 7                                45 minutes
-  late      hybrid_evening.py late              a line LATE ENTRIES of that list's day there                                0                                   60 minutes
+  list      hybrid_evening.py list              a line LIST or NO LIST WITHIN THE LIMITS of D in <book>/ledger.jsonl        0, 7; 4 again, see above            45 minutes
+  again     hybrid_evening.py list              a line THE SAME AGAIN of D there                                            0, 7; 4 again, see above            45 minutes
+  late      hybrid_evening.py late              a line LATE ENTRIES of that list's day there                                0; 4 again, see above               60 minutes
 
 Any other end of a program, or one that takes longer, stops the evening; the same command goes on where it stopped. What a program prints is in <work>/D/logs/<step>.log. Before each step 8 GB of the disk have to be free (1 GB
 for the closing capture), or the evening stops; before the inputs 26 GB of memory, or it waits. On the last session of the trading calendar it stops after the minute bars.
@@ -94,6 +96,7 @@ INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
+CARD_SHUT, CARD_AGAIN = 10 * MINUTE, 12          # when the card could not be opened nothing was computed: the same is asked for once more after that time, so often in one start
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
 CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # how often the closing capture is asked for once more after an answer that means "not now", and until when: it cannot be made up, so it does not wait for the morning
@@ -542,7 +545,7 @@ class Evening:
                 self.end_what_was_left(record)
         if code not in good:
             raise Failed(code, without_paths(lines[-1])[:300] if lines else "", step, of_a_program(read(answer)["against"]) if answer and answer.is_file() else ())
-        if code != 5 and not (step == "inputs" and code):                     # refused ones are ended long before they are done
+        if code != 5 and not (code == 4 and step in (*AFTER_THE_TABLES, "late")):              # refused ones are ended long before they are done
             self.took(step, self.clock.steady() - since_then)
         if label:
             put(self.place / "steps" / f"{label}.json", json.dumps({"step": step, "code": code, "began": told(began), "ended": told(self.clock.now())}))
@@ -1015,9 +1018,22 @@ class Evening:
         place = self.args.work / str(pd.Timestamp(day).date())
         return None if line is None else next((path.parent for path in sorted(place.glob("inputs_*/manifest.json")) if line["metrics"]["inputs"] in read(path)["files"].values()), None)
 
+    def until_the_card_opens(self, step: str, *args: object, **how) -> int:
+        """``run`` for what computes on the card. It ends with 4 before anything is computed when the card cannot be opened; then the very same is asked for again. 4 when the evening ends before that helps."""
+        for left in range(CARD_AGAIN, -1, -1):
+            answer, log = None if step == "late" else self.answer_file(step), self.place / "logs" / f"{step}.log"          # `late` has no --say
+            if (code := self.run(step, "hybrid_evening.py", *args, answer=answer, **how)) != 4:
+                return code
+            why = of_a_program(read(answer)["against"]) if answer and answer.is_file() else [pair(f"程序的原话：{words}", f"In the program's words: {words}") for words in [without_paths(printed(log, 0)[-1])[:300]]]
+            if self.end is not None and self.clock.now() + CARD_SHUT >= self.end:
+                return code
+            if left:
+                self.wait(self.clock.now() + CARD_SHUT, "refused for now", step, [pair("10 分钟后用同样的输入再试。", "The same inputs are tried again in 10 minutes."), *why])
+        raise Failed(4, "", step, why)
+
     def compute(self, step: str, inputs: Path, **how) -> int:
         try:
-            return self.run(step, "hybrid_evening.py", "list", "--model", self.model, "--inputs", inputs, "--book", self.book, answer=self.answer_file(step), label=step, good=(0, 5, 7), **how)
+            return self.until_the_card_opens(step, "list", "--model", self.model, "--inputs", inputs, "--book", self.book, label=step, good=(0, 4, 5, 7), **how)
         except Failed as no:
             if no.code == 8 and self.void():
                 return no.code
@@ -1026,7 +1042,7 @@ class Evening:
     def make_list(self, n: int) -> int:
         inputs = self.place / f"inputs_{n}"
         code = self.compute("list", inputs)
-        if code == 5:
+        if code in (4, 5):
             raise Over
         if not self.void() and not self.line():
             raise Stop(pair("程序结束了，但账本里没有当天的名单。", "The program has ended, but the ledger has no list of the day."), step="list")
@@ -1115,7 +1131,8 @@ class Evening:
         if (inputs := self.inputs_of(last, line)) is None:
             self.notes.append(pair(f"{last.date()} 名单的输入不在了，晚录入的增减持没有查。", f"The inputs of the list of {last.date()} are gone; the late entries were not looked at."))
             return
-        self.run("late", "hybrid_evening.py", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book)
+        if self.until_the_card_opens("late", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book, good=(0, 4)):
+            raise Over
 
     def rehearsal(self) -> int:
         folder = self.folder_since(0) or self.make_folder(self.day)           # once, also when tomorrow's could not stand on it
