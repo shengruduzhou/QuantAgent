@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -175,12 +176,14 @@ def notices_open(verdict: Path, classes: Path, table: Path, items: Sequence[str]
     """What keeps the ``items`` of the notices out; empty when every gate of the very ``table`` has passed and every class that they read was right and found often enough.
 
     ``verdict``: the builder's verdict.json; beside it lie gates.json, vendor_check.json and notices.manifest.json as the builder wrote them. ``classes``: the result of the two
-    blind readings (``notice_classes.score``) with the ``table_sha256`` of the table the titles were drawn from."""
+    blind readings (``notice_classes.score``) with the ``table_sha256`` of the table the titles were drawn from. Those two may be about an earlier table that ``carried_over`` allows."""
     try:
         said, gates, vendor, made, read = (json.loads(path.read_text(encoding="utf-8")) for path in (verdict, *(verdict.with_name(name) for name in ("gates.json", "vendor_check.json", "notices.manifest.json")), classes))
     except (OSError, ValueError) as error:
         return [f"a result of the notices cannot be read: {error}"]
     wrong, status, digest = [] if said.get("verdict") == "PASS" else ["the notices have not passed"], said.get("status") or {}, hash_file(table)
+    before, why = carried_over(verdict.with_name("carried_over.json"), said.get("carried_over_sha256"), digest)
+    wrong += why
     if set(status) != set(NOTICE_GATES):
         wrong.append(f"the notices lack the gates {sorted(set(NOTICE_GATES) - set(status))} and have {sorted(set(status) - set(NOTICE_GATES))} besides")
     if shut := sorted(name for name, one in status.items() if one != "PASS"):
@@ -189,7 +192,7 @@ def notices_open(verdict: Path, classes: Path, table: Path, items: Sequence[str]
         wrong.append(f"the verdict on the notices is about another {other}")
     if {name: one.get("status") for name, one in (gates.get("gates") or {}).items() if name != "2c_vendor"} != {name: one for name, one in status.items() if name != "2c_vendor"}:
         wrong.append("the verdict on the notices does not say what its gates say")
-    if other := [name for name, one in (("manifest", made.get("content_sha256")), ("vendor check", vendor.get("table_sha256")), ("reading of the classes", read.get("table_sha256"))) if one != digest]:
+    if other := [name for name, one in (("manifest", made.get("content_sha256")), ("vendor check", vendor.get("table_sha256")), ("reading of the classes", read.get("table_sha256"))) if one != digest and (one is None or one != before or name == "manifest")]:
         wrong.append(f"these are about another table of notices: {other}")
     if made.get("partial") is not False:
         wrong.append("the table of notices is not known to be whole")
@@ -197,6 +200,23 @@ def notices_open(verdict: Path, classes: Path, table: Path, items: Sequence[str]
         if bad := [name for name in NOTICE_CLASSES[item] for one in [(read.get("classes") or {}).get(name) or {}] if one.get("passes") is not True or not all((one.get(what) or 0) >= RIGHT for what in ("precision", "recall"))]:
             wrong.append(f"{item} reads classes that have not passed: {bad}")
     return wrong
+
+
+def carried_over(path: Path, named: str | None, digest: str) -> tuple[str | None, list[str]]:
+    """The sha256 of the earlier table of notices whose comparison with the vendor and whose reading of the classes count for this one, and what is wrong with the file that says so.
+
+    The producer's carried_over.json beside the verdict, which names it as ``carried_over_sha256``: ``passed`` true; ``from`` and ``to``, each with ``file`` and ``sha256``; ``pairs``, the
+    written list of company and day, with ``file`` and ``sha256``; and four counts of rows: ``added``, ``added outside the pairs``, ``removed`` and ``changed``, the last three 0."""
+    if named is None and not path.exists():
+        return None, []
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+        whole = said["passed"] is True and said["to"]["sha256"] == digest and re.fullmatch("[0-9a-f]{64}", said["pairs"]["sha256"]) and type(said["added"]) is int and hash_file(path) == named
+        if whole and all(type(said[what]) is int and said[what] == 0 for what in ("added outside the pairs", "removed", "changed")):
+            return said["from"]["sha256"], []
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None, ["carried_over.json does not show that this table of notices is an earlier one and rows of the written pairs alone"]
 
 
 def grid_on(files: Mapping[Path, Sequence[str]], symbols: pd.Index, day: pd.Timestamp) -> np.ndarray:
@@ -224,4 +244,4 @@ def library_on(day: pd.Timestamp, files: Mapping[Path, Sequence[str]], values: P
     return again, {"another rank": [n for n, bad in zip(names, ranks) if bad], "another value, the same ranks": [n for n, bad, rank in zip(names, raw, ranks) if bad and not rank]}
 
 
-__all__ = ["BUILDERS", "GATES", "HOLDERS", "NEWS", "NOTICES", "NOTICE_CLASSES", "NOTICE_GATES", "dropped", "fields_until", "gates_open", "grid_on", "library_on", "notices_open", "proof", "sources", "sources_until", "unlike"]
+__all__ = ["BUILDERS", "GATES", "HOLDERS", "NEWS", "NOTICES", "NOTICE_CLASSES", "NOTICE_GATES", "carried_over", "dropped", "fields_until", "gates_open", "grid_on", "library_on", "notices_open", "proof", "sources", "sources_until", "unlike"]
