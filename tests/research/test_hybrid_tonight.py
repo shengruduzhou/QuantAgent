@@ -30,7 +30,7 @@ SECRET = "not-for-anybodys-eyes-4711"
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl"};
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
-import datetime as dt, hashlib, importlib.util, json, os, shutil, signal, subprocess, sys, time
+import datetime as dt, json, os, sys, time                # few and early: this starts some hundred times
 from pathlib import Path
 world = Path(os.environ["TONIGHT_WORLD"])
 data, plan = world / "data", json.loads((world / "plan.json").read_text())
@@ -51,7 +51,10 @@ calls = [json.loads(x) for x in (world / "calls.jsonl").read_text().splitlines()
 before = len([x for x in calls if x["step"] == step])
 mine = plan.get(step, [{}])
 do = mine[min(before, len(mine) - 1)]
-below = subprocess.Popen(["/bin/sleep", "600"]) if do.get("hang") else None
+below = None
+if do.get("hang"):
+    import signal, subprocess
+    below = subprocess.Popen(["/bin/sleep", "600"])
 with (world / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"step": step, "at": now().isoformat(), "argv": argv, "pid": os.getpid(), "keeper": os.getppid(), "below": below and below.pid, "nice": os.nice(0), "secret": os.environ.get("SOME_API_KEY"),
                           "env": sorted(os.environ), "free lock": [x for x in os.listdir("/proc/self/fd") if os.path.realpath("/proc/self/fd/" + x).endswith("tonight.lock")]}) + "\n")
@@ -97,7 +100,7 @@ if "words" in do:
     print(do["words"], file=sys.stderr)
 if code == 1 or (code == 2 and step == "day"):
     if half:
-        shutil.rmtree(half)                            # as the real ones do, unless they are killed
+        __import__("shutil").rmtree(half)              # as the real ones do, unless they are killed
     sys.exit(code)
 if step == "capture" and not code:
     write(data / f"u0/eod_snapshots/published/{now().date()}/manifest.json", {})
@@ -121,7 +124,7 @@ if step == "inputs":
     if code:
         say([{"zh": "表没有到当天", "en": "the tables do not reach the day"}])
     else:
-        write(half / "manifest.json", {"day": day, "files": {"inputs.npz": hashlib.sha256(str(out).encode()).hexdigest()}})
+        write(half / "manifest.json", {"day": day, "files": {"inputs.npz": f"of {out}"}})
         os.rename(half, out)
 if step == "ask":
     code = code or (3 if closed else 0)
@@ -133,6 +136,7 @@ if step == "list" and code in (0, 7):
     kept = {"zh": "没有名单能满足限制", "en": "no list is within the limits"}
     write(book / f"lists/{day}/list.json", {"verdict": "NO LIST WITHIN THE LIMITS" if code else "LIST", "why there is no list": kept if code else None})
 if step == "late":
+    import importlib.util
     spec = importlib.util.spec_from_file_location("trial_ledger", os.environ["TONIGHT_LEDGER"])
     sys.modules["trial_ledger"] = module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -244,10 +248,10 @@ class World:
                 os._exit(code)
         return pid
 
-    def until(self, step: str) -> dict:
-        """Waits for the beginning of a step; its line in the calls."""
+    def until(self, step: str, number: int = 1) -> dict:
+        """Waits for the beginning of a step, or for its second one; its line in the calls."""
         for _ in range(3000):
-            if found := [one for one in self.calls if one["step"] == step]:
+            if len(found := [one for one in self.calls if one["step"] == step]) >= number:
                 return found[-1]
             time.sleep(0.005)
         raise AssertionError(f"{step} has not begun: {self.steps}")
@@ -468,9 +472,11 @@ def test_a_program_that_fails_stops_the_evening_with_its_last_words(world, step)
     assert world.run() == 0 and sorted(world.steps) == sorted([*QUIET, step])
 
 
-@pytest.mark.parametrize("step, limit", [("capture", 15), ("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45)])
+@pytest.mark.parametrize("step, limit", [("capture", 15), ("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])
 def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     """Meanwhile the status file says every five minutes that somebody is at work: the stand-in looks."""
+    if step == "late":
+        with_a_list(world)
     world.plan(**{step: [{"crawl": 99, "status": str(world.book / "status.json")}]})
     assert world.run() == 4
     last = world.calls[-1]
@@ -578,13 +584,16 @@ def test_started_again_while_it_waits_for_another_try(world):
 
 
 @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL])
-@pytest.mark.parametrize("step", ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list"])
+@pytest.mark.parametrize("step", ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "again", "late"])
 def test_killed_during_every_step(world, step, how):
     """Nothing lives on, neither the program nor what it has started; the next start goes on with that step."""
-    world.plan(**{step: [{"hang": True, "stubborn": step == "day"}, {}]})
+    if step == "late":
+        with_a_list(world)
+    whole, name, number = ["capture", "register", "flows", "day", "late"] if step == "late" else QUIET, {"again": "list"}.get(step, step), 1 + (step == "again")
+    world.plan(**{name: [*[{}] * (number - 1), {"hang": True, "stubborn": step == "day"}, {}]})
     pid = world.start()
     try:
-        one = world.until(step)
+        one = world.until(name, number)
         time.sleep(0.05)
     finally:
         os.kill(pid, how)
@@ -592,8 +601,8 @@ def test_killed_during_every_step(world, step, how):
     assert all(gone(x) for x in (one["pid"], one["below"], one["keeper"]))
     if how == signal.SIGTERM:
         assert world.status["state"] == "stopped" and "run again, it goes on where it stopped" in english(world.status)
-    assert world.run() == 0 and world.status["state"] == "listed"
-    assert sorted(world.steps) == sorted([*QUIET, step])
+    assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed")
+    assert sorted(world.steps) == sorted([*whole, name])
     aside = sorted(path.name for path in (world.work / "aside").glob("*"))
     assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"], "inputs": ["inputs_1.unfinished"]}.get(step, [])
 
