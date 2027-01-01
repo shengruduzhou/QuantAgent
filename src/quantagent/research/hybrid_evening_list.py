@@ -25,7 +25,22 @@ BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15)
 FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
-RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
+RUNTIME, PLACE_OF_THE_BOOK = Path("/home/shanhefu/QuantAgent/runtime"), "paper/hybrid_evening"       # the one folder below the first in which a book may lie
+SIZES = ("small", "middle", "large")
+
+
+class NotYet(Refused):
+    """Before 22:00 of the evening."""
+    code = 4
+
+
+class Over(Refused):
+    """The evening is past: it gets no score and no list any more."""
+    code = 5
+
+
+class NoSignalDay(Refused):
+    code = 6
 
 
 def list_days(sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -36,18 +51,33 @@ def list_days(sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
 def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Timestamp | None, now: pd.Timestamp) -> None:
     """Refuses any evening but the present one, from 22:00 until 09:15 of the next session, in China. ``newest``: the last session in the tables that the inputs were made from; ``now``: with its time zone."""
     if day not in list_days(sessions):
-        raise Refused(f"{day.date()} is no signal day; the last list stays")
+        raise NoSignalDay(f"{day.date()} is no signal day; the last list stays")
     if newest != day:
-        raise Refused(f"{day.date()} is not the newest session of its own tables ({'not told' if newest is None else newest.date()}): no list is made for a past evening")
+        raise Over(f"{day.date()} is not the newest session of its own tables ({'not told' if newest is None else newest.date()}): no list is made for a past evening")
     here = now.tz_convert(PLACE).tz_localize(None)
-    if here < day + BEGINS or here >= sessions[sessions > day][0] + OPENS:
-        raise Refused(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
+    if (early := here < day + BEGINS) or is_over(day, sessions, now):
+        raise (NotYet if early else Over)(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
+
+
+def is_over(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> bool:
+    return now.tz_convert(PLACE).tz_localize(None) >= sessions[sessions > day][0] + OPENS
+
+
+def thirds(there: np.ndarray, cap: np.ndarray) -> np.ndarray:
+    """Of the benchmark's stocks, at the positions ``there``, in which third by market value each lies: 0 is the smallest."""
+    return pd.qcut(pd.Series(cap[there]).rank(method="first"), 3, labels=False).to_numpy()
+
+
+def groups_of(day: Mapping[str, np.ndarray]) -> pd.DataFrame:
+    """symbol, industry and size_third of every stock, as the programme uses them that evening. A stock that is not among the benchmark's (at its upper limit, or without a measured turnover) is in none of the thirds."""
+    there, size = np.flatnonzero(day["eligible"]), np.full(len(day["symbols"]), None, dtype=object)
+    size[there] = np.array(SIZES, dtype=object)[thirds(there, day["market_cap"])]
+    return pd.DataFrame({"symbol": day["symbols"], "industry": day["industry_names"][day["industry"]], "size_third": size})
 
 
 def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
     """One step of ``alpha_books.lists`` for a day that stands alone: positions of the stocks to hold. ``there``: positions of the benchmark's stocks; the others: one value a stock."""
-    tercile = pd.qcut(pd.Series(cap[there]).rank(method="first"), 3, labels=False).to_numpy()
-    return there[select(score[there], held[there], {"industry": (industry[there], books.INDUSTRY_SLACK), "size": (tercile, books.SIZE_SLACK)}, beta[there],
+    return there[select(score[there], held[there], {"industry": (industry[there], books.INDUSTRY_SLACK), "size": (thirds(there, cap), books.SIZE_SLACK)}, beta[there],
                         names=names, bonus=books.BONUS, beta_range=books.BETA_RANGE, tilts={}, gap=0.0)]
 
 
@@ -57,7 +87,7 @@ def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence
     score = scores.set_index("symbol")["score"].reindex(symbols).to_numpy()
     chosen = symbols[choose(np.flatnonzero(day["eligible"]), score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)]
     out = scores[scores["symbol"].isin(chosen)][["symbol", "score", "place", *(c for c in scores if c.startswith("rank_"))]].reset_index(drop=True)
-    return out.assign(on_the_last_list=out["symbol"].isin(held))
+    return out.assign(on_the_last_list=out["symbol"].isin(held)).merge(groups_of(day), how="left", on="symbol")
 
 
 # -- the folder and the ledger ---------------------------------------------------------------------------------
@@ -67,8 +97,8 @@ class Book:
 
     def __init__(self, folder: Path):
         self.folder = Path(folder)
-        if self.folder.resolve().is_relative_to(RUNTIME):
-            raise Refused(f"no list is written below {RUNTIME}")
+        if (where := self.folder.resolve()).is_relative_to(RUNTIME.resolve()) and where != RUNTIME.resolve() / PLACE_OF_THE_BOOK:
+            raise Refused(f"no list is written below {RUNTIME} but in {PLACE_OF_THE_BOOK}")
         self.ledger = TrialLedger(self.folder / LEDGER)
 
     def at(self, day: str) -> Path:
@@ -123,7 +153,7 @@ class Book:
 
     def tried(self, day: pd.Timestamp, now: pd.Timestamp, what: str, verdict: str, git: str, about: Mapping) -> dict:
         """One line for every try: when, what came of it and why, and from which inputs."""
-        here = str(now.tz_convert(PLACE).tz_localize(None).floor("s"))
+        here = now.tz_convert(PLACE).floor("s").isoformat()
         number = len(self.tries(day)) + 1
         return self.ledger.record_trial(TRIES, f"{TRIES}:{day.date()}:{number}", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(about)), {"signal": str(day.date()), "China time": here}, dict(about), verdict, trials=0)
 
@@ -152,4 +182,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoList", "REFUSED", "SCORED", "choose", "list_days", "may_be_listed", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SCORED", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "the_list"]

@@ -29,11 +29,13 @@ DIVIDENDS = "当晚的分红送转表到次日 09:15 仍没有取全的，不打
 
 
 class Refused(Exception):
-    """Something that nobody has agreed to yet, or that is not there."""
+    """Something that nobody has agreed to yet, or that is not there. ``code``: with what the program ends (``scripts/hybrid_evening.py``); 8 unless a class below says otherwise, somebody has to change something."""
+    code = 8
 
 
 class Incomplete(Refused):
     """The tables do not reach the day: it may be asked for again when they do."""
+    code = 4
 
 
 def _a_day(x: object) -> pd.Timestamp | None:

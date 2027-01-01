@@ -31,7 +31,7 @@ from quantagent.research import hybrid_nets as nets
 from quantagent.research import hybrid_sources as files
 from quantagent.research.alpha_steps import FIRST_DAY, TEST_YEARS, TRAINING_FROM, Store, Window
 from quantagent.research.alpha_study import BETA
-from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, Raw, Refused, may_read
+from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, Incomplete, Raw, Refused, may_read
 
 GROUPS = (inputs.COMPANY, inputs.PUBLISHED, inputs.INTRADAY, inputs.FLOWS, inputs.OWN, inputs.MARKET, inputs.FLAGS)
 PATH, SAME = "the price path of sixty days", "the same for every stock"
@@ -135,7 +135,7 @@ def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, swi
             now[column["name"]], values[column["name"]] = inputs.packed(inputs.places(lost, universe)), lost.astype(np.float32)
     states = np.stack([inputs.terciles(store[name][0])[-1:] for name in sorted(STATES)])
     if not np.isfinite(states).all():
-        raise Refused("a state of the market cannot be computed, and without all of them no evening is scored (rule 3)")
+        raise Incomplete("a state of the market cannot be computed, and without all of them no evening is scored (rule 3)")
     return *(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)), np.where(universe.T, states, 0).astype(np.float32), torn
 
 

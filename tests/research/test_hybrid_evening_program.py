@@ -1,7 +1,10 @@
 """The commands of scripts/hybrid_evening.py on made-up tables: each builder gives the day that its table has, and the four commands hold together."""
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -396,7 +399,7 @@ def test_the_list_of_a_signal_day(list_of):
     folder = s.book / "lists" / s.day
     names, about, scores = pd.read_parquet(folder / "list.parquet"), read(folder / "list.json"), pd.read_parquet(folder / "scores.parquet")
     assert sorted(p.name for p in folder.iterdir()) == ["contributions.parquet", "list.json", "list.parquet", "scores.parquet"]
-    assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list"] and len(names) == 30 and not names["on_the_last_list"].any()
+    assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list", "industry", "size_third"] and len(names) == 30 and not names["on_the_last_list"].any()
     assert about["verdict"] == "LIST" and about["the list before"] is None and "从空仓开始" in about["to be said"][3]["zh"] and "供应商晚录的增减持未计入。" == about["to be said"][2]["zh"] and "不是交易建议" in about["to be said"][0]["zh"]
     learnt = read(s.tmp / "kept/manifest.json")["last session of the training"]
     assert about["last session of its training"] == learnt and learnt in about["to be said"][1]["en"] and about["rule 3"]["score"] and about["inputs"]["files"]["inputs.npz"] == hash_file(s.out / "inputs.npz")
@@ -471,7 +474,7 @@ def test_a_refused_evening_may_be_asked_again_with_more_data(list_of):
     s.list()
     assert _tries(s) == [("list", "REFUSED"), ("list", "MAY BE SCORED"), ("list", "SCORED")] and hash_file(s.out / "inputs.npz") != early
     told, *_ = program.lists.Book(s.book).tries(pd.Timestamp(s.day))
-    assert told["window"]["China time"] == f"{s.day} 22:30:00" and told["metrics"]["inputs"] == early and "分钟线" in told["metrics"]["rule 3"]["against"][0]["zh"] and told["metrics"]["raw"] == program.read_json(s.out / "manifest.json")["inputs"]
+    assert told["window"]["China time"] == f"{s.day}T22:30:00+08:00" and told["metrics"]["inputs"] == early and "分钟线" in told["metrics"]["rule 3"]["against"][0]["zh"] and told["metrics"]["raw"] == program.read_json(s.out / "manifest.json")["inputs"]
 
 
 def test_a_score_alone_binds_the_evening_too(list_of):
@@ -550,7 +553,9 @@ def test_tables_that_do_not_reach_the_evening_are_a_try_too(list_of, monkeypatch
     with pytest.raises(SystemExit, match="REFUSED: margin is not there$"):
         program.main([*build, "--book", str(s.book)])
     (told,) = program.lists.Book(s.book).tries(pd.Timestamp(s.day))
-    assert told["verdict"] == "REFUSED" and told["metrics"] == {"why": "margin is not there", "raw": {"margin": [{"path": "x", "sha256": "0"}]}}
+    assert told["verdict"] == "REFUSED" and told["metrics"]["why"] == "margin is not there" and told["metrics"]["raw"] == {"margin": [{"path": "x", "sha256": "0"}]}
+    (why,) = told["metrics"]["rule 3"]["against"]
+    assert not told["metrics"]["rule 3"]["score"] and "09:15 以前可以再试" in why["zh"] and why["en"].endswith("margin is not there")
 
 
 def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, capsys):
@@ -601,9 +606,12 @@ def test_without_a_list_within_the_limits_the_last_one_stays(list_of):
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
     book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": hash_file(s.reference)})
     s.names = 1000
-    s.list()
+    for _ in range(2):                                                       # computed again it ends in the same way
+        with pytest.raises(SystemExit) as ended:
+            s.list()
+        assert ended.value.code == 7
     about, later = program.read_json(s.book / "lists" / s.day / "list.json"), s.store.sessions[s.store.sessions > s.day][4]
-    assert about["verdict"] == "NO LIST WITHIN THE LIMITS" and "1000 wanted" in about["why there is no list"] and about["names"] == 2 and not (s.book / "lists" / s.day / "list.parquet").exists()
+    assert about["verdict"] == "NO LIST WITHIN THE LIMITS" and all("1000 wanted" in about["why there is no list"][tongue] for tongue in ("zh", "en")) and about["names"] == 2 and not (s.book / "lists" / s.day / "list.parquet").exists()
     assert book.last(later) == (s.before[0], ["a", "b"])
 
 
@@ -624,6 +632,127 @@ def test_an_evening_that_may_have_no_list_leaves_nothing_behind(list_of, monkeyp
         s.list()
     assert not (s.book / "lists").exists() and _tries(s) == ([("list", "REFUSED")] if what == "rule 3" else [])
     assert what == "rule 3" or not s.book.exists() or not [p for p in s.book.rglob("*") if p.is_file()]
+
+
+def test_every_end_of_an_evening_has_its_own_code_and_a_pair_of_sentences(list_of, monkeypatch, capsys):
+    """The table in the head of the script. ``--say`` holds the answer whether there is a score or not."""
+    s, n = list_of, iter(range(99))
+    later = str(s.store.sessions[s.store.sessions > s.day][0].date())
+    with np.load(s.out / "inputs.npz") as stored:
+        minutes = stored["minutes"]
+
+    def end(*command, at=f"{s.day} 22:30"):
+        monkeypatch.setattr(program, "now", lambda: pd.Timestamp(at, tz="Asia/Shanghai"))
+        say, code = s.tmp / f"say_{next(n)}.json", 0
+        try:
+            program.main([*command, "--say", str(say)])
+        except SystemExit as ended:
+            code = ended.code
+        told = program.read_json(say)
+        assert told["day"] == s.day and told["rehearsal"] is False and told["score"] is (not told["against"]) and all(x["zh"] and x["en"] for name in ("against", "marks", "told") for x in told[name])
+        return code, told
+
+    inputs_, book = ["--inputs", str(s.out)], ["--book", str(s.book)]
+    ask, model_ = ["ask", *inputs_, *book], ["--model", str(s.tmp / "kept"), *inputs_, *book, "--device", "cpu"]
+    for command in (ask, ["score", *model_, "--out", str(s.tmp / "scored")], ["list", *model_]):
+        assert end(*command, at=f"{s.day} 21:59")[0] == 4 and end(*command, at=f"{later} 09:15")[0] == 5
+        _inputs(s, minutes=minutes & False)
+        code, told = end(*command)
+        assert code == 3 and "分钟线" in told["against"][0]["zh"]
+        _inputs(s, minutes=minutes)
+        s.doc.rename(s.tmp / "moved")
+        s.doc.write_text("nothing", encoding="utf-8")
+        assert end(*command)[0] == 8
+        (s.tmp / "moved").rename(s.doc)
+    assert end("ask", *inputs_)[0] == 8 and "REFUSED: an evening after the study needs --book" in capsys.readouterr().err
+    assert end(*ask)[0] == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(program.lists, "FIRST_SIGNAL_DAY", s.store.sessions[s.store.sessions.get_loc(pd.Timestamp(s.day)) - 9])
+        assert end(*ask)[0] == 6
+    monkeypatch.setattr(program, "raw_tables", lambda *a: (_ for _ in ()).throw(program.tables.Incomplete("margin is not there")))
+    build = ["inputs", "--day", s.day, "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "other"), *book]
+    assert end(*build)[0] == 4
+    code, told = end(*build, at=f"{later} 09:15")
+    assert code == 5 and "这一晚已经过去" in told["against"][0]["zh"]
+    with pytest.raises(SystemExit, match="refusing to write"):
+        program.main([*ask, "--say", str(s.tmp / "say_0.json")])
+
+
+def test_the_code_reaches_whoever_called_the_program(tmp_path):
+    def run(*command):
+        return subprocess.run([sys.executable, str(program.REPO / "scripts/hybrid_evening.py"), *command], capture_output=True, text=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+
+    done = run("ask", "--inputs", str(tmp_path), "--book", str(tmp_path / "x"), "--say", str(tmp_path / "say.json"))
+    assert done.returncode == 1                                                                                            # no inputs there: an error, and no answer
+    assert not (tmp_path / "say.json").exists() and run("score").returncode == 2
+    refused = run("inputs", "--day", "2031-01-02", "--study", str(tmp_path), "--year", "2025", "--out", str(tmp_path / "day"), "--say", str(tmp_path / "say.json"))
+    assert refused.returncode == 8 and refused.stderr.count("REFUSED: 2031-01-02 lies after") == 1 and program.read_json(tmp_path / "say.json")["day"] == "2031-01-02"
+
+
+def test_a_list_that_is_ready_after_the_evening_is_not_written(list_of, monkeypatch):
+    s = list_of
+    real, later = program.evening.score, str(s.store.sessions[s.store.sessions > s.day][0].date())
+
+    def slowly(*a):
+        monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{later} 09:15", tz="Asia/Shanghai"))
+        return real(*a)
+
+    monkeypatch.setattr(program.evening, "score", slowly)
+    with pytest.raises(SystemExit, match="lasts from 22:00 to 09:15") as ended:
+        s.list()
+    assert ended.value.code == 5 and not (s.book / "lists").exists() and program.lists.Book(s.book).entries() == []
+
+
+def test_a_rehearsal_answers_at_any_hour_and_is_nothing_to_the_other_commands(list_of, monkeypatch, capsys):
+    s = list_of
+    monkeypatch.setattr(program, "now", lambda: pd.Timestamp("2027-03-01 12:00", tz="Asia/Shanghai"))
+    monkeypatch.setattr(program.lists, "FIRST_SIGNAL_DAY", s.store.sessions[s.store.sessions.get_loc(pd.Timestamp(s.day)) - 9])
+    before = sorted(s.tmp.rglob("*"))
+    program.main(["ask", "--inputs", str(s.out), "--rehearse", "--say", str(s.tmp / "say.json")])
+    told = program.read_json(s.tmp / "say.json")
+    assert told["rehearsal"] is True and told["score"] and told["day"] == s.day and "这是演练" in told["told"][0]["zh"] and "这是演练" in capsys.readouterr().out
+    assert set(s.tmp.rglob("*")) - set(before) == {s.tmp / "say.json"} and not s.book.exists()
+    monkeypatch.setattr(program.rules, "may_be_scored", lambda *a: program.rules.Answer((program.rules.Reason("缺", "missing"),), (), ()))
+    with pytest.raises(SystemExit) as ended:
+        program.main(["ask", "--inputs", str(s.out), "--rehearse"])
+    assert ended.value.code == 3
+    s.doc.write_text(s.doc.read_text(encoding="utf-8") + "\n- **四条规则的补充（四）**\n", encoding="utf-8")               # what would stop the evening stops its rehearsal
+    with pytest.raises(SystemExit, match="does not know"):
+        program.main(["ask", "--inputs", str(s.out), "--rehearse"])
+    for command in (["score", "--model", "m", "--inputs", "i", "--out", "o"], ["list", "--model", "m", "--inputs", "i", "--book", "b"], ["late", "--inputs", "i", "--more", "m", "--book", "b"],
+                    ["inputs", "--day", s.day, "--out", "o"], ["ask", "--inputs", "i", "--book", "b"]):
+        with pytest.raises(SystemExit) as ended:
+            program.main([*command, "--rehearse"])
+        assert ended.value.code == 2 and "--rehearse is for ask alone, and without --book" in capsys.readouterr().err
+
+
+def test_a_rehearsed_day_after_the_study_needs_the_owners_decision_too(list_of):
+    s = list_of
+    _say(s, day="2026-06-01")
+    with pytest.raises(SystemExit, match="has not decided") as ended:
+        program.main(["ask", "--inputs", str(s.out), "--rehearse"])
+    assert ended.value.code == 8
+
+
+def test_every_file_of_an_evening_has_the_form_that_the_page_reads(list_of):
+    s, pair = list_of, {"zh", "en"}
+    s.list()
+    folder, out = s.book / "lists" / s.day, {}
+    about = program.read_json(folder / "list.json")
+    for name in ("list", "scores", "contributions"):
+        out[name] = pd.read_parquet(folder / f"{name}.parquet")
+    listed, every, parts = out["list"], out["scores"], out["contributions"]
+    numbers = ["symbol", "score", "place", "rank_ridge", "rank_trees", "rank_small", "rank_gru"]
+    assert list(listed) == [*numbers, "on_the_last_list", "industry", "size_third"] and list(every) == [*numbers, *(f"output_{x}" for x in ("ridge", "trees", "small", "gru")), "industry", "size_third"]
+    assert listed.merge(every, how="left", on=["symbol", "score", "place", "industry", "size_third"])["output_gru"].notna().all() and set(listed["size_third"]) == {"small", "middle", "large"} and listed["industry"].str.len().gt(0).all()
+    assert all(x["score"].is_monotonic_decreasing for x in (listed, every)) and every["place"].min() == 1 and every.filter(like="rank_").abs().max().max() <= 0.5
+    assert list(parts) == ["symbol", "learner", "group", "contribution"] and set(parts["learner"]) == {"ridge", "trees", "small", "gru"} and set(parts["symbol"]) == set(every["symbol"])
+    assert about["day"] == s.day and about["verdict"] == "LIST" and about["why there is no list"] is None and about["names"] == 30 and about["the list before"] is None and pd.Timestamp(about["made at"]).tz is not None
+    assert all(set(x) == pair for x in about["to be said"]) and set(about["rule 3"]) == {"score", "against", "marks", "told"} and set(about["what the numbers are"]) >= {"score", "rank of a learner", "ridge", "trees", "small", "gru"}
+    lines = [json.loads(line) for line in (s.book / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(x["family"], x["verdict"]) for x in lines] == [("hybrid_evening_tries", "MAY BE SCORED"), ("hybrid_evening_tries", "SCORED"), ("hybrid_evening_lists", "LIST")]
+    assert all(x["window"]["signal"] == s.day for x in lines) and lines[0]["window"]["China time"].endswith("+08:00") and lines[0]["metrics"]["rule 3"] == about["rule 3"]
+    assert sorted(p.name for p in s.book.iterdir() ) == ["ledger.head.json", "ledger.jsonl", "ledger.jsonl.lock", "lists"]
 
 
 def test_what_moves_further_than_rule_1_allows_stops_the_program():
@@ -677,7 +806,7 @@ def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):
         scores = {name: own[name][:, 5] for name in own.files}
     there = np.asarray(store["universe"][:, first_ + 5])
     table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], "place": 1, **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
-    day = {"symbols": store.symbols.to_numpy(dtype=str), "eligible": there, "industry": store["industry"][:, first_ + 5], "market_cap": store["market_cap"][:, first_ + 5], "beta": np.ones(len(there))}
+    day = {"symbols": store.symbols.to_numpy(dtype=str), "eligible": there, "industry": store["industry"][:, first_ + 5], "industry_names": np.array([*map(str, range(store["industry"].max() + 1)), ""]), "market_cap": store["market_cap"][:, first_ + 5], "beta": np.ones(len(there))}
 
     def held(when=first_ + 5, table=table):
         return program.against_the_study(args, 2019, store.sessions[when], table, day)

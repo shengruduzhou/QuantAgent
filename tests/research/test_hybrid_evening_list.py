@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -68,7 +69,8 @@ def store(tmp_path_factory):
 def _alone(store, at):
     """What ``day_of`` would say of a session, from a store that ends with it."""
     known = world.fields(store, at)
-    return {"symbols": known.symbols.to_numpy(dtype=str), "industry": known.industry[:, -1], **evening.for_the_list(evening.evening_store(known, None), "cpu")}
+    return {"symbols": known.symbols.to_numpy(dtype=str), "industry": known.industry[:, -1], "industry_names": np.array([*(f"SW:{n}" for n in range(known.industry.max() + 1)), ""]),
+            **evening.for_the_list(evening.evening_store(known, None), "cpu")}
 
 
 def _table(store, at, score):
@@ -94,9 +96,22 @@ def test_one_day_alone_gives_the_list_of_the_registered_function(store):
         assert set(mine["symbol"]) == set(store.symbols[theirs[int(t)]]) and len(mine) == 30
         assert mine["on_the_last_list"].tolist() == mine["symbol"].isin(held).tolist() and mine["score"].is_monotonic_decreasing
         held = mine["symbol"].tolist()
-    assert list(mine) == ["symbol", "score", "place", "rank_ridge", "on_the_last_list"] and mine["on_the_last_list"].any()
+    assert list(mine) == ["symbol", "score", "place", "rank_ridge", "on_the_last_list", "industry", "size_third"] and mine["on_the_last_list"].any()
     without = lists.the_list(alone, _table(store, t, scores[:, t - first]), [], names=30)
     assert set(without["symbol"]) != set(mine["symbol"])                                                                                       # the bonus is at work
+
+
+def test_the_thirds_and_industries_are_those_that_the_programme_uses(store):
+    t = books.signal_days(store, 0)[0]
+    day = _alone(store, t)
+    day["eligible"][np.flatnonzero(day["eligible"])[:2]] = False
+    day["industry"] = day["industry"].copy()
+    day["industry"][5] = -1
+    found, there = lists.groups_of(day).set_index("symbol"), np.flatnonzero(day["eligible"])
+    thirds = pd.qcut(pd.Series(day["market_cap"][there]).rank(method="first"), 3, labels=["small", "middle", "large"]).astype(str)
+    assert found["size_third"].iloc[there].tolist() == thirds.tolist() and found["size_third"].isna().sum() == len(found) - len(there) > 0
+    assert day["market_cap"][there][(thirds == "small").to_numpy()].max() <= day["market_cap"][there][(thirds == "large").to_numpy()].min()
+    assert found["industry"].iloc[5] == "" and found["industry"].iloc[4] == f"SW:{day['industry'][4]}"
 
 
 def test_limits_that_cannot_be_met_are_not_loosened(store):
@@ -132,7 +147,7 @@ def test_every_try_is_written_down_and_a_scored_evening_takes_no_other_inputs(tm
     book, day = lists.Book(tmp_path), pd.Timestamp("2027-01-07")
     assert book.tries(day) == [] and book.same_inputs(day, "a") is None
     one = book.tried(day, NIGHT.tz_convert("Asia/Tokyo"), "ask", lists.REFUSED, "git", {"inputs": "a", "why": "minute bars"})
-    assert one["window"] == {"signal": "2027-01-07", "China time": "2027-01-07 22:30:00"} and one["trials"] == 0 and book.same_inputs(day, "b") is None
+    assert one["window"] == {"signal": "2027-01-07", "China time": "2027-01-07T22:30:00+08:00"} and one["trials"] == 0 and book.same_inputs(day, "b") is None
     two = book.tried(day, NIGHT, "list", lists.SCORED, "git", {"inputs": "b", "sha256": {"scores.parquet": "1"}})
     assert two["previous_hash"] == one["record_hash"] and [e["verdict"] for e in book.tries(day)] == [lists.REFUSED, lists.SCORED] and book.tries(pd.Timestamp("2027-01-14")) == []
     assert book.same_inputs(day, "b") == {"scores.parquet": "1"}
@@ -188,12 +203,22 @@ def test_an_evening_that_was_stopped_halfway(tmp_path, monkeypatch):
     assert lists.Book(tmp_path).last(later) == ("2027-01-07", ["a", "b"]) and [p.name for p in book.at("2027-01-07").parent.iterdir()] == ["2027-01-07"]
 
 
-def test_a_folder_that_no_line_names_is_not_overwritten_and_runtime_is_closed(tmp_path):
+def test_a_folder_that_no_line_names_is_not_overwritten_and_runtime_is_closed(tmp_path, monkeypatch):
     book = lists.Book(tmp_path)
     book.at("2027-01-07").mkdir(parents=True)
     with pytest.raises(Refused, match="no line of the ledger names it"):
         _write(book, "2027-01-07", ["a"])
-    (tmp_path / "link").symlink_to(lists.RUNTIME)
-    for folder in (lists.RUNTIME / "anything", tmp_path / "link/anything"):
-        with pytest.raises(Refused, match="no list is written below"):
-            lists.Book(folder)
+    runtime = tmp_path / "runtime"                                                                 # a made-up one: nothing is written into the real one
+    (runtime / "paper/other").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(runtime)
+    for real in (lists.RUNTIME, runtime):
+        monkeypatch.setattr(lists, "RUNTIME", real)
+        for folder in (real, real / "anything", real / "paper", real / "paper/other", real / "paper/hybrid_evening/inside", real / "paper/hybrid_evening2", *([tmp_path / "link/paper/other"] if real == runtime else [])):
+            with pytest.raises(Refused, match="no list is written below"):
+                lists.Book(folder)
+    _write(lists.Book(tmp_path / "link/paper/hybrid_evening"), "2027-01-07", ["a"])
+    assert lists.Book(runtime / "paper/hybrid_evening").last(pd.Timestamp("2027-01-14")) == ("2027-01-07", ["a"])
+    shutil.rmtree(runtime / "paper/hybrid_evening")
+    (runtime / "paper/hybrid_evening").symlink_to(runtime / "paper/other")                          # under the right name another folder
+    with pytest.raises(Refused, match="no list is written below"):
+        lists.Book(runtime / "paper/hybrid_evening")

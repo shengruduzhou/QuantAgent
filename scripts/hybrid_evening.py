@@ -12,9 +12,11 @@
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
-  ask      --inputs DAY [--reference FILE]
+  ask      --inputs DAY [--reference FILE] [--say FILE.json] [--rehearse]
            may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English. An evening after the study is asked from 22:00 until 09:15 of
-           the next session, China time, as often as one likes, and with --book: every try is written down. Once it has been scored it takes no other inputs
+           the next session, China time, as often as one likes, and with --book: every try is written down. Once it has been scored it takes no other inputs. --say writes the answer into a new file, also
+           when it is a refusal: day, rehearsal, score, against, marks, told, every sentence as a pair zh and en; inputs, score and list know it too. --rehearse answers for any session that the tables
+           reach and at any hour, writes into no book and says that it is a rehearsal; no other command knows it or reads what it has written
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
@@ -26,7 +28,19 @@
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
            the figures that rule 3 needs, from the study's own inputs: the lowest coverage of each column on its days, and where the days lie on which each report was first public
 
-Days after 2025-08-29 are refused until the owner has decided (configs/hybrid_evening.json). Nothing of the study is written to, and no file of its registration is changed.
+How inputs, ask, score and list end, for the command that runs the evening:
+  0  done: the inputs are made; the evening may be scored; it is scored; its list is written, or was computed again, every bit as it was
+  1  an error: nothing is known of the evening but that the program did not do what it should; the traceback or the last line says why
+  2  the command line is wrong
+  3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
+  4  refused for now: the tables do not go on to the evening, or it is not yet 22:00; the same again later
+  5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
+  6  refused: no signal day; the last list stays
+  7  list alone: scored, but no list is within the limits; this is written, and the last list stays
+  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; other reference figures, other
+     inputs than those that were scored, other scores from the same inputs; a folder that may not be a book, or no book
+
+Days after 2025-08-29 are refused unless the owner has decided (configs/hybrid_evening.json). Nothing of the study is written to, and no file of its registration is changed.
 """
 from __future__ import annotations
 
@@ -42,7 +56,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -266,16 +280,23 @@ def library_names() -> tuple[str, ...]:
     return tuple(name for own in first.LIBRARY.values() for name in own)
 
 
+def cannot_be_made(args: argparse.Namespace, day: pd.Timestamp, why: tables.Incomplete) -> evening.Refused:
+    """A refused evening, before anybody could ask rule 3: it is written down as a try. After the evening there is no other one."""
+    if args.book is None:
+        return tables.Incomplete(f"{why}; and without --book nobody writes this try down")
+    why = lists.Over(str(why)) if lists.is_over(day, sessions(), now()) else why
+    lists.Book(args.book).tried(day, now(), args.command, lists.REFUSED, current_git_hash(), {"why": str(why), "rule 3": refusal(why).as_dict(),
+                                                                                              "raw": {name: one.get("files") for name, one in read_json(args.more).items()} if args.more else {}})
+    return why
+
+
 def cmd_inputs(args: argparse.Namespace) -> None:
     """The parts first, each in a process of its own, then the fields, and from all of them the inputs of the day."""
     started, day = time.perf_counter(), pd.Timestamp(args.day)
     try:
         raw, wanted = raw_tables(day, args.more), wanted_by(args)
-    except tables.Incomplete as why:                                             # a refused evening, before anybody could ask rule 3
-        if args.book is None:
-            raise evening.Refused(f"{why}; and without --book nobody writes this try down") from None
-        lists.Book(args.book).tried(day, now(), args.command, lists.REFUSED, current_git_hash(), {"why": str(why), "raw": {name: one.get("files") for name, one in read_json(args.more).items()} if args.more else {}})
-        raise
+    except tables.Incomplete as why:
+        raise cannot_be_made(args, day, why) from None
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     work = args.out.with_name(f"{args.out.name}.unfinished")
@@ -290,7 +311,11 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     read = {name: path for name, path in runner.features(proofs=False).items() if path not in first.LIBRARY}
     hashes = {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day)
     known = evening.fields_on(raw, day)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
+    try:
+        given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
+    except tables.Incomplete as why:                                             # a state of the market
+        raise cannot_be_made(args, day, why) from None
+    given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day):
         raise SystemExit("an input changed meanwhile; nothing was written")
     np.savez(work / DAY, **given)
@@ -446,6 +471,35 @@ def unread_since(where: Mapping, answered: Sequence[pd.Timestamp], when: pd.Time
     return [rules.published_between(public, universe, last, when, list(TEST_YEARS), tables.END) for last in answered]
 
 
+#: what a refusal means for the evening, by the code with which the program ends; the program's own words stand behind it
+MEANS = {4: ("现在还不能做，09:15 以前可以再试", "not yet; it may be tried again until 09:15"), 5: ("这一晚已经过去，不再打分，也没有名单，上一份名单不变", "the evening is over: no score and no list any more, the last list stays"),
+         6: ("今天不是信号日，上一份名单不变", "no signal day, the last list stays"), 8: ("要有人改动之后才能再做", "not until somebody has changed something")}
+REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入任何账本，打分与名单的程序也不接受它。", "This is a rehearsal and not the answer for an evening: it stands in no book, and the commands that score and list do not accept it.")
+
+
+def refusal(why: evening.Refused) -> rules.Answer:
+    zh, en = MEANS[why.code]
+    return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
+
+
+def write_answer(args: argparse.Namespace, day: str | None, found: rules.Answer) -> None:
+    if args.say:
+        write_json(args.say, {"day": day, "rehearsal": args.rehearse, **found.as_dict()})
+
+
+class NotByRule3(evening.Refused):
+    """The answer itself has been given already."""
+    code = 3
+
+
+class Ended(SystemExit):
+    """The end of the program with its own code; what it says goes to the error output."""
+
+    def __init__(self, text: str, code: int):
+        super().__init__(text)
+        self.code = code
+
+
 def say(found: rules.Answer) -> None:
     print("可以打分 / score" if found.score else "今晚不打分 / no score tonight")
     for what, some in (("原因 / why", found.against), ("标明 / to be marked", found.marks), ("另外 / besides", found.told)):
@@ -478,8 +532,15 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     """May this evening be scored? After the study only in its own hours and with a book, in which every try is written down. Gives the answer, the book, and what the folder says of the rules."""
     when, newest = pd.Timestamp(said["day"]), said["newest session of the later tables"]
     evening.may_read(when, read_json(DECISION))
+    if args.rehearse:
+        rules_text()
+        found = answer(args, said, day)
+        say(found := replace(found, told=(REHEARSAL, *found.told)))
+        write_answer(args, said["day"], found)
+        return found, None, {}
     if newest is None and args.command != "list":                                # a day of the study
         say(found := answer(args, said, day))
+        write_answer(args, said["day"], found)
         return found, None, {"reference figures": hash_file(args.reference)}
     lists.may_be_listed(when, sessions(), None if newest is None else pd.Timestamp(newest), now())
     if args.book is None:
@@ -488,13 +549,14 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     book.one_reference(by["reference figures"])
     book.same_inputs(when, said["files"][DAY])
     say(found := answer(args, said, day))
+    write_answer(args, said["day"], found)
     book.tried(when, now(), args.command, lists.ALLOWED if found.score else lists.REFUSED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "rule 3": found.as_dict(), **by})
     return found, book, by
 
 
 def cmd_ask(args: argparse.Namespace) -> None:
     if not rule_3(args, *read_day(args.inputs))[0].score:
-        raise SystemExit(3)
+        raise NotByRule3("rule 3 does not let this evening be scored")
 
 
 def cmd_reference(args: argparse.Namespace) -> None:
@@ -567,8 +629,9 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     """Rule 3 first; without its leave the model is not opened. The two tables go to ``folder``. An evening that has been scored before gives the same bits again, or nothing."""
     found, book, by = rule_3(args, said, day)
     if not found.score:
-        raise evening.Refused("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
+        raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
     table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+    table = table.merge(lists.groups_of(day), how="left", on="symbol")
     table.to_parquet(folder / SCORES, index=False)
     parts.to_parquet(folder / PARTS_OF, index=False)
     if book:
@@ -637,12 +700,13 @@ def cmd_list(args: argparse.Namespace) -> None:
             names = lists.the_list(day, table, held)
             names.to_parquet(work / lists.LIST, index=False)
         except lists.NoList as impossible:
-            verdict, why, names = lists.KEPT, str(impossible), None
+            verdict, why, names = lists.KEPT, {"zh": f"没有一份名单能满足全部限制，上一份名单不变。程序的原话：{impossible}", "en": f"No list is within all the limits, and the last one stays. In the program's words: {impossible}"}, None
         if there:
             if {p.name: hash_file(p) for p in work.iterdir()} | {"list.json": there["metrics"]["sha256"]["list.json"]} != there["metrics"]["sha256"]:
                 raise evening.Refused(f"{when.date()} has its list, and the same inputs gave another one; what is written stays")
             print(f"{book.at(said['day'])}: computed again, every bit as it was written", usage(started), flush=True)
-            return
+            return ended(verdict)
+        lists.may_be_listed(when, sessions(), None if newest is None else pd.Timestamp(newest), now())       # it has taken a while, and after 09:15 there is no list
         new = book.new(when)
         for path in sorted(work.iterdir()):
             os.replace(path, new / path.name)
@@ -652,6 +716,12 @@ def cmd_list(args: argparse.Namespace) -> None:
                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **runner.machine(args.device), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short)
     print(f"{book.at(said['day'])}: {verdict}, {short['names']} names, line {entry['sequence']} of the ledger, {entry['record_hash']}", usage(started), flush=True)
+    ended(verdict)
+
+
+def ended(verdict: str) -> None:
+    if verdict == lists.KEPT:
+        raise Ended("no list is within the limits; the last one stays", 7)
 
 
 def cmd_late(args: argparse.Namespace) -> None:
@@ -731,18 +801,33 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
+    parser.add_argument("--say", type=Path, help="inputs, ask, score and list: a new file for the answer of rule 3, or for the refusal")
+    parser.add_argument("--rehearse", action="store_true", help="ask alone: for any session and at any hour, in no book")
     args = parser.parse_args(argv)
     needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "late": ("inputs", "more", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
     if lost := [name for name in needed if getattr(args, name) is None]:
         parser.error(f"{args.command} needs {' '.join('--' + name for name in lost)}")
     if args.command == "score" and args.study and not args.first:
         parser.error("score --study needs --first")
+    if args.rehearse and (args.command != "ask" or args.book):
+        parser.error("--rehearse is for ask alone, and without --book")
+    if args.say and args.command not in ("inputs", "ask", "score", "list"):
+        parser.error(f"{args.command} gives no answer to --say")
+    if args.say and args.say.exists():
+        raise SystemExit(f"refusing to write: {args.say} is there")
     args.device = args.device or ("cuda" if args.command in ("keep", "score", "list") else "cpu")
     try:
-        with alone(args.book if args.command in ("list", "late") else args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
+        if args.book:
+            lists.Book(args.book)                                                                          # refused before anything is written there
+        in_book = alone(args.book / "book") if args.book and args.command != "inputs" else nullcontext()      # its lock lies inside it
+        its_own = nullcontext() if args.command in ("list", "late") else alone(args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out)
+        with its_own, in_book:
             {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
-        raise SystemExit(f"REFUSED: {why}") from None
+        if not isinstance(why, NotByRule3):
+            write_answer(args, args.day or (read_json(args.inputs / MANIFEST)["day"] if args.inputs else None), refusal(why))
+        print(f"REFUSED: {why}", file=sys.stderr, flush=True)
+        raise Ended(f"REFUSED: {why}", why.code) from None
 
 
 if __name__ == "__main__":
