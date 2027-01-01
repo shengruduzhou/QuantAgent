@@ -400,7 +400,11 @@ class Evening:
     def __init__(self, day: pd.Timestamp, sessions: pd.DatetimeIndex, args: argparse.Namespace, clock: Clock, lock: int):
         self.day, self.sessions, self.args, self.clock, self.lock = day, sessions, args, clock, lock
         self.data, self.book, self.chain = args.data, args.book, args.data / "u0/hybrid_evening"
-        self.place = args.work / (f"{day.date()}_rehearsal" if args.rehearse else f"{day.date()}")
+        self.place = args.work / f"{day.date()}"
+        self.number = 0
+        if args.rehearse:                                                     # each has its own inputs and its own answer: the model or a program may be another one than last time
+            self.number = next(n for n in range(1, 1000) if not (args.work / f"{day.date()}_rehearsal_{n}").exists())
+            self.place = args.work / f"{day.date()}_rehearsal_{self.number}"
         self.status_file = (self.place if args.rehearse else self.book) / "status.json"
         days = lists.list_days(sessions)
         self.is_list_day, self.next_list_day = day in days, next(iter(days[days > day]), None)
@@ -725,7 +729,7 @@ class Evening:
             return
         behind = ("day", "inputs", "ask", "list") if self.is_list_day else ("day", "inputs", "ask") if self.args.rehearse else ("day",)
         for left in (3, 2, 1, 0):
-            if self.record("minutes"):                                        # once finished it is not done again tonight: the same answers would come
+            if self.runs().get("minutes finished"):                 # once finished it is not done again tonight: the same answers would come
                 break
             latest = self.end - STEPS["minutes"].limit - self.need(*behind)
             when, why = self.rests("minutes")
@@ -735,7 +739,8 @@ class Evening:
             self.let_rest("minutes")
             self.set_aside_early_answers()
             try:
-                self.run("minutes", "u0_minute_bars.py", "capture", "--allow-network", label="minutes", good=(0, 4))
+                self.run("minutes", "u0_minute_bars.py", "capture", "--allow-network", good=(0, 4))
+                self.count("minutes finished")
             except Failed as no:
                 if no.code != 1:
                     raise
@@ -1075,11 +1080,18 @@ class Evening:
         folder = self.folder_since(0) or self.make_folder(self.day)           # once, also when tomorrow's could not stand on it
         if self.model is None:
             raise Stop(pair("没有模型，演练到这里为止。", "Without a model the rehearsal ends here."), step="inputs")
+        about = {"day": str(self.day.date()), "number": self.number, "sha256": self.what_was_rehearsed()}
         code = self.one_try(1, folder)
-        self.say("waiting", why=[pair("这是一次演练，没有写入任何账本。", "This was a rehearsal; nothing was written into the book."),
+        put(self.place / "rehearsal.json", json.dumps({**about, "could be scored": code == 0, "at": told(self.clock.now())}, ensure_ascii=False, indent=1))
+        self.say("waiting", why=[pair(f"这是一次演练（第 {self.number} 次），没有写入任何账本。", f"This was a rehearsal, number {self.number} of this day; nothing was written into the book."),
                                  pair("今天的数据可以打分。", "These tables could be scored.") if code == 0 else pair("今天的数据不能打分，原因如下。", "These tables could not be scored, for these reasons."),
                                  *([] if code == 0 else self.why_not(1))])
         return 0
+
+    def what_was_rehearsed(self) -> dict:
+        """The sha256 of the model and of every program of the evening."""
+        files = [*(PROGRAMS / "scripts" / f"{name}.py" for name in ("hybrid_tonight", "hybrid_evening", "hybrid_later_tables", "u0_eod_snapshot", "u0_flow_tables", "u0_minute_bars", "u0_pit_intervals")), *sorted((PROGRAMS / "src/quantagent/research").glob("hybrid_*.py"))]
+        return {"model": hash_file(self.model / "manifest.json"), "programs": {str(path.relative_to(PROGRAMS)): hash_file(path) for path in files if path.is_file()}}
 
     def go(self) -> int:
         """The whole evening; gives the exit code."""

@@ -1,6 +1,7 @@
 """scripts/hybrid_tonight.py with the stand-ins of hybrid_tonight_world.py: whole evenings, the chain, the calendar, rehearsals, and wrong calls."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -352,9 +353,35 @@ def test_a_rehearsal_writes_nothing_into_the_book(world):
     assert world.run("--rehearse") == 0 and world.steps == QUIET[:7] and not world.book.exists()
     argv = {one["step"]: one["argv"] for one in world.calls}
     assert "--rehearse" in argv["ask"] and not any("--book" in x for x in argv.values())
-    said = json.loads((world.work / f"{LIST_DAY}_rehearsal/status.json").read_text())
+    said = json.loads((world.work / f"{LIST_DAY}_rehearsal_1/status.json").read_text())
     assert said["state"] == "waiting" and "This was a rehearsal" in english(said) and "could be scored" in english(said)
     assert world.run() == 0 and world.steps[7:] == ["inputs", "ask", "list", "list"]                          # the evening itself has inputs and an answer of its own
+
+
+def test_every_rehearsal_asks_anew_and_says_with_what(world):
+    """The tables are there already; the inputs and the answer are its own, for another model and another program."""
+    world.plan(lacking={"SZ": 9})                                             # also what the minute bars lack is not fetched once more
+    world.write(world.at / "checkout/src/quantagent/research/hybrid_evening_rules.py", {})
+    assert world.run("--rehearse") == 0
+    world.write(world.at / "other/manifest.json", {"another": 1})
+    digest = hashlib.sha256((world.at / "other/manifest.json").read_bytes()).hexdigest()
+    world.name_the_model(digest)
+    with (world.at / "checkout/scripts/hybrid_evening.py").open("a") as file:
+        file.write("# changed\n")
+    world.plan(ask=[{}, {"code": 3}])
+    assert world.run("--rehearse", "--model", str(world.at / "other")) == 0 and world.steps == [*QUIET[:7], "inputs", "ask"]
+    first, second = (json.loads((world.work / f"{LIST_DAY}_rehearsal_{n}/rehearsal.json").read_text()) for n in (1, 2))
+    assert (first["could be scored"], second["could be scored"]) == (True, False) and second["sha256"]["model"] == digest != first["sha256"]["model"]
+    programs = [one["sha256"]["programs"] for one in (first, second)]
+    assert {name for name in programs[0] if programs[0][name] != programs[1][name]} == {"scripts/hybrid_evening.py"} and len(programs[0]) == 7
+    assert "src/quantagent/research/hybrid_evening_rules.py" in programs[0]
+    assert "number 2 of this day" in english(json.loads((world.work / f"{LIST_DAY}_rehearsal_2/status.json").read_text()))
+
+
+def test_rehearsals_and_the_evening_count_together(world):
+    """A site does not care who asks."""
+    world.plan(register=[{"code": 3, "lines": ["the connection was cut, asked again in 5 s", "the connection was cut, asked again in 20 s", "stock_info_sz_delist failed: ConnectionError"]}])
+    assert world.run("--rehearse") == 4 and world.run("--rehearse") == 4 and world.run() == 4 and world.steps.count("register") == 2
 
 
 def test_a_rehearsal_of_any_session_even_one_that_is_over(tmp_path, monkeypatch):
@@ -363,7 +390,7 @@ def test_a_rehearsal_of_any_session_even_one_that_is_over(tmp_path, monkeypatch)
     world.plan(ask=[{"code": 3}])
     assert world.run("--rehearse", "--day", "2027-01-08") == 0
     assert world.steps == ["register", "flows", "day", "inputs", "ask"]                                       # one question and no second try
-    said = json.loads((world.work / "2027-01-08_rehearsal/status.json").read_text())
+    said = json.loads((world.work / "2027-01-08_rehearsal_1/status.json").read_text())
     assert "could not be scored" in english(said) and "no block trades of today" in english(said) and not world.book.exists()
 
 
