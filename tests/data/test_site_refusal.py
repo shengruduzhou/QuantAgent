@@ -92,6 +92,25 @@ def test_a_refused_document_is_not_recorded_as_a_document_without_text(monkeypat
     assert len(records) == 1 and "404" in records[0]["error"]
 
 
+def test_a_document_that_was_not_asked_for_is_not_recorded(monkeypatch, tmp_path, capsys):
+    """The day's limit, or a redirect: a record would say "without text", and the notice would never be asked for again."""
+    rows = [{"announcementId": str(i), "secCode": "600000", "secName": "x", "announcementTime": 1_700_000_000_000,
+             "announcementTitle": "关于公司股票被实施退市风险警示的公告", "adjunctUrl": f"{i}.PDF", "adjunctType": "HTML",
+             "orgId": "o"} for i in range(3)]
+    (tmp_path / "query").mkdir()
+    (tmp_path / "query/sh_202311_p1.json").write_text(json.dumps({"announcements": rows}))
+    monkeypatch.setattr(sys, "argv", ["x", "pdf", "--cache", str(tmp_path)])
+    monkeypatch.setattr(st30.cninfo_door, "LIMITS", {"morning": 0, "other": 1})
+    site = Site(200)
+    monkeypatch.setattr(st30.requests, "get", site)
+    assert st30.main() == st30.NOT_NOW_EXIT == 75 and len(site.asked) == 1 and "used up" in capsys.readouterr().err
+    monkeypatch.setattr(st30.cninfo_door, "LIMITS", {"morning": 0, "other": 9})
+    monkeypatch.setattr(st30.requests, "get", Site(302))
+    with pytest.raises(st30.cninfo_door.Redirected):
+        st30.main()
+    assert len(list((tmp_path / "pdf_text").glob("*.json"))) == 1
+
+
 def _companies(monkeypatch, tmp_path, count=4):
     monkeypatch.setattr(st31, "CACHE", tmp_path)
     monkeypatch.setattr(st31, "_calendar", lambda: None)
@@ -110,6 +129,17 @@ def test_the_name_lists_stop_at_the_first_refusal(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(st30.requests, "post", site)
     assert st31.main() == 77 and len(site.asked) == 2 and "HTTPError: 555" in capsys.readouterr().err
     assert [p.name for p in (tmp_path / "company_names/prod").glob("*.json")] == ["600000.SH.json"]
+
+
+def test_the_name_lists_stop_at_the_limit_of_the_day(monkeypatch, tmp_path, capsys):
+    _companies(monkeypatch, tmp_path)
+    monkeypatch.setattr(st31, "_org_ids", lambda: {f"60000{i}": "o" for i in range(4)})
+    monkeypatch.setattr(st30.cninfo_door, "LIMITS", {"morning": 0, "other": 1})
+    site = Site(200)
+    monkeypatch.setattr(st30.requests, "post", site)
+    assert st31.main() == 75 and len(site.asked) == 1
+    said = capsys.readouterr()
+    assert "used up" in said.err and "used up" not in said.out       # once, and not as the failure of each company
 
 
 def test_a_refused_list_of_companies_keeps_the_old_one(monkeypatch, tmp_path):

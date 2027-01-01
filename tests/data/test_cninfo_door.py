@@ -28,6 +28,8 @@ from quantagent.data.ashare.fundamental_sources import CninfoDisclosureSource
 from quantagent.data.ashare.http import HttpClient
 from quantagent.data.crawler.config import CrawlerConfig
 from quantagent.data.crawler.http_client import CrawlerHttpClient, HttpResponse
+from scripts import u0_fundamentals as crawl
+from scripts import u0_fundamentals_build as build
 from scripts import u0_notice_index as notice_index
 from scripts import u0_quality_features as quality
 from scripts import u0_st_announcements as st30
@@ -499,6 +501,48 @@ def test_every_worktree_uses_the_one_state_of_the_machine(monkeypatch, tmp_path)
     assert REAL_FOLDER() == tmp_path / "u0"
     monkeypatch.setenv("QUANTAGENT_DATA_ROOT", str(tmp_path / "other"))
     assert REAL_FOLDER() == tmp_path / "other/u0"
+
+
+def test_the_limits_are_those_that_were_agreed():
+    """Measured needs, docs/DATA.md; whoever changes one changes the sentence there as well."""
+    assert door.LIMITS == {"morning": 1000, "other": 2500}
+    told = (REPO / "docs/DATA.md").read_text(encoding="utf-8")
+    assert "晨链 1,000 次" in told and "其余程序合计 2,500 次" in told
+
+
+@pytest.mark.parametrize("closed_by", ["refusal", "limit"])
+def test_the_announcement_crawl_stops_at_a_closed_door(monkeypatch, tmp_path, closed_by):
+    """Otherwise every month and category after it is one more failure, and the run ends as if it had asked for all."""
+    site = Site(555 if closed_by == "refusal" else 200)
+    monkeypatch.setattr(requests.Session, "request", lambda self, *a, **k: site())
+    monkeypatch.setattr(door, "LIMITS", {"morning": 0, "other": 1})
+    monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "crawl-announcements", "--start", "2026-01-01", "--end", "2026-06-30"])
+    monkeypatch.setattr(crawl, "paused_reason", lambda now: None)
+    monkeypatch.setattr(crawl, "_announcement_window", lambda source, *job: source.client.get("https://www.cninfo.com.cn/x"))
+    with pytest.raises(SystemExit, match="HTTP 555" if closed_by == "refusal" else "used up"):
+        crawl.main()
+    assert site.asked == 1
+
+
+def test_a_download_of_reports_ends_at_the_limit_without_a_marker_for_a_person(monkeypatch, tmp_path):
+    (tmp_path / "_raw").mkdir()
+    monkeypatch.setattr(build, "paused_reason", lambda *a, **k: None)
+    monkeypatch.setattr(door, "LIMITS", {"morning": 0, "other": 1})
+    site = Site(404)
+    monkeypatch.setattr("requests.get", site)
+    args = SimpleNamespace(root=tmp_path, threads=1, workers=1, stop_at=dt.time(5, 45))
+    with pytest.raises(SystemExit, match="what has arrived is stored.*used up"):
+        build.guarded_fetch(args, [(str(i), f"{i}.PDF", "annual") for i in range(5)], tmp_path / "_raw/filings.sqlite")
+    assert site.asked == 1 and not (tmp_path / "_raw/HOST_REFUSED.json").exists()
+    assert filing_store.check_store(tmp_path / "_raw/filings.sqlite") == {"stored": 0, "with_error": 1}
+
+
+def test_the_notice_index_ends_with_75_at_the_limit(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(door, "LIMITS", {"morning": 0, "other": 0})
+    monkeypatch.setattr(notice_index, "quiet_reason", lambda now: None)
+    ended = notice_index.main(["fetch", "--allow-network", "--root", str(tmp_path), "--start", "2012-01-01", "--end", "2012-01-31",
+                               "--refusal-marker", str(tmp_path / "m")])
+    assert ended == 75 and "STOPPED today's 0 requests" in capsys.readouterr().out and not (tmp_path / "m").exists()
 
 
 #: files that name a host of cninfo and send it nothing themselves
