@@ -5,7 +5,8 @@
            columns of the registered one, more.json, and manifest.json with the sources, their sha256, counts and holes. Asks nobody
   day      on the evening of --day the rows of that session, on top of the folder --on, which ends on the session before. Files of earlier
            evenings are named again in more.json, not copied. --allow-network asks the vendors, from 22:00 in China on; --vendor FOLDER reads stored
-           answers instead. An ex-day for which the vendor shows no step yet is in ex_days.parquet, with its stand-in or the reason why there is none
+           answers instead. The command of the flow tables wants two readings, half an hour apart: call it once at 22:00, then ``day``, which calls
+           it again for what is not settled. An ex-day for which the vendor shows no step yet is in ex_days.parquet, with its stand-in or the reason why there is none
   monthly  both registers that are read whole once a month, into the new folder --out: the share capital of every stock since 1984 (datacenter-web.eastmoney.com,
            about 400 questions) and Shenwan's list of industry changes (www.swsresearch.com, 3 files). ``day`` takes the newest of these folders
   against  the files of --on with the registered ones, row by row: counts only. For a folder with a pretended end
@@ -1058,7 +1059,7 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
     """
     raw = folder.raw
     with folder.timed("flows"):
-        store = args.flow_store or args.out.parent / "flow_answers"
+        store = args.flow_store or raw.data / "u0/flows/evenings"
         if args.allow_network:
             present(src, "u0_flow_tables.py", "evening", "--allow-network", "--day", day.date(), "--out", store, "--calendar", raw.calendar, *reason(raw, day), allowed=(0, 4))
         found = sorted(store.glob(f"*/{day.date()}_status_*.json"))
@@ -1083,18 +1084,25 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
                 parts.append(normalise(FLOW_TABLES[name], [dict(zip(answer["columns"], row)) for row in answer["rows"]], raw.sessions, answer["retrieved_at"]))
             whole, dated = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=schema.names), TABLES[name].late
             read = pd.DatetimeIndex([d for d, there in sessions.items() if there]).sort_values()
+            read = read[read.isin(whole["trade_date"])] if name == "margin" else read                   # its answers are of one session each, and the status also speaks of sessions that it read on earlier evenings
             now, stored = (later.conform(f, schema).to_pandas() for f in (later.after(whole, "available_at", raw.end, day) if len(whole) else whole, pd.concat([pd.read_parquet(p) for p in raw.rest(name)] or [pd.DataFrame(columns=schema.names)])))
             now, stored = (f[later.days_read(f[dated], read, pd.Timestamp(one["from"]), raw.sessions)] for f in (now, stored))
             fresh, old = later.renewed(stored, now, keys, [c for c in ORIGIN if c not in keys])
             came = len(later.without(fresh, stored, keys)[0])
             if name == "margin":
                 wanted = raw.sessions[(raw.sessions > answered) & (raw.sessions < day)]
-                up_to, lacks = a_time(one["began"]) if all(sessions.get(d) for d in wanted) else prior.up_to, ()
+                up_to, lacks = hour(one["began"]) if all(sessions.get(d) for d in wanted) else prior.up_to, ()
             else:
-                up_to, lacks = a_time(one["began"]), later.lacking(prior.missing, answered, sessions, day, raw.sessions, raw.end)
-            checked = max([prior.checked, *([a_time(one["checked whole"])] if "checked whole" in one else [])]) if name == "margin" else None
+                up_to, lacks = hour(one["began"]), later.lacking(prior.missing, answered, sessions, day, raw.sessions, raw.end)
+            checked = max([prior.checked, *([hour(one["checked whole"])] if "checked whole" in one else [])]) if name == "margin" else None
             folder.add(name, fresh, up_to, folder.without_rows(name, files[name], old), lacks=lacks, checked=checked, **{"complete": True, **said, "already there": len(now) - len(fresh), "new": came,
                        "changed or no longer there": len(old), "of earlier sessions": int((fresh[dated] < (wanted[-1] if name == "margin" and len(wanted) else day)).sum())})
+
+
+def hour(x: object) -> pd.Timestamp | None:
+    """A time that says where it is, as one in China to the second; none for a day alone or an hour of nowhere."""
+    at = pd.Timestamp(x) if isinstance(x, str) and "T" in x else None
+    return at.tz_convert("Asia/Shanghai").tz_localize(None).floor("s") if at is not None and at.tzinfo is not None else None
 
 
 def not_said(one: dict, day: pd.Timestamp | None) -> str:
@@ -1104,7 +1112,7 @@ def not_said(one: dict, day: pd.Timestamp | None) -> str:
         return "whether the reading is complete"
     if not isinstance(sessions, dict) or not sessions or not all(isinstance(x, dict) and isinstance(x.get("published"), bool) for x in sessions.values()) or (one["complete"] and day is not None and str(day.date()) not in sessions):
         return "which sessions were published"
-    if a_time(one.get("began")) is None or ("checked whole" in one and a_time(one["checked whole"]) is None):
+    if hour(one.get("began")) is None or ("checked whole" in one and hour(one["checked whole"]) is None):
         return "at what time in China it began"
     return "" if isinstance(one.get("files"), list) and (not one["complete"] or (one["files"] and tables._a_day(one.get("from")))) else "which answers count, and since which day they go"
 

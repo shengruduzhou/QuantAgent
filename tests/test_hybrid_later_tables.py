@@ -253,8 +253,15 @@ def test_a_step_that_the_vendor_lacks_has_a_stand_in_until_the_vendor_has_it(wor
     assert ex_days(third).loc[CHAIN, "treated"] == "known since" and not (third / "adjust_factors.parquet").exists() and panel_of(third, CHAIN)["adjust_factor"].tolist() == pytest.approx([10 / 9.504] * 3)
 
 
-def test_the_second_evening_on_the_stand_in_ends_where_the_vendor_would_have_led(world):
+def test_the_second_evening_on_the_stand_in_ends_where_the_vendor_would_have_led(world, monkeypatch):
     """With the vendor's step a day late, every table of the second evening is the one that it would have been in time."""
+    made = program.evening_panel
+
+    def watched(before, *more):
+        assert not before.factors.duplicated(["symbol", "effective_date"]).any() and not before.dividends.duplicated(["symbol", "ex_date", "action_type"]).any()
+        return made(before, *more)
+
+    monkeypatch.setattr(program, "evening_panel", watched)
     base = start(world)
     for name, late in (("in time", []), ("late", ["2025-06-05"])):
         evening(world, FIRST, base, name=f"{name} 1", withhold=late)
@@ -593,7 +600,7 @@ def answers(world, monkeypatch):
             line = [token if c in ("SCODE", "SECURITY_CODE") else None for c in columns]
             path = folder / f"{day.date()}_{name}_w_{stamp}.json.gz"
             path.write_bytes(gzip.compress(json.dumps({"columns": columns, "rows": [line], "retrieved_at": f"{day.date()}T14:31:30+00:00"}).encode()))
-            tables_said[name] = {"complete": True, "began": f"{day.date()}T{stamp[:2]}:{stamp[2:4]}:00+08:00", "from": str(END.date()), "files": [f"{day.date()}/{path.name}"], "sessions": {str(d.date()): {"published": True} for d in days if name != "margin" or d < day}} | said.get(name, {})
+            tables_said[name] = {"complete": True, "began": f"{day.date()}T{stamp[:2]}:{stamp[2:4]}:00.123456+08:00", "from": str(END.date()), "files": [f"{day.date()}/{path.name}"], "sessions": {str(d.date()): {"published": True} for d in days if name != "margin" or d < day}} | said.get(name, {})
         put_json(folder / f"{day.date()}_status_{stamp}.json", {"tables": tables_said})
         return tables_said
 
@@ -669,14 +676,22 @@ def test_the_margin_numbers_stop_at_a_hole_and_say_when_they_were_checked(world,
     answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]}, margin={"sessions": {"2025-06-05": {"published": True}}, "from": "2025-06-05"})
     _, second, _ = evening(world, SECOND, first, **answers.how)
     assert json.loads((second / "more.json").read_text())["margin"]["fetched up to"] == older["fetched up to"]                          # the numbers of the fourth are still not there
-    answers.put(SECOND, {"margin": [(OPEN, END, 1), (OPEN, FIRST, 1)]}, stamp="233000", margin={"checked whole": "2025-06-06T23:30:00+08:00"})
+    answers.put(SECOND, {"margin": [(OPEN, END, 1), (OPEN, FIRST, 1)]}, stamp="233000", margin={"checked whole": "2025-06-06T15:30:00.5+00:00"})
     _, again, _ = evening(world, SECOND, first, name="again", **answers.how)
     margin = json.loads((again / "more.json").read_text())["margin"]
     assert margin["fetched up to"] == margin["checked whole"] == "2025-06-06T23:30:00+08:00" and handed_on(again, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0), (OPEN, "2025-06-05", 1.0)]
 
 
+def test_the_status_may_speak_of_margin_sessions_that_its_answers_do_not_hold(world, answers):
+    answers.put(FIRST, {"margin": [(OPEN, END, 1)]})
+    _, first, _ = evening(world, FIRST, start(world), **answers.how)
+    answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]})                                               # the fourth is published and was read on the evening before; "from" reaches back to it
+    _, second, _ = evening(world, SECOND, first, **answers.how)
+    assert handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0), (OPEN, "2025-06-05", 1.0)]
+
+
 @pytest.mark.parametrize("change, left_open", [({"complete": "yes"}, "whether the reading is complete"), ({"sessions": {}}, "which sessions were published"), ({"sessions": {"2025-06-04": {"published": True}}}, "which sessions"),
-                                               ({"sessions": {"2025-06-05": {"published": None}}}, "which sessions"), ({"began": "2025-06-05"}, "at what time in China"), ({"files": []}, "which answers count"), ({"from": None}, "since which day")])
+                                               ({"sessions": {"2025-06-05": {"published": None}}}, "which sessions"), ({"began": "2025-06-05"}, "at what time in China"), ({"began": "2025-06-05T22:31:00"}, "at what time in China"), ({"files": []}, "which answers count"), ({"from": None}, "since which day")])
 def test_a_status_that_leaves_something_open_is_refused(world, answers, change, left_open):
     answers.put(FIRST, {}, unusual=change)
     with pytest.raises(Refused, match=f"does not say of its tables what they are worth.*unusual.*{left_open}"):
@@ -702,7 +717,7 @@ def test_the_minutes_reach_the_day_only_with_its_session(world, monkeypatch, mis
         given[script] = args
         work, daily = Path(args[args.index("--out") + 1]), pd.read_parquet(args[args.index("--daily") + 1])
         assert not daily.duplicated(["symbol", "trade_date"]).any() and daily["trade_date"].nunique() == 5 and daily["trade_date"].max() == FIRST
-        days = [d for d in (END, FIRST) if str(d.date()) not in missing]
+        days = [END, FIRST]                                                                   # also of a session with too few stocks some rows are there
         put(work / "intraday.parquet", pd.DataFrame({"symbol": OPEN, "trade_date": days, "available_at": [d + pd.Timedelta(hours=21) for d in days], **ORIGIN, "retrieved_at": [f"{d.date()}T09:20:00+00:00" for d in days], "twap": np.float32(1)}))
         put_json(work / "intraday_manifest.json", {"extra": {"evening": {"missing": missing, "sessions": ["2025-06-04", "2025-06-05"]}}})
 
@@ -780,7 +795,7 @@ def test_an_ex_day_from_the_errata_goes_into_the_steps_the_dividends_and_the_pan
     """Rule (9): from its day on and under its own name, in all three tables alike; not one up to the end of the study, none twice, and no other stock moves."""
     monkeypatch.setattr(program, "END", END)
     folder, src = folder_of(world)
-    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4), (HALT, str(END.date()), "step missing", 1.1, 1.0), (QUIET, str(SECOND.date()), "step too large", 1.1, 1.0), (CHAIN, str(THIRD.date()), "step missing", 1.1, 1.0))
+    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4), (HALT, str(END.date()), "step missing", 1.1, 1.0), (QUIET, str(FIRST.date()), "step too large", 1.1, 1.0), (CHAIN, str(THIRD.date()), "step missing", 1.1, 1.0))
     old = panel_rows([FIRST, SECOND, THIRD], 1.25)
     unknown = old["symbol"].eq(OPEN) & old["trade_date"].eq(SECOND)
     old = old.assign(limit_up_status=old["limit_up_status"].mask(unknown, "UNKNOWN"), is_limit_up=unknown)                                  # as the study's panel has a day whose reference price nobody knew
@@ -798,6 +813,7 @@ def test_an_ex_day_from_the_errata_goes_into_the_steps_the_dividends_and_the_pan
     had = pd.concat([VENDOR_DIVIDENDS, dividend_rows((OPEN, SECOND, 0.4))], ignore_index=True)                                       # as it is with the one real case: the vendor has the dividend, but no step
     both = program.with_errata(folder.raw, old, chain, had, bars, SECOND)
     assert len(both[2]) == len(had) and both[0]["ca_cash_per_share"].max() == 0.4
+    assert program.errata(world.data, D("2025-05-01"), END).empty                                                            # a base with a pretended end gets none of the study's own days either
     again = program.with_errata(folder.raw, rows_now, steps, paid, bars, SECOND)
     assert again[3] == [] and len(again[1]) == len(steps) and len(again[0]) == len(rows_now)
     for name, frame in (("panel", rows_now), ("adjust_factors", steps), ("dividends", paid)):

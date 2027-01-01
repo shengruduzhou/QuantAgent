@@ -404,6 +404,12 @@ def test_a_step_that_the_vendor_has_is_not_taken_from_the_errata():
     assert unread.factors["source"].tolist() == ["factor_errata.csv"] and unread.ex_days["treated"].tolist() == ["known since", "unresolved"]
 
 
+def test_an_errata_step_on_the_last_session_counts_once():
+    own = factors(("b", D("2020-01-01"), 3.0), ("b", PREVIOUS, 3.6)).assign(source=["x", "factor_errata.csv"])
+    made = tonight(before_tonight(own), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 20 / 19.5)), given=made_up(("b", PREVIOUS, 1.2), source="factor_errata.csv"))
+    assert made.factors["hfq_factor"].tolist() == pytest.approx([3.6 * 20 / 19.5]) and not made.since
+
+
 def test_waiting_ends_with_the_fifth_session_after_the_ex_day():
     fifth, fourth = NIGHTS[NIGHTS < TO][-5], NIGHTS[NIGHTS < TO][-4]
     for day, kept, given_up in ((fifth, "stand-in after the fifth session", "no change after the fifth session"), (fourth, "stand-in", "unresolved")):
