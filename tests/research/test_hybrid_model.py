@@ -295,10 +295,12 @@ def test_control_3_sees_a_later_day(made, whole, evening, monkeypatch):
             patch.setattr(where, name, lambda fitted, x, plain=getattr(where, name): late(plain(fitted, x)))
             with pytest.raises(ValueError, match="in arrays of the whole year the score of main"):
                 _scores(store, own, twice=[fine])
-    with monkeypatch.context() as patch:
-        patch.setattr(model, "centred_ranks", lambda x, there, plain=model.centred_ranks: tuple(late(a) for a in plain(x, there)))
-        with pytest.raises(ValueError, match="in arrays of the whole year the score of main"):
-            _scores(store, own, twice=[fine])
+    for ranks in (lambda x, there, plain=model.centred_ranks: tuple(late(a) for a in plain(x, there)),
+                  lambda x, there, plain=model.centred_ranks: (plain(x, there)[0] + late(there.float()), there)):                # the ranks of the next day, or who is scored on it
+        with monkeypatch.context() as patch:
+            patch.setattr(model, "centred_ranks", ranks)
+            with pytest.raises(ValueError, match="in arrays of the whole year the score of main"):
+                _scores(store, own, twice=[fine])
     with monkeypatch.context() as patch:
         patch.setattr(nets, "score_gru", lambda *given, plain=nets.score_gru: late(plain(*given)))
         raw = model.gru_on(store, whole[1], year.test_days, "cpu", TINY)
@@ -311,13 +313,11 @@ def test_control_3_asks_every_model_and_each_learner(made, evening):
     day, alone, together, _, _ = evening
     year = _year(store, own)
     fine, _ = model.twice_on(year, day, alone, together())
-    names = [*(f"own {n}" for n in range(world.FACTORS + len(TEXTS))), *own.place, *inputs.STATE_COLUMNS]
-    for name in model.MODELS:
-        kept = set(year.columns(model.MODELS[name], False).tolist()) - set.union(*(set(range(len(names))) - set(year.columns(m, False).tolist()) for n, m in model.MODELS.items() if n != name))
-        wrong = fine.together.clone()
-        wrong[sorted(kept)] = -wrong[sorted(kept)]
-        with pytest.raises(ValueError, match=f"the score of {name} from what was known"):
-            _scores(store, own, models=[name], twice=[model.Twice(fine.day, fine.stored, fine.again, fine.place, wrong)])
+    wrong = model.Twice(fine.day, fine.stored, fine.again, fine.place, -fine.together)
+    for name, one in model.MODELS.items():
+        learners = ".*".join(model.LEARNERS[:3] if one.nets else model.LEARNERS[:2])                  # the GRU has a control of its own
+        with pytest.raises(ValueError, match=f"the score of {name} from what was known .*{learners}.*the mean"):
+            _scores(store, own, models=[name], twice=[wrong])
     scored, _ = _scores(store, own, models=list(model.MODELS), twice=[fine])
     assert set(model.MODELS) < set(scored)
 
