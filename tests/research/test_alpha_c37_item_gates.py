@@ -1,5 +1,6 @@
 """The gates of the three items from the numbers of shareholders and of the four from the notices, on a made-up store: they pass, and each notices its own fault."""
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -122,6 +123,37 @@ def test_each_gate_of_the_notices_notices_its_own_fault(notices, name):
     assert failed(lambda x, n: np.where(np.arange(x.shape[1]) % 5 > 0, x, 1 - x)) == {"gate 8"}                # wrong on one day in five
     assert "gate 7" in failed(lambda x, n: np.where(np.arange(len(x))[:, None] == 0, n < whole, x))             # one stock knows how many notices are still to come
     assert failed(lambda x, n: x * 0) == {"gate 8"}                                        # nothing to compare is no proof
+
+
+def test_a_rare_event_is_asked_for_where_it_is(notices):
+    """Of 300 random stock-days hardly one has an event that only one stock ever had."""
+    run, sources, store, patch = notices
+    rest = sources.notices[~sources.notices["classes"].str.contains("exchange_inquiry")]
+    one = pd.DataFrame({"symbol": store.symbols[3], "available_at": [store.sessions[900]], "kind": "notice", "classes": "exchange_inquiry", "stage": ""})
+    rare, none = (replace(sources, notices=table) for table in (pd.concat([rest, one], ignore_index=True), rest))
+    out = run(rare)["inquiry"]
+    assert out["passed"], out
+    out = run(none)["inquiry"]
+    assert out["gate 8"] is False and not out["differences by hand"] and out["stock-days drawn because it is not zero"] == 0          # nothing to compare is no proof
+    own = inputs.notice_items
+
+    def too_long(table, symbols, sessions):
+        x = own(table, symbols, sessions)
+        x["inquiry"][3, 1151:1191] = 1                     # it ends with session 1150, in the year that is looked at
+        return x
+
+    patch.setattr(inputs, "notice_items", too_long)
+    assert run(rare)["inquiry"]["gate 8"] is False
+
+
+def test_the_end_of_a_reduction_counts_from_the_day_after_the_plan():
+    days = pd.bdate_range("2016-01-04", periods=300)
+    row = lambda day, classes, stage="": {"available_at": pd.Timestamp(day) + pd.Timedelta("18h"), "kind": "notice", "classes": classes, "stage": stage}
+    running = lambda *rows, day="2016-04-29": gates.by_hand_of_notices(pd.DataFrame(rows), pd.Timestamp(day), days)["reduction_running"]
+    plan = row("2016-03-01", "reduction_plan")
+    assert running(plan) == 1 == running(plan, row("2016-03-01", "reduction_done", "ended")) == running(plan, row("2016-03-02", "reduction_done", "progress"))
+    assert running(plan, row("2016-03-02", "other||reduction_done", "result")) == 0
+    assert running(plan, row("2016-04-29", "reduction_done", "ended")) == 1 and running(plan, row("2016-04-28", "reduction_done", "ended")) == 0       # known from the next day on
 
 
 def test_the_evidence_names_the_three_files_it_is_about(notices, tmp_path, monkeypatch):
