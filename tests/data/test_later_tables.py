@@ -122,6 +122,26 @@ def test_a_stock_is_written_off_once_and_on_the_first_session_after_it_left():
     assert later.leaving_days(register(listing_date=D("2025-06-09")), before, previous, day)[0].empty
 
 
+# -- what a source gave ---------------------------------------------------------------------------------------
+
+def stored(n, **other):
+    return pd.DataFrame({"symbol": [f"60000{i}.SH" for i in range(n)], "ex_date": D("2025-06-02")} | other)
+
+
+@pytest.mark.parametrize("gone, again, why, named", [(0, 0, "", 0), (3, 0, "", 0), (3, 3, "", 3), (4, 4, "4 rows of the last 70 days are gone", 4), (2, 1, "two readings lack other rows, 2 and 1", 1)])
+def test_up_to_three_rows_may_be_gone_when_two_readings_agree(gone, again, why, named):
+    asked = []
+    reading = later.read_twice(stored(6).iloc[gone:], lambda names: asked.append(names) or stored(6).iloc[again:].assign(reading=2), stored(6), ["symbol", "ex_date"], "ex_date", TO)
+    assert (reading.why, len(reading.gone)) == (why, named) and [len(a) for a in asked] == ([gone] if gone else [])
+    assert ("reading" in reading.frame) == bool(gone) and (not named or reading.gone[0] == "600000.SH 2025-06-02")
+
+
+def test_only_the_rows_of_the_last_70_days_are_looked_for():
+    rows = stored(3).assign(ex_date=[TO - pd.Timedelta(days=70), TO - pd.Timedelta(days=69), TO + pd.Timedelta(days=1)])
+    assert later.no_longer_there(rows, rows.iloc[:0], ["symbol", "ex_date"], "ex_date", TO) == ["600001.SH 2025-03-29"]
+    assert later.no_longer_there(rows, rows.assign(number=9), ["symbol", "ex_date"], "ex_date", TO) == []                  # another number is no other row
+
+
 # -- the closing capture --------------------------------------------------------------------------------------
 
 UNTIL = D("2025-06-09 09:15")

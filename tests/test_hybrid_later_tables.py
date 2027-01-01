@@ -218,6 +218,59 @@ def test_a_difference_in_shares_is_asked_about_once(world):
     assert said["tables"]["shares"]["asked"] == 1 and list(said["tables"]["shares"]["still different"]) == [OPEN, NEW]        # only the new stock
 
 
+class Forgetful(program.Stored):
+    """Stored pages without some rows. ``lacks``: for each reading of a page kind the (stock, day) that it does not have; the last one goes on."""
+    lacks: dict = {}
+
+    def pages(self, kind, symbols):
+        frame, none = super().pages(kind, symbols)
+        turns = self.lacks.get(kind, [[]])
+        gone = turns.pop(0) if len(turns) > 1 else turns[0]
+        when = "effective_date" if kind == "adjust_factors" else "ex_date"
+        for s, day in gone:
+            frame, none = (frame, none | {s: "not read: HTTP 502"}) if day is None else (frame[~(frame["symbol"].eq(s) & frame[when].eq(D(day)))], none)
+            frame = frame[frame["symbol"].ne(s)] if day is None else frame
+        return frame, none
+
+
+@pytest.mark.parametrize("first, second, complete, gone", [
+    ([], [], True, []), ([(CHAIN, "2025-06-05")], [], True, []), ([(CHAIN, "2025-06-05")], [(CHAIN, "2025-06-05")], True, ["600002.SH 2025-06-05"]),
+    ([(CHAIN, "2025-06-05")], [(CHAIN, None)], False, ["600002.SH 2025-06-05"]), ([(CHAIN, None)], [], False, []), ([(CHAIN, "2025-06-05"), (HALT, "2025-06-05")], [(CHAIN, "2025-06-05")], False, ["600002.SH 2025-06-05"])])
+def test_a_table_is_complete_only_when_what_was_stored_is_still_there(world, first, second, complete, gone):
+    """A row of the last weeks that the vendor no longer has is asked for again: missing twice it counts as gone and is named; a page that failed, or two readings that differ, and the table stays where it was."""
+    day = SECOND
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
+    vendor.lacks = {"dividends": [first, second]}
+    reading, none = program.whole_pages(vendor, "dividends", [CHAIN, HALT, QUIET], VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["ex_date"] <= FIRST], "ex_date", day)
+    assert (not reading.why, list(reading.gone)) == (complete, gone)
+    assert len(reading.frame) == 3 - len(gone) or not complete
+    assert vendor.asked["stored corporate_actions"] == 3 + len({s for s, d in first if d})
+    far = D("2025-08-20")
+    assert program.whole_pages(vendor, "dividends", [CHAIN], VENDOR_DIVIDENDS, "ex_date", far)[0].gone == ()                                       # older than 70 days
+
+
+def test_an_evening_with_an_unread_page_does_not_count(world):
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
+    vendor.lacks = {"adjust_factors": [[(CHAIN, None)]]}
+    base, place = start(world), capture(world.out / "c", FIRST, EVENINGS[FIRST])
+    assert program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=base, out=world.out / "x", capture=place), vendor) == 4
+    said, more = (json.loads((world.out / "x" / f"{name}.json").read_text()) for name in ("manifest", "more"))
+    assert "1 pages were not read, ['600002.SH']" in said["not read completely"]["adjust_factors"] and more["adjust_factors"]["fetched up to"] == "2025-06-05T00:00:00+08:00"
+    assert "adjust_factors: fetched only up to 2025-06-05 00:00:00" in said["the evening's program refuses"] and more["dividends"]["fetched up to"] == "2025-06-06T00:00:00+08:00"
+    with pytest.raises(Refused, match="does not reach its own day"):
+        evening(world, SECOND, world.out / "x")
+
+
+def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world, monkeypatch):
+    def fails(self, symbols):
+        raise program.DatacenterError("page 1: TRANSIENT timeout")
+
+    monkeypatch.setattr(program.Stored, "shares", fails)
+    code, first, said = evening(world, FIRST, start(world))
+    assert code == 4 and said["not read completely"] == {"shares": "not read: page 1: TRANSIENT timeout"} and said["the evening's program refuses"] is None
+    assert list(said["tables"]["shares"]["still different"]) == [OPEN] and not (first / "shares.parquet").exists()
+
+
 def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
     base = start(world)
     with pytest.raises(Refused, match="not the session before 2025-06-06"):
@@ -335,11 +388,11 @@ def test_the_events_of_an_evening_are_those_that_are_not_there_yet(world, monkey
     frames["holders"] = frames["holders"].rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="up", shares=1.0)
     frames = {name: f[[c for c in pd.read_parquet(world.data / f"u0/flows/v1/{name}.parquet").columns]] for name, f in frames.items()}
     monkeypatch.setattr(program, "normalise", lambda table, rows, sessions, read: frames[next(n for n, t in FLOW_TABLES.items() if t is table)])
-    asked = {"published": True, "sessions needed": ["2025-06-05"]}
+    asked = {"published": True, "complete": True, "sessions needed": ["2025-06-05"]}
     for name in program.FLOWS:
         answer = {"columns": list(FLOW_TABLES[name].columns), "rows": [], "retrieved_at": "2025-06-05T12:00:00+00:00"}
         (store / f"2025-06-05/2025-06-05_{name}_w_220400.json.gz").write_bytes(gzip.compress(json.dumps(answer).encode()))
-    status = {"tables": {name: asked for name in program.FLOWS} | {"unusual": {"published": False, "sessions needed": ["2025-06-05"], "lacking": "the day"}, "margin": {"published": True, "sessions needed": ["2025-06-06"]}}}
+    status = {"tables": {name: asked for name in program.FLOWS} | {"unusual": {"published": False, "complete": True, "sessions needed": ["2025-06-05"], "lacking": "the day"}, "margin": {"published": True, "complete": True, "sessions needed": ["2025-06-06"]}, "holders": asked | {"complete": False}, "institutions": asked | {"gone": ["600001.SH 2025-06-02"]}}}
     put_json(store / "2025-06-05/2025-06-05_status_220400.json", status)
     monkeypatch.setattr(program, "present", lambda *a, **k: pytest.fail("nobody is asked without --allow-network"))
     base = start(world)
@@ -347,15 +400,21 @@ def test_the_events_of_an_evening_are_those_that_are_not_there_yet(world, monkey
     assert rows(first, "block_trades").index.tolist() == [CHAIN] and said["tables"]["block_trades"]["rows of earlier sessions that came late"] == 0
     more = json.loads((first / "more.json").read_text())
     begun, older = "2025-06-05T22:04:00+08:00", "2025-06-05T00:00:00+08:00"
-    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == {"margin": older, "block_trades": begun, "unusual": older, "institutions": begun, "holders": begun}      # not published, or with a hole before it
+    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == {"margin": older, "block_trades": begun, "unusual": older, "institutions": begun, "holders": older}      # not published, with a hole before it, or not read completely
+    assert said["not read completely"] == {"holders": "the command that asked says so"} and said["tables"]["institutions"]["the source no longer has"] == ["600001.SH 2025-06-02"]
     (store / "2025-06-06").mkdir()
     for path in list((store / "2025-06-05").iterdir()):
         (store / "2025-06-06" / path.name.replace("2025-06-05_", "2025-06-06_")).write_bytes(path.read_bytes())
-    put_json(store / "2025-06-06/2025-06-06_status_220400.json", {"tables": {name: {"published": True, "sessions needed": ["2025-06-06"]} for name in program.FLOWS}})
+    put_json(store / "2025-06-06/2025-06-06_status_220400.json", {"tables": {name: {"published": True, "complete": True, "sessions needed": ["2025-06-06"]} for name in program.FLOWS}})
     _, second, said = evening(world, SECOND, first, present=Path("x"), flow_store=store, without=["intraday"])
     more = json.loads((second / "more.json").read_text())
     assert said["tables"]["block_trades"]["in the table already"] == 1 and not (second / "block_trades.parquet").exists()                    # the same row, served again
     assert more["block_trades"]["fetched up to"] == "2025-06-06T22:04:00+08:00" and more["unusual"]["fetched up to"] == older                       # the day that was never answered stays a hole
+    for silent in ({}, {"complete": "yes"}):
+        put_json(store / "2025-06-05/2025-06-05_status_220400.json", {"tables": status["tables"] | {"block_trades": {"published": True, "sessions needed": ["2025-06-05"]} | silent}})
+        with pytest.raises(Refused, match="does not say whether it read all of block_trades"):
+            evening(world, FIRST, base, name="silent", present=Path("x"), flow_store=store, without=["intraday"])
+    put_json(store / "2025-06-05/2025-06-05_status_220400.json", status)
     (store / "2025-06-05/2025-06-05_block_trades_w_220400.json.gz").write_bytes(gzip.compress(json.dumps({"columns": columns[1:], "rows": [], "retrieved_at": "x"}).encode()))
     with pytest.raises(Refused, match="another question"):
         evening(world, FIRST, base, name="other", present=Path("x"), flow_store=store, without=["intraday"])
@@ -553,10 +612,11 @@ def test_figures_broken_over_a_line_end_are_taken_where_the_reading_used_them(mo
 
 def test_the_network_counts_its_questions_and_names_a_page_that_was_not_read(monkeypatch):
     vendor = program.Network()
-    answers = {CHAIN: SimpleNamespace(rows=1, frame=VENDOR_FACTORS.iloc[:1], retry_class="OK"), OPEN: SimpleNamespace(rows=0, retry_class="EMPTY", error=None), QUIET: SimpleNamespace(rows=0, retry_class="BLOCKED", error="HTTP 456")}
+    answers = {CHAIN: SimpleNamespace(rows=1, frame=VENDOR_FACTORS.iloc[:1], retry_class="OK", metadata={"total_declared": 1}), OPEN: SimpleNamespace(rows=0, retry_class="EMPTY", error=None, metadata=None), QUIET: SimpleNamespace(rows=0, retry_class="BLOCKED", error="HTTP 456", metadata=None),
+               HALT: SimpleNamespace(rows=1, frame=VENDOR_FACTORS.iloc[:1], retry_class="OK", metadata={"total_declared": 3})}
     vendor.sina = SimpleNamespace(adjust_factors=answers.get)
-    frame, none = vendor.pages("adjust_factors", [CHAIN, OPEN, QUIET])
-    assert len(frame) == 1 and none == {OPEN: "an empty page", QUIET: "not read: HTTP 456"} and vendor.asked == {"finance.sina.com.cn": 3}
+    frame, none = vendor.pages("adjust_factors", [CHAIN, OPEN, QUIET, HALT])
+    assert len(frame) == 1 and none == {OPEN: "an empty page", QUIET: "not read: HTTP 456", HALT: "not read: 1 of the 3 rows that the page declares"} and vendor.asked == {"finance.sina.com.cn": 4}
     asked = []
     monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
     monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))

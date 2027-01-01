@@ -48,7 +48,7 @@ import u0_extend_panel as extend  # noqa: E402
 
 from quantagent.data.ashare import forward_execution as forward  # noqa: E402
 from quantagent.data.ashare import industry_sw, later_tables as later, notice_distributions, second_source, share_capital  # noqa: E402
-from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, fetch_rows  # noqa: E402
+from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError, fetch_rows  # noqa: E402
 from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES, normalise  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_OK, HttpClient, utc_now  # noqa: E402
@@ -69,6 +69,7 @@ BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amoun
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
 TOO_LATE = pd.Timedelta(hours=9, minutes=15)      # rule (4): on the next session nothing counts for an evening from then on
+NOTICES = "company notices"
 PAUSE = 1.0                      # seconds between two questions to the share register, as in the flow tables
 AT_ONCE = 50                     # stocks in one question to it
 
@@ -115,6 +116,7 @@ class Folder:
     said: dict = field(default_factory=dict)
     sources: dict = field(default_factory=dict)
     spent: dict = field(default_factory=dict)
+    incomplete: dict = field(default_factory=dict)
 
     def source(self, path: Path) -> Path:
         self.sources.setdefault(str(path), hash_file(path))
@@ -129,6 +131,12 @@ class Folder:
             files.append({"path": str(path), "sha256": hash_file(path)})
         self.more[name] = {"files": files, "fetched up to": in_china(up_to)}
         self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": in_china(up_to), **said}
+
+    def read(self, name: str, reading: later.Reading) -> dict:
+        """What is said of a reading. An incomplete one counts as none: the table keeps its older time."""
+        if reading.why:
+            self.incomplete[name] = reading.why
+        return {"complete": not reading.why, **({"why not": reading.why} if reading.why else {}), **({"the source no longer has": list(reading.gone)} if reading.gone else {})}
 
     @contextmanager
     def timed(self, what: str) -> Iterator[None]:
@@ -172,7 +180,7 @@ def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> d
         verdict = str(no)
     behind = replace(folder.raw, more=read_more(folder.more)).behind(day) if verdict is None else {}
     manifest = {"kind": kind, "day": str(day.date()), "end of the registered files": str(folder.raw.end.date()), "made at": utc_now(), "commit": gold._source_commit(), "the evening's program refuses": verdict,
-                "behind": {name: str(x.date()) for name, x in behind.items()}, "tables": folder.said, **said, "sources": folder.sources,
+                "behind": {name: str(x.date()) for name, x in behind.items()}, "not read completely": folder.incomplete, "tables": folder.said, **said, "sources": folder.sources,
                 "seconds": folder.spent, "peak memory in MB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
                 "files": {p.name: hash_file(p) for p in sorted(folder.at.glob("*.parquet"))}}
     (folder.at / "more.json").write_text(json.dumps(more, indent=1), encoding="utf-8")
@@ -275,7 +283,7 @@ def with_notices(chain: pd.DataFrame, bars: pl.LazyFrame, join: pd.Timestamp, to
     pages = pages[pages["hfq_factor"].ne(1.0) & pages["effective_date"].gt(join)]
     if not len(pages):
         return chain, {}
-    rows = pages.assign(adjustment_method="hfq", source="company notices", source_endpoint=notice_distributions.TABLE.name, available_at=pages["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
+    rows = pages.assign(adjustment_method="hfq", source=NOTICES, source_endpoint=notice_distributions.TABLE.name, available_at=pages["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
     return pd.concat([chain, rows[columns]], ignore_index=True), {str(s): [str(d.date()) for d in days] for s, days in pages.groupby("symbol")["effective_date"]}
 
 
@@ -509,7 +517,10 @@ class Network(Vendor):
         for symbol in symbols:
             answer = ask(symbol)
             self.count("finance.sina.com.cn" if kind == "adjust_factors" else "money.finance.sina.com.cn")
-            if answer.rows:
+            declared = (answer.metadata or {}).get("total_declared")
+            if answer.rows and isinstance(declared, int) and declared > answer.rows:
+                none[symbol] = f"not read: {answer.rows} of the {declared} rows that the page declares"
+            elif answer.rows:
                 parts.append(answer.frame)
             else:
                 none[symbol] = "an empty page" if answer.retry_class == RETRY_EMPTY else f"not read: {answer.error}"
@@ -575,6 +586,37 @@ def industry_table(history: pd.DataFrame, read: str, workbooks: Path, symbols: p
     return table.assign(source="swsresearch", source_endpoint=industry_sw.BASE_URL + industry_sw.FILES["history"], retrieved_at=read, quality_status=RETRY_OK)[industry_sw.COLUMNS]
 
 
+def whole_pages(vendor: Vendor, kind: str, symbols: Sequence[str], stored: pd.DataFrame, when: str, day: pd.Timestamp) -> tuple[later.Reading, dict[str, str]]:
+    """(the pages of some stocks, why a stock has none). Complete when every page was read and has the vendor's rows of the last 70 days that were stored before."""
+    first, none = vendor.pages(kind, symbols)
+    known = stored[stored["symbol"].isin(symbols) & ~stored["symbol"].isin([s for s, why in none.items() if why.startswith("not read")]) & stored["source"].ne(NOTICES)]
+
+    def again(gone: list[str]) -> pd.DataFrame:
+        names = sorted({x.split(" ")[0] for x in gone})
+        pages, left = vendor.pages(kind, names)
+        for s in names:
+            none.pop(s, None)
+        none.update(left)
+        parts = [x for x in (first[~first["symbol"].isin(names)] if len(first) else first, pages) if len(x)]
+        return pd.concat(parts, ignore_index=True) if parts else stored.iloc[:0]
+
+    reading = later.read_twice(first if len(first) else stored.iloc[:0], again, known, ["symbol", when], when, day)
+    unread = {s: why for s, why in none.items() if why.startswith("not read")}
+    return replace(reading, why="; ".join(x for x in (f"{len(unread)} pages were not read, {sorted(unread)[:3]}" if unread else "", reading.why) if x)), none
+
+
+def some_shares(vendor: Vendor, symbols: Sequence[str], stored: pd.DataFrame, day: pd.Timestamp) -> later.Reading:
+    """The share register's rows of a few stocks."""
+    def ask(names: Sequence[str]) -> pd.DataFrame:
+        rows = vendor.shares(names)
+        return rows if len(rows) else stored.iloc[:0]
+
+    try:
+        return later.read_twice(ask(symbols), lambda gone: ask(symbols), stored[stored["symbol"].isin(symbols)], TABLES["shares"].keys, "effective_date", day)
+    except DatacenterError as no:
+        return later.Reading(stored.iloc[:0], f"not read: {no}")
+
+
 def public(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
     """Every row of a table that was there on the evening of ``day``. Some tables keep their times as text."""
     may_read(day, raw.decision)
@@ -628,8 +670,8 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     pair = later.references(before.rows, evidence)
     why = later.to_ask(pair, before.dividends, before.open, before.session, day)
     asked = sorted(set().union(*why.values()))
-    factors, no_factors = vendor.pages("adjust_factors", asked)
-    records, no_records = vendor.pages("dividends", asked)
+    (pages, no_factors), (table, no_records) = (whole_pages(vendor, kind, asked, stored, when, day) for kind, stored, when in (("adjust_factors", before.factors, "effective_date"), ("dividends", before.dividends, "ex_date")))
+    factors, records = pages.frame, table.frame
     factors, by_notice = notices_tonight(factors, no_factors, past, before.session, day)
     factors = factors if len(factors) else before.factors.iloc[:0]
     steps, known, left = later.steps_of_tonight(before, factors, pair, asked, day)
@@ -643,7 +685,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     disagree = [x for x in checks["differences"] if " previous_close: " in x]
     return {"panel": panel, "steps": steps, "dividends": dividends, "bars": night, "said": {
         "ex-days": {"asked because": {k: len(v) for k, v in why.items()}, "asked": len(asked), "steps": len(steps), "from notices": by_notice, "no factor page": no_factors, "no dividend page": no_records, **left,
-                    "the step is not the exchange's": disagree}, "checks": checks}, "open": left["open"]}
+                    "the step is not the exchange's": disagree}, "checks": checks}, "open": left["open"], "readings": {"adjust_factors": pages, "dividends": table}}
 
 
 def notices_tonight(pages: pd.DataFrame, none: dict[str, str], past: pl.LazyFrame, previous: pd.Timestamp, day: pd.Timestamp) -> tuple[pd.DataFrame, list[str]]:
@@ -654,7 +696,7 @@ def notices_tonight(pages: pd.DataFrame, none: dict[str, str], past: pl.LazyFram
         return pages, []
     closes = past.filter(pl.col("symbol").is_in(list(searched.index)), pl.col("trade_date") > previous - pd.Timedelta(days=gold.LIMIT_LOOKBACK_DAYS), pl.col("volume") > 0).select("symbol", "trade_date", "close").collect().to_pandas()
     own = notice_distributions.factor_pages(dividends[(dividends["ex_date"] <= day) & (dividends["ex_date"] > previous)], searched, closes)
-    own = own.assign(adjustment_method="hfq", source="company notices", source_endpoint=notice_distributions.TABLE.name, available_at=own["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
+    own = own.assign(adjustment_method="hfq", source=NOTICES, source_endpoint=notice_distributions.TABLE.name, available_at=own["effective_date"].dt.strftime("%Y-%m-%d"), quality_status="OK")
     return pd.concat([x for x in (pages, own) if len(x)], ignore_index=True), sorted(own.loc[own["hfq_factor"].ne(1.0), "symbol"])
 
 
@@ -717,8 +759,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             folder.add("panel", made["panel"], captured, files["panel"], **made["said"])
             bar_columns = pq.read_schema(raw.path("bars")).names
             folder.add("bars", made["bars"][bar_columns], captured, files["bars"], without_an_amount=int(made["bars"]["amount"].isna().sum()))
-            folder.add("adjust_factors", made["steps"], asked_at, files["adjust_factors"])
-            folder.add("dividends", made["dividends"], asked_at, files["dividends"])
+            for name, rows_of_it in (("adjust_factors", made["steps"]), ("dividends", made["dividends"])):
+                reading = made["readings"][name]
+                folder.add(name, rows_of_it, raw.more[name].up_to if reading.why else asked_at, files[name], **folder.read(name, reading))
             add_ex_days(folder, None, asked_at)
             folder.add("master", rows, captured, [], replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
             whole = not made["bars"]["amount"].isna().any()
@@ -727,9 +770,10 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             answered = on["tables"].get("shares", {}).get("still different", {})
             table = public(raw, "shares", previous)
             names, found = later.share_questions(table, evidence, day, answered)
-            new, had = later.without(later.after(vendor.shares(names), "available_at", raw.end, day), table, TABLES["shares"].keys)
+            reading = some_shares(vendor, names, table, day)
+            new, had = later.without(later.after(reading.frame, "available_at", raw.end, day), table, TABLES["shares"].keys)
             still = later.share_questions(pd.concat([table, new], ignore_index=True), evidence, day, {})[1]
-            folder.add("shares", new, raw.more["shares"].up_to, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still})
+            folder.add("shares", new, raw.more["shares"].up_to, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still}, **folder.read("shares", reading))
         with folder.timed("industry"):
             asked_at = vendor.now(day)
             whole = vendor.industry(src.industry, master["symbol"])
@@ -744,8 +788,8 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             else:
                 make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, open=dict.fromkeys(made["open"], str(day.date())) | dict(on.get("open", {})))
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "open", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
-    return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["open"] else 0
+    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "open", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["open"] or manifest["not read completely"] else 0
 
 
 def newest_dividends(data: Path) -> Path:
@@ -802,8 +846,11 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
         status = json.loads(folder.source(found[-1]).read_text(encoding="utf-8"))
         stamp = found[-1].name.removesuffix(".json").rsplit("_", 1)[1]
         asked_at = pd.to_datetime(f"{found[-1].parent.name} {stamp}", format="%Y-%m-%d %H%M%S")                # the program names its folder and its files by the time in China at which it began
+        if silent := [name for name in FLOWS if not isinstance((status["tables"].get(name) or {}).get("complete"), bool)]:
+            raise Refused(f"{found[-1].name} does not say whether it read all of {', '.join(silent)}: \"complete\" of each table, true when nothing failed, the vendor's own count was reached and every row of the last "
+                          "70 days that was stored is still there")
         for name in FLOWS:
-            keys, one = list(TABLES[name].keys), status["tables"].get(name)
+            keys, one = list(TABLES[name].keys), status["tables"][name]
             parts = []
             for path in sorted(found[-1].parent.glob(f"{day.date()}_{name}_*_{stamp}.json.gz")):
                 answer = json.loads(gzip.decompress(folder.source(path).read_bytes()))
@@ -816,11 +863,12 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
             fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys) if len(rows) else (rows, 0)
             seen = there[pd.MultiIndex.from_frame(there[keys]).isin(pd.MultiIndex.from_frame(rows[keys]))] if len(rows) else there.iloc[:0]
             moved = later.compare(rows, seen, keys, [c for c in ORIGIN if c in seen and c not in keys])["different"] if len(seen) else 0
-            needed = [pd.Timestamp(d) for d in (one or {}).get("sessions needed", [])]
+            needed = [pd.Timestamp(d) for d in one.get("sessions needed", [])]
             joins = bool(needed) and raw.answers_for(name) >= raw.sessions[raw.sessions < needed[0]][-1]
-            up_to = asked_at if one and one["published"] and joins else raw.more[name].up_to
+            reading = later.Reading(fresh, "" if one["complete"] else "the command that asked says so", tuple(one.get("gone", ())))
+            up_to = asked_at if one["complete"] and one["published"] and joins else raw.more[name].up_to
             dated = "trade_date" if "trade_date" in fresh else "notice_date"
-            folder.add(name, fresh, up_to, files[name], **{"published": bool(one and one["published"]), "lacking": (one or {}).get("lacking"), "provisional": bool((one or {}).get("provisional")),
+            folder.add(name, fresh, up_to, files[name], **folder.read(name, reading), **{"published": bool(one["published"]), "lacking": one.get("lacking"), "provisional": bool(one.get("provisional")),
                                                            "in the table already": had, "of them changed since": moved, "rows of earlier sessions that came late": int((fresh[dated] < (needed[-1] if needed else day)).sum()) if len(fresh) else 0})
 
 

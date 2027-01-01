@@ -5,7 +5,7 @@ writes the files. A row that the builder of the registered table would not write
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,8 +23,45 @@ LATEST = pd.Timedelta(hours=22)
 PROVIDER = "tencent_eod_snapshot"
 #: 15:30 in Beijing: from then on the closing prices are final
 CLOSED = pd.Timedelta(hours=15, minutes=30)
+#: rule (5) of the supplement to ALPHA_C37, section 12: how far back the rows that were stored must still be there, and how many may be gone when two readings of one evening agree
+LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
 #: shares of the closing capture and of the table that differ by less are the same number, rounded
 SHARES_ROUNDED = 0.5
+
+
+# -- what a source gave ------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Reading:
+    """What a source answered. ``why``: what makes the fetch incomplete, empty for a complete one. ``gone``: rows that were stored before and that the source no longer has, by name."""
+    frame: pd.DataFrame
+    why: str = ""
+    gone: tuple[str, ...] = ()
+
+
+def no_longer_there(stored: pd.DataFrame, now: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp) -> list[str]:
+    """The names of the rows of the last 70 days that were stored before and are not in ``now``."""
+    at = pd.to_datetime(stored[when])
+    due = stored.loc[(at > day - LOOK_BACK) & (at <= day), list(keys)].drop_duplicates()
+    left = due[~pd.MultiIndex.from_frame(due).isin(pd.MultiIndex.from_frame(now[list(keys)]))] if len(due) and len(now) else due
+    return sorted(" ".join(str(x.date()) if isinstance(x, pd.Timestamp) else str(x) for x in row) for row in left.itertuples(index=False))
+
+
+def read_twice(first: pd.DataFrame, again: Callable[[list[str]], pd.DataFrame], stored: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp) -> Reading:
+    """A reading held against what was stored before, by stock, kind and day, never by the number of a notice.
+
+    Rows that are missing are asked for once more (``again``: the whole answer, given the missing names). Up to three that both readings lack are gone: the source counts as it is now, and they are named.
+    """
+    gone = no_longer_there(stored, first, keys, when, day)
+    if not gone:
+        return Reading(first)
+    second = again(gone)
+    still = no_longer_there(stored, second, keys, when, day)
+    if not still:
+        return Reading(second)
+    if still != gone:
+        return Reading(second, f"two readings lack other rows, {len(gone)} and {len(still)}", tuple(still))
+    return Reading(second, f"{len(still)} rows of the last 70 days are gone" if len(still) > MAY_BE_GONE else "", tuple(still))
 
 
 # -- rows after an end ------------------------------------------------------------------------------------
@@ -271,5 +308,5 @@ def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timesta
     return sorted(s for s, row in found.items() if list(answered.get(s, [None, None]))[:2] != row[:2]), found
 
 
-__all__ = ["Before", "EX_COLUMNS", "KEYS", "LATEST", "PROVIDER", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+__all__ = ["Before", "EX_COLUMNS", "KEYS", "LATEST", "PROVIDER", "Reading", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
+           "night_bars", "no_ex_days", "no_longer_there", "read_twice", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
