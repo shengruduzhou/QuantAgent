@@ -111,12 +111,12 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 test("the total says what the design takes in and what takes part today, and why not the rest", async () => {
   open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, verifying: 0, out: 1, unknown: 0 } } });
   expect(await screen.findByText("设计里最多 12 列：3 列来自两份公开目录，9 列是我们自己的。")).toBeTruthy();
-  expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票×交易日太少退出；2 列在等数据核对；1 列不再使用。");
+  expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票×交易日太少退出；2 列在等数据核对；1 列本轮不用。");
 });
 
 test("an item that goes in by design but not today says why, and is not counted as in", async () => {
   const [size, turnover, ...rest] = INPUTS.items;
-  const out = { ...rest[rest.length - 1], id: "own:industry_attention", titleZh: "新闻关注", columns: ["industry_attention"], factors: [], now: "out" as const };
+  const out = { ...rest[rest.length - 1], id: "own:industry_attention", titleZh: "新闻关注", columns: ["industry_attention"], factors: [], now: "out" as const, whyZh: "读法三次没有照事先写好的规则做，按规则停止，这一列不再用。" };
   open({ inputs: { ...INPUTS, items: [{ ...size, now: "coverage", gone: ["size"] }, { ...turnover, gone: ["turn_20"] }, ...rest, out] } });
   const table = await items();
   const row = (words: string): string => within(table).getAllByRole("row").find((one) => one.textContent!.startsWith(words))?.textContent ?? "";
@@ -226,7 +226,7 @@ test("the library says exactly what its one check shows, and a table being read 
 });
 
 test("the top line keeps the sampled table apart from the passed ones", async () => {
-  open({ inputs: { ...INPUTS, progress: { noticeTable: false, noticeItems: 4, ready: 4, sampled: 1, open: 3, program: true, settings: false } } });
+  open({ inputs: { ...INPUTS, progress: { noticeTable: false, noticeItems: 4, noticeOut: 0, unused: 0, ready: 4, sampled: 1, open: 3, program: true, settings: false } } });
   const line = (await screen.findByText("进度：")).closest("p")!;
   expect(line.textContent).toContain("数据表 8 张：4 张通过了自己的检查，1 张只抽查过是否用到未来，3 张还没有");
   expect(line.textContent).toContain("开始检验前还差：公司公告这张数据表通过核对、4 项公告指标各自的核对、用人造数据做最后一次定参、两项独立审计和登记");
@@ -294,4 +294,29 @@ test("after the notice table has passed, what is still open is the items' own ch
   const groups = screen.getByRole("table", { name: "六组信息" });
   expect(within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent).toContain("还有 3 项要过自己的核对");
   expect(within(groups).getByRole("row", { name: /市场状态/ }).textContent).toContain("证书和文件清单不是同一次构建");
+});
+
+test("notice items that are out leave nothing waiting: two sentences at the table, their reason in the list", async () => {
+  const notice = { stated: 10, notDelivered: 1, shortWindows: 1, allApril: true, belowHeld: true, samplesPending: false, deadline: "2027-01-31" };
+  const notices = { ...INPUTS.groups.D!.tables[1], state: "blocked" as const, failedChecks: ["2c_vendor"], notice };
+  const [size, ...rest] = INPUTS.items;
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, waiting: 0, verifying: 0, out: 4, unknown: 0 },
+    items: [{ ...size, now: "out", whyZh: "事先的规则去掉了它。", whyEn: "The rule dropped it." }, ...rest],
+    progress: { ...INPUTS.progress, program: true, settings: false, ready: 5, sampled: 1, open: 1, unused: 1, noticeItems: 0, noticeOut: 4, noticeTable: false },
+    groups: { ...INPUTS.groups, D: { columns: 30, taking: 25, tables: [notices] } } } });
+  const line = (await screen.findByText("进度：")).closest("p")!.textContent!;
+  expect(line).toContain("数据表 8 张：5 张通过了自己的检查，1 张只抽查过是否用到未来，1 张没有通过、本轮不用，1 张还没有");
+  expect(line).not.toContain("公告");
+  const row = within(screen.getByRole("table", { name: "六组信息" })).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
+  for (const said of ["本轮研究不用", "4 项公告指标本轮不用", "不事后放宽"]) expect(row).toContain(said);
+  for (const gone of ["2027-01-31", "还没做", "要过自己的核对", "还不能用"]) expect(row).not.toContain(gone);
+  expect((await items()).textContent).toContain("事先的规则去掉了它。");
+});
+
+test("a measure whose file is still being checked is neither counted nor called in", async () => {
+  const [size] = INPUTS.items;
+  open({ inputs: { ...INPUTS, items: [{ ...size, now: "verifying" }] } });
+  const table = await items();
+  expect(table.textContent).toContain("正在核对文件指纹");
+  expect(screen.getByRole("status", { name: "筛选结果" }).textContent).toContain("进模型 0 项");
 });

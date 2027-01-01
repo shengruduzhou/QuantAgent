@@ -113,10 +113,12 @@ class ModelInputsAdapter:
         sampled = states.count("cutChecked")
         ready = sum(state in _PASSED for state in states) - sampled
         notices = next((table for table in (groups.get("D") or {}).get("tables", []) if table["id"] == "notices"), {})
-        recorded = _json(self.settings.project_root / TAKES_PART).get("items")
-        recorded = recorded if isinstance(recorded, dict) else {}
-        off = sum(not (isinstance(recorded.get(name), dict) and recorded[name].get("on") is True) for name in _NOTICE_ITEMS)
-        progress = {"noticeTable": notices.get("state") == "noticesPass", "noticeItems": off, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled,
+        switches = [self._switches().get(name, (None, "", "")) for name in _NOTICE_ITEMS]
+        out = sum(on is False and bool(evidence) for on, evidence, _ in switches)
+        waiting = sum(on is not True for on, _, _ in switches) - out
+        # A table that has not passed and that no item is still waiting for is not open any more.
+        unused = int(out == len(_NOTICE_ITEMS) and bool(notices) and notices["state"] != "noticesPass")
+        progress = {"noticeTable": notices.get("state") == "noticesPass", "noticeItems": waiting, "noticeOut": out, "unused": unused, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled - unused,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
@@ -181,12 +183,16 @@ class ModelInputsAdapter:
 
     # ------------------------------------------------------- what takes part
 
+    def _switches(self) -> dict[str, tuple[bool | None, str, str]]:
+        """What the study's list says of each gated item of our own: its switch, the file it rests on, and why it is off."""
+        recorded = _json(self.settings.project_root / TAKES_PART).get("items")
+        return {name: (one["on"] if isinstance(one.get("on"), bool) else None, *(one[key] if isinstance(one.get(key), str) else "" for key in ("evidence", "why")))
+                for name, one in (recorded.items() if isinstance(recorded, dict) else []) if isinstance(one, dict)}
+
     def _now(self, items: list[dict[str, Any]], tables: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], str]:
         """Marks every item of the design with where it stands today; the same per column, as (group, column)."""
         u0 = self.settings.runtime_root / "data/u0"
-        recorded = _json(self.settings.project_root / TAKES_PART).get("items")
-        recorded = recorded if isinstance(recorded, dict) else {}
-        on = {name: one["on"] for name, one in recorded.items() if isinstance(one, dict) and isinstance(one.get("on"), bool)}
+        switches = self._switches()
         holders = _holder_items(u0 / "alpha_c37/holder_items_gates.json", u0 / "fundamentals/holders_v5/holders.parquet")
         notices = next((table for table in tables["D"] if table["id"] == "notices"), {})
         by_id = {table["id"]: table for found in tables.values() for table in found}
@@ -195,12 +201,19 @@ class ModelInputsAdapter:
             if item["verdict"] != "in":
                 continue
             name = item["id"].removeprefix("own:")
-            if name in _HOLDER_ITEMS:
-                now = {True: "in", False: "out", None: "waiting"}[holders.get(name)]
-            elif name in _NOTICE_ITEMS:
-                now = "in" if notices.get("state") == "noticesPass" and on.get(name) is True else "waiting"
-            elif name in _NEWS_ITEMS:
-                now = {True: "in", False: "out"}.get(on.get(name), "unknown")
+            if name in (*_HOLDER_ITEMS, *_NOTICE_ITEMS, *_NEWS_ITEMS):
+                on, evidence, why = switches.get(name, (None, "", ""))
+                if on is False and evidence:  # out for this round, whatever the tables say
+                    now = "out"
+                    plain = _json(NOTES).get("why", {}).get(why, [why, ""])
+                    item["whyZh"], item["whyEn"] = plain
+                elif name in _HOLDER_ITEMS:
+                    now = {True: "in" if on is True else "waiting", False: "out", None: "waiting"}[holders.get(name)]
+                elif name in _NOTICE_ITEMS:
+                    proven = bool(evidence) and (self.settings.runtime_root / "data" / evidence).is_file()
+                    now = "in" if on is True and proven and notices.get("state") == "noticesPass" else "waiting"
+                else:
+                    now = {True: "in", False: "waiting"}.get(on, "unknown")
             else:
                 table = by_id.get(_TABLE_OF.get(item["group"], ""), {})
                 # A table without a check of its own says nothing either way; any other that has not passed is waited for.
@@ -282,7 +295,7 @@ def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | No
     first, skipped = None, []
     for folder in folders:
         state, more = judge(folder)
-        if state in ("checked", "verifying"):
+        if state in ("checked", "verifying", "cannotRead"):
             newer = "failed" if {"failed", "otherVersion", "unreadable"} & set(skipped) else "building" if skipped else ""
             return folder, state, {**more, "newer": newer}
         first = first or (folder, state, more)
@@ -294,6 +307,7 @@ def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | No
 _AT_ONCE = 256 * 1024 * 1024
 _HASHES: dict[tuple[Path, int, int, int], str] = {}
 _LOCK = threading.Lock()
+_SYNC = threading.Lock()
 _QUEUE: list[tuple[Path, int, int, int]] = []
 _READING: set[tuple[Path, int, int, int]] = set()
 #: What the worker could not read: not tried again before the file changes (its content, or who may read it).
@@ -314,8 +328,10 @@ def _digests(paths: list[Path]) -> list[str | None] | None:
             keys.append(None)
     missing = [key for key in keys if key is not None and key not in _HASHES and key not in _FAILED]
     if sum(key[2] for key in missing) <= _AT_ONCE:
-        for key in missing:
-            _hash_one(key)
+        with _SYNC:  # one reader at a time: a request that waited finds the file read
+            for key in missing:
+                if key not in _HASHES:
+                    _hash_one(key)
         return [_HASHES.get(key) if key else None for key in keys]
     with _LOCK:
         busy = {key[0] for key in _READING}
@@ -356,12 +372,14 @@ def _hash_one(key: tuple[Path, int, int, int]) -> None:
 def _panel_state(folder: Path) -> tuple[str, str]:
     """The certificate of the panel names no file. It counts for the daily panel only when it is granted, of the same build
     as the panel's manifest (one source_commit), and that manifest names the very file that is there. With the state comes
-    the condition that does not hold: certificate, build, hash or file."""
+    the condition that does not hold: certificate, manifest, build, hash or file."""
     state = _certified(folder, ("execution_panel.parquet",))
     if state != "checked":
         return state, "file" if state == "absent" else "certificate"
     certificate, manifest = _json(folder / "quality_certificate.json"), _json(folder / "execution_panel_manifest.json")
     commit, named = certificate.get("source_commit"), manifest.get("file_sha256_16")
+    if not (isinstance(manifest.get("source_commit"), str) and isinstance(named, str)):
+        return "built", "manifest"
     if not (isinstance(commit, str) and commit and commit == manifest.get("source_commit")):
         return "built", "build"
     found = _digests([folder / "execution_panel.parquet"])
@@ -444,13 +462,13 @@ def _digest(path: Path) -> str | None:
     """sha256 of a file, read in pieces and kept in memory until its size or time of change differs."""
     try:
         stat = path.stat()
-        return _sha256(path, stat.st_mtime_ns, stat.st_size)
+        return _sha256(path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
     except OSError:
         return None
 
 
 @lru_cache(maxsize=64)
-def _sha256(path: Path, _changed: int, _size: int) -> str:
+def _sha256(path: Path, _changed: int, _size: int, _ctime: int) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
@@ -528,10 +546,14 @@ def _published(folder: Path) -> tuple[str, dict[str, Any]]:
     return ("failed" if of_this_table and _a_check_failed(checks) else "awaitingGates"), {}
 
 
-def _newest_gates(build: Path) -> Path:
+def _newest_gates(build: Path) -> Path | None:
     """The builder leaves gates.json as it was and writes gates_<commit>.json for every later run of the checks: the one
-    with the latest ``gated_at`` counts, and gates.json while there is none."""
-    later = [(str(said["gated_at"]), path.name, path) for path in build.glob("gates_*.json") if "gated_at" in (said := _json(path))]
+    with the latest ``gated_at`` counts, and gates.json while there is none. None while one of them cannot be read: it
+    may be the newest."""
+    found = [(_json(path).get("gated_at"), path.name, path) for path in build.glob("gates_*.json")]
+    if not all(isinstance(at, str) for at, _, _ in found):
+        return None
+    later = found
     return max(later)[2] if later else build / "gates.json"
 
 
@@ -540,6 +562,8 @@ def _notice_said(build: Path) -> tuple[str, list[str], Path, dict[str, Any]] | N
     while nothing has been said about it. verdict.json is the builder's last word, on the run of gates that it names: one
     about an earlier run says nothing any more. Gates alone can refuse a table and never pass it."""
     gates = _newest_gates(build)
+    if gates is None:
+        return "unreadable", [], build / "gates.json", {}
     final = _json(build / "verdict.json")
     if final.get("gates_file", "gates.json") != gates.name:
         final = {}
@@ -580,7 +604,7 @@ def _notice_table(table, folder: Path, deadline: str | None) -> dict[str, Any]:
         named = final.get("gates_sha256")
         state = state if whole and (named is None or named == _digest(gates)) else "otherVersion"
     return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building",
-                 notice=None if state == "noticesPass" else _notice_figures(gates, bool(final), deadline))
+                 notice=None if state in ("noticesPass", "unreadable") else _notice_figures(gates, bool(final), deadline))
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:
@@ -665,7 +689,7 @@ _NO_WORDS = ["", "", "", ""]
 def _item(ident: str, origin: str, number: str, group: str, verdict: str, columns: list[str], title: tuple[str, str], text: tuple[str, str], **more: Any) -> dict[str, Any]:
     return {"id": ident, "list": origin, "number": number, "group": group, "verdict": verdict, "columns": columns,
             "titleZh": title[0], "titleEn": title[1], "textZh": text[0], "textEn": text[1],
-            "formula": "", "change": "", "reason": "", "code": "", "instead": [], "now": None, "gone": [], "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
+            "formula": "", "change": "", "reason": "", "whyZh": "", "whyEn": "", "code": "", "instead": [], "now": None, "gone": [], "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
 
 
 def _listed(row: dict[str, str], notes: dict) -> dict[str, Any]:

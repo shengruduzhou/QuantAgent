@@ -13,14 +13,21 @@ export const BEFORE_A_RESULT = new Set<QuestionStatus>(["preparing", "registered
 /** The line of the register that is about the model, marked. */
 export const MODEL_QUESTION = `/runs?question=${MODEL}#${MODEL}`;
 
-export const tablesLine = ({ ready, sampled, open }: ModelInputs["progress"]): string =>
-  (sampled ? t("数据表 {0} 张：{1} 张通过了自己的检查，{2} 张只抽查过是否用到未来，{3} 张还没有", ready + sampled + open, ready, sampled, open)
-    : t("数据表 {0} 张：{1} 张通过了自己的检查，{2} 张还没有", ready + open, ready, open));
+export const tablesLine = ({ ready, sampled, open, unused }: ModelInputs["progress"]): string => {
+  const total = ready + sampled + open + unused;
+  const parts = [
+    t("{0} 张通过了自己的检查", ready),
+    sampled ? t("{0} 张只抽查过是否用到未来", sampled) : "",
+    unused ? t("{0} 张没有通过、本轮不用", unused) : "",
+    open || !unused ? t("{0} 张还没有", open) : "",
+  ].filter(Boolean);
+  return t("数据表 {0} 张：{1}", total, parts.join(t("，")));
+};
 export const programLine = ({ program, settings, noticeTable, noticeItems }: ModelInputs["progress"]): string => {
   if (!program) return t("模型程序还不在这份代码里");
   if (settings) return t("模型程序和设置都在这份代码里");
   const open = [
-    noticeTable ? "" : t("公司公告这张数据表通过核对"),
+    noticeTable || !noticeItems ? "" : t("公司公告这张数据表通过核对"),
     noticeItems ? t("{0} 项公告指标各自的核对", noticeItems) : "",
     t("用人造数据做最后一次定参"), t("两项独立审计和登记"),
   ].filter(Boolean);

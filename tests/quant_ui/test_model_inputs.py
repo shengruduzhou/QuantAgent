@@ -317,12 +317,12 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "86acf287dc96c16cc128b1dfef8041297777971158ed7e09b04dd347752c130b"
+SENTENCES = "5f070964cc86f2e997d7d3797ec83d8f16a9d33409141310c41427ac2c599f6a"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
     notes = json.loads(NOTES.read_text(encoding="utf-8"))
-    said = json.dumps({part: notes[part] for part in ("items", "own", "reasons", "rows", "instead", "absent")}, ensure_ascii=False, sort_keys=True)
+    said = json.dumps({part: notes[part] for part in ("items", "own", "reasons", "rows", "instead", "absent", "why")}, ensure_ascii=False, sort_keys=True)
     assert _sha(said.encode()) == SENTENCES, _sha(said.encode())
 
 
@@ -476,7 +476,7 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     said = {"items": {"holders_number_change": {"passed": True}, "value_per_holder": {"passed": False}}, "table": {"sha256": _sha(b"holders")}}
     evidence.write_text(json.dumps(said))
     takes = settings.project_root / TAKES_PART
-    takes.write_text(json.dumps({"items": {"industry_attention": {"on": False}, "inquiry": {"on": True}}}))
+    takes.write_text(json.dumps({"items": {"industry_attention": {"on": False, "evidence": "u0/x.json"}, "inquiry": {"on": True}, "holders_number_change": {"on": True}}}))
     data, items = view()
     assert [items[f"own:{name}"]["now"] for name in ("holders_number_change", "value_per_holder", "report_earlier")] == ["in", "out", "waiting"]
     assert items["own:industry_attention"]["now"] == "out" and items["own:inquiry"]["now"] == "waiting", "a switch is no passed check"
@@ -685,3 +685,98 @@ def test_the_list_of_the_largest_holders_is_found_in_english(empty_quant_ui_sett
     data = _view(empty_quant_ui_settings)["data"]
     item = next(item for item in data["items"] if item["id"] == "LWZ:90")
     assert "top ten" in item["words"] and any("top ten shareholders" in entry["words"] for entry in data["absent"])
+
+
+def _switched(settings, **items: dict) -> None:
+    (settings.project_root / model_inputs.TAKES_PART).parent.mkdir(parents=True, exist_ok=True)
+    (settings.project_root / model_inputs.TAKES_PART).write_text(json.dumps({"items": items}))
+
+
+def _passed_notices(settings, named: str | None = None) -> None:
+    folder = settings.runtime_root / "data/u0/notice_index/v2"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "gates.json").write_text("{}")
+    (folder / "verdict.json").write_text(json.dumps({"verdict": "PASS", "gates_sha256": named or _sha(b"{}")}))
+    (folder / "notices.parquet").write_bytes(b"n")
+    (folder / "notices.manifest.json").write_text(json.dumps({"content_sha256": _sha(b"n")}))
+
+
+def _own(settings) -> tuple[dict, dict]:
+    data = _view(settings)["data"]
+    return data, {item["id"].removeprefix("own:"): item for item in data["items"] if item["list"] == "own"}
+
+
+def test_a_notice_item_goes_in_only_switched_on_with_its_evidence_over_a_passed_table(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    _passed_notices(settings)
+    (settings.runtime_root / "data/u0/proof_of_item.json").write_text("{}")
+    for switch, evidence, said in ((True, "u0/proof_of_item.json", "in"), (False, None, "waiting"), (True, None, "waiting"),
+                                   (True, "u0/none.json", "waiting"), (False, "u0/proof_of_item.json", "out")):
+        _switched(settings, inquiry={"on": switch, "evidence": evidence, "why": "原因"})
+        item = _own(settings)[1]["inquiry"]
+        assert (item["now"], item["whyZh"]) == (said, "原因" if said == "out" else ""), (switch, evidence)
+
+
+def test_the_four_notice_items_out_leave_nothing_waiting_and_carry_their_reason(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    notes = json.loads(model_inputs.NOTES.read_text(encoding="utf-8"))
+    why = next(iter(notes["why"]))
+    _switched(settings, **{name: {"on": False, "why": why, "evidence": "u0/notice_index/v2/vendor_check.json"} for name in model_inputs._NOTICE_ITEMS})
+    data, items = _own(settings)
+    assert {(items[name]["now"], items[name]["whyZh"], items[name]["whyEn"]) for name in model_inputs._NOTICE_ITEMS} == {("out", *notes["why"][why])}
+    progress = data["progress"]
+    assert (progress["noticeItems"], progress["noticeOut"]) == (0, 4)
+
+
+def test_every_reason_of_an_item_that_is_out_has_plain_words_without_a_study_number() -> None:
+    said = json.loads((ROOT / model_inputs.TAKES_PART).read_text(encoding="utf-8"))["items"]
+    plain = json.loads(model_inputs.NOTES.read_text(encoding="utf-8"))["why"]
+    for name, one in said.items():
+        if one["on"] is False and one["evidence"]:
+            assert one["why"] in plain, name
+    assert not re.search(r"[A-Z]+_C\d+", json.dumps(list(plain.values()), ensure_ascii=False))
+
+
+def test_the_switch_decides_for_a_holder_item_too(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    table = settings.runtime_root / "data/u0/fundamentals/holders_v5/holders.parquet"
+    table.parent.mkdir(parents=True)
+    table.write_bytes(b"h")
+    evidence = settings.runtime_root / "data/u0/alpha_c37/holder_items_gates.json"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text(json.dumps({"table": {"sha256": _sha(b"h")}, "items": {"report_earlier": {"passed": True}}}))
+    for one, said in (({"on": True}, "in"), ({"on": False, "evidence": None}, "waiting"), ({"on": False, "evidence": "u0/x.json"}, "out")):
+        _switched(settings, report_earlier=one)
+        assert _own(settings)[1]["report_earlier"]["now"] == said, one
+
+
+def test_an_array_that_cannot_be_read_does_not_bring_back_the_older_build() -> None:
+    states = {"v2": "cannotRead", "v1": "checked"}
+    chosen = model_inputs._chosen([Path("v2"), Path("v1")], lambda folder: (states[folder.name], {}))
+    assert chosen[:2] == (Path("v2"), "cannotRead")
+
+
+def test_a_half_written_run_of_the_checks_makes_the_notices_unknown(empty_quant_ui_settings) -> None:
+    _passed_notices(empty_quant_ui_settings)
+    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "noticesPass"
+    (empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2/gates_abc.json").write_text('{"verdict": "BLO')
+    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "unreadable"
+
+
+def test_a_verdict_about_other_gates_of_the_same_name_does_not_pass(empty_quant_ui_settings) -> None:
+    _passed_notices(empty_quant_ui_settings, named="0" * 64)
+    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "otherVersion"
+
+
+def test_the_panel_without_a_whole_manifest_says_so(empty_quant_ui_settings) -> None:
+    folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
+    folder.mkdir(parents=True)
+    (folder / "execution_panel.parquet").write_bytes(b"days")
+    (folder / "quality_certificate.json").write_text(json.dumps({"granted": True, "source_commit": "abc"}))
+    for manifest in (None, '{"source_commit": "ab', '{"source_commit": "abc"}'):
+        if manifest is not None:
+            (folder / "execution_panel_manifest.json").write_text(manifest)
+        assert _tables(empty_quant_ui_settings)["panel"]["unmet"] == "manifest", manifest
