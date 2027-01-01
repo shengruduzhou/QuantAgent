@@ -19,8 +19,9 @@ export function countLine(conditions: Array<{ passed: boolean | null }>): string
 /** Section 12 of the registration: where the price-step correction would make the verdict worse, or cannot be read or quoted,
  * the verdict is not to be quoted by itself. Null where nothing of that kind is known. */
 export function doNotQuoteAlone(result: Published | null | undefined): string | null {
-  const found = result?.priceSteps;
-  if (!found) return null;
+  if (!result) return null;
+  const found = result.priceSteps;
+  if (!found) return t("股价调整的更正还没有算，这个结论先不要单独引用。");
   if (found.state === "unreadable") return t("股价调整更正的记录读不了，这个结论不能单独引用。");
   if (found.correction === null) return t("股价调整的更正现在不能引用，这个结论不能单独引用。");
   return found.worse ? t("按股价调整更正算，结论会变差，不能单独引用。") : null;

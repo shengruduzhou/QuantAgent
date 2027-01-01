@@ -154,7 +154,7 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
   const plain = plainDifference(run, control);
   // A round of the factor study is judged on two things: its interval on this figure, its goal of 10 on the yearly growth.
   const two = run.preregistration?.criteria?.some(({ id }) => id === "growth_10_above");
-  const against = control ? (two ? t("对照 {0}。区间条件看这个数，10 点目标看两个年化收益之差", formatPercent(control.annualReturn)) : t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn))) : undefined;
+  const against = control ? (two ? t("对照 {0}。区间条件看上面的“每年多”，10 点目标看两个年化收益之差", formatPercent(control.annualReturn)) : t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn))) : undefined;
   const orders = run.tradeCount === null ? "" : t("{0} 笔交易", formatNumber(run.tradeCount, 0));
   return (
     <>

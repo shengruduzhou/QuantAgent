@@ -17,11 +17,12 @@ afterEach(() => {
 const question = { id: "ALPHA_C37", kind: "edge", question: "混合模型能多赚多少？", status: "preparing", result: null, registration: null, backtestId: null };
 const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
 
-function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model", result = null, answer = null, excess = undefined, expected = undefined }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string; result?: ModelResult | null; answer?: string | null; excess?: { point: number; low: number; high: number }; expected?: string } = {}): void {
+function open({ inputs = INPUTS, issues = [], status = "preparing", path = "/factors?view=model", result = null, answer = null, excess = undefined, expected = undefined }: { inputs?: ModelInputs; issues?: unknown[]; status?: string; path?: string; result?: ModelResult | null | "never" | "fails"; answer?: string | null; excess?: { point: number; low: number; high: number }; expected?: string } = {}): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const data = url.includes("/factors/model-inputs") ? inputs : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [{ ...question, status, result: answer, excess, expected }] } : undefined;
-    if (data === undefined) return new Promise<Response>(() => undefined);
+    if (data === undefined || data === "never") return new Promise<Response>(() => undefined);
+    if (data === "fails") return new Response("{}", { status: 503 });
     return new Response(JSON.stringify({ status: "ready", data, issues: url.includes("model-inputs") ? issues : [] }), { headers: { "Content-Type": "application/json" } });
   }));
   vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
@@ -339,14 +340,14 @@ const ALWAYS = ["这不是独立的证实：检验用的这些年份，以前的
 test("an effective result is read whole: the goal first, both books, the period, the interval, every part with its interval", async () => {
   const text = await section(JUDGED);
   for (const said of [...ALWAYS, "目标：没有达到。", "达到目标要满足 16 项条件：达到 13 项，没有达到 3 项。", "模型 18.10%，可交易股票的等权组合 11.60%。", "扣除成本后比对照高 6.50 个百分点（这个差没有算区间）。", "目标要求高出 10 个百分点。", "下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。", "你现在不用做什么。",
-    "每年 +7 个百分点，95% 区间 +2 到 +12。", "模型 41.20%，等权组合 46.80%。", "31.40%，上限 30%，没有达到", "目标按两个年化增长率之差判断。", "界线 +3", "3 是事先写下的界线：只有整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。",
+    "每年 +7 个百分点，95% 区间 +2 到 +12。", "模型 41.20%，等权组合 46.80%。", "31.40%，上限 30%，没有达到", "目标里的 10 个百分点按两个年化增长率之差判断。", "界线 +3", "3 是事先写下的界线：只有下限不高于 0、而且整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。",
     "−4 到 +0.50区间含零：看不出有没有", "+1 到 +5", "收益从哪里来（风格和市值）还没有算出来。", "有效，但没有全部达标。"]) expect(text).toContain(said);
   expect(screen.getByRole("figure").textContent).not.toContain("目标");
   expect(screen.getByText("16 项条件逐项").closest("details")!.open).toBe(true);
   const conditions = within(screen.getByText("16 项条件逐项").closest("details")!).getAllByRole("listitem").map((item) => item.textContent);
   expect(conditions).toHaveLength(16);
   expect(conditions.slice(0, 3)).toEqual(["增长多 10：没有达到（差得远）", "条件13：没有达到（差得远）", "条件14：没有达到（差得远）"]);
-  expect(text).not.toContain("这里区间跨过了 0");
+  expect(text).not.toContain("这里区间的下限不高于 0");
   expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交与资金、持有人、公告", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);
   expect(screen.getByRole("link", { name: /在回测页看完整记录/ }).getAttribute("href")).toBe("/backtests?run=backtest-1");
   expect(text).not.toContain("还没有用任何收益检验过它");
@@ -354,11 +355,11 @@ test("an effective result is read whole: the goal first, both books, the period,
 
 const GROWN_MISSED = ALL_HOLD.map((one) => (one.id === "c0" ? { ...one, passed: false } : one));
 test.each([
-  ["reached", { verdict: "PASS", standing: "passed" as const, conditions: ALL_HOLD }, ["目标：达到。", "达到 16 项，没有达到 0 项。", "下一步：把模型冻结（以后不再改动），再用 2013 到 2018 年独立检验一次，只做这一次。不动用资金。"]],
+  ["reached", { verdict: "PASS", standing: "passed" as const, conditions: ALL_HOLD }, ["目标：达到。", "达到 16 项，没有达到 0 项。", "下一步：把模型冻结（以后不再改动），再用 2013 到 2018 年的数据反向检验一次，只做这一次；通过也不算独立证实。不动用资金。"]],
   ["effective with every governance condition met", { conditions: ALL_HOLD.map((one) => (one.id === "growth_10_above" ? { ...one, passed: false } : one)) }, ["目标：没有达到。", "达到 15 项，没有达到 1 项。", "下一步：把模型冻结"]],
   ["effective with a condition missed", { conditions: GROWN_MISSED }, ["目标：没有达到。", "下一步：不冻结、不交易；登记一本只记录的纸面账"]],
   ["cannot tell", { inconclusive: true, verdict: "FAIL", standing: "failed" as const, excess: { point: 2, low: -1, high: 5 } },
-    ["下一步：不冻结（不定为候选）、不交易；方向保持开放，研究按事先排好的顺序继续。", "这里区间跨过了 0，也没有整条落在 3 以下，所以无法判定。", "未通过，无法判定"]],
+    ["下一步：不冻结（不定为候选）、不交易；方向保持开放，研究按事先排好的顺序继续。", "这里区间的下限不高于 0，也没有整条落在 3 以下，所以无法判定。", "未通过，无法判定"]],
   ["closed", { verdict: "FAIL", standing: "failed" as const, excess: { point: -1, low: -4, high: 2 } }, ["每年 −1 个百分点，95% 区间 −4 到 +2。", "下一步：不冻结、不交易；同样的配置不再重跑。"]],
 ])("the verdict %s is said for what it is, with what comes next", async (_name, change, said) => {
   const text = await section({ ...JUDGED, ...change } as ModelResult);
@@ -391,7 +392,7 @@ test("what the record lacks is said to be lacking", async () => {
 });
 
 test.each([
-  [null, "还有一项检查没做完：两个数据来源对部分股价调整不一致，它对结论的影响还没算。"],
+  [null, "股价调整的更正还没有算，这个结论先不要单独引用。"],
   [{ state: "unreadable" as const }, "股价调整更正的记录读不了或被改过，上面的结论不能单独引用。"],
   [{ state: "checked" as const, correction: null, worse: null }, "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。"],
   [{ state: "checked" as const, correction: -3, worse: "CANNOT TELL" as const }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 −3 个百分点，结论会变成较差的“无法判定”。上面的结论不能单独引用。"],
@@ -486,7 +487,7 @@ test("while files are being checked no count is given that may be too low", asyn
 
 const shown = { ...JUDGED, excess: { point: 3.12, low: -2.35, high: 8.61 }, priceSteps: null } as Extract<ModelResult, { state: "published" }>;
 test.each([
-  ["missed", shown, ["目标没有达到。", "扣除成本后每年比等权组合多 3.12 个百分点（95% 区间 −2.35 到 +8.61），2019-01 至 2025-08。", "最大跌幅 41.20%。"]],
+  ["missed", shown, ["目标没有达到：16 项条件里有 3 项没有达到。", "扣除成本后每年比等权组合多 3.12 个百分点（95% 区间 −2.35 到 +8.61），2019-01 至 2025-08。", "最大跌幅 41.20%。"]],
   ["reached", { ...shown, conditions: ALL_HOLD }, ["目标达到。"]],
   ["less", { ...shown, excess: { point: -1.5, low: -4, high: 1 } }, ["扣除成本后每年比等权组合少 1.50 个百分点（95% 区间 −4 到 +1），2019-01 至 2025-08。"]],
   ["worse with the correction", { ...shown, priceSteps: { state: "checked", correction: -3, worse: "CANNOT TELL" } }, ["按股价调整更正算，结论会变差，不能单独引用。"]],
@@ -503,4 +504,39 @@ test("while the test runs the line and the model page say when its verdict is du
   cleanup();
   open({ path: "/", status: "running", expected: "2027-01-02" });
   expect(await screen.findByText("检验正在运行，预计 2027-01-02 出结论。")).toBeTruthy();
+});
+
+const NOT_COMPUTED = "股价调整的更正还没有算，这个结论先不要单独引用。";
+test.each([
+  ["not computed yet", null, NOT_COMPUTED],
+  ["not to be quoted", { state: "checked" as const, correction: null, worse: null }, "股价调整的更正现在不能引用，这个结论不能单独引用。"],
+  ["unreadable", { state: "unreadable" as const }, "股价调整更正的记录读不了，这个结论不能单独引用。"],
+])("the line of the start page warns when the correction is %s", async (_name, priceSteps, said) => {
+  open({ path: "/", status: "effective", result: { ...shown, priceSteps } });
+  expect((await screen.findByText(said)).closest(".ops-hybrid")).toBeTruthy();
+});
+
+test("the model page says once that the correction is not computed yet", async () => {
+  await section({ ...JUDGED, priceSteps: null } as ModelResult);
+  expect(screen.getAllByText(NOT_COMPUTED)).toHaveLength(1);
+});
+
+test("the line of the start page does not say a test is running while the result is still being read", async () => {
+  open({ path: "/", status: "running", result: "never" });
+  await new Promise((done) => setTimeout(done, 200));          // the register has answered by now, the result has not
+  expect(screen.queryByText(/正在运行/)).toBeNull();
+});
+
+test.each([
+  ["an unreadable result", { state: "unreadable" as const, sourcePath: "runtime/research/ALPHA_C37" }, "结果已经发布，但读不了或被改过，不显示数字。"],
+  ["an answer that failed", "fails" as const, "读不到检验结果。"],
+])("the line of the start page says %s, not that it is waiting", async (_name, result, said) => {
+  open({ path: "/", status: "running", result });
+  expect((await screen.findByText(said)).closest("p")!.textContent).not.toContain("正在运行");
+});
+
+test("a goal nobody could judge is not said to be missed on the start page", async () => {
+  open({ path: "/", status: "effective", result: { ...shown, conditions: ALL_HOLD.map((one, at) => (at === 2 ? { ...one, passed: null } : one)) } as ModelResult });
+  const line = (await screen.findByText("目标达没达到，记录里判不出来。")).closest("p")!.textContent!;
+  expect(line).not.toContain("目标没有达到");
 });

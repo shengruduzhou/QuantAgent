@@ -292,7 +292,7 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   // The figure is the registered measure: the goal has no mark on it, and is said to be judged otherwise.
   expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63");
   expect(within(region).getByRole("figure")).not.toHaveTextContent("目标");
-  expect(region).toHaveTextContent("每年 10 个百分点的目标按两个年化收益之差判断，不看这个数。");
+  expect(region).toHaveTextContent("目标里“每年多 10 个百分点”这一项，按两个年化收益之差判断，不看这个数。");
   expect(region).not.toHaveTextContent("这次的对照");
 });
 

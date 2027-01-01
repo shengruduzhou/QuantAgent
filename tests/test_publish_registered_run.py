@@ -790,7 +790,7 @@ def test_a_verdict_without_a_contribution_gives_no_figure(home: Path) -> None:
     assert result(home) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}
 
 
-@pytest.mark.parametrize("missed, growth, said", [(1, False, "不能进入下一步的独立检验"), (1, True, "不能进入下一步的独立检验"), (0, False, "按事先登记的规则定")])
+@pytest.mark.parametrize("missed, growth, said", [(1, False, "不能进入下一步的反向检验"), (1, True, "不能进入下一步的反向检验"), (0, False, "按事先登记的规则定")])
 def test_the_sentence_of_an_effective_result_follows_the_conditions_it_missed(home: Path, missed: int, growth: bool, said: str) -> None:
     def change(found: dict) -> None:
         found["gates"] = {name: {**gate, "pass": at >= missed} for at, (name, gate) in enumerate(found["gates"].items())}
@@ -916,7 +916,8 @@ def test_a_manifest_left_half_written_by_a_stopped_program_stands_in_no_one_s_wa
     (lambda found: found.pop(NEWEST), "0 entries"),
     (lambda found: found.pop(publish.CONTRIBUTIONS), "no_company: estimate"),
     (lambda found: found[publish.CONTRIBUTIONS]["no_nets"].update(estimate=float("nan")), "no_nets: estimate"),
-], ids=["excess-null", "excess-missing", "gap-null", "gap-missing", "limits-missing", "kept-missing", "newest-null", "newest-missing", "parts-missing", "part-nan"])
+    (lambda found: found[publish.LESS_FIRST].update(high=None), publish.LESS_FIRST + ": high"),
+], ids=["excess-null", "excess-missing", "gap-null", "gap-missing", "limits-missing", "kept-missing", "newest-null", "newest-missing", "parts-missing", "part-nan", "first-round-null"])
 def test_a_figure_the_page_needs_and_has_not_is_refused_and_nothing_is_written(home: Path, capsys, break_it, field: str) -> None:
     hybrid(home, break_it)
     with pytest.raises(SystemExit) as stopped:
@@ -1031,3 +1032,14 @@ def test_the_names_of_the_studies_are_read_in_english_too(home: Path) -> None:
     publish.main(["ALPHA_C37"])
     said = json.loads(translate_json(json.dumps({"earlier": result(home)["earlier"]}).encode()))
     assert [row["title"] for row in said["earlier"]] == ["Factor study, round one", "Factor study, round two", "The test of trading in the morning", "Retrained on morning trading"]
+
+
+def test_a_withdrawn_run_gives_the_model_page_no_figure(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    settings = ApiSettings(project_root=home.parent, runtime_root=home, cache_root=home / "cache", jobs_root=home / "jobs").ensure()
+    backtests = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings))
+    assert published_result(backtests)["state"] == "published"
+    listed = backtests.list
+    backtests.list = lambda: [{**row, "standing": "withdrawn"} for row in listed()]          # every check of the files still holds
+    assert published_result(backtests) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}

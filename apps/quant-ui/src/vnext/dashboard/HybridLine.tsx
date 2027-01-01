@@ -24,7 +24,7 @@ function published(result: Extract<ModelResult, { state: "published" }>): string
   const goal = reached(result.conditions);
   const { excess, start, end, model } = result;
   return [
-    goal === null ? t("目标达没达到，记录里判不出来。") : goal ? t("目标达到。") : t("目标没有达到。"),
+    goal === null ? t("目标达没达到，记录里判不出来。") : goal ? t("目标达到。") : t("目标没有达到：{0} 项条件里有 {1} 项没有达到。", result.conditions.length, result.conditions.filter(({ passed }) => passed === false).length),
     start && end ? t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}），{3} 至 {4}。", moreOrLess(excess.point), points(excess.low), points(excess.high), start.slice(0, 7), end.slice(0, 7))
       : t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}），检验区间没有记录。", moreOrLess(excess.point), points(excess.low), points(excess.high)),
     model.fall === null ? t("最大跌幅没有记录。") : t("最大跌幅 {0}。", formatPercent(model.fall)),

@@ -7,7 +7,7 @@ export interface Excess { point: number; low: number; high: number }
 export const points = (value: number): string => signed(value, Number.isInteger(value) ? 0 : 2);
 
 /** Said where the goal would otherwise be read off the interval's figure: the two are measured differently, so the goal has no mark on it. */
-export const goalSentence = (goal: number): string => t("每年 {0} 个百分点的目标按两个年化收益之差判断，不看这个数。", points(goal).replace("+", ""));
+export const goalSentence = (goal: number): string => t("目标里“每年多 {0} 个百分点”这一项，按两个年化收益之差判断，不看这个数。", points(goal).replace("+", ""));
 
 /** The measured yearly excess return over an equal-weight portfolio, its 95% interval, zero and, where given, the least difference that matters, on one scale. */
 export function GoalInterval({ excess, least }: { excess: Excess; least?: number }): JSX.Element {

@@ -46,7 +46,7 @@ const cameTo = (word: string): string => CAME_TO[word] ?? t("{0}（本页不认�
 function nextStep(result: Published): string {
   const rules = result.conditions.filter(({ id }) => !["lower_end_95_above_0", "growth_10_above"].includes(id));
   const step = result.verdict === "PASS" || (result.verdict === "EFFECTIVE" && rules.length > 0 && rules.every(({ passed }) => passed === true))
-    ? t("下一步：把模型冻结（以后不再改动），再用 2013 到 2018 年独立检验一次，只做这一次。不动用资金。")
+    ? t("下一步：把模型冻结（以后不再改动），再用 2013 到 2018 年的数据反向检验一次，只做这一次；通过也不算独立证实。不动用资金。")
     : result.verdict === "EFFECTIVE" ? t("下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。")
       : result.inconclusive ? t("下一步：不冻结（不定为候选）、不交易；方向保持开放，研究按事先排好的顺序继续。")
         : t("下一步：不冻结、不交易；同样的配置不再重跑。");
@@ -175,7 +175,7 @@ function WhereFrom({ found }: { found: Published["whereFrom"] }): JSX.Element {
 
 /** Published with the verdict, as the registration demands; where it would make the verdict worse, the verdict is not to be quoted alone. */
 function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element {
-  if (!found) return <p>{t("还有一项检查没做完：两个数据来源对部分股价调整不一致，它对结论的影响还没算。")}</p>;
+  if (!found) return <p><strong>{t("股价调整的更正还没有算，这个结论先不要单独引用。")}</strong></p>;
   if (found.state === "unreadable") return <p><strong>{t("股价调整更正的记录读不了或被改过，上面的结论不能单独引用。")}</strong></p>;
   if (found.correction === null) return <p><strong>{t("股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。")}</strong></p>;
   return found.worse ? (
@@ -197,10 +197,10 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
       <p>{t("这些数字的性质：{0}。", trustLabel(result.trustClass))}{" "}{t("没有用真钱。")}</p>
       <Caveats result={result} />
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
-      <p>{t("目标按两个年化增长率之差判断。下面用的是登记的算法（{0}），数值不一样，所以条上不画目标。", result.measure ?? t("没有记录"))}</p>
+      <p>{t("目标里的 10 个百分点按两个年化增长率之差判断。下面用的是登记的算法（{0}），数值不一样，所以条上不画目标。", result.measure ?? t("没有记录"))}</p>
       <GoalInterval excess={excess} least={result.least} />
-      <p className="atlas-note">{t("{0} 是事先写下的界线：只有整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。", String(result.least))}
-        {result.inconclusive ? <>{" "}{t("这里区间跨过了 0，也没有整条落在 {0} 以下，所以无法判定。", String(result.least))}</> : null}</p>
+      <p className="atlas-note">{t("{0} 是事先写下的界线：只有下限不高于 0、而且整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。", String(result.least))}
+        {result.inconclusive ? <>{" "}{t("这里区间的下限不高于 0，也没有整条落在 {0} 以下，所以无法判定。", String(result.least))}</> : null}</p>
       <Conditions conditions={result.conditions} />
       <p><Link className="ops-link" to={`/backtests?run=${result.backtestId}`}>{tx("在回测页看完整记录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>
       <h3>{t("每一部分多带来了多少")}</h3>

@@ -27,11 +27,11 @@ function Location(): JSX.Element {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function open(runs: BacktestSummary[] | null, search = "", provenance?: ApiResponse<unknown>["provenance"]): ReturnType<typeof vi.fn> {
+function open(runs: BacktestSummary[] | null, search = "", provenance?: ApiResponse<unknown>["provenance"], hybrid: unknown = null): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
-    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [], provenance }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
+    const data = url.includes("/factors/model-result") ? hybrid : url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
+    return new Response(data === null && !url.includes("/factors/model-result") ? "{}" : JSON.stringify({ status: "ready", data, issues: [], provenance }), { status: data === null && !url.includes("/factors/model-result") ? 503 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -204,7 +204,7 @@ test("the verdict leads: its words, the interval against 0 and the goal, and the
   const verdict = await screen.findByRole("region", { name: "结论" });
   await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63"));
   expect(within(verdict).getByRole("figure")).not.toHaveTextContent("目标");
-  expect(verdict).toHaveTextContent("每年 10 个百分点的目标按两个年化收益之差判断，不看这个数。");
+  expect(verdict).toHaveTextContent("目标里“每年多 10 个百分点”这一项，按两个年化收益之差判断，不看这个数。");
   expect(verdict).toHaveTextContent(`未通过，无法判定${QUESTION}比等权对照每年 +2.26 个百分点，95% 区间 −6.90 到 +10.63。区间包含 0：数据无法判定有没有超额，不等于证明了没有。`);
   expect(within(verdict).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
     "没达到超额下限高于 0+2.26 个百分点，95% 区间 −6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);
@@ -262,9 +262,19 @@ test("an unreadable catalogue is an error, not an empty one", async () => {
 });
 
 test("a run judged on the yearly difference itself is not said to leave the goal to something else; sixteen conditions are counted", async () => {
-  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, measure: null, criteria: [
+  const fetched = open([control, { ...strategy, preregistration: { ...strategy.preregistration!, measure: null, criteria: [
     { id: "growth_10_above", label: "增长多 10", passed: false, measured: "差" }, { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "4" }] } }]);
   const verdict = await screen.findByRole("region", { name: "结论" });
   expect(verdict).toHaveTextContent("达到目标要满足 2 项条件：达到 1 项，没有达到 1 项。");
+  await waitFor(() => expect(fetched.mock.results.length).toBeGreaterThan(1));
+  await act(() => new Promise((done) => setTimeout(done, 400)));          // the register has answered: the goal is known to the page
   expect(verdict).not.toHaveTextContent("不看这个数");
+});
+
+test.each([
+  ["not computed yet", null, "股价调整的更正还没有算，这个结论先不要单独引用。"],
+  ["unreadable", { state: "unreadable" }, "股价调整更正的记录读不了，这个结论不能单独引用。"],
+])("the verdict of the hybrid is not quoted alone where the correction is %s", async (_name, priceSteps, said) => {
+  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, experiment: "ALPHA_C37" } }], "", undefined, { state: "published", priceSteps });
+  expect(await within(await screen.findByRole("region", { name: "结论" })).findByText(said)).toBeInTheDocument();
 });

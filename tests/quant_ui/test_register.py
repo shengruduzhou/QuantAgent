@@ -141,3 +141,11 @@ def test_a_question_leads_to_the_newest_backtest_that_answered_it(quant_ui_setti
 def test_the_studies_a_page_names_have_their_names(real) -> None:
     names = {row["id"]: row["name"] for row in real["questions"] if "name" in row}
     assert {"E1_ECON_C32", "FUND_C33", "ALPHA_C33", "ALPHA_C34", "ALPHA_C35", "ALPHA_C37"} <= set(names) and len(set(names.values())) == len(names)
+
+
+def test_the_short_name_goes_out_as_the_title_which_is_translated(quant_ui_settings: ApiSettings) -> None:
+    path = quant_ui_settings.project_root / REGISTER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"questions": [{"id": "A", "name": "混合模型"}, {"id": "B"}]}), encoding="utf-8")
+    rows = RegisterService(quant_ui_settings, NO_BACKTESTS).view()["questions"]
+    assert [row["title"] for row in rows] == ["混合模型", None]
