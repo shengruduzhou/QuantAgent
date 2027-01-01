@@ -183,7 +183,7 @@ def script(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "AFTER_A_FAILURE", 0)
     monkeypatch.setattr(module, "HOST_LOCK", tmp_path / "host.lock")
-    days = SESSIONS.append(pd.DatetimeIndex(["2025-12-31"]))
+    days = SESSIONS.append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
 
     def run(*words, vendor=None):
@@ -315,11 +315,15 @@ def test_an_answer_comes_from_the_host_that_was_asked_and_has_a_limit(script, mo
 
 
 @pytest.fixture
-def closed(script, monkeypatch):
+def closed(script, monkeypatch, tmp_path):
     """Everything from 2024-10-09 is quarantined; what the access log is given is kept here."""
     window, log = SimpleNamespace(start=pd.Timestamp("2024-10-09"), end=pd.Timestamp("2027-12-31"), reason="a holdout", evidence="a file"), []
     monkeypatch.setattr(script, "check_window", lambda start, end: window if pd.Timestamp(end) >= window.start else None)
-    monkeypatch.setattr(script, "log_access", lambda *what, **how: log.append((*what[1:], how["trust_class"])) or {"reason": what[1]})
+    def written_down(window, reason, start, end, *, log_path, trust_class):
+        assert log_path.is_absolute() and log_path.parent.is_dir()                   # never the project's log of evaluations
+        log.append((reason, start, end, trust_class, log_path.relative_to(tmp_path).as_posix()))
+        return {"reason": reason}
+    monkeypatch.setattr(script, "log_access", written_down)
     return log
 
 
@@ -327,13 +331,45 @@ PERIOD = ("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-09")
 
 
 @pytest.mark.parametrize("more", [(), ("--allow-quarantined", ""), ("--allow-quarantined", "  ")])
-@pytest.mark.parametrize("what", ["fetch", "build", "check"])
-def test_a_quarantined_window_stays_shut_without_a_reason(script, closed, tmp_path, what, more, capsys):
+@pytest.mark.parametrize(("what", "words"), [("fetch", PERIOD), ("build", PERIOD), ("check", PERIOD), ("again", PERIOD), ("evening", ("--day", "2024-10-09")),
+                                             ("evening", ("--day", "2025-12-31"))])      # the last one looks back from behind the edge
+def test_a_quarantined_window_stays_shut_without_a_reason(script, closed, tmp_path, monkeypatch, what, words, more, capsys):
+    days = pd.bdate_range("2024-09-02", "2024-10-31").append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
+    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    if words[-1] == "2025-12-31":                                                        # a window that ended the day before the session
+        monkeypatch.setattr(script, "check_window", lambda start, end, shut=script.check_window("2024-10-09", "2024-10-09"):
+                            shut if pd.Timestamp(start) <= pd.Timestamp("2025-12-30") else None)
     vendor = Vendor([])
     with pytest.raises(SystemExit) as refused:
-        script.run(what, "--allow-network", *PERIOD, *more, vendor=vendor)
-    assert refused.value.code == 2 and not vendor.asked and not closed and not (tmp_path / "raw").exists()
+        script.run(what, "--allow-network", *words, *more, "--out", str(tmp_path / "out"), vendor=vendor)
+    assert refused.value.code == 2 and not vendor.asked and not closed and not (tmp_path / "raw").exists() and not (tmp_path / "out").exists()
     assert "QUARANTINE VIOLATION" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("what", ["fetch", "again", "evening"])
+def test_the_access_is_written_down_before_the_first_question(script, closed, tmp_path, what):
+    days = pd.bdate_range("2024-09-02", "2024-10-31").append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
+    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    script.store(script.answer_path(tmp_path / "raw", "holders", ("2024-09-30", "2024-09-30")), [_notice("2024-09-30")], "holders")
+    script.store(script.answer_path(tmp_path / "raw", "holders", ("2024-10-01", "2024-10-09")), [_notice("2024-10-08")], "holders")
+    seen = []
+
+    class Watching(Vendor):
+        def get_json(self, url, params=None):
+            seen.append(len(closed))
+            return super().get_json(url, params)
+    words = ("--day", "2024-10-09", "--table", "holders") if what == "evening" else PERIOD if what == "again" else ("--table", "holders", "--start", "2024-09-30", "--end", "2024-11-01")
+    script.run(what, "--allow-network", *words, "--allow-quarantined", "inputs", "--out", str(tmp_path / "out"), vendor=Watching([_notice("2024-10-08")]))
+    assert seen and set(seen) == {1} and closed[0][4] == ("raw/access_log.jsonl" if what == "fetch" else "out/access_log.jsonl")
+
+
+def test_the_record_lies_beside_the_answers_and_not_in_the_projects_log(script, tmp_path, monkeypatch):
+    window = SimpleNamespace(start=pd.Timestamp("2024-10-09"), end=pd.Timestamp("2027-12-31"), reason="a holdout", evidence="a file")
+    monkeypatch.setattr(script, "check_window", lambda start, end: window)
+    vendor = Vendor([_notice("2024-10-08")])
+    assert script.run("fetch", "--allow-network", *PERIOD, "--allow-quarantined", "inputs", vendor=vendor) == 0      # a write into the repository fails the test
+    (line,) = (tmp_path / "raw/access_log.jsonl").read_text().splitlines()
+    assert json.loads(line)["reason"] == "inputs" and json.loads(line)["requested_window"] == ["2024-09-30", "2024-10-09"]
 
 
 def _notice(day, code="600519", **more):
@@ -347,8 +383,8 @@ def test_with_a_reason_it_is_fetched_and_built_and_the_access_is_written_down(sc
         script.run("fetch", *PERIOD, "--allow-quarantined", "inputs", vendor=vendor)         # the network is another question
     assert not closed
     assert script.run("fetch", "--allow-network", *PERIOD, "--allow-quarantined", " inputs ", vendor=vendor) == 0
-    assert closed == [("inputs", "2024-09-30", "2024-10-09", "input_collection_no_evaluation")]
-    assert script.run("build", *PERIOD, "--allow-quarantined", "inputs", "--out", str(tmp_path / "v1")) == 0 and len(closed) == 2
+    assert closed == [("inputs", "2024-09-30", "2024-10-09", "input_collection_no_evaluation", "raw/access_log.jsonl")]
+    assert script.run("build", *PERIOD, "--allow-quarantined", "inputs", "--out", str(tmp_path / "v1")) == 0 and [one[4] for one in closed] == ["raw/access_log.jsonl", "v1/access_log.jsonl"]
     assert len(pd.read_parquet(tmp_path / "v1/holders.parquet")) == 2
     assert json.loads((tmp_path / "v1/holders_manifest.json").read_text())["extra"]["quarantine_access"] == {"reason": "inputs"}
     clean = ("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-08")
@@ -383,7 +419,7 @@ def test_a_check_inside_a_quarantined_window_takes_its_prices_from_the_named_tab
         script.run("check", *period, "--panel", str(panel), "--panel", str(panel))
 
 
-@pytest.mark.parametrize(("error", "asked"), [("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
+@pytest.mark.parametrize(("error", "asked"), [("HTTP 401", 1), ("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 501", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
 def test_a_refusal_ends_the_run_at_once_and_other_failures_after_three(script, error, asked):
     class Refusing(Vendor):
         def get_json(self, url, params=None):
@@ -449,7 +485,7 @@ def _evening_rows(name, day, codes=SIXTY):
 
 @pytest.fixture
 def tonight(script, tmp_path, monkeypatch):
-    pd.DataFrame({"trade_date": EVENING.append(pd.DatetimeIndex(["2025-12-31"])), "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    pd.DataFrame({"trade_date": EVENING.append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"])), "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
 
     def run(rows, at="2024-10-11 21:30:05", table=(), day=LAST, serve=lambda answer, asked: answer):
         tables = {TABLES[name].report: found for name, found in rows.items()}
@@ -663,3 +699,11 @@ def test_one_process_at_a_time_asks_the_vendor_whatever_it_writes_to(script, tmp
         assert script.run(*words, str(tmp_path / "a"), vendor=vendor) == 73 and script.run(*words, str(tmp_path / "b"), vendor=vendor) == 73
         assert not vendor.asked
     assert script.run(*words, str(tmp_path / "b"), vendor=vendor) == 0
+
+
+def test_a_value_that_became_empty_or_appeared_is_a_change():
+    table = TABLES["holders"]
+    old, name = _notice("2024-10-08"), next(n for n in table.columns if n not in table.key and n != table.date)
+    for before, after in ((1.0, None), (None, 1.0)):
+        said = flow_tables.difference(table, [({"rows": [{**old, name: before}]}, {"rows": [{**old, name: after}]})])
+        assert said["changed"] == 1 and said["changed by column"] == {name: 1} and not said["added"] and not said["removed"]

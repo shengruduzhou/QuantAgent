@@ -6,7 +6,7 @@
   check    the data gates of ALPHA_C33 section 2 on a built folder: DIR/checks.json
   again    ask once more what --raw holds of a period (of margin twenty random sessions), store it under --out and count the
            rows that were added, removed or changed since: OUT/differences.json
-  evening  what the session --day needs: its rows and again those of the five sessions before, which may have come late.
+  evening  what the session --day needs: its rows and again those of the five sessions before (margin: six), which may have come late.
            OUT/<Beijing day of the retrieval>/, nothing overwritten. A status file says for each table whether the source
            has published these sessions; only then does "no row" mean "no event". Complete are all five tables or none; notices
            of large holders are marked provisional, because some of them are entered later
@@ -19,9 +19,10 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
 
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py evening --allow-network --day 2025-08-27 --out runtime/data/u0/flows/_raw_present/evenings
 
-Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason, which goes to the
-access log. An entry there that touches the blinded window holds up its registered first read (fresh_blind_status.py). Exit
-codes: 2 refused, 4 incomplete, a gate that did not pass or a day that is not published yet, 73 another run is fetching.
+Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
+written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
+project's own log: that one counts evaluations of the blinded period, and nothing is evaluated here. Exit
+codes: 2 refused, 4 incomplete, a gate that did not pass or a day that is not published yet, 73 another run asks the vendor.
 """
 from __future__ import annotations
 
@@ -65,6 +66,7 @@ SHANGHAI_PAUSE = 3.0                             # seconds between two files of 
 HOST_LOCK = Path(tempfile.gettempdir()) / "quantagent-datacenter-web.eastmoney.com.lock"
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
+ACCESS = "access_log.jsonl"
 #: sessions of margin that ``again`` asks for, and the sessions before the day that ``evening`` asks for once more
 ASKED_AGAIN, LATE = 20, 5
 
@@ -312,7 +314,7 @@ def main() -> int:
     parser.add_argument("--panel", type=Path, action="append", help="check: daily rows (symbol, trade_date, close, amount) instead of "
                         "the certified panels, which are never read inside a quarantined window; may be given again")
     parser.add_argument("--allow-quarantined", metavar="REASON", help="fetch or build days of a quarantined window "
-                        "(configs/quarantined_windows.json); needs a reason, which the access log keeps. Inputs only, nothing is evaluated")
+                        f"(configs/quarantined_windows.json); needs a reason, kept in {ACCESS} beside what is written. Inputs only, nothing is evaluated")
     args = parser.parse_args()
     if (args.day is None) == (args.what == "evening") or (args.what != "evening" and None in (args.start, args.end)):
         parser.error("evening goes with --day, the others with --start and --end")
@@ -322,7 +324,7 @@ def main() -> int:
     if args.what == "evening":
         if pd.Timestamp(end) not in sessions:
             parser.error(f"{end} is no session")
-        start = f"{sessions[sessions.get_loc(pd.Timestamp(end)) - LATE].date()}"
+        start = f"{sessions[sessions.get_loc(pd.Timestamp(end)) - LATE - 1].date()}"
     hit, reason = check_window(start, end), (args.allow_quarantined or "").strip()
     if hit and not reason:
         parser.error(violation_message(start, end, hit))
@@ -343,9 +345,13 @@ def main() -> int:
         parser.error("check needs --panel for days of a quarantined window")
     if args.what == "build" and (args.out is None or args.out.exists()):
         parser.error("build needs --out, a folder that does not exist yet")
-    access = log_access(hit, reason, start, end, trust_class=INPUTS_ONLY) if hit else None
+
+    def written_down(folder: Path) -> dict | None:
+        """The access to a quarantined window, beside what the command writes."""
+        return log_access(hit, reason, start, end, log_path=(folder / ACCESS).resolve(), trust_class=INPUTS_ONLY) if hit else None
+
     if args.what == "check":
-        return check(args.out, args.data, args.raw, sessions, start, end, args.panel, access)
+        return check(args.out, args.data, args.raw, sessions, start, end, args.panel, written_down(args.out))
     if args.what == "build":
         paths = {name: [answer_path(args.raw, name, w) for w in sorted(windows(TABLES[name], sessions, start, end))]
                  for name in names}
@@ -355,6 +361,7 @@ def main() -> int:
             print(f"{len(missing)} answers are missing, e.g. {missing[0].parent.name}/{missing[0].name}; nothing is built")
             return 4
         args.out.mkdir(parents=True)
+        access = written_down(args.out)
         for name in names:
             build(name, paths[name], sessions, start, end, args.raw, args.out, access)
         return 0
@@ -366,6 +373,7 @@ def main() -> int:
         except BlockingIOError:
             print("another run is asking the vendor")
             return 73
+        written_down(target)
         if args.what == "evening":
             return evening(names, sessions, pd.Timestamp(end), args.out)
         if args.what == "again":
