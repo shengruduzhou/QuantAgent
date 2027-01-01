@@ -754,9 +754,12 @@ def test_wrong_calls(world, capsys, change, words):
     assert no.value.code == 2 and words in capsys.readouterr().err and world.steps == []
 
 
-def test_the_clock_of_the_tests_never_goes_with_the_real_folders(world, capsys):
+@pytest.mark.parametrize("option", ["--book", "--work", "--data"])
+def test_the_clock_of_the_tests_never_goes_with_the_real_folders(world, capsys, option):
+    """A folder of the test plays the real one, so that nothing happens to that even if the check is gone."""
+    world.monkeypatch.setattr(lists, "RUNTIME", world.at / "real")
     with pytest.raises(SystemExit) as no:
-        world.run("--book", str(lists.RUNTIME / lists.PLACE_OF_THE_BOOK))
+        world.run(option, str(world.at / "real/x"))
     assert no.value.code == 2 and "--now is for tests" in capsys.readouterr().err
 
 
