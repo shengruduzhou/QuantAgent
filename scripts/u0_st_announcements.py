@@ -41,6 +41,22 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 PAGE_SIZE = 30            # cninfo ignores larger values
+#: Answers that mean "not this machine" (555 is cninfo's own, 2026-12-30). Asking again makes that last
+#: longer: nothing is retried, the program ends with REFUSED_EXIT, and the next day's run asks again.
+REFUSALS = (403, 429, 555)
+REFUSED_EXIT = 77
+
+
+class SiteRefused(RuntimeError):
+    """The site answered that it does not serve this machine."""
+
+
+def answered(resp):
+    """The response of a request that cninfo served; SiteRefused or HTTPError otherwise."""
+    if resp.status_code in REFUSALS:
+        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {resp.status_code}")
+    resp.raise_for_status()
+    return resp
 
 
 def _months(start: str, end: str):
@@ -57,9 +73,9 @@ def _post(payload: dict, sleep: float, retries: int = 4) -> dict:
     for attempt in range(retries):
         time.sleep(sleep * (1 + 2 * attempt))
         try:
-            resp = requests.post(QUERY_URL, data=payload, headers=HEADERS, timeout=40)
-            resp.raise_for_status()
-            return resp.json()
+            return answered(requests.post(QUERY_URL, data=payload, headers=HEADERS, timeout=40)).json()
+        except SiteRefused:
+            raise
         except Exception as exc:  # noqa: BLE001 - recorded and retried
             err = f"{type(exc).__name__}: {str(exc)[:160]}"
     raise RuntimeError(f"cninfo query failed after {retries} attempts: {err}")
@@ -231,8 +247,7 @@ def cmd_pdf(args: argparse.Namespace) -> int:
         record = {"announcementId": row.announcementId, "url": url}
         try:
             time.sleep(args.sleep)
-            resp = requests.get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60)
-            resp.raise_for_status()
+            resp = answered(requests.get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60))
             record["sha256_16"] = hashlib.sha256(resp.content).hexdigest()[:16]
             record["bytes"] = len(resp.content)
             if str(row.adjunctType).upper() == "PDF" or resp.content[:4] == b"%PDF":
@@ -242,6 +257,8 @@ def cmd_pdf(args: argparse.Namespace) -> int:
             else:
                 record["text"] = _html_text(resp.content)
             fetched += 1
+        except SiteRefused:            # says nothing about this document: no record, or it would never be asked again
+            raise
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
             failed += 1
@@ -928,7 +945,11 @@ def main() -> int:
     pb.add_argument("--as-of", default=None)
     pb.set_defaults(func=cmd_publish)
     args = parser.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SiteRefused as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return REFUSED_EXIT
 
 
 if __name__ == "__main__":

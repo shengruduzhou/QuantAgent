@@ -13,13 +13,26 @@
 # failed crawl or publish aborts and leaves the previous table in place, whose
 # as-of date then stops short of new sessions, so the catch-up fails closed.
 # Exit 75: one of the four steps that ask a site failed; asking again later can
-# help. A failed build or publish will not go away by itself.
+# help. Exit 77: cninfo refuses this machine (HTTP 403, 429, 555), and was asked once;
+# asking again today would only make that last longer, and the supervisor does not.
+# A failed build or publish will not go away by itself.
+# Whatever ends this script short of a kill -9, the log says so and with which code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-AI_quant_venv/bin/python3}
 C=runtime/data/u0/pit/_st_announcements
 END=$(TZ=Asia/Shanghai date +%F)
 echo "=== ST register refresh start $(date -Is) end=$END ==="
+finished=0
+trap 'rc=$?; [ $finished = 1 ] || echo "=== ST register refresh stopped $(date -Is) rc=$rc ==="' EXIT
+trap 'exit 143' TERM               # how `timeout` ends an attempt; without it the line above shows a wrong code
+ask_cninfo() {
+  local rc=0
+  $PY scripts/u0_st_announcements.py "$@" || rc=$?
+  [ $rc -eq 0 ] && return
+  [ $rc -eq 77 ] && exit 77
+  exit 75
+}
 # First: a day's name list cannot be fetched later, whatever the other sites answer.
 # The 06:00 job starts at 05:00 in China; every list so far was taken after 05:00:45,
 # and nobody knows whether an earlier one already holds that day's new listings.
@@ -28,9 +41,9 @@ $PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed;
 # Backup rows (ENG_ST33) are in force for one day only: they leave the table here, whatever
 # happens below, and come back if `publish` finds every condition to hold today as well.
 $PY scripts/u0_st_sz_backup.py begin || echo "WARN: ST backup: begin failed; publish will refuse"
-$PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END" || exit 75
-$PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END" || exit 75
-$PY scripts/u0_st_announcements.py pdf --cache "$C" || exit 75
+ask_cninfo crawl --cache "$C" --end "$END"
+ask_cninfo keyword-crawl --cache "$C" --end "$END"
+ask_cninfo pdf --cache "$C"
 backup=0
 if ! $PY scripts/u0_st_announcements.py refresh-szse --cache "$C"; then
     # ENG_ST33: only on the supervisor's last attempt, and only while switched on
@@ -47,4 +60,5 @@ else
     $PY scripts/u0_st_sz_backup.py reconcile \
         || echo "WARN: backup rows were not compared with the register; see the health record"
 fi
+finished=1
 echo "=== ST register refresh end $(date -Is) ==="
