@@ -157,7 +157,7 @@ def standing(
     if verdict == "BLOCKED":
         return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
     if verdict == "EFFECTIVE":
-        return {"standing": EFFECTIVE, "standingReasons": ["扣除成本后的优势大于零，但没有达到预先登记的全部标准。稳健性与风险条件有一项没有达到，就不能冻结为候选；不能投入资金"]}
+        return {"standing": EFFECTIVE, "standingReasons": ["扣除成本后的优势大于零，但没有达到预先登记的全部标准（目标增幅，或稳健性与风险条件里的某一项），所以不能冻结为候选；不能投入资金"]}
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准。只表示可以进入下一关和纸面跟踪，不能据此投入资金"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}

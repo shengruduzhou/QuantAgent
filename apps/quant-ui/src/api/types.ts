@@ -935,6 +935,8 @@ export type ModelResult =
     /** The smallest difference the registration calls worth having. */
     least: number;
     conditions: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+    /** The registered goal condition, beside the fourteen. */
+    goal: { label: string; passed: boolean | null; measured: string | null } | null;
     /** The main model less the model without a part; the order is fixed. */
     contributions: Interval[];
     lessFirstRound: Interval | null;

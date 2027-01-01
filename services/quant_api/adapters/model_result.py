@@ -6,12 +6,14 @@ computed here. Returns None while nothing is published: that is not a result, an
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.standing import WITHDRAWN
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import project_relative
+from quantagent.data.manifest import hash_file
 from quantagent.research.alpha_result import LEAST
 
 EXPERIMENT = "ALPHA_C37"
@@ -30,9 +32,14 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
         return None
     relative = project_relative(backtests.settings, folder)
     unreadable = {"state": "unreadable", "sourcePath": relative}
+    # The page's index may be up to a quarter of an hour old, and a run is published by a program outside the server: where it does not
+    # yet know these files as they are, it is built anew. The figures are read from them only while their own checksums hold now.
+    own = [name for name in ("verdict.json", "where_from.json") if (folder / name).is_file()]
+    if not {f"{relative}/{name}" for name in own} <= _verified(backtests):
+        backtests.indexer.scan(force=True)
     rows = [row for row in backtests.list()
             if (row["preregistration"] or {}).get("experiment") == EXPERIMENT and row["preregistration"]["sourcePath"] == f"{relative}/verdict.json"]
-    verified = {item["path"] for item in backtests.indexer.scan() if item["validationStatus"] == "verified"}
+    verified = {path for path in _verified(backtests) if not path.startswith(f"{relative}/") or _holds(folder, path.removeprefix(f"{relative}/"))}
     if len(rows) != 1 or rows[0]["validationStatus"] != "verified" or rows[0]["standing"] == WITHDRAWN or f"{relative}/verdict.json" not in verified:
         return unreadable
     row, judged = rows[0], rows[0]["preregistration"]
@@ -46,10 +53,25 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
     return {
         "state": "published", "verdict": judged["verdict"], "inconclusive": judged["inconclusive"], "excess": excess, "measure": judged["measure"], "least": LEAST,
         "conditions": [item for item in judged["criteria"] if item["id"] not in _NOT_CONDITIONS],
+        "goal": next((item for item in judged["criteria"] if item["id"] == "growth_10_above"), None),
         "contributions": parts, "lessFirstRound": first, "whereFrom": _where_from(backtests, folder, relative, verified, verdict),
         "standing": row["standing"], "standingReasons": row["standingReasons"], "trustClass": row["trustClass"],
         "start": row["startDate"], "end": row["endDate"], "backtestId": row["id"], "sourcePath": judged["sourcePath"],
     }
+
+
+def _verified(backtests: BacktestAdapter) -> set[str]:
+    return {item["path"] for item in backtests.indexer.scan() if item["validationStatus"] == "verified"}
+
+
+def _holds(folder: Path, name: str) -> bool:
+    """Whether a file at the top of the run is, now, the one its manifest names; files further down are the index's to judge."""
+    if "/" in name:
+        return True
+    try:
+        return read_json(folder / "manifest.json", None)["content_hashes"][name] == hash_file(folder / name)
+    except (OSError, KeyError, TypeError):
+        return False
 
 
 def _where_from(backtests: BacktestAdapter, folder, relative: str, verified: set[str], verdict: dict) -> dict[str, Any] | None:

@@ -79,13 +79,14 @@ function WhereFrom({ found }: { found: Published["whereFrom"] }): JSX.Element {
   if (found.state === "unreadable") return <p>{tx("收益来源的文件读不了或被改过，不显示数字：{0}", <Path>{found.sourcePath}</Path>)}</p>;
   return (
     <>
-      <p>{t("多赚的部分里，五种常见风格能解释日收益波动的 {0}；解释不了的部分是每年 {1} 个百分点（95% 区间 {2}）。", formatPercent(found.explained), signed(found.left.point), between(found.left))}</p>
+      <p>{t("多赚的部分里，五种常见风格能解释日收益波动的 {0}；解释不了的部分是每年 {1} 个百分点（95% 区间 {2}）。", formatPercent(found.explained, 0), signed(found.left.point), between(found.left))}</p>
       <DataTable
         label={t("五种风格各解释了多少")} rows={found.styles} rowKey={({ id }) => id} cards={false}
         columns={[{ header: t("风格"), cell: ({ id }) => STYLES[id] ?? id }, { header: t("百分点 / 年"), numeric: true, cell: ({ explains }) => signed(explains) }]}
       />
+      <p><strong>{t("按市值大小分开看")}</strong></p>
       <Intervals label={t("按市值大小分开看")} rows={found.size} names={SIZES} />
-      <p>{t("账本里的钱平均分布：小市值 {0}，中市值 {1}，大市值 {2}。", formatPercent(found.shares.small), formatPercent(found.shares.middle), formatPercent(found.shares.large))}</p>
+      <p>{t("组合的钱平均分布：小市值 {0}，中市值 {1}，大市值 {2}。", formatPercent(found.shares.small, 0), formatPercent(found.shares.middle, 0), formatPercent(found.shares.large, 0))}</p>
     </>
   );
 }
@@ -100,6 +101,7 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
       <GoalInterval excess={excess} goal={goal} least={result.least} />
       <p>{sentences(result.standingReasons)}{" "}{t("这些数字的性质：{0}。", trustLabel(result.trustClass))}{" "}{t("没有用真钱。")}</p>
       {result.measure ? <p className="atlas-note">{t("“每年多”的算法：{0}。", result.measure)}</p> : null}
+      {result.goal ? <p>{t("目标条件“{0}”：{1}（{2}）。", result.goal.label, result.goal.passed === null ? t("无法判定") : result.goal.passed ? t("达到") : t("没有达到"), result.goal.measured ?? t("没有记录"))}</p> : null}
       <Conditions conditions={result.conditions} />
       <p><Link className="ops-link" to={`/backtests?run=${result.backtestId}`}>{tx("在回测页看完整记录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>
       <h3>{t("每一部分多带来了多少")}</h3>

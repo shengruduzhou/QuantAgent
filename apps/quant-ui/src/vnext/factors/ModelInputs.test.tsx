@@ -314,6 +314,7 @@ test("a daily panel that fails a condition says which", async () => {
 const part = (id: string, point: number, low: number, high: number) => ({ id, point, low, high });
 const JUDGED: ModelResult = {
   state: "published", verdict: "EFFECTIVE", inconclusive: false, excess: { point: 7, low: 2, high: 12 }, measure: "每日对数收益之差的平均，乘以 252", least: 3,
+  goal: { label: "年化收益至少比对照高 10 个百分点", passed: false, measured: "与对照相差 6.50 个百分点" },
   conditions: Array.from({ length: 14 }, (_, at) => ({ id: `c${at}`, label: `条件${at + 1}`, passed: at < 12, measured: at < 12 ? "好" : "差得远" })),
   contributions: [part("no_company", -2, -4, 0.5), part("no_published", -1, -3, 1), part("no_flows", 0, -2, 2), part("no_own", 1, -1, 3), part("no_nets", 3, 1, 5)],
   lessFirstRound: part("first", 1.5, -0.5, 3.5), whereFrom: null, standing: "effective", standingReasons: ["不能投入资金"], trustClass: "searched_validation",
@@ -325,6 +326,7 @@ test("a published result is said with its interval, its conditions, and what eac
   expect(await screen.findByText("有效，但没有全部达标。", { selector: "strong" })).toBeTruthy();
   expect(screen.getByText("每年 +7 个百分点，95% 区间 +2 到 +12。")).toBeTruthy();
   expect(screen.getByText("要紧的最小差别 +3")).toBeTruthy();
+  expect(screen.getByText("目标条件“年化收益至少比对照高 10 个百分点”：没有达到（与对照相差 6.50 个百分点）。")).toBeTruthy();
   expect(screen.getByText("14 项附加条件里达到 12 项。")).toBeTruthy();
   expect(screen.getByText("条件13：差得远")).toBeTruthy();
   expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交与资金、持有人、公告", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);

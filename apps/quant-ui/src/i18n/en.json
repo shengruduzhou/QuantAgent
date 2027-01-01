@@ -2488,7 +2488,7 @@
  "五种风格各解释了多少": "What each of the five styles explains",
  "风格": "Style",
  "按市值大小分开看": "Split by company size",
- "账本里的钱平均分布：小市值 {0}，中市值 {1}，大市值 {2}。": "Where the book's money was on average: small companies {0}, middle {1}, large {2}.",
+ "组合的钱平均分布：小市值 {0}，中市值 {1}，大市值 {2}。": "Where the portfolio's money was on average: small companies {0}, middle {1}, large {2}.",
  "比可交易股票的等权组合，每年多多少": "How much more a year than an equal-weight book of tradable stocks",
  "每年 {0} 个百分点，95% 区间 {1}。": "{0} points a year, 95% interval {1}.",
  "这些数字的性质：{0}。": "What kind of figures these are: {0}.",
@@ -2519,5 +2519,7 @@
  "模型程序在这份代码里；已经登记，正在运行": "the model's program is in this code; registered and running",
  "模型程序和设置都在这份代码里；开始检验前还差：预演和登记": "the model's program and settings are in this code; before the test: a rehearsal and the registration",
  "模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、预演和登记": "the model's program is in this code; before the test: a last calibration on made-up data, a rehearsal and the registration",
- "模型程序在这份代码里": "the model's program is in this code"
+ "模型程序在这份代码里": "the model's program is in this code",
+ "目标条件“{0}”：{1}（{2}）。": "The goal condition “{0}”: {1} ({2}).",
+ "没有达到": "Not met"
 }

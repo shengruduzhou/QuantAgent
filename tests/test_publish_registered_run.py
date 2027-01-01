@@ -670,6 +670,21 @@ def full(out: Path) -> None:
     path.write_text(json.dumps(found))
 
 
+def test_a_run_published_while_the_server_runs_is_read_at_once_and_a_later_change_is_seen(home: Path) -> None:
+    out = hybrid(home)
+    settings = ApiSettings(project_root=home.parent, runtime_root=home, cache_root=home / "cache", jobs_root=home / "jobs").ensure()
+    backtests = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings))
+    backtests.list()                                                                # the index is built before the run is published
+    publish.main(["ALPHA_C37"])
+    assert published_result(backtests)["state"] == "published" and published_result(backtests)["whereFrom"] is None
+    full(out)
+    publish.main(["ALPHA_C37", "--add-where-from"])
+    assert published_result(backtests)["whereFrom"]["state"] == "published"
+    verdict = published(home) / "verdict.json"
+    verdict.write_text(verdict.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert published_result(backtests)["state"] == "unreadable"                     # although the index still calls it verified
+
+
 def test_the_model_page_gets_the_result_only_from_the_published_run(home: Path) -> None:
     out = hybrid(home)
     assert result(home) is None
