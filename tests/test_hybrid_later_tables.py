@@ -549,7 +549,23 @@ def test_what_the_capture_doubts_is_named(world):
         frame = pd.read_parquet(place / file)
         put(place / file, frame.assign(quality_status=np.where(frame["symbol"].eq(name), "SUSPECT", "OK")))
     program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=start(world), out=world.out / "x", capture=place), program.Stored(world.later / "vendor", world.later / "shares.parquet"))
-    assert json.loads((world.out / "x/manifest.json").read_text())["tables"]["bars"]["suspect"] == {"in the bars": [OPEN], "in the evidence": [HALT]}
+    assert json.loads((world.out / "x/manifest.json").read_text())["tables"]["bars"]["suspect"] == {"in the bars": [OPEN], "close outside low and high": [], "close outside the limits of the day": [], "in the evidence": [HALT]}
+
+
+def test_a_close_that_no_trade_of_the_day_can_have_made_is_named_and_so_is_a_stock_without_a_number_of_shares(world, capsys):
+    """A close of 102 after 10 that the capture did not mark. Half a fen is rounding; a stock without published limits or a halted one is no case."""
+    place = capture(world.out / "c", FIRST, EVENINGS[FIRST])
+    bars, evidence = (pd.read_parquet(place / f"{name}.parquet").set_index("symbol") for name in ("daily_bars", "security_evidence"))
+    bars.loc[OPEN, "close"] = 102.0
+    bars.loc[QUIET, ["high", "close"]] = [10.0, 10.004]
+    evidence = evidence.assign(limit_up=[11.0, np.nan, 10.0, 9.9], limit_down=[9.0, 9.7, 9.0, 8.1]).assign(total_shares=[2e8, 1e8, np.nan, 1e8], float_shares=[2e8, np.nan, np.nan, 1e8])                                                # the second closed at 9.60
+    put(place / "daily_bars.parquet", bars.reset_index()), put(place / "security_evidence.parquet", evidence.reset_index())
+    program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=start(world), out=world.out / "x", capture=place), program.Stored(world.later / "vendor", world.later / "shares.parquet"))
+    said = json.loads((world.out / "x/manifest.json").read_text())
+    assert evidence.index.tolist() == [OPEN, CHAIN, QUIET, HALT] and said["suspect"] == {"in the bars": [], "close outside low and high": [OPEN], "close outside the limits of the day": [OPEN, CHAIN], "in the evidence": []} == said["tables"]["bars"]["suspect"]
+    assert said["no number of shares in the capture"] == [QUIET, CHAIN] and rows(world.out / "x", "bars").loc[OPEN, "close"] == 102.0
+    printed = json.loads((text := capsys.readouterr().out)[text.index("{"):])
+    assert printed["suspect"] == said["suspect"] and printed["no number of shares in the capture"] == [QUIET, CHAIN]
 
 
 def test_a_stock_that_the_second_source_was_not_asked_for_is_a_gap(world, monkeypatch):
@@ -976,7 +992,7 @@ def folder_of(world, monkeypatch=None) -> tuple:
     return program.Folder(work, raw), program.Sources(world.out, args.shares, args.industry, args.reports, args.lists, args.delistings, Path("x"), world.later, "2025-06-05")
 
 
-def forward_panel(world, join=FIRST) -> Path:
+def forward_panel(world, join=FIRST, differences=None) -> Path:
     """A forward panel with the evidence that its manifest names, as far as ``base`` reads it."""
     place, u0 = world.out / "forward", world.data / "u0"
     place.mkdir(parents=True)
@@ -986,7 +1002,7 @@ def forward_panel(world, join=FIRST) -> Path:
     files = {"bars": put(u0 / "later/bars.parquet", bars.assign(volume=bars["volume"].mask(wrong, 10.0), amount=bars["amount"].mask(wrong, 100.0), quality_status=np.where(wrong, program.extend.QUALITY_CORRECTED, "OK"))),
              "certified_factors": u0 / "pit/adjust_factors.parquet", "adjust_factors": put(u0 / "later/adjust_factors.parquet", VENDOR_FACTORS),
              "certified_corporate_actions": u0 / "pit/corporate_actions.parquet", "corporate_actions": put(u0 / "later/corporate_actions.parquet", VENDOR_DIVIDENDS)}
-    put(place / program.forward.PANEL_FILE, panel_rows(days, 1.5)), put(place / program.forward.MISSING_FILE, pd.DataFrame()), put(place / program.forward.DIFFERENCES_FILE, pd.DataFrame())
+    put(place / program.forward.PANEL_FILE, panel_rows(days, 1.5)), put(place / program.forward.MISSING_FILE, pd.DataFrame()), put(place / program.forward.DIFFERENCES_FILE, differences if differences is not None else pd.DataFrame())
     put_json(place / program.forward.MANIFEST_FILE, {"window": [str(join.date()), str(SECOND.date())], "inputs": {n: {"path": str(p.relative_to(u0)), "sha256": hash_file(p)} for n, p in files.items()}})
     return place
 
@@ -1009,6 +1025,18 @@ def test_the_prices_go_on_from_one_set_of_evidence(world, monkeypatch):
     VENDOR_FACTORS.iloc[:3].to_parquet(used, index=False)
     with pytest.raises(Refused, match="is not the file that .* was made from"):
         program.base_prices(folder, src, SECOND)
+
+
+def test_a_base_hands_on_what_the_exchanges_published_otherwise(world, monkeypatch):
+    """Without a price, by stock and day, up to the last day of the base."""
+    folder, src = folder_of(world)
+    found = pd.DataFrame([(OPEN, SECOND, "previous_close"), (CHAIN, FIRST, "previous_close"), (HALT, THIRD, "previous_close"), (QUIET, FIRST, "limit_up"), (QUIET, END, "limit_up")], columns=["symbol", "trade_date", "check"]).assign(ours="10.0", published="9.5")
+    src = program.replace(src, forward=forward_panel(world, join=END, differences=found))
+    monkeypatch.setattr(program.forward, "gaps", lambda *a: {})
+    monkeypatch.setattr(program.forward, "load_forward_panel", lambda place, accepted: (pd.read_parquet(place / program.forward.PANEL_FILE), None))
+    program.base_prices(folder, src, SECOND)
+    steps = [f"{CHAIN} 2025-06-05", f"{OPEN} 2025-06-06"]
+    assert folder.said["panel"]["the step is not the exchange's"] == steps and folder.said["panel"]["differences"] == {"limit_up": [f"{QUIET} 2025-06-05"], "previous_close": steps} and "9.5" not in json.dumps(folder.said["panel"])
 
 
 def test_the_steps_after_the_join_come_from_the_later_pages(world, monkeypatch):

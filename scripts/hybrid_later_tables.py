@@ -273,7 +273,8 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         folder.source(used[name])
     join, last = map(pd.Timestamp, about["window"])
 
-    open_gaps = forward.gaps(*(pd.read_parquet(src.forward / f) for f in (forward.MISSING_FILE, forward.DIFFERENCES_FILE)), about)
+    differences = pd.read_parquet(src.forward / forward.DIFFERENCES_FILE)
+    open_gaps = forward.gaps(pd.read_parquet(src.forward / forward.MISSING_FILE), differences, about)
     with folder.timed("steps and dividends"):
         before, newer = (pd.read_parquet(used[name]) for name in ("certified_factors", "adjust_factors"))
         chain, moved, doubtful = forward.continue_factors(before, newer, join)
@@ -293,7 +294,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         rows, chain, paid, added = with_errata(raw, rows, chain, paid, bars, to)
         errata_files(folder)
         folder.add("panel", rows, end_of(min(last, to)), from_the_errata=added, certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
-                   holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()})
+                   holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()}, **named_differences(differences, end, to))
     with folder.timed("bars"):
         old = pl.scan_parquet(raw.path("bars")).filter(pl.col("trade_date") <= end)
         pair = old.select(BARS[:8]).join(bars.filter(pl.col("trade_date") <= end).select(BARS[:8]), on=later.KEYS, how="full", suffix="_later")
@@ -309,6 +310,15 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         folder.add("dividends", paid[(paid["ex_date"] > end) & (paid["ex_date"] <= to)], min(begun(paid_newer["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
                    older_rows=older_rows(paid_newer, paid_before, "dividends", min(end, join)), not_in_the_vendors_table=by_notice, from_the_errata=added)
     return join
+
+
+def named_differences(differences: pd.DataFrame, end: pd.Timestamp, to: pd.Timestamp) -> dict:
+    """What the exchanges published otherwise than the forward panel has it, by stock and day, as an evening hands on its own; no price."""
+    if not len(differences):
+        return {"differences": {}, "the step is not the exchange's": []}
+    rows = differences[differences["trade_date"].gt(end) & differences["trade_date"].le(to)].sort_values(["trade_date", "symbol"])
+    names = {str(check): [f"{s} {d.date()}" for s, d in zip(one["symbol"], one["trade_date"])] for check, one in rows.groupby("check")}
+    return {"differences": names, "the step is not the exchange's": names.get("previous_close", [])}
 
 
 def pages_not_joined(folder: Folder, to: pd.Timestamp) -> pd.DataFrame:
@@ -646,7 +656,7 @@ def cmd_base(args) -> int:
                 make(folder, src, to, args.workers)
         add_ex_days(folder, pages_not_joined(folder, to), end_of(to))
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, "the step is not the exchange's": folder.said["panel"].get("the step is not the exchange's")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
 
@@ -1013,6 +1023,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, master=master, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             bars, sources = with_second_source(bars, evidence, master, vendor, day)
+            doubtful = suspect(bars, evidence)
             if unread := {s: why for s, why in sources["in no source"].items() if why.startswith("not read")}:
                 folder.incomplete["bars"] = f"{len(unread)} stocks that the capture lacks, {sorted(unread)}: {next(iter(unread.values()))}"
             asked_at = vendor.now(day)
@@ -1021,7 +1032,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                            lambda first, names: pd.concat([x for p in raw.rest("panel") if len(x := pd.read_parquet(p, filters=[("symbol", "in", names), ("trade_date", ">=", first)]))]), errata_days(raw.data))
             folder.add("panel", together(made["panel"], made["again"]), captured, folder.without_rows("panel", files["panel"], made["again"][later.KEYS]), **made["said"])
             bar_columns = pq.read_schema(raw.path("bars")).names
-            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, suspect={"in the bars": suspect(bars), "in the evidence": suspect(evidence)}, without_an_amount=int(made["bars"]["amount"].isna().sum()))
+            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, suspect=doubtful, without_an_amount=int(made["bars"]["amount"].isna().sum()))
             for name, rows_of_it, stale in (("adjust_factors", made["steps"], made["stale steps"]), ("dividends", made["dividends"], made["stale dividends"])):
                 reading = made["readings"][name]
                 folder.add(name, rows_of_it, raw.more[name].up_to if reading.why else asked_at, folder.without_rows(name, files[name], stale), **folder.read(name, reading))
@@ -1045,9 +1056,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             else:
                 make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
-            "number of shares still unknown": sorted(folder.said["shares"]["still different"]),
+            "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful,
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
 
 
@@ -1056,9 +1067,13 @@ def exit_code(manifest: dict) -> int:
     return 4 if any(manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own")) else 0
 
 
-def suspect(frame: pd.DataFrame) -> list[str]:
-    """Stocks of which the capture itself says that something does not fit: they are used and named."""
-    return sorted(frame.loc[frame["quality_status"].eq("SUSPECT"), "symbol"])
+def suspect(bars: pd.DataFrame, evidence: pd.DataFrame) -> dict[str, list[str]]:
+    """Stocks of which the capture itself says that something does not fit, and those whose close no trade of the day can have made. They are used and named: no later comparison mends a bar."""
+    close, near = bars["close"].astype(float), later.MOVED + 1e-9
+    limits = evidence.set_index("symbol")[["limit_up", "limit_down"]].astype(float).reindex(bars["symbol"])
+    wrong = {"in the bars": bars["quality_status"].eq("SUSPECT"), "close outside low and high": ~close.between(bars["low"] - near, bars["high"] + near),
+             "close outside the limits of the day": close.gt(limits["limit_up"].to_numpy() + near) | close.lt(limits["limit_down"].to_numpy() - near)}
+    return {**{what: sorted(bars.loc[hit, "symbol"]) for what, hit in wrong.items()}, "in the evidence": sorted(evidence.loc[evidence["quality_status"].eq("SUSPECT"), "symbol"])}
 
 
 def remembered(place: Path, manifest: dict) -> tuple[pd.DataFrame, pd.Series]:
@@ -1107,7 +1122,7 @@ def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd
     changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
     still = later.share_differences(together(later.without(table, new, keys)[0], new), evidence, day)
     folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed),
-               **{"asked, because the capture has another number": len(found), "in the table already": had, "changed by the source since": len(changed), "still different": still}, **folder.read("shares", reading))
+               **{"asked, because the capture has another number": len(found), "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
