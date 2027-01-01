@@ -1051,6 +1051,11 @@ def test_a_folder_of_answers_that_does_not_exist_is_refused(script, tmp_path, ca
     assert refused.value.code == 2 and not vendor.asked and not (tmp_path / "out").exists() and "nowhere" in capsys.readouterr().err
 
 
+def test_the_first_session_of_a_check_is_measured_by_the_one_before_the_seventy_days(check, tmp_path):
+    _forget(tmp_path, SINCE)
+    assert [check(at=f"{NEXT} {at}")[0] for at in ("10:00:00", "10:31:00")] == [4, 0]
+
+
 def test_the_first_session_of_a_check_may_be_measured_by_what_is_stored_of_it(check, tmp_path):
     _forget(tmp_path, _before(SINCE))
     assert check()[0] == 0
