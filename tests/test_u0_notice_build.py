@@ -238,6 +238,12 @@ def test_the_verdict_takes_gate_2c_from_the_comparison(tmp_path):
     assert build.write_verdict(tmp_path, "FAIL") == "BLOCKED"
     assert build.write_verdict(tmp_path, "PASS") == "PASS"
     assert json.loads((tmp_path / "gates.json").read_text())["gates"]["2c_vendor"]["status"] == "NOT_RUN"
+    # a later regate replaces the gates the verdict reads, not the files
+    (tmp_path / "gates_abc.json").write_text(json.dumps(
+        {"gated_at": "2027-01-01T00:00:00+00:00", "gates": {"1_windows": {"status": "FAIL"},
+                                                            "2c_vendor": {"status": "NOT_RUN"}}}))
+    assert build.write_verdict(tmp_path, "PASS") == "BLOCKED"
+    assert json.loads((tmp_path / "verdict.json").read_text())["gates_file"] == "gates_abc.json"
 
 
 def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):

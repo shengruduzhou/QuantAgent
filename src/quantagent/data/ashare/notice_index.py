@@ -216,10 +216,19 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict], rules: Rules) -> dict:
-    """Write the table window by window (by month), to ``path``. Returns what the raw files showed."""
+def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict], rules: Rules,
+                gap: list[dict] = ()) -> dict:
+    """Write the table window by window (by month), to ``path``. Returns what the raw files showed.
+
+    ``gap`` (``notice_gap.gap_parts``): answers fetched later for companies the download's
+    lists hid. Their rows of the listed codes and day go after all windows, so the rows of
+    the windows stay as they were; each takes the quality of its window.
+    """
     stats = {"rows_outside_filter_day": 0, "hash_mismatch": [], "uploaded_before_session": Counter()}
     order = sorted(records, key=lambda n: (n[-6:], n[:2]))
+    hidden: dict[str, set] = {answer["window"]: set() for answer in gap}
+    if gap:
+        stats["gap_rows"] = {}
     part = path.with_name(path.name + ".part")
     with pq.ParquetWriter(part, SCHEMA, compression="zstd") as writer:
         for name in order:
@@ -228,14 +237,38 @@ def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dic
                 stats["hash_mismatch"].append(name)
             rows, outside = read_window(raw, name)
             stats["rows_outside_filter_day"] += outside
+            if name in hidden:
+                hidden[name] = set(zip(rows["announcement_id"], rows["sec_code"]))
             if not len(rows):
                 continue
             table = table_of(rows, name=name, record=records[name], digest=digest, by_code=maps[0], by_org=maps[1],
                              rules=rules, folder=raw.name)
             stats["uploaded_before_session"].update(upload_order(table))
             writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
+        for answer in gap:
+            table = gap_rows(answer, hidden[answer["window"]], records[answer["window"]], maps, rules)
+            stats["gap_rows"][f"{answer['window']} {answer['day']}"] = len(table)
+            if len(table):
+                writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
     os.replace(part, path)
     return stats
+
+
+def gap_rows(answer: dict, have: set, record: dict, maps: tuple[dict, dict], rules: Rules) -> pd.DataFrame:
+    """Table rows of one later answer: the listed codes, the listed day, not in the window already."""
+    folder, stem = answer["folder"], answer["stem"]
+    digest = file_sha256(folder / f"{stem}.jsonl.gz")
+    if digest != answer["raw_sha256"]:
+        raise ValueError(f"{folder / stem}: the file is not the one its record names")
+    rows, _ = read_window(folder, stem)
+    day = (pd.to_datetime(rows["ms"].astype("int64"), unit="ms", utc=True)
+           .dt.tz_convert("Asia/Shanghai").dt.strftime("%Y-%m-%d"))
+    new = pd.Series([key not in have for key in zip(rows["announcement_id"], rows["sec_code"])], index=rows.index, dtype=bool)
+    rows = rows[rows["sec_code"].isin(answer["codes"]) & day.eq(answer["day"]) & new]
+    if not len(rows):
+        return pd.DataFrame(columns=SCHEMA.names)
+    return table_of(rows, name=stem, record=record, digest=digest, by_code=maps[0], by_org=maps[1],
+                    rules=rules, folder=folder.name)
 
 
 def upload_order(table: pd.DataFrame) -> dict[str, int]:

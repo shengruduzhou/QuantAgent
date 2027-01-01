@@ -19,6 +19,11 @@ first pass turned out to hold no Beijing record). So a month is two windows: "al
 found under any plate or column. The stamp is the time of publication; the day of a meeting
 in a title is not.
 
+``gap-fetch --pairs configs/notice_gap_pairs.csv`` asks again only for the companies and days
+that our own company lists hid (``notice_gap``): one list per day, each code once, with one
+company that has rows that day as a control. It stops at the first answer that is not one,
+writes new files into raw_gap/ and changes nothing that is there.
+
 One process, one connection, at most 1 request a second. No requests on weekdays
 05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
 failures in a row, writes the shared HOST_REFUSED.json and stops.
@@ -43,6 +48,7 @@ from pathlib import Path
 
 import requests
 
+from quantagent.data.ashare import notice_gap
 from quantagent.data.ashare.fetch_window import JST, paused_reason, record_refusal, refusal
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
@@ -191,8 +197,18 @@ class Window:
         self.pages(span, self.ask(span, 1, seen, sort=direction), seen, sort=direction)
 
     def by_company(self, span: str, total: int, companies: list, seen: set) -> None:
-        for start in range(0, len(companies), GROUP):
-            self.group(span, total, companies[start:start + GROUP], seen)
+        # the site keeps one id per code in a list, the later one (measured 2026-12-30): a
+        # code's further ids are asked in further rounds, never beside each other
+        rounds: list[list] = []
+        used: dict[str, int] = {}
+        for company in companies:
+            turn = used[company[0]] = used.get(company[0], -1) + 1
+            if turn == len(rounds):
+                rounds.append([])
+            rounds[turn].append(company)
+        for some in rounds:
+            for start in range(0, len(some), GROUP):
+                self.group(span, total, some[start:start + GROUP], seen)
 
     def group(self, span: str, total: int, stocks: list, seen: set) -> None:
         first = self.ask(span, 1, seen, stocks=stocks)
@@ -410,6 +426,84 @@ def fetch(site: Site, root: Path, start: dt.date, end: dt.date, *, seed: Path | 
         say(f"DONE requests={site.requests}")
 
 
+class OneTry(Site):
+    """A request is sent once; the first answer that is not one ends the run.
+
+    A status other than 200, or a body that is not the answer, is the host refusing and
+    leaves the shared marker; a connection that fails leaves no marker.
+    """
+
+    def call(self, method: str, url: str, needs: str, data: dict | None = None) -> dict:
+        self._wait()
+        self.requests += 1
+        try:
+            answer = self.session.request(method, url, data=data, headers=HEADERS, timeout=40,
+                                          allow_redirects=False)
+        except requests.RequestException as exc:
+            raise Refused(f"no answer: {type(exc).__name__}: {str(exc)[:120]}") from exc
+        if answer.status_code != 200:
+            self._refuse(f"HTTP {answer.status_code}")
+        try:
+            body = answer.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or needs not in body:
+            self._refuse(f"answer without {needs}")
+        return body
+
+
+def gap_day(site: Site, folder: Path, window: str, day: str, group: dict) -> dict:
+    """The listed companies of one day, with the control, into new files."""
+    stocks = sorted(group["codes"].items()) + [group["control"]]
+    if len(stocks) > GROUP or len({c for c, _ in stocks}) != len(stocks):
+        raise ValueError(f"{window} {day}: a list holds at most {GROUP} companies, each code once")
+    date, started, began = dt.date.fromisoformat(day), utc_now(), site.requests
+    stem = f"{window}_{day}_{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S%fZ}"
+    final, part = folder / f"{stem}.jsonl.gz", folder / f"{stem}.jsonl.gz.part"
+    span, seen = f"{day}~{day}", set()
+    with gzip.open(part, "wt", encoding="utf-8", compresslevel=6) as out:
+        asked = Window(site, group["plate"], date, date, set(), out)
+        first = asked.ask(span, 1, seen, stocks=stocks)
+        found = int(first.get("totalAnnouncement") or 0)
+        if found >= group["stated"] or found > REACHABLE:
+            raise RuntimeError(f"{window} {day}: the site ignored the list ({found} of {group['stated']})")
+        asked.pages(span, first, seen, stocks=stocks)
+        for direction in ("asc", "desc"):
+            if len(seen) < found:
+                asked.pages(span, asked.ask(span, 1, seen, sort=direction, stocks=stocks), seen,
+                            sort=direction, stocks=stocks)
+    os.replace(part, final)
+    control = len({ident for ident, code in asked.pairs if code == group["control"][0]})
+    record = {"name": window, "day": day, "plate": group["plate"], "codes": sorted(group["codes"]),
+              "pairs_sha256": group["sha256"], "control_code": group["control"][0], "control_rows": control,
+              "stated": found, "unique_ids": len(seen), "rows": asked.rows,
+              "listed_rows": len({(i, c) for i, c in asked.pairs if c in group["codes"]}),
+              "complete": len(seen) >= found and control > 0, "requests": site.requests - began,
+              "started_at": started, "retrieved_at": utc_now(), "endpoint": QUERY_URL,
+              "raw_sha256": hashlib.sha256(final.read_bytes()).hexdigest()}
+    write_beside(folder / f"{stem}.json", json.dumps(record).encode())
+    return record
+
+
+def gap_fetch(site: Site, root: Path, pairs: Path) -> int:
+    """Number of listed days still without a complete answer."""
+    groups = notice_gap.read_pairs(pairs)
+    folder = root / "raw_gap"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(root / "raw/.fetch.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)       # one process, the download's lock
+        done = notice_gap.gap_files(folder, groups)
+        say(f"START gap days={len(groups)} to_do={len(set(groups) - set(done))}")
+        for key in sorted(set(groups) - set(done)):
+            record = gap_day(site, folder, *key, groups[key])
+            say(f"GAP {key[0]} {key[1]} stated={record['stated']} unique={record['unique_ids']} "
+                f"listed_rows={record['listed_rows']} control={record['control_rows']} "
+                f"complete={record['complete']} requests={record['requests']}")
+        left = len(set(groups) - set(notice_gap.gap_files(folder, groups)))
+        say(f"DONE requests={site.requests} days_without_a_complete_answer={left}")
+    return left
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -423,13 +517,22 @@ def main(argv=None) -> int:
     p.add_argument("--seed-companies", type=Path, default=SEED)
     p.add_argument("--tab", choices=sorted(TABS), default="fulltext")
     p.add_argument("--retry-short", action="store_true", help="ask again for windows with a listed difference")
+    g = sub.add_parser("gap-fetch", help="ask again for the companies and days of the pairs file")
+    g.add_argument("--allow-network", action="store_true")
+    g.add_argument("--pairs", type=Path, required=True)
+    g.add_argument("--per-second", type=float, default=1.0)
+    g.add_argument("--root", type=Path, default=ROOT)
+    g.add_argument("--refusal-marker", type=Path, default=MARKER)
     args = parser.parse_args(argv)
     if not args.allow_network:
-        raise SystemExit("fetch uses the network: pass --allow-network")
-    site = Site(requests.Session(), per_second=args.per_second, marker=args.refusal_marker)
+        raise SystemExit(f"{args.command} uses the network: pass --allow-network")
+    kind = OneTry if args.command == "gap-fetch" else Site
+    site = kind(requests.Session(), per_second=args.per_second, marker=args.refusal_marker)
     try:
         if known := refusal(site.marker):
             raise Refused(f"{site.marker}: {known.get('reason')} at {known.get('at')}")
+        if args.command == "gap-fetch":
+            return 4 if gap_fetch(site, args.root, args.pairs) else 0
         fetch(site, args.root, args.start, args.end, retry_short=args.retry_short, tab=args.tab,
               seed=args.seed_companies if args.seed_companies.exists() else None)
     except Refused as exc:
