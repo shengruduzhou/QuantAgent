@@ -487,6 +487,15 @@
       "registration": "docs/research/preregistrations/ENG_ST35_preregistration.md"
     },
     {
+      "id": "ENG_ST36",
+      "kind": "engineering",
+      "question": "ST 登记读不到时，当天的两份全市场名单能不能代替它？",
+      "status": "preparing",
+      "result": "还没有检验。做法是：当天收盘后的快照和次日早上的名单来自两家供应商，两份显示的状态相同才采用，不同或缺一份就照旧不更新行情。审阅之后用 2026-11-24 以来的名单检验一次；启用要经你同意。",
+      "registration": null,
+      "source": "docs/research/preregistrations/ENG_ST36_preregistration.md"
+    },
+    {
       "id": "ENG_S4Q35",
       "kind": "engineering",
       "question": "第四个候选策略要用的盈利能力数据，能不能用公开来源续到今天？",
