@@ -518,7 +518,7 @@
 /* What opens under a row of a list: it wraps with the pane and is not a figure of the row. */
 /* On a card the block stands where a name would: it is not one. */
 .vnext-shell .data-table > ul > li > .evening-parts { color: var(--vnx-text); font-weight: 400; }
-.vnext-shell .evening-parts { display: flex; flex-direction: column; gap: var(--vnx-space-2); max-width: 72ch; margin-block: var(--vnx-space-2); padding: var(--vnx-space-3); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface); white-space: normal; text-align: left; font-weight: 400; }
+.vnext-shell .evening-parts { display: flex; flex-direction: column; gap: var(--vnx-space-2); max-width: 72ch; margin-block: var(--vnx-space-2); padding: var(--vnx-space-3); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); white-space: normal; text-align: left; font-weight: 400; }
 .vnext-shell .evening-parts p, .vnext-shell .evening-parts h3, .vnext-shell .evening-meanings, .vnext-shell .evening-meanings dd { margin: 0; line-height: 1.6; }
 .vnext-shell .evening-parts h3 { color: var(--vnx-text-bright); font-size: var(--vnx-text-body); }
 .vnext-shell .evening-parts > button { align-self: flex-start; }
@@ -529,7 +529,7 @@
 .vnext-shell .evening-stocks { overflow: clip; }
 .vnext-shell .data-table[data-height="free"], .vnext-shell .data-table[data-height="free"]:has(> ul) { max-height: none; overflow: visible; }
 .vnext-shell .data-table[data-height="free"][data-wide] { overflow-x: auto; }
-.vnext-shell .data-table > table > tbody > tr > td:has(> .evening-parts) { position: relative; z-index: 2; background: var(--vnx-surface); }
+.vnext-shell .data-table > table > tbody > tr > td:has(> .evening-parts) { position: relative; z-index: 2; background: var(--vnx-surface-1); }
 .vnext-shell .evening-name { display: inline-flex; align-items: baseline; gap: var(--vnx-space-2); white-space: nowrap; }
 .vnext-shell .data-table .evening-open { min-height: 28px; padding-block: 0; white-space: nowrap; }
 .vnext-shell .evening-card { display: flex; flex-direction: column; gap: var(--vnx-space-1); }
@@ -541,4 +541,10 @@
   .vnext-shell .evening-view :is(button, select, input, summary, a.ops-link), .vnext-shell .data-table .evening-open { min-height: 44px; }
   .vnext-shell .evening-view :is(summary, a.ops-link) { display: inline-flex; align-items: center; }
   .vnext-shell .evening-view .evening-card a { min-height: 44px; min-width: 44px; }
+  /* the opened table keeps its five columns: as cards it was several screens long */
+  .vnext-shell .evening-view .evening-parts { padding: var(--vnx-space-2); }
+  .vnext-shell .evening-view .evening-parts .data-table table { font-size: var(--vnx-text-small); }
+  .vnext-shell .evening-view .evening-parts .data-table :is(th, td) { padding-inline: var(--vnx-space-1); }
+  .vnext-shell .evening-view .evening-parts .data-table > table > tbody > tr > th:not(.short) { min-width: 0; }
+  .vnext-shell .evening-view .data-table > ul > li:has(> .evening-parts) { padding-inline: var(--vnx-space-2); }
 }

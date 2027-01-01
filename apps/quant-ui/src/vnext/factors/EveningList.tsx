@@ -147,7 +147,7 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
     <>
       <p>{t("分数 {0}。各方法单独给它的位置：{1}。", formatNumber(row.score, 3), LEARNERS.map(({ id, name: learner }) => t("{0} {1}", learner, top(row.ranks[id]))).join(t("；")))}</p>
       <DataTable
-        label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id}
+        label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id} cards={false}
         columns={[
           { header: t("输入的组"), cell: (id) => GROUP_NAMES[id] ?? id },
           ...LEARNERS.map(({ id: learner, name: header }) => ({ header, numeric: true, cell: (id: string) => value(id, learner) })),
