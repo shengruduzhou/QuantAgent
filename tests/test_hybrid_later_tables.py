@@ -412,7 +412,7 @@ def asked_for(out: Path) -> dict:
     return {why: sorted(one["symbol"]) for why, one in rows.groupby("why")}
 
 
-SIZE, NO_TERMS = program.later.SIZE, program.later.NO_TERMS
+SIZE, NO_TERMS = "the vendor's step is not the exchange's", "a step without its terms"
 
 
 def test_a_step_of_another_size_than_the_exchanges_is_named_and_asked_for_until_the_vendor_mends_it(world, capsys):
@@ -423,6 +423,9 @@ def test_a_step_of_another_size_than_the_exchanges_is_named_and_asked_for_until_
     told = [{"symbol": CHAIN, "ex_date": "2025-06-05", "vendor": 1.5, "exchange": 1.052632}]
     printed = json.loads((text := capsys.readouterr().out)[text.rindex("\n{"):])
     assert said["size disputed"] == printed["size disputed"] == told and printed["asked again on the next evening"][SIZE] == [f"{CHAIN} 2025-06-05"] and asked_for(first)[SIZE] == [CHAIN]
+    more = json.loads((first / "more.json").read_text())
+    assert more["adjust_factors"]["size disputed"] == told and more["shares"]["still different"] == [] and set(more["adjust_factors"]) == {"files", "fetched up to", "size disputed"}
+    assert json.loads((base / "more.json").read_text())["adjust_factors"]["size disputed"] == [] == json.loads((base / "more.json").read_text())["shares"]["still different"]
     assert not len(ex_days(first)) and not rows(first, "panel").loc[CHAIN, "buy_excluded"] and rows(first, "panel").loc[CHAIN, "adjust_factor"] == 1.5
     _, second, said = evening(world, SECOND, first)
     assert said["size disputed"] == told and said["tables"]["panel"]["ex-days"]["asked because"][SIZE] == 1 and said["tables"]["panel"]["ex-days"]["replaced"] == {"steps": {}, "terms": {}} and not said["files of earlier evenings that this one replaces"].get("panel")
@@ -445,6 +448,24 @@ def test_what_is_replaced_is_named_by_what_by_and_a_step_of_tonight_is_not():
     found = program.replaced_steps(was, now, {CHAIN: D("2025-06-03"), OPEN: END}, FIRST)
     assert found == {f"{CHAIN} 2025-06-03": {"was": 1.5, "now": 1.2, "source was": "made up", "source now": "made up"}, f"{CHAIN} 2025-06-05": {"was": None, "now": 2.0, "source was": None, "source now": "made up"},
                      f"{OPEN} 2025-06-04": {"was": 1.1, "now": 1.1, "source was": "made up", "source now": "factor_errata.csv"}}
+
+
+@pytest.mark.parametrize("knows", [False, True])
+def test_the_two_names_in_more_change_neither_the_verdict_nor_the_exit_code(world, monkeypatch, knows):
+    """The reader of the evening's program refuses a key that it does not know. The two fields are left out for it as long as it does not, and given to it as soon as it does."""
+    given, read, own = [], program.read_more, program.tables._own_keys
+    if knows:
+        monkeypatch.setattr(program.tables, "_own_keys", lambda name: own(name) | {"adjust_factors": {"size disputed"}, "shares": {"still different"}}.get(name, set()))
+    monkeypatch.setattr(program, "read_more", lambda said: given.append(said) or read(said))
+    vendor_says(world, 1.5)
+    shares = pd.read_parquet(world.later / "shares.parquet")
+    put(world.later / "shares.parquet", shares[shares["symbol"].ne(OPEN)])
+    _, first, said = evening(world, FIRST, start(world))
+    assert said["the evening's program refuses"] is None and said["size disputed"] and said["number of shares still unknown"] == [OPEN]
+    assert all(("size disputed" in one["adjust_factors"]) == knows == ("still different" in one["shares"]) for one in given)
+    assert program.exit_code(said | {"behind": {}}) == 0
+    _, second, said = evening(world, SECOND, first)
+    assert said["the evening's program refuses"] is None and json.loads((second / "more.json").read_text())["shares"]["still different"] == [OPEN]
 
 
 def test_a_wrong_step_that_the_vendor_takes_back_before_it_gives_the_right_one(world):
@@ -580,7 +601,7 @@ def test_a_number_of_shares_is_asked_for_until_the_source_has_it(world, monkeypa
         if why == "the question fails":
             patch.setattr(program.Stored, "shares", lambda self, symbols: (_ for _ in ()).throw(program.DatacenterError("page 1: TRANSIENT timeout")))
         _, first, said = evening(world, FIRST, base)
-    assert said["number of shares still unknown"] == [OPEN] and not len(held(first, "shares"))
+    assert said["number of shares still unknown"] == [OPEN] == json.loads((first / "more.json").read_text())["shares"]["still different"] and not len(held(first, "shares"))
     if why == "the source has it a day late":
         put(world.later / "shares.parquet", whole)
     _, second, said = evening(world, SECOND, first)

@@ -88,6 +88,8 @@ SECOND_PAUSE, SECOND_MOST = 7.5, 60      # its quota is ten questions a minute f
 MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
 FIRST_SHARES = "1984-01-01"      # the register has nothing older
 REMEMBERED, PUBLISHED, AGAIN = "ex_days_remembered.parquet", "published_during_a_halt.parquet", "asked_again.parquet"
+#: names that more.json carries for the evening's program, in the folders of every evening, also when there is none: that program decides what they mean, here they change no exit code
+SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares", "still different")
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
 REFUSALS = (401, 403, 429, 456, 501)      # 501 is Tencent's and 456 Sina's way of saying 429
@@ -196,8 +198,11 @@ def add_again(folder: Folder, rows: pd.DataFrame) -> dict:
     """The one list of what is asked again on the next evening, until it is settled (``later.asked_again``), and how a manifest names it."""
     rows.to_parquet(folder.at / AGAIN, index=False)
     disputed = rows[rows["why"].eq(later.SIZE)]
+    sizes = [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]
+    for (table, field_), names in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, sorted(rows.loc[rows["why"].eq(later.OTHER_SHARES), "symbol"]))):
+        folder.more.setdefault(table, {})[field_] = names
     return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows.groupby("why")},
-            "size disputed": [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]}
+            "size disputed": sizes}
 
 
 def add_ex_days(folder: Folder, rows: pd.DataFrame | None, up_to: pd.Timestamp, published: pd.Series | None = None) -> None:
@@ -230,15 +235,20 @@ def new_folder(out: Path) -> Iterator[Path]:
             shutil.rmtree(work)
 
 
+def as_read(more: dict) -> dict:
+    """more.json without the two fields that the reader of the evening's program may not know yet: it refuses a key that it does not know. Once it does, it reads them."""
+    return {name: {key: value for key, value in one.items() if (name, key) not in (SIZE_DISPUTED, STILL_DIFFERENT) or key in tables._own_keys(name)} for name, one in more.items()}
+
+
 def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> dict:
     """more.json and manifest.json, with the paths that hold once the folder has its name, and what the reader of the evening says of them."""
     more = {name: {**one, "files": [{**f, "path": str(out / Path(f["path"]).name) if Path(f["path"]).parent == folder.at else f["path"]} for f in one["files"]]} for name, one in folder.more.items()}
     verdict = None
     try:
-        check(replace(folder.raw, more=read_more(folder.more)), day)
+        check(replace(folder.raw, more=read_more(as_read(folder.more))), day)
     except Refused as no:
         verdict = str(no)
-    behind = replace(folder.raw, more=read_more(folder.more)).behind(day) if verdict is None else {}
+    behind = replace(folder.raw, more=read_more(as_read(folder.more))).behind(day) if verdict is None else {}
     manifest = {"kind": kind, "day": str(day.date()), "end of the registered files": str(folder.raw.end.date()), "made at": utc_now(), "commit": gold._source_commit(), "the evening's program refuses": verdict,
                 "behind": {name: str(x.date()) for name, x in behind.items()}, "not read completely": folder.incomplete, "files of earlier evenings that this one replaces": folder.replaced, "tables": folder.said, **said, "sources": folder.sources,
                 "seconds": folder.spent, "peak memory in MB": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
@@ -1061,7 +1071,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
     previous = pd.Timestamp(on["day"])
     if day not in raw.sessions or raw.sessions[raw.sessions < day][-1] != previous:
         raise Refused(f"{args.on} ends on {previous.date()}, which is not the session before {day.date()}")
-    raw = replace(raw, more=read_more(named))
+    raw = replace(raw, more=read_more(as_read(named)))
     if wrong := [str(p) for one in raw.more.values() for p, digest in one.files.items() if not p.is_file() or hash_file(p) != digest]:
         raise Refused(f"not the files that {args.on} names: {wrong[:3]}")
     if on["the evening's program refuses"]:
@@ -1466,7 +1476,7 @@ def cmd_against(args) -> int:
         raise Refused(f"{args.report} exists; nothing is overwritten")
     if raw.end == END:
         raise Refused("only a folder with a pretended end has registered rows to compare with")
-    raw = replace(raw, more=read_more(json.loads((args.on / "more.json").read_text())))
+    raw = replace(raw, more=read_more(as_read(json.loads((args.on / "more.json").read_text()))))
     report = {}
     for name, table in TABLES.items():
         if not raw.more[name].files and "reason" in on["tables"].get(name, {}):
