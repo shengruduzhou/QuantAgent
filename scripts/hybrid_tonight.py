@@ -600,8 +600,15 @@ class Evening:
                 raise Over
 
     def no_list(self) -> int:
-        """The evening ends without a score, and the last list stays. 0 when rule 3 has said so, 75 when it could not be asked."""
+        """The evening ends without a score, and the last list stays. 0 when rule 3 has said so, 75 when it could not be asked, or when it said yes too late."""
+        if self.written():                                                    # only the second list was not finished
+            self.notes.append(pair("名单没有来得及重算核对。", "There was no time to compute the list a second time and check it."))
+            self.say_list()
+            return 75
         refused = [n for n in range(1, 1000) if self.refusal(n)]
+        if any((one := self.record(f"ask_{n}")) and one["code"] == 0 for n in range(1, len(refused) + 2)):
+            self.say("no list", why=[pair("今晚可以打分，但到 09:15 名单还没有算完。", "Tonight could be scored, but at 09:15 the list was not finished.")])
+            return 75
         self.say("no list", why=self.why_not(refused[-1]) if refused else [pair("到 09:15 时各项数据还没有准备好。", "At 09:15 the tables were not ready yet.")])
         return 0 if any(self.record(f"ask_{n}") for n in refused) else 75
 

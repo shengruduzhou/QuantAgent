@@ -27,6 +27,8 @@ LIST_DAY, BEFORE = "2027-01-07", "2027-01-06"
 QUIET = ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "list"]
 SECRET = "not-for-anybodys-eyes-4711"
 
+HEARTBEAT = tonight.HEARTBEAT
+
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl"};
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
@@ -178,7 +180,7 @@ class World:
         monkeypatch.setenv("TONIGHT_WORLD", str(at))
         monkeypatch.setenv("TONIGHT_LEDGER", str(REPO / "src/quantagent/research/trial_ledger.py"))
         monkeypatch.setenv("SOME_API_KEY", SECRET)
-        for name, value in {"PROGRAMS": at / "checkout", "available_memory": lambda: 50e9, "free_disk": lambda path: 20e9, "GRACE": 0.3, "LOCK_WAIT": 2.0, "ENVIRONMENT": dict(os.environ)}.items():
+        for name, value in {"PROGRAMS": at / "checkout", "available_memory": lambda: 50e9, "free_disk": lambda path: 20e9, "GRACE": 0.3, "LOCK_WAIT": 2.0, "HEARTBEAT": pd.Timedelta(hours=1), "ENVIRONMENT": dict(os.environ)}.items():
             monkeypatch.setattr(tonight, name, value)
         self.monkeypatch = monkeypatch
 
@@ -284,8 +286,11 @@ def english(one: dict) -> str:
 # -- whole evenings ------------------------------------------------------------------------------------------------
 
 def test_a_quiet_list_day_from_half_past_four_to_the_list_made_twice(world):
+    world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
     seen = world.watch()
     assert world.run() == 0
+    waits = [pd.Timestamp(one["at"]) for one in seen if one["next try"] == "2027-01-07T22:00:00+08:00"]
+    assert len(waits) > 20 and all(b - a <= pd.Timedelta(minutes=5) for a, b in zip(waits, waits[1:]))      # somebody is at work, also while it waits
     assert world.steps == QUIET
     last = world.status
     assert last["state"] == "listed" and last["day"] == LIST_DAY and last["next list day"] == "2027-01-14" and last["next try"] is None and last["step"] is None and last["why"] == []
@@ -383,17 +388,22 @@ def test_begun_too_late_for_a_try(world):
     assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
 
 
-@pytest.mark.parametrize("step, state", [("inputs", "no list"), ("ask", "no list")])
-def test_the_evening_ends_during_a_step(world, step, state):
-    """At 09:15 the child is ended, whatever it does."""
+@pytest.mark.parametrize("step, steps, words", [("inputs", QUIET[:6], "the tables were not ready yet"), ("ask", QUIET[:7], "the tables were not ready yet"), ("list", QUIET[:8], "could be scored, but at 09:15 the list was not finished")])
+def test_a_program_that_says_that_the_evening_is_over(world, step, steps, words):
     world.plan(**{step: [{"code": 5}]})
-    assert world.run() == 75 and world.status["state"] == state and "list" not in world.steps
+    assert world.run() == 75 and world.status["state"] == "no list" and world.steps == steps and words in english(world.status)
+
+
+def test_a_list_without_time_for_the_second_one(world):
+    world.plan(list=[{}, {"code": 5}])
+    assert world.run() == 75 and world.status["state"] == "listed" and "no time to compute the list a second time" in english(world.status)
 
 
 def test_a_step_that_goes_on_past_the_end_is_ended(world):
     world.publish(LIST_DAY)
     world.folder(LIST_DAY)
     world.clock("2027-01-11T09:05:00+08:00")
+    world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
     world.publish("2027-01-08")
     world.plan(day=[{"crawl": 99, "status": str(world.book / "status.json")}], register=[{"minutes": 0}], flows=[{"minutes": 0}])
     world.monkeypatch.setattr(tonight, "APART", pd.Timedelta(0))
@@ -477,6 +487,7 @@ def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     """Meanwhile the status file says every five minutes that somebody is at work: the stand-in looks."""
     if step == "late":
         with_a_list(world)
+    world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
     world.plan(**{step: [{"crawl": 99, "status": str(world.book / "status.json")}]})
     assert world.run() == 4
     last = world.calls[-1]
@@ -505,11 +516,12 @@ def test_a_capture_that_is_always_refused_ends_before_midnight(world):
     assert (world.at / "clock").read_text() < "2027-01-08" and "newly halted" in english(world.status)
 
 
-def test_minute_bars_that_never_come_are_said_and_rule_3_decides(world):
-    world.plan(minutes=[{"code": 1, "minutes": 20}], ask=[{"code": 3}])
+def test_minute_bars_that_never_come_are_said_and_rule_3_is_asked_all_the_same(world):
+    world.plan(minutes=[{"code": 1, "minutes": 20}])
     seen = world.watch()
-    assert world.run() == 0 and world.steps.count("minutes") == 4
-    assert all("The minute bars of the day were not fetched completely." in english(one) for one in seen if one["state"] in ("refused for now", "no list"))
+    assert world.run() == 0 and world.steps == [*QUIET[:1], *["minutes"] * 4, *QUIET[2:]]
+    words = "The minute bars of the day were not fetched completely."
+    assert english(world.status) == words and all(words in english(one) for one in seen if one["step"] and one["step"]["en"] == tonight.STEPS["ask"].en)
 
 
 def test_no_new_minute_capture_after_midnight_in_tokyo(world):
@@ -648,6 +660,7 @@ def test_an_error_of_its_own_is_said(world):
 def test_the_turn_of_the_year_and_a_holiday(tmp_path, monkeypatch):
     """A list day on 31 December: its evening lasts until Monday 4 January. After the first morning it is asked every six hours only."""
     world = World(tmp_path, monkeypatch, list_day="2026-12-31", newest="2026-12-30", now="2026-12-31T16:30:00+08:00")
+    monkeypatch.setattr(tonight, "ANOTHER_TRY", pd.Timedelta(hours=3))                                       # fewer on the first night, which others look at
     world.plan(ask=[{"code": 3}])
     assert world.run() == 0 and world.status["state"] == "no list" and world.status["day"] == "2026-12-31" and world.status["next list day"] == "2027-01-08"
     tries = [pd.Timestamp(one["at"]) for one in world.calls if one["step"] == "day"]
