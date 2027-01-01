@@ -3,7 +3,8 @@
 
   keep     --study FOLDER --first FOLDER --calibration FILE --year 2025 --out NEW
            the four learners of the main model of that year, fitted once more from the study's own inputs by the registered functions, in plain files; before the manifest is written they are
-           read back, score every day of the year, and are held against the study's own scores
+           read back, score every day of the year, and are held against the study's own scores. Unless every score is the study's, bit for bit, there is no manifest.json but a
+           manifest.refused.json with what differs, the program ends with 1, and nothing scores with that model
   inputs   --day 2025-08-29 (--model KEPT | --study FOLDER --year 2025) --out NEW
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
            the other, each in a process of its own; one that has finished is not run again after a stop
@@ -52,6 +53,7 @@ from scripts.u0_cut_days import aside, code_files, usage, write_json  # noqa: E4
 first, read_json, instead = runner.first, runner.read_json, runner.instead
 DECISION = REPO / "configs/hybrid_evening.json"
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
+REFUSED = "manifest.refused.json"
 
 
 def raw_tables(more: Mapping[str, Sequence[Path]] | None = None) -> evening.Raw:
@@ -301,21 +303,28 @@ def cmd_keep(args: argparse.Namespace) -> None:
         again, there = evening.scores_of_year(evening.Kept.load(work, args.device), store, columns, args.year, args.device)
         with np.load(args.study / f"sealed/scores/{args.year}.npz") as own:
             theirs = {name: own[name] for name in again}
-        held = {"what was read back against the study": evening.against(again, theirs, there), "the fit itself against the study": evening.against(fitted, theirs, there), "what was read back against the fit itself": evening.against(again, fitted, there)}
-        write_json(work / MANIFEST, {**about, **held, "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **runner.machine(args.device),
+        held = dict(zip(evening.HELD, (evening.against(again, theirs, there), evening.against(fitted, theirs, there), evening.against(again, fitted, there))))
+        wrong = evening.not_the_study(held)
+        write_json(work / (REFUSED if wrong else MANIFEST), {**about, **held, "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **runner.machine(args.device),
                                      "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     for what, cells in held.items():
         for name, one in cells.items():
             print(f"{what}, {name}: {one['different']} of {one['cells']} cells differ, at most by {one['largest']:.3g}")
     print(args.out, about, usage(started), flush=True)
+    if wrong:
+        raise SystemExit(f"this is not the model of the study, and nothing may be scored with it: {'; '.join(wrong)}")
 
 
 def cmd_score(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
+    if not (args.model / MANIFEST).is_file():
+        raise SystemExit(f"{args.model} has no {MANIFEST}: a model that was not finished, or whose scores were not those of the study")
     about = read_json(args.model / MANIFEST)
+    if wrong := evening.not_the_study(about):
+        raise SystemExit(f"this model has not passed the comparison with its study: {'; '.join(wrong)}")
     if other := [name for name, digest in about["files"].items() if hash_file(args.model / name) != digest]:
         raise SystemExit(f"these files of the model are not those of its manifest: {other}")
     table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)

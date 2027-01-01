@@ -234,6 +234,38 @@ def test_a_cell_that_may_not_differ_ends_the_comparison_with_1(evening_of):
     assert ended.value.code not in (0, None) and compared["not allowed by rule 1"] == ["乙, the values themselves"] and compared["found"]["乙, the values themselves"]["by name"] == {"beta_250": 1}
 
 
+def test_a_model_whose_scores_are_not_those_of_the_study_is_not_left_to_be_used(evening_of, capsys):
+    """Here the study says the opposite of what the year's model says, and the record of what it made names that file, so that only the comparison can find it."""
+    s = evening_of
+    path = s.study / "sealed/scores/2019.npz"
+    with np.load(path) as stored:
+        scores = {name: -x for name, x in stored.items()}
+    np.savez(path, **scores)
+    made = program.read_json(s.study / "done/year_2019.json")["made"]
+    keep_json(s.study / "done/year_2019.json", {"made": made | {"sealed/scores/2019.npz": hash_file(path)}})
+    with pytest.raises(SystemExit, match="not the model of the study.*read back against the study, main: [1-9][0-9]* of [0-9]+ scores differ, at most by 0.*the fit itself against the study, main_gru") as ended:
+        _keep(s, s.tmp / "kept")
+    assert isinstance(ended.value.code, str) and not (s.tmp / "kept/manifest.json").exists()                      # a text as the code is the 1 of the shell
+    said = program.read_json(s.tmp / "kept/manifest.refused.json")
+    assert said[evening.HELD[0]]["main"]["different"] > 1000 and said[evening.HELD[2]]["main"]["different"] == 0
+    s.build()
+    score = ["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"]
+    with pytest.raises(SystemExit, match="has no manifest.json"):
+        program.main(score)
+    shutil.copy(s.tmp / "kept/manifest.refused.json", s.tmp / "kept/manifest.json")                             # under the name of a good one it still says what it is
+    with pytest.raises(SystemExit, match="has not passed the comparison with its study"):
+        program.main(score)
+    assert not (s.tmp / "scored").exists()
+
+
+def test_a_model_passes_only_when_every_score_was_compared():
+    good = {what: {name: {"cells": 10, "different": 0, "largest": 0.0} for name in evening.HELD_SCORES} for what in evening.HELD}
+    assert evening.not_the_study(good) == []
+    assert evening.not_the_study({}) != [] and len(evening.not_the_study({what: one for what, one in good.items() if what != evening.HELD[0]})) == 5
+    assert evening.not_the_study(good | {evening.HELD[1]: good[evening.HELD[1]] | {"main_trees": {"cells": 0, "different": 0, "largest": 0.0}}}) == [f"{evening.HELD[1]}, main_trees: not compared"]
+    assert evening.not_the_study(good | {evening.HELD[1]: good[evening.HELD[1]] | {"main_trees": {"cells": 10, "different": 1, "largest": 1e-9}}})
+
+
 @pytest.mark.parametrize("what", ["inputs", "scores", "store", "calibration", "code"])
 def test_nothing_is_fitted_from_other_files_than_the_study_was(study, monkeypatch, what):
     s = study

@@ -372,6 +372,21 @@ def against(mine: Mapping[str, np.ndarray], theirs: Mapping[str, np.ndarray], th
     return {name: {"cells": int(x.size), "of the universe": int(there.sum()), "different": int((x != theirs[name]).sum()), "largest": float(np.abs(x - theirs[name]).max(initial=0.0))} for name, x in mine.items()}
 
 
+#: what the manifest of a kept model holds against what, and the scores that each of them must have
+HELD = ("what was read back against the study", "the fit itself against the study", "what was read back against the fit itself")
+HELD_SCORES = (model.MAIN, *(f"{model.MAIN}_{name}" for name in model.LEARNERS))
+
+
+def not_the_study(said: Mapping) -> list[str]:
+    """Why a kept model is not that of its study; empty when every score of the year was compared and is the same, bit for bit (rule 1 of section 12)."""
+    wrong = []
+    for what in HELD:
+        one = said.get(what) or {}
+        wrong += [f"{what}, {name}: not compared" for name in HELD_SCORES if not (one.get(name) or {}).get("cells", 0) > 0]
+        wrong += [f"{what}, {name}: {x['different']} of {x['cells']} scores differ, at most by {x['largest']:.3g}" for name, x in one.items() if x.get("different") != 0]
+    return wrong
+
+
 # -- the score of one evening, and where it comes from ----------------------------------------------------
 
 def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -408,4 +423,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "score", "scores_of_year", "taking", "unlike"]
+__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "taking", "unlike"]
