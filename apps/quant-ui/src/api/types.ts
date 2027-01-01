@@ -1008,7 +1008,9 @@ export interface EveningList {
   /** The days whose list is void, the newest first: not one stock of them is sent. */
   void: string[];
   /** The void day that was asked for, or is the newest: `list` is then the last one before it that is not void. */
-  voided: { day: string; why: Sentence } | null;
+  voided: { day: string; why: Sentence; /** False: the evening had no list anyway. */ hadList: boolean } | null;
+  /** The last list evening that is over and of which nothing was written: no list, and no reason. */
+  unrecorded: string | null;
   /** holds: the files of that evening are those its record names. */
   newest: { day: string; verdict: "list" | "kept" | "void"; holds: boolean } | null;
   list: null | {

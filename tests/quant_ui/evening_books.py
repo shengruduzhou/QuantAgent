@@ -68,10 +68,14 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
 
 
 def void(runtime: Path, day: str, why: dict | None = None) -> None:
-    """The line by which the program makes an evening with a list void: its second computation gave other bits. The form is here alone."""
-    TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl").record_trial(
-        "hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
-        {"why": why or pair("第二遍算出的分数与第一遍不同。", "The second computation gave other scores than the first.")}, "VOID", trials=0)
+    """The line by which the program makes an evening void, behind the one of its list or the one that there is none, in the form of
+    ``Book.void`` of the evening's program: its second computation gave other bits. The form is here alone."""
+    ledger = TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl")
+    first = next((row["metrics"]["sha256"] for row in ledger.read("hybrid_evening_lists") if row["window"]["signal"] == day), {})
+    said = why or pair(f"同一份输入、同一个存下的模型再算一遍，结果不同（scores.parquet）。{day} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
+                       f"The same inputs and the same kept model, computed once more, gave another result (scores.parquet). The evening of {day} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it.")
+    ledger.record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}:void", "test", "c0ffee", "config", {"signal": day},
+                        {"sha256": first, "again": {**first, "scores.parquet": "0" * 64}, "which differ": ["scores.parquet"], "why": said, "inputs": "made-up", "model": "made-up"}, "VOID", trials=0)
 
 
 def status(runtime: Path, state: str, day: str, *, at: str | None = None, why=(), step=None, next_try: str | None = None, next_day: str | None = None) -> Path:

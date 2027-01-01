@@ -32,19 +32,25 @@ function without({ newest, status, state, broken }: EveningList): { day: string;
 /** What has to be read before the list itself: a void evening, or an evening without one. ``below``: the list stands under these words,
  * as on its own page, which gives every reason; elsewhere the first one is enough. */
 function noticeOf(data: EveningList, below: boolean): string[] {
-  const { voided, list, days } = data;
+  const { voided, list, days, unrecorded } = data;
   if (data.state === "noResult" || data.broken === "ledger") return [];
   if (voided) {
-    return [t("{0} 的名单已作废：同一份输入再算一遍，结果不同。", voided.day), t("原因：{0}", said(voided.why)),
-      list ? (below ? t("下面是 {0} 的旧名单。", list.day) : t("最近一份没有作废的是 {0} 的名单。", list.day)) : t("没有别的名单可看。")];
+    return [
+      voided.hadList ? t("{0} 的名单已作废。", voided.day) : t("{0} 晚上已作废；这一晚本来也没有名单。", voided.day),
+      said(voided.why),
+      list ? (below ? t("下面是 {0} 的旧名单。", list.day) : t("最近一份没有作废的是 {0} 的名单。", list.day)) : t("没有别的名单可看。"),
+      unrecorded && unrecorded > voided.day ? t("{0} 晚上没有生成名单；记录里没有写原因。", unrecorded) : "",
+    ].filter(Boolean);
   }
-  const missed = without(data);
+  const told = without(data);
+  // the later of the two speaks: an evening of which nothing was written comes after the one that a record is about
+  const missed = unrecorded && !(told && told.day >= unrecorded) ? { day: unrecorded, why: [] } : told;
   if (!missed) return [];
   return [
     !days.length ? t("{0} 晚上没有生成名单，现在还没有名单。", missed.day)
       : below && list ? t("{0} 晚上没有生成名单，下面是 {1} 的旧名单。", missed.day, list.day) : t("{0} 晚上没有生成名单，最近一份是 {1} 的旧名单。", missed.day, days[0]),
-    missed.why.length ? t("原因：{0}", (below ? missed.why : missed.why.slice(0, 1)).join(gap)) : "",
-  ].filter(Boolean);
+    missed.why.length ? t("原因：{0}", (below ? missed.why : missed.why.slice(0, 1)).join(gap)) : t("记录里没有写原因。"),
+  ];
 }
 
 export interface EveningWords {
@@ -78,9 +84,11 @@ export function eveningLine(data: EveningList, below = false): EveningWords {
   const notice = noticeOf(data, below);
   const holds = newest && !newest.holds ? t("{0} 晚上的文件和记录对不上。", newest.day) : "";
   const ofVoid = voided?.day === day;
+  // "the status is old" says less than that the evening passed without a list
+  const outdated = status.state === "stale" && data.unrecorded !== null;
   /** On a session that is no list day the command only gathers that day's data, which the next list stands on. */
   const gathering = !status.listDay && nextListDay !== null;
-  const now = ofVoid ? "" : ((): string => {
+  const now = ofVoid || outdated ? "" : ((): string => {
     switch (status.state) {
       case "collecting":
         if (made) return step ? t("{0} 晚上的名单已生成，正在再算一遍核对；现在这一步：{1}。", day, step) : t("{0} 晚上的名单已生成，正在再算一遍核对。", day);

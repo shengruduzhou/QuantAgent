@@ -527,6 +527,14 @@
 /* The list scrolls with the page, and its head stays at the top of it; only a table wider than its pane keeps a box of its own. An
  * opened box lies over that head, not under it. */
 .vnext-shell .evening-stocks { overflow: clip; }
+.vnext-shell .evening-result { display: grid; grid-template-columns: minmax(0, 1fr); }
+@container pane (min-width: 1000px) {
+  .vnext-shell .evening-result { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  /* and what stands above the list is set close */
+  .vnext-shell .evening-view { gap: var(--vnx-space-3); }
+  .vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-2); }
+  .vnext-shell .evening-view .atlas-surface-body { gap: var(--vnx-space-2); padding-block: var(--vnx-space-3); }
+}
 .vnext-shell .data-table[data-height="free"], .vnext-shell .data-table[data-height="free"]:has(> ul) { max-height: none; overflow: visible; }
 .vnext-shell .data-table[data-height="free"][data-wide] { overflow-x: auto; }
 .vnext-shell .data-table > table > tbody > tr > td:has(> .evening-parts) { position: relative; z-index: 2; background: var(--vnx-surface-1); }

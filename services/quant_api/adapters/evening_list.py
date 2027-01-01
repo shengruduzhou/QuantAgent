@@ -28,8 +28,8 @@ from services.quant_api.config import ApiSettings
 FOLDER = Path("paper/hybrid_evening")
 FAMILY = "hybrid_evening_lists"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
-#: A later line of an evening with a list: the second computation gave other bits, so the evening is void ("不同即作废"). Its metrics
-#: hold ``why``, a sentence in two languages.
+#: A later line of an evening, behind the one of its list or the one that there is none: the second computation gave other bits, so the
+#: evening is void ("不同即作废"). Its metrics hold ``why``, a sentence in two languages, beside the first files' sha256 and what differed.
 VOID = "VOID"
 #: The published words for the four verdicts of rule 4 (reached, effective, and "cannot tell" or closed, which are told apart by "inconclusive").
 SHOWN = ("PASS", "EFFECTIVE", "FAIL")
@@ -137,8 +137,8 @@ class EveningListAdapter:
                 if day in found and found[day]["void"]:
                     raise Broken(f"an entry after the evening of {day} was made void")
                 if verdict == VOID:
-                    if day not in found or found[day]["verdict"] != MADE:
-                        raise Broken(f"an evening made void that has no list: {day}")
+                    if day not in found:
+                        raise Broken(f"an evening made void of which nothing was recorded: {day}")
                     found[day]["void"] = _pair(row["metrics"]["why"])
                     continue
                 if verdict not in (MADE, KEPT) or not isinstance(row["metrics"]["sha256"], dict):
@@ -263,7 +263,7 @@ class EveningListAdapter:
     def view(self, day: str | None = None, now: datetime | None = None) -> dict[str, Any]:
         """The list of a day, or the newest one, with what became of the evenings since."""
         now = now or datetime.now(CHINA)
-        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None, "void": [], "voided": None,
+        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None, "void": [], "voided": None, "unrecorded": None,
                                   "status": dict(NO_STATUS), "nextListDay": None, "calendar": "ok", "sourcePath": f"runtime/{FOLDER.as_posix()}"}
         if not self._may_show():
             return answer | {"state": "noResult"}
@@ -275,6 +275,7 @@ class EveningListAdapter:
                 raise Broken(f"the status says {said['state']} for {said['day']}, and the ledger does not hold that evening")
         except Broken as exc:
             return answer | {"state": "unreadable", "broken": exc.kind, "wrong": str(exc)}
+        recorded = {entry["day"] for entry in entries}
         entries = [entry for entry in entries if not entry["unfinished"]]
         listed = {entry["day"]: entry for entry in entries if entry["verdict"] == MADE and not entry["void"]}
         void = {entry["day"]: entry["void"] for entry in entries if entry["void"]}
@@ -292,7 +293,7 @@ class EveningListAdapter:
         # of a void evening not one stock: what is shown in its place is the last list before it that is not void
         gone = day if day in void else newest["day"] if day is None and newest and newest["void"] else None
         if gone:
-            answer["voided"] = {"day": gone, "why": void[gone]}
+            answer["voided"] = {"day": gone, "why": void[gone], "hadList": any(entry["day"] == gone and entry["verdict"] == MADE for entry in entries)}
             shown = next((one for one in answer["days"] if one < gone), None)
         else:
             shown = day or (answer["days"][0] if listed else None)
@@ -305,7 +306,13 @@ class EveningListAdapter:
         made = {entry["day"] for entry in entries}
         # the evening that is going on, if it has no line yet, and else the next one
         coming = next((one for one in days if one.isoformat() not in made and not self._over(one, sessions, now)), None)
-        answer["status"] = self._status(said, newest and newest["day"], sessions, days, now)
+        status = answer["status"] = self._status(said, newest and newest["day"], sessions, days, now)
+        # The last list evening that is over, where nothing was written of it: no line, and no word of the command on why not. Only
+        # evenings since the book, or the command, has been there.
+        past = next((one.isoformat() for one in reversed(days) if self._over(one, sessions, now)), None)
+        begun = bool(recorded) and past is not None and past > max(recorded) or said["day"] is not None and past is not None and past >= said["day"]
+        if begun and past not in recorded and not (status["day"] == past and status["state"] in ("noList", "stopped")):
+            answer["unrecorded"] = past
         answer["nextListDay"] = coming and coming.isoformat()
         answer["calendar"] = "unreadable" if not days else "ends" if coming is None else "ok"
         return answer

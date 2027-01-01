@@ -311,15 +311,14 @@ test("the start page says the same, with the first reason", async () => {
 });
 
 const VOIDED: Partial<EveningList> = {
-  days: ["2027-01-05"], void: ["2027-01-12"], voided: { day: "2027-01-12", why: pair("第二遍的分数不同。", "The second scores differ.") },
+  days: ["2027-01-05"], void: ["2027-01-12"], voided: { day: "2027-01-12", why: pair("第二遍的分数不同。", "The second scores differ."), hadList: true },
   newest: { day: "2027-01-12", verdict: "void", holds: true }, list: { ...evening().list!, day: "2027-01-05", before: null },
 };
 
 test("a void evening shows no stock of its own: the reason, the last list that is not void as an old one, and a mark in the chooser", async () => {
   open({ data: evening(VOIDED) });
   await table();
-  expect(text()).toContain("2027-01-12 的名单已作废：同一份输入再算一遍，结果不同。");
-  expect(text()).toContain("原因：第二遍的分数不同。");
+  expect(text()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。");
   expect(text()).toContain("下面是 2027-01-05 的旧名单。");
   const chooser = screen.getByRole("combobox", { name: "看哪一天的名单" }) as HTMLSelectElement;
   expect([...chooser.options].map((one) => one.textContent)).toEqual(["2027-01-12（已作废）", "2027-01-05"]);
@@ -429,4 +428,35 @@ test("the result box: the goal first, then the excess, the sentence, the conditi
   const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", "开发期大于零", "不是交易建议", "最差一年：", "限制甲"].map((one) => text().indexOf(one));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
+});
+
+test("a void evening that had no list is said to be void and to have had none", async () => {
+  open({ data: evening({ ...VOIDED, voided: { ...VOIDED.voided!, hadList: false } }) });
+  await table();
+  expect(text()).toContain("2027-01-12 晚上已作废；这一晚本来也没有名单。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
+});
+
+test.each([["stale" as const, "2027-01-12"], ["missing" as const, null]])(
+  "a list evening that left no record (status %s): no list was made, and no reason is known; not that the status is old", async (state, day) => {
+    open({ data: evening({ unrecorded: "2027-01-19" }, { state, day }) });
+    await table();
+    expect(text()).toContain("2027-01-19 晚上没有生成名单，下面是 2027-01-12 的旧名单。记录里没有写原因。");
+    expect(text()).not.toContain("运行状态的记录是旧的");
+  });
+
+test("the later of a kept evening and an unrecorded one is the one said", () => {
+  const said = line({ unrecorded: "2027-01-26", newest: { day: "2027-01-19", verdict: "kept", holds: true } }, { state: "stale" });
+  expect(said).toContain("2027-01-26 晚上没有生成名单");
+  expect(said).not.toContain("2027-01-19 晚上没有生成名单");
+});
+
+test("the heading and the controls of the list come before what is to be known of it, and that before the rows", async () => {
+  open();
+  const rows = await table();
+  const title = screen.getByRole("heading", { name: "2027-01-12 晚上的名单" });
+  const search = screen.getByRole("searchbox", { name: "查找股票" });
+  const marks = screen.getByRole("heading", { name: "看这份名单要记住" });
+  for (const [first, then] of [[title, screen.getByRole("combobox", { name: "看哪一天的名单" })], [search, marks], [marks, rows]]) {
+    expect(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
 });

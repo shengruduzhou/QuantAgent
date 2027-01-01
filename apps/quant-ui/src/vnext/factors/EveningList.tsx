@@ -50,6 +50,8 @@ function Verdict(): JSX.Element {
   return (
     <section className="atlas-surface" data-rail="warning" aria-labelledby="evening-verdict-title">
       <header className="atlas-surface-header"><h2 id="evening-verdict-title">{span}</h2></header>
+      {/* on a wide pane the limits stand beside the result, so that the list begins on the first screen */}
+      <div className="evening-result">
       <div className="atlas-surface-body">
         {answer.error ? <p><strong>{t("读不到检验结论。")}</strong></p>
           : answer.data === undefined ? <p>{t("正在读取。")}</p>
@@ -66,8 +68,9 @@ function Verdict(): JSX.Element {
         <p>{FOR_ALL}</p>
         {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
         {result?.state === "published" && doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
-        {result?.state === "published" && limits?.length ? <><h3>{t("登记写明的限制")}</h3><Limits limits={limits} /></> : null}
         <p><Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link></p>
+      </div>
+      {result?.state === "published" && limits?.length ? <div className="atlas-surface-body"><h3>{t("登记写明的限制")}</h3><Limits limits={limits} /></div> : null}
       </div>
     </section>
   );
@@ -91,35 +94,32 @@ function Intro({ data, coming }: { data: EveningList; coming: string }): JSX.Ele
   );
 }
 
-/** What the owner asks first: which day, how many, how many new, and what has to be marked. */
-function Summary({ data, words, older }: { data: EveningList; words: EveningWords; older: boolean }): JSX.Element {
+/** What the owner asks first: how many, how many new, and what has to be marked. */
+function About({ data, words, older }: { data: EveningList; words: EveningWords; older: boolean }): JSX.Element {
   const { list } = data;
   const broken = brokenLine(data.broken);
   const fresh = list?.rows.filter(({ isNew }) => isNew).length ?? 0;
   const inList = new Set(list?.said.map(said));
   inList.delete(FOR_ALL);
   return (
-    <section className="atlas-surface" aria-labelledby="evening-summary-title">
-      <header className="atlas-surface-header"><h2 id="evening-summary-title">{list ? t("{0} 晚上的名单", list.day) : t("晚间名单")}</h2></header>
-      <div className="atlas-surface-body">
-        {broken ? <p role="alert"><strong>{broken}</strong>{" "}<Path>{data.sourcePath}</Path></p> : null}
-        {list ? (
-          <p><strong>{list.before === null ? t("{0} 只股票。这是第一份名单，没有上一份可比。", list.rows.length) : t("{0} 只股票，其中 {1} 只是新进的（{2} 的名单上没有）。", list.rows.length, fresh, list.before)}</strong></p>
-        ) : null}
-        {!older && words.now ? <p role="status">{words.now}</p> : null}
-        {!older && words.why.length ? <ul className="reason-list">{words.why.map((one) => <li key={one}>{one}</li>)}</ul> : null}
-        {list ? (
-          <>
-            {list.marks.length ? <Sentences title={t("看这份名单要记住")} sentences={list.marks.map(said)} /> : <p>{t("这份名单没有要特别标明的事。")}</p>}
-            <Sentences title={t("缺的数据（不影响这份名单）")} sentences={list.told.map(said)} />
-            <Sentences title={t("其他说明")} sentences={[...inList]} />
-            {older ? null : <Sentences title={t("这一晚还要知道的")} sentences={words.also} />}
-            {list.scored === null ? null : <p className="atlas-note">{t("当晚打分 {0} 只股票。", list.scored)}</p>}
-            <details><summary>{t("这些数字读自哪个文件夹")}</summary><small><Path>{`${data.sourcePath}/lists/${list.day}`}</Path></small></details>
-          </>
-        ) : null}
-      </div>
-    </section>
+    <>
+      {broken ? <p role="alert"><strong>{broken}</strong>{" "}<Path>{data.sourcePath}</Path></p> : null}
+      {list ? (
+        <p><strong>{list.before === null ? t("{0} 只股票。这是第一份名单，没有上一份可比。", list.rows.length) : t("{0} 只股票，其中 {1} 只是新进的（{2} 的名单上没有）。", list.rows.length, fresh, list.before)}</strong></p>
+      ) : null}
+      {!older && words.now ? <p role="status">{words.now}</p> : null}
+      {!older && words.why.length ? <ul className="reason-list">{words.why.map((one) => <li key={one}>{one}</li>)}</ul> : null}
+      {list ? (
+        <>
+          {list.marks.length ? <Sentences title={t("看这份名单要记住")} sentences={list.marks.map(said)} /> : <p>{t("这份名单没有要特别标明的事。")}</p>}
+          <Sentences title={t("缺的数据（不影响这份名单）")} sentences={list.told.map(said)} />
+          <Sentences title={t("其他说明")} sentences={[...inList]} />
+          {older ? null : <Sentences title={t("这一晚还要知道的")} sentences={words.also} />}
+          {list.scored === null ? null : <p className="atlas-note">{t("当晚打分 {0} 只股票。", list.scored)}</p>}
+          <details><summary>{t("这些数字读自哪个文件夹")}</summary><small><Path>{`${data.sourcePath}/lists/${list.day}`}</Path></small></details>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -173,7 +173,8 @@ function sizeAt({ sizeThird }: ListedStock): number { return sizeThird === null 
 const MORE = 50;
 const openId = (symbol: string): string => `evening-open-${symbol}`;
 
-function Stocks({ list }: { list: Listed }): JSX.Element {
+/** The list itself. Its heading and its controls come first, so that they are seen at once; what is to be known of it follows, above the rows. */
+function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; about: ReactNode }): JSX.Element {
   // what was sought stands in the address, as the day does, so that Back from a stock brings the same view; no history entry for it
   const [search, setSearch] = useSearchParams();
   const put = (changes: Record<string, string>): void => {
@@ -209,16 +210,18 @@ function Stocks({ list }: { list: Listed }): JSX.Element {
   const close = (symbol: string): void => { setOpen(null); document.getElementById(openId(symbol))?.focus(); };
   return (
     <section className="atlas-surface evening-stocks" aria-labelledby="evening-stocks-title">
-      <header className="atlas-surface-header"><h2 id="evening-stocks-title">{t("{0} 名单上的股票", list.day)}</h2></header>
+      <header className="atlas-surface-header"><h2 id="evening-stocks-title">{t("{0} 晚上的名单", list.day)}</h2></header>
       <div className="atlas-surface-body">
-        <p className="atlas-note">{t("分数：四种方法给出的名次的平均，在 −0.5 到 0.5 之间，越高越好；只能在同一晚的股票之间比较。名次和“前 x%”是在当晚打分的全部股票里排的，前 1% 最靠前。")}</p>
-        <p className="atlas-note">{t("市值：小、中、大是把当晚能买的股票按总市值（总股本乘收盘价）从小到大分成三等份。")}</p>
         <div className="atlas-form">
+          {chooser}
           <Field label={t("查找股票")}>{(control) => <input {...control} type="search" value={needle} placeholder={t("名字或代码")} onChange={(event) => { setNeedle(event.target.value); put({ find: event.target.value, shown: "" }); }} />}</Field>
           <Field label={t("行业")}>{(control) => <select {...control} value={industry} onChange={(event) => put({ industry: event.target.value, shown: "" })}><option value="">{t("全部行业")}</option>{industries.map(([name, count]) => <option key={name} value={name}>{t("{0}（{1}）", name, count)}</option>)}</select>}</Field>
           <Field label={t("排序")}>{(control) => <select {...control} value={order} onChange={(event) => put({ order: event.target.value === "place" ? "" : event.target.value, shown: "" })}>{Object.entries(ORDERS).map(([id, { label }]) => <option key={id} value={id}>{label}</option>)}</select>}</Field>
         </div>
         <p role="status">{shown.length < found.length ? t("显示 {0} 只，符合的有 {1} 只，名单共 {2} 只。", shown.length, found.length, list.rows.length) : t("显示 {0} 只，名单共 {1} 只。", shown.length, list.rows.length)}</p>
+        {about}
+        <p className="atlas-note">{t("分数：四种方法给出的名次的平均，在 −0.5 到 0.5 之间，越高越好；只能在同一晚的股票之间比较。名次和“前 x%”是在当晚打分的全部股票里排的，前 1% 最靠前。")}</p>
+        <p className="atlas-note">{t("市值：小、中、大是把当晚能买的股票按总市值（总股本乘收盘价）从小到大分成三等份。")}</p>
       </div>
       {shown.length ? (
         <DataTable
@@ -262,6 +265,13 @@ export function EveningListView(): JSX.Element {
   /** A list of an earlier day, chosen by hand: nothing on the page speaks of tonight then. */
   const older = Boolean(data?.list && !data.voided && data.days.length && data.list.day !== data.days[0]);
   const notice = older ? [t("这是 {0} 的旧名单，最新一份是 {1}。", data?.list?.day ?? "", data?.days[0] ?? "")] : words?.notice ?? [];
+  const chooser = data && (days.length > 1 || day && data.broken && days.length) ? (
+    <Field label={t("看哪一天的名单")}>{(control) => (
+      <select {...control} value={day ?? data.voided?.day ?? data.list?.day ?? days[0]} onChange={(event) => setSearch(event.target.value === days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
+        {days.map((one) => <option key={one} value={one}>{data.void.includes(one) ? t("{0}（已作废）", one) : one}</option>)}
+      </select>
+    )}</Field>
+  ) : null;
   return (
     <div className="atlas-stack evening-view">
       {notice.length ? (
@@ -280,17 +290,15 @@ export function EveningListView(): JSX.Element {
           {day ? <button type="button" className="atlas-action" onClick={latest}>{t("看最新一份")}</button> : null}
         </>
       ) : !data || !words ? <StateView state="loading" /> : (
-        <>
-          {days.length > 1 || day && data.broken && days.length ? (
-            <Field label={t("看哪一天的名单")}>{(control) => (
-              <select {...control} value={day ?? data.voided?.day ?? data.list?.day ?? days[0]} onChange={(event) => setSearch(event.target.value === days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
-                {days.map((one) => <option key={one} value={one}>{data.void.includes(one) ? t("{0}（已作废）", one) : one}</option>)}
-              </select>
-            )}</Field>
-          ) : null}
-          <Summary data={data} words={words} older={older} />
-          {data.list ? <Stocks key={data.list.day} list={data.list} /> : null}
-        </>
+        data.list ? <Stocks key={data.list.day} list={data.list} chooser={chooser} about={<About data={data} words={words} older={older} />} /> : (
+          <>
+            {chooser}
+            <section className="atlas-surface" aria-labelledby="evening-summary-title">
+              <header className="atlas-surface-header"><h2 id="evening-summary-title">{t("晚间名单")}</h2></header>
+              <div className="atlas-surface-body"><About data={data} words={words} older={older} /></div>
+            </section>
+          </>
+        )
       )}
     </div>
   );
