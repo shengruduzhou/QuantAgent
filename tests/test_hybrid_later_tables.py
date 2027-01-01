@@ -521,6 +521,7 @@ def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(wo
     given = args_of(world, "evenings", before=earlier, forward=place, days=[str(FIRST.date()), str(SECOND.date())], report=world.out / "counts.json", allow_quarantined="prices only")
     assert program.cmd_evenings(given) == 0
     said = json.loads((world.out / "counts.json").read_text())
+    assert not any("the step is not the exchange's" in said[d]["ex-days"] for d in ("2025-06-05", "2025-06-06")) and "published" not in {word for d in said if d[:2] == "20" for word in json.dumps(said[d]["ex-days"]).split()}          # no price of a closed day
     assert said["read for"] == "prices only" and said["2025-06-05"]["volume"]["differ"] == 4
     assert said["2025-06-05"]["ex-days"]["asked because"]["the previous close moved"] == 2 and said["2025-06-06"]["additional"] == 1
     assert said["2025-06-06"]["by column"]["st_status"] == 1 and said["2025-06-06"]["risk warning and exclusion, here > there"] == {"st_status: UNKNOWN > FALSE": 1, "buy_excluded_reason: st_unknown > ": 1}

@@ -1383,7 +1383,7 @@ def cmd_evenings(args) -> int:
         money = (volume["amount"] - volume["amount_there"]).abs()
         report[str(day.date())] = {**said, "volume": {"differ": int(off.gt(0).sum()), "of them STAR": int((off.gt(0) & volume["symbol"].str.startswith("68")).sum()), "largest difference in shares": float(off.max())},
                                    "amount": {"differ": int(money.gt(0).sum()), "largest difference in yuan": float(money.max())},
-                                   "ex-days": {k: v for k, v in made["said"]["ex-days"].items()}, "treated": {how: sorted(one["symbol"]) for how, one in made["ex_days"].groupby("treated")}, "checks": {k: v for k, v in made["said"]["checks"].items() if k != "differences"},
+                                   "ex-days": {k: v for k, v in made["said"]["ex-days"].items() if k != "the step is not the exchange's"}, "treated": {how: sorted(one["symbol"]) for how, one in made["ex_days"].groupby("treated")}, "checks": {k: v for k, v in made["said"]["checks"].items() if k != "differences"},
                                    "risk warning and exclusion, here > there": moves(volume), "stocks that differ from the exchange": sorted({x.split(" ")[0] + " " + x.split(" ")[1].rstrip(":") for x in made["said"]["checks"]["differences"]}), "seconds": round(time.perf_counter() - begun, 1)}
         rows, ex_days, published, factors, dividends = made["panel"], made["ex_days"], made["published"], made["now"].factors, made["now"].dividends
         stored = together(later.without(stored, made["again"], later.KEYS)[0], made["again"], rows)
