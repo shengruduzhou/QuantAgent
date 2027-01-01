@@ -544,6 +544,7 @@ def test_an_evening_is_settled_by_two_readings_half_an_hour_apart(tonight, tmp_p
         assert list(one["sessions"]) == (["2024-10-09", "2024-10-10"] if name == "margin" else days)
         assert all(x["published"] for d, x in one["sessions"].items() if (name, d) != ("margin", "2024-10-09"))    # nothing to measure the first session by
         assert one["from"] == ("2024-10-09" if name == "margin" else since) and one["files"] and all((tmp_path / "out" / path).exists() for path in one["files"])
+    assert all(path.endswith("_225959.json.gz") for one in said["tables"].values() for path in one["files"])        # the newest answers count
     run = said["tables"]["unusual"]["sessions"][LAST]["readings"]
     assert run == [{"rows": {"SH": 20, "SZ": 20}, "first began": f"{LAST}T22:00:00+08:00", "first ended": f"{LAST}T22:00:00+08:00",
                     "last began": f"{LAST}T22:59:59+08:00", "last ended": f"{LAST}T22:59:59+08:00", "readings": 3}]
@@ -654,6 +655,16 @@ def test_bonds_do_not_stand_in_for_the_stocks_of_an_exchange(tonight):
 
 
 NEXT = "2024-10-14"
+
+
+@pytest.mark.parametrize("name", ["unusual", "holders"])
+def test_on_a_first_evening_the_second_reading_has_to_hold_every_row_of_the_first(tonight, name):
+    rows, fewer = _all_rows(), _all_rows()
+    _drop(name, TWENTY[:1])(fewer)
+    tonight(rows, f"{LAST} 22:00:00")
+    one = tonight(fewer, f"{LAST} 22:31:00")[1]["tables"][name]
+    assert not one["complete"] and "rows of the reading before are gone, e.g. 600000.SH 2024-09-02" in one["why not"]
+    assert tonight(fewer, f"{LAST} 23:02:00")[1]["tables"][name]["settled"]
 
 
 @pytest.fixture
@@ -820,6 +831,19 @@ def test_times_are_whole_seconds_in_china(script, tonight):
     times = [one["began"] for one in said["tables"].values()] + [run[at] for one in said["tables"].values() for x in one["sessions"].values() for run in x["readings"]
                                                                   for at in ("first began", "first ended", "last began", "last ended")]
     assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00", at) for at in times)
+
+
+def test_a_check_that_failed_is_not_spoken_of(check, tonight):
+    check(serve=lambda answer, asked: {"message": "busy", "result": None} if asked > 5 else answer)
+    one = _evening(tonight, _all_rows(NEXT), NEXT)[1]["tables"]["margin"]
+    assert one["complete"] and "checked whole" not in one and len(one["files"]) == 2
+
+
+def test_a_check_asks_for_the_reason_from_its_first_day_on(script, check, monkeypatch):
+    asked = []
+    monkeypatch.setattr(script, "check_window", lambda start, end: asked.append((start, end)))
+    check()
+    assert asked == [(SINCE, LAST)]
 
 
 def test_an_evening_without_a_check_does_not_speak_of_one(tonight):
