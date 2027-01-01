@@ -57,15 +57,14 @@ class SiteRefused(RuntimeError):
 def ask(send, url: str, **how):
     """The response of one request that cninfo served; SiteRefused, ``cninfo_door.NotNow`` or HTTPError otherwise."""
     try:
-        resp = cninfo_door.ask(send, url, **how)
+        resp = cninfo_door.ask(send, url, allow_redirects=False, **how)
     except cninfo_door.Refused as exc:
         raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {exc.status} for {url}") from exc
     except cninfo_door.NotNow as exc:
         if exc.refused:
             raise SiteRefused(str(exc)) from exc
         raise
-    resp.raise_for_status()
-    return resp
+    return cninfo_door.served(resp)
 
 
 def _months(start: str, end: str):
@@ -266,7 +265,7 @@ def cmd_pdf(args: argparse.Namespace) -> int:
             else:
                 record["text"] = _html_text(resp.content)
             fetched += 1
-        except (SiteRefused, cninfo_door.NotNow):      # says nothing about this document: no record, or it would never be asked again
+        except (SiteRefused, cninfo_door.NotNow, cninfo_door.Redirected):      # says nothing about this document: no record, or it would never be asked again
             raise
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"

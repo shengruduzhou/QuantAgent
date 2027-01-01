@@ -5,7 +5,7 @@ import random
 import time
 from typing import Callable
 from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 from quantagent.data.ashare import cninfo_door
 from quantagent.data.crawler.canonicalize import url_host
@@ -14,6 +14,14 @@ from quantagent.data.crawler.metrics import CrawlerMetrics
 from quantagent.data.crawler.proxy_pool import ProxyEndpoint, ProxyProvider
 from quantagent.data.crawler.rate_limiter import TokenBucket
 from quantagent.data.crawler.robots_policy import RobotsPolicy
+
+
+class _Stay(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs) -> None:
+        """A redirect is an answer, not a further request."""
+
+
+_ONE_REQUEST = build_opener(_Stay)
 
 
 @dataclass(frozen=True)
@@ -56,7 +64,7 @@ class CrawlerHttpClient:
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         if url_host(url) in cninfo_door.HOSTS:       # its own pace, and after a refusal no second try and no proxy
-            return cninfo_door.ask(self._request_once, url, headers, None)
+            return cninfo_door.ask(self._request_once, url, headers, None, follow=False)
         proxy = self.proxy_provider.get_proxy()
         last_response: HttpResponse | None = None
         for attempt in range(self.config.max_retries + 1):
@@ -78,13 +86,13 @@ class CrawlerHttpClient:
             time.sleep(self._backoff(attempt))
         return last_response or HttpResponse(url=url, status_code=599, body="", headers={})
 
-    def _request_once(self, url: str, headers: dict[str, str], proxy: ProxyEndpoint | None) -> HttpResponse:
+    def _request_once(self, url: str, headers: dict[str, str], proxy: ProxyEndpoint | None, *, follow: bool = True) -> HttpResponse:
         if self.transport is not None:
             return self.transport(url, headers, self.config.timeout_seconds, proxy)
         request = Request(url, headers=headers)
         try:
             if proxy is None:
-                with urlopen(request, timeout=self.config.timeout_seconds) as response:  # noqa: S310
+                with (urlopen if follow else _ONE_REQUEST.open)(request, timeout=self.config.timeout_seconds) as response:  # noqa: S310
                     charset = response.headers.get_content_charset() or "utf-8"
                     body = response.read().decode(charset, errors="replace")
                     return HttpResponse(url=url, status_code=int(response.status), body=body, headers=dict(response.headers))

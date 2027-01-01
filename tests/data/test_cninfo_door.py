@@ -4,24 +4,33 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
+import email.message
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
 import threading
+import urllib.request
+import urllib.response
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 import requests
 
 from quantagent.data.ashare import cninfo_door as door
+from quantagent.data.ashare import filing_store, holder_pages
 from quantagent.data.ashare.fetch_window import JST, HostRefused
 from quantagent.data.ashare.fundamental_sources import CninfoDisclosureSource
 from quantagent.data.ashare.http import HttpClient
 from quantagent.data.crawler.config import CrawlerConfig
 from quantagent.data.crawler.http_client import CrawlerHttpClient, HttpResponse
+from scripts import u0_notice_index as notice_index
+from scripts import u0_quality_features as quality
+from scripts import u0_st_announcements as st30
 
 REPO = Path(__file__).resolve().parents[2]
 REAL_FOLDER = door.folder                      # conftest gives every test a folder of its own
@@ -30,7 +39,7 @@ MORNING = dt.datetime(2026, 12, 30, 6, 0, tzinfo=JST)
 
 def response(status: int, body: bytes = b"{}") -> requests.Response:
     answer = requests.Response()
-    answer.status_code, answer._content = status, body
+    answer.status_code, answer.raw = status, io.BytesIO(body)
     return answer
 
 
@@ -339,6 +348,68 @@ def test_the_crawler_takes_no_proxy_round_a_refusal():
     with pytest.raises(door.Refused):
         crawler.fetch("http://www.cninfo.com.cn/new/disclosure/")
     assert asked == [None]
+
+
+@pytest.fixture
+def elsewhere(monkeypatch):
+    """cninfo answers every address with 302; the list holds what was sent, whatever the client."""
+    sent = []
+
+    def by_requests(self, request, **_):
+        sent.append(request.url)
+        answer = response(302, b"busy")
+        answer.request, answer.url, answer.connection = request, request.url, self
+        answer.headers["Location"] = "https://www.cninfo.com.cn/busy"
+        return answer
+
+    def by_urllib(self, request):
+        sent.append(request.full_url)
+        headers = email.message.Message()
+        headers["Location"] = "http://www.cninfo.com.cn/busy"
+        answer = urllib.response.addinfourl(io.BytesIO(b"busy"), headers, request.full_url, 302)
+        answer.msg = "Found"
+        return answer
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", by_requests)
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", by_urllib)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", by_urllib)
+    return sent
+
+
+PAGE = "http://static.cninfo.com.cn/finalpage/a.PDF"
+SENDERS = {
+    "shared client": lambda: HttpClient().get(PAGE),
+    "crawler": lambda: CrawlerHttpClient(CrawlerConfig(), robots_policy=SimpleNamespace(allowed=lambda url: True)).fetch(PAGE),
+    "reports": lambda: filing_store._download("finalpage/a.PDF"),
+    "holder pages": lambda: holder_pages.download(requests.Session(), "finalpage/a.PDF"),
+    "morning chain": lambda: st30.ask(requests.get, PAGE),
+    "quality figures": lambda: quality.cninfo(requests.get, PAGE),
+    "notice index": lambda: notice_index.OneTry(requests.Session(), per_second=1.0, marker=door.folder() / "x", gate=lambda: None).call("GET", PAGE, "x"),
+}
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_a_redirect_is_told_and_not_followed(elsewhere, monkeypatch, sender):
+    """requests and urllib follow by themselves: six requests were sent where three were counted."""
+    monkeypatch.setattr(quality, "tokyo_time", lambda: pd.Timestamp("2026-12-26 10:00", tz="Asia/Tokyo"))
+    try:
+        outcome = SENDERS[sender]()
+        assert outcome.status_code == 302 and not getattr(outcome, "ok", False)
+    except Exception as told:  # noqa: BLE001 - each program has its own
+        assert "302" in str(told)
+    assert elsewhere == [PAGE] and sum(v["other"] for v in state()["days"].values()) == 1
+
+
+@pytest.mark.parametrize("status", [302, 404])
+def test_only_a_document_ends_a_refusal(clock, as_morning, status):
+    as_morning(True)
+    with pytest.raises(door.Refused):
+        door.ask(Site(555))
+    clock.until(31, 6)
+    door.ask(Site(status))
+    assert state()["refused"]["status"] == 555
+    door.ask(Site(200))
+    assert state()["refused"] is None
 
 
 def test_threads_of_one_process_share_the_door_too():

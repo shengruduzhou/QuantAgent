@@ -114,12 +114,11 @@ def cninfo(call, address: str, **kwargs):
         print("STOPPED: cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later", flush=True)
         raise SystemExit(3)
     try:
-        answer = cninfo_door.ask(call, address, **kwargs)
+        answer = cninfo_door.ask(call, address, allow_redirects=False, **kwargs)
     except (HostRefused, cninfo_door.NotNow) as error:
         print(f"STOPPED: cninfo: {error}", flush=True)
         raise SystemExit(3) from error
-    answer.raise_for_status()
-    return answer
+    return cninfo_door.served(answer)
 
 
 def tokyo_time() -> pd.Timestamp:

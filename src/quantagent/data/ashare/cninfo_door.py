@@ -32,6 +32,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import requests
+
 from quantagent.config.paths import DEFAULT_DATA_ROOT_ENV, DEFAULT_QUANT_HOME_ENV, quant_paths
 from quantagent.data.ashare.fetch_window import JST, HostRefused, record_refusal, refusal
 
@@ -63,6 +65,10 @@ class NotNow(Exception):
     def __init__(self, reason: str, *, refused: bool) -> None:
         super().__init__(reason)
         self.refused = refused
+
+
+class Redirected(requests.HTTPError):
+    """cninfo answered with another address. That is told and not followed: a further request would not be counted."""
 
 
 def folder() -> Path:
@@ -169,15 +175,16 @@ def _told(status: int | None, finding_out: bool) -> None:
             if not marker().exists():
                 marker().parent.mkdir(parents=True, exist_ok=True)
                 record_refusal(marker(), f"HTTP {status}, {by}")
-        elif held and status is not None and status < 500:
+        elif held and status == 200:
             state["refused"] = None
-        elif held:                               # no answer, or the site's own trouble: still not known
+        elif held:                               # no answer, or one that is not what was asked for: still not known
             held.pop("asking", None)
 
 
 def ask(send: Callable[..., Any], *args: Any, **how: Any) -> Any:
     """``send(*args, **how)``, one request to cninfo, when its turn has come.
 
+    ``send`` may not follow redirects (``allow_redirects=False``): only this one request is counted and paced.
     Returns what ``send`` returns (anything with a ``status_code``). Raises ``Refused`` when that is a refusal: it is
     not to be asked again. Raises ``NotNow`` without having asked.
     """
@@ -192,6 +199,14 @@ def ask(send: Callable[..., Any], *args: Any, **how: Any) -> Any:
     return answer
 
 
+def served(answer: Any) -> Any:
+    """The answer when it is what was asked for; HTTPError otherwise. ``raise_for_status`` lets a redirect pass."""
+    answer.raise_for_status()
+    if 300 <= answer.status_code < 400:
+        raise Redirected(f"HTTP {answer.status_code} to {answer.headers.get('Location')}, not followed", response=answer)
+    return answer
+
+
 def why_not() -> str | None:
     """Why a request of this program would not be sent now; None when it would. Asks nothing."""
     with _state() as state:
@@ -199,24 +214,24 @@ def why_not() -> str | None:
     return str(closed) if closed else None
 
 
-def too_few_for(requests: int, purpose: str) -> str | None:
-    """What a job says that has to be finished within one day when the day's rest is less than its ``requests``."""
+def too_few_for(number: int, purpose: str) -> str | None:
+    """What a job says that has to be finished within one day when the day's rest is less than ``number`` requests."""
     with _state() as state:
         now, who = time.time(), caller()
         sent, limit = state["days"].get(_when(now)[:10], {}).get(who, 0), _limit(state, who, now)
-    if limit - sent >= requests:
+    if limit - sent >= number:
         return None
-    return (f"this needs up to {requests} requests to cninfo today and only {max(0, limit - sent)} of {limit} are left; nothing was asked. First: "
-            f"python -m quantagent.data.ashare.cninfo_door allow --requests {sent + requests} --reason \"{purpose}\"")
+    return (f"this needs up to {number} requests to cninfo today and only {max(0, limit - sent)} of {limit} are left; nothing was asked. First: "
+            f"python -m quantagent.data.ashare.cninfo_door allow --requests {sent + number} --reason \"{purpose}\"")
 
 
-def allow(requests: int, reason: str) -> None:
+def allow(number: int, reason: str) -> None:
     if not reason.strip():
         raise SystemExit("a larger number needs a reason")
     with _state() as state:
         now = time.time()
-        _today(state, now).setdefault("allowed", {}).update(requests=requests)
-        _today(state, now)["allowed"].setdefault("reasons", []).append(f"{_when(now)} {requests}: {reason.strip()}")
+        _today(state, now).setdefault("allowed", {}).update(requests=number)
+        _today(state, now)["allowed"].setdefault("reasons", []).append(f"{_when(now)} {number}: {reason.strip()}")
 
 
 def main(argv: list[str] | None = None) -> int:

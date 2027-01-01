@@ -542,10 +542,10 @@ def test_cninfo_is_asked_through_its_door_and_never_while_the_daily_jobs_ask_it(
                         ("2026-12-27 06:00", True)):
         monkeypatch.setattr(program, "tokyo_time", lambda when=when: pd.Timestamp(when, tz="Asia/Tokyo"))
         if open_:
-            assert program.cninfo(lambda url: answer, "u") is answer
+            assert program.cninfo(lambda url, **_: answer, "u") is answer
             continue
         with pytest.raises(SystemExit) as stop:
-            program.cninfo(lambda url: pytest.fail("asked"), "u")
+            program.cninfo(lambda url, **_: pytest.fail("asked"), "u")
         assert stop.value.code == 3 and "daily jobs" in capsys.readouterr().out
 
 

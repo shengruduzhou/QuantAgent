@@ -150,11 +150,12 @@ class HttpClient:
 
     def _send(self, method: str, url: str, params: Any, data: Any,
               headers: Mapping[str, str]) -> requests.Response:
-        if self.follow_redirects and self.max_bytes is None:
+        follow = self.follow_redirects and urlparse(url).hostname not in cninfo_door.HOSTS
+        if follow and self.max_bytes is None:
             return self._session.request(method, url, params=params, data=data, headers=headers,
                                          timeout=self.timeout)
         resp = self._session.request(method, url, params=params, data=data, headers=headers,
-                                     timeout=self.timeout, allow_redirects=self.follow_redirects,
+                                     timeout=self.timeout, allow_redirects=follow,
                                      stream=True)
         with resp:
             body = bytearray()

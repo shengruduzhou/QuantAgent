@@ -106,10 +106,9 @@ def _download(url: str) -> bytes:
     """One request, no retry: a failed document is asked for again in a later session."""
     import requests
 
-    response = cninfo_door.ask(requests.get, "http://static.cninfo.com.cn/" + url.strip().lstrip("/"), timeout=90,
+    response = cninfo_door.ask(requests.get, "http://static.cninfo.com.cn/" + url.strip().lstrip("/"), timeout=90, allow_redirects=False,
                                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler"})
-    response.raise_for_status()
-    return response.content
+    return cninfo_door.served(response).content
 
 
 def stored_ids(db: sqlite3.Connection) -> set[str]:
