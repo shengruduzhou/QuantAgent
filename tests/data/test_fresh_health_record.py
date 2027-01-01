@@ -576,6 +576,21 @@ def test_the_backup_gets_one_last_attempt_only_when_switched_on(tmp_path, code, 
     assert ("backup allowed: rc=0" in log) == (attempts == ["0", "1"])
 
 
+@pytest.mark.parametrize(("code", "off", "used"), [
+    (77, "0", True), (75, "0", True), (0, "0", False), (3, "0", False), (77, "1", False), (75, "1", False)])
+def test_the_two_name_lists_are_used_only_when_switched_on_and_a_site_was_silent(tmp_path, code, off, used) -> None:
+    """ENG_ST36: never beside a register that was read, nor for a failure of our own; ENG_ST33 is then not asked."""
+    refresh = f'echo "${{ST_SZ_BACKUP:-0}}" >> refreshes\nexit {code}\n'
+    done, _, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh, ST_RETRY_WAIT="0",
+                                ST_DEADLINE="20" if off == "0" else "1520", BACKUP_OFF="0", TWO_LISTS_OFF=off)
+    attempts = (tmp_path / "refreshes").read_text().split()
+    assert done.returncode == 0 and ("scripts/u0_st_two_lists.py publish" in calls) == used
+    assert attempts == (["0", "1"] if (code, off) == (75, "1") else ["0"])
+    if used:                                               # before the prices, which read the table
+        assert calls.index("scripts/u0_st_two_lists.py publish") < next(
+            i for i, call in enumerate(calls) if "--print-target" in call)
+
+
 def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) -> None:
     """The day's prices take seven hours; 1500 seconds of the deadline are kept for the backup."""
     (tmp_path / "bin").mkdir()
@@ -657,6 +672,7 @@ def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
                       'case "$*" in *--print-target*) cat printed ;;\n'
+                      '*"u0_st_two_lists.py enabled"*) exit "${TWO_LISTS_OFF:-1}" ;;\n'
                       '*"u0_st_sz_backup.py enabled"*) exit "${BACKUP_OFF:-1}" ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,

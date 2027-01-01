@@ -110,6 +110,9 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 - 结果与拒绝原因写 `runtime/data/u0/pit/_st_sz_backup/status.json`。同目录的 `journal.parquet`、`last_read/`、`notices_seen.json` 不得手工删除：缺台账或公告记录即拒绝。
 - 登记恢复后自动逐行核对（`NOT_COMPARED` 表示有行没有可比状态，先查明再继续）。有不同：证据表已按登记更正；面板用 `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
 
+**两份当日名单（ENG_ST36，草案，未启用）**：开关 `configs/st_two_lists.json`，格式与上面相同，只有项目所有者可以同意打开；`u0_st_two_lists.py publish` 另外要求 `replay` 的结果为 PASS。打开后，06:00 链在刷新以 77 结束、或以 75 用完重试后调用它，
+不再调用 ENG_ST33 的后备。它离不开每个交易日当晚的收盘快照：漏一晚，行情就停在前一天，直到登记恢复。撤回、状态文件、核对与更正同上。
+
 ### 接受一次被拒绝的登记变更（人工判断）
 
 `halts` / `delistings` 拒绝丢失、改期已知行，以及重开或延长已结束的停牌。确属更正（取消停牌、更正起始日、退市改期）时，先核对交易所公告，再逐行确认：

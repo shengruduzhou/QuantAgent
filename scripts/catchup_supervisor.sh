@@ -54,7 +54,14 @@ ST_ATTEMPT_MIN=600                 # a normal refresh takes ~7 minutes
 # time is taken from the ordinary attempts, so that it too ends by ST_DEADLINE.
 unset ST_SZ_BACKUP                 # only that last attempt may carry it
 ST_BACKUP_TIME=0
-$PY scripts/u0_st_sz_backup.py enabled && ST_BACKUP_TIME=1500
+# ENG_ST36, off unless configs/st_two_lists.json turns it on: after the last attempt the state
+# comes from the two name lists of each session. It asks no site, and ENG_ST33 is then not used.
+TWO_LISTS=0
+if $PY scripts/u0_st_two_lists.py enabled; then
+  TWO_LISTS=1
+else
+  $PY scripts/u0_st_sz_backup.py enabled && ST_BACKUP_TIME=1500
+fi
 ST_LAST=$((ST_DEADLINE - ST_BACKUP_TIME))
 while :; do
   timeout $((ST_LAST - SECONDS)) bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
@@ -70,6 +77,10 @@ done
 if [ $rc -eq 75 ] && [ "$ST_BACKUP_TIME" -gt 0 ]; then
   ST_SZ_BACKUP=1 timeout $((ST_DEADLINE - SECONDS)) bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
   echo "ST register refresh, backup allowed: rc=$? (see $ST_LOG)"
+fi
+if [ "$TWO_LISTS" = 1 ] && { [ $rc -eq 75 ] || [ $rc -eq 77 ]; }; then     # refused or not answered, nothing else
+  timeout 600 $PY scripts/u0_st_two_lists.py publish >> "$ST_LOG" 2>&1
+  echo "ST state from two name lists: rc=$? (see $ST_LOG)"
 fi
 
 refresh_evidence delistings

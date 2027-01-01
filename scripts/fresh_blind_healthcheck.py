@@ -221,7 +221,7 @@ def evidence_check(today: date) -> dict:
 
 
 def st_register_check(now=None) -> dict:
-    """Is the Shenzhen ST register being read, or is its backup (ENG_ST33) in use?
+    """Is the Shenzhen ST register being read, or is a backup (ENG_ST33, ENG_ST36) in use?
 
     A row at or before the last read must have been compared; later rows belong to the
     present interruption and must be the ones the table in force holds.
@@ -242,7 +242,8 @@ def st_register_check(now=None) -> dict:
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
         read, late, present = manifest["szse_register_as_of"], pending, pending
         behind = sessions_behind(calendar, read, now)
-        enabled = record(REPO / "configs/st_sz_backup.json").get("enabled") is True
+        two_lists = record(REPO / "configs/st_two_lists.json").get("enabled") is True
+        enabled = not two_lists and record(REPO / "configs/st_sz_backup.json").get("enabled") is True
         if len(pending) or (behind and enabled):
             newest = pd.read_parquet(max((PIT / "_st_announcements").glob("szse_register_*.parquet")),
                                      columns=["retrieved_at"])["retrieved_at"].iloc[0]
@@ -250,12 +251,12 @@ def st_register_check(now=None) -> dict:
             settled = rule.settled_session(newest, days)
         if len(pending):
             late, present = (pending[pending["trade_date"].le(settled)], pending[pending["trade_date"].gt(settled)])
-        facts = {"last_read": read, "limit": rule.MAX_SESSIONS,
+        facts = {"last_read": read, "limit": None if two_lists else rule.MAX_SESSIONS,
                  "backup_sessions": sorted(str(d.date()) for d in present["trade_date"].unique())
                  if len(present) else [], "uncompared_rows": len(late), "wrong_rows": len(wrong)}
         if behind:
             warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
-            if enabled and not len(wrong):
+            if enabled and not len(rule.wrong_rows(journal, rule.REGISTRATION)):
                 usable = days.sessions[days.sessions > settled][:rule.MAX_SESSIONS]
                 facts["backup_ends"] = str(min(usable[-1], rule.LAST_SESSION).date())
         if len(late):
@@ -264,7 +265,9 @@ def st_register_check(now=None) -> dict:
         used = manifest.get("sz_backup")
         if used and used["rows"] != len(present):
             fail.append(f"ST_BACKUP_JOURNAL holds {len(present)} of the {used['rows']} rows in force")
-        if used:
+        if used and used.get("registration") == "ENG_ST36":
+            warn.append(f"ST_TWO_LISTS_IN_USE {len(facts['backup_sessions'])} sessions")
+        elif used:
             warn.append(f"ST_BACKUP_IN_USE {len(facts['backup_sessions'])} of {rule.MAX_SESSIONS} sessions")
         elif len(present):
             fail.append(f"ST_BACKUP_NOT_IN_FORCE {len(present)} published rows, withdrawn and not yet compared")
@@ -274,8 +277,9 @@ def st_register_check(now=None) -> dict:
         held = rule.uncorrected(PANEL, wrong)
         fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
                  for r in held.head(5).itertuples()]
-        if len(wrong) and not len(held) and enabled:
-            warn.append(f"ST_BACKUP_ENDED {rule.REGISTRATION}: a new registration is needed")
+        on = "ENG_ST36" if two_lists else rule.REGISTRATION if enabled else None
+        if on and len(rule.wrong_rows(journal, on)) and not len(held):
+            warn.append(f"ST_BACKUP_ENDED {on}: a new registration is needed")
     except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
         fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
     return check("st_register", title, fail, warn, **facts)

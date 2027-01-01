@@ -51,7 +51,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 
 **FUND_F33 每月输入**：2026-07-26 以后上市的公司，其 2026 年中报与三季报不在 `v6_20261226a`，由 `inputs` 补入（301699.SZ 没读出净利润）。巨潮会在原日期下给公告换编号（688012.SH、000761.SZ 三季报），程序列名并保留原读数。
 
-### ST / 风险警示证据（ENG_ST30、ENG_ST31、ENG_ST33）
+### ST / 风险警示证据（ENG_ST30、ENG_ST31、ENG_ST33、ENG_ST36）
 
 - **契约**：`quantagent.data.providers.st_pit` 区间表（`symbol, start_date, end_date(含), is_st, available_at`），ST 与非 ST 都必须显式给出；
   缺行即拒绝，不把“没有记录”读成“不是 ST”。默认 `pit/st_pit_evidence.parquet`，`QUANTAGENT_HISTORICAL_ST_PATH` 可覆盖。
@@ -65,6 +65,8 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   - 条件：当天的名称快照、当天读全的巨潮公告、与最后一次读取零矛盾；任何一项不满足就不发布，生效的是最后一次完整读取的表。沪/北同样处理，第 10 日后三市一起停。
   - 名称快照与推算状态不一致、或快照里没有的证券，不发布该行；收盘快照里的简称也算当日证据，同样须一致。
   - 后备行 `evidence_id = sz_backup_ENG_ST33`，记入 `pit/_st_sz_backup/journal.parquet`。登记恢复后逐行核对（沪/北只能与当天的 ENG_ST31 核对）；有一行不同即停用，直到重新预注册。
+- **两份当日名单**（ENG_ST36，`scripts/u0_st_two_lists.py`；**草案，未启用**）：巨潮或深交所拒绝或不回答时，交易日 D 的状态取自 D 的收盘快照与 D 收盘后、下一交易日 06:00 前的第一份 TickFlow 名单；
+  两份一致才有行，缺一份的日子不能补。不发任何请求；与 ENG_ST33 共用台账、撤回、核对与更正，启用后代替它。行的 `evidence_id = two_lists_ENG_ST36`。
 
 ### 第二来源对照 / Second source（ENG_DATA34、ENG_ST34、ENG_ST35）
 

@@ -191,6 +191,7 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
     (r"SZSE_REGISTER_NOT_READ since (\S+)", "{0} 之后还没有读到深交所的 ST 登记"),
     (r"ST_BACKUP_IN_USE (\d+) of (\d+) sessions", "深市 ST 状态暂时来自限时后备，已用 {0} 个交易日，上限 {1} 个"),
+    (r"ST_TWO_LISTS_IN_USE (\d+) sessions", "ST 状态暂时取自当天的两份全市场名单，已用 {0} 个交易日；登记恢复后逐行核对"),
     (r"ST_BACKUP_NOT_IN_FORCE (\d+)", "后备发布过的 {0} 行已经撤下，还没有与深交所登记核对"),
     (r"ST_BACKUP_NOT_COMPARED (\d+) rows up to (\S+),", "截至 {1} 的 {0} 行后备数据还没有核对，深交所登记已经读到这些交易日"),
     (r"ST_BACKUP_JOURNAL holds (\d+) of the (\d+)", "后备的台账只有 {0} 行，生效的有 {1} 行"),
