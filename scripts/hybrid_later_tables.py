@@ -68,6 +68,7 @@ DIVIDENDS = ["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]
 BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "serving_provider", "available_at"]
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
+TOO_LATE = pd.Timedelta(hours=9, minutes=15)      # rule (4): on the next session nothing counts for an evening from then on
 PAUSE = 1.0                      # seconds between two questions to the share register, as in the flow tables
 AT_ONCE = 50                     # stocks in one question to it
 
@@ -120,14 +121,14 @@ class Folder:
         return path
 
     def add(self, name: str, frame: pd.DataFrame | None, up_to: pd.Timestamp, before: Sequence[dict] = (), **said) -> None:
-        """One table: its new rows, if it has any, behind the files of the evenings before."""
+        """One table: its new rows, if it has any, behind the files of the evenings before. ``up_to``: the time in China before which everything that was published has been read."""
         files = list(before)
         if frame is not None and len(frame):
             path = self.at / f"{name}.parquet"
             pq.write_table(later.conform(frame, pq.read_schema(self.raw.path(name))), path, compression="zstd")
             files.append({"path": str(path), "sha256": hash_file(path)})
-        self.more[name] = {"files": files, "fetched up to": str(up_to.date())}
-        self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": str(up_to.date()), **said}
+        self.more[name] = {"files": files, "fetched up to": in_china(up_to)}
+        self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": in_china(up_to), **said}
 
     @contextmanager
     def timed(self, what: str) -> Iterator[None]:
@@ -135,6 +136,15 @@ class Folder:
         yield
         self.spent[what] = round(time.perf_counter() - begun, 1)
         print(f"{what}: {self.spent[what]} s", flush=True)
+
+
+def add_ex_days(folder: Folder, rows: pd.DataFrame | None, up_to: pd.Timestamp) -> None:
+    """The ex-days after the study that are not simply the vendor's. This file replaces that of the evening before, also when it has no row."""
+    path = folder.at / f"{tables.EX_DAYS}.parquet"
+    rows = later.no_ex_days() if rows is None else rows
+    rows.to_parquet(path, index=False)
+    folder.more[tables.EX_DAYS] = {"files": [{"path": str(path), "sha256": hash_file(path)}], "fetched up to": in_china(up_to)}
+    folder.said[tables.EX_DAYS] = {"rows": len(rows), "fetched up to": in_china(up_to), "replaces": "the file of the evening before"}
 
 
 @contextmanager
@@ -170,10 +180,19 @@ def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> d
     return manifest
 
 
-def day_before(read_at: pd.Series) -> pd.Timestamp:
-    """The day (Beijing) before the first of these answers: what came on the day of reading may have come later."""
-    china = pd.to_datetime(read_at, utc=True, format="ISO8601").dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
-    return china.min().normalize() - pd.Timedelta(days=1)
+def in_china(moment: pd.Timestamp) -> str:
+    """A time as more.json gives it: never a day alone."""
+    return f"{moment:%Y-%m-%dT%H:%M:%S}+08:00"
+
+
+def begun(read_at: pd.Series) -> pd.Timestamp:
+    """When the first of these answers was given, in China: only what was published before it is certainly in all of them."""
+    return pd.to_datetime(read_at, utc=True, format="ISO8601").dt.tz_convert("Asia/Shanghai").dt.tz_localize(None).min()
+
+
+def end_of(day: str | pd.Timestamp) -> pd.Timestamp:
+    """The midnight that ends a day: the time for a manifest that names the last complete day only, and for a source that was asked for earlier days only."""
+    return pd.Timestamp(day).normalize() + pd.Timedelta(days=1)
 
 
 def older_rows(whole: pd.DataFrame, registered: pd.DataFrame, name: str, end: pd.Timestamp) -> dict:
@@ -205,7 +224,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         corrected = bars.filter(pl.col("quality_status") == extend.QUALITY_CORRECTED, pl.col("trade_date") > end).select(BARS).collect().to_pandas()
         certified, mended = with_corrections(certified, corrected)
         rows = pd.concat([x for x in (certified, panel[(panel["trade_date"] > end) & (panel["trade_date"] <= to)]) if len(x)], ignore_index=True)
-        folder.add("panel", rows, min(last, to), certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
+        folder.add("panel", rows, end_of(min(last, to)), certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
                    holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()})
     with folder.timed("bars"):
         old = pl.scan_parquet(raw.path("bars")).filter(pl.col("trade_date") <= end)
@@ -214,19 +233,19 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
                              **{f"{c}_differs": (pl.col(c).ne_missing(pl.col(f"{c}_later")) & pl.col("symbol").is_not_null() & pl.col("symbol_later").is_not_null()).sum() for c in BARS[2:8]}).collect(engine="streaming")
         rows = bars.filter(pl.col("trade_date") > end, pl.col("trade_date") <= to).select(pq.read_schema(raw.path("bars")).names).collect().to_pandas()
         folder.source(raw.path("bars"))
-        folder.add("bars", rows, min(last, to), older_rows=counts.row(0, named=True), without_an_amount=int(rows["amount"].isna().sum()))
+        folder.add("bars", rows, end_of(min(last, to)), older_rows=counts.row(0, named=True), without_an_amount=int(rows["amount"].isna().sum()))
     with folder.timed("adjust_factors, dividends"):
         old, new = (pd.read_parquet(used[name]) for name in ("certified_factors", "adjust_factors"))
         chain, moved, doubtful = forward.continue_factors(old, new, join)
         ledger = used["adjust_factors"].with_name("adjust_factors_ledger.csv")
         empty = pd.read_csv(ledger, dtype=str).query("retry_class == 'EMPTY'")["recorded_at"] if ledger.exists() else pd.Series(dtype=object)
         chain, by_notice = with_notices(chain, bars, join, to, pq.read_schema(raw.path("adjust_factors")).names)
-        folder.add("adjust_factors", chain[(chain["effective_date"] > end) & (chain["effective_date"] <= to)], day_before(pd.concat([new["retrieved_at"], empty])),
+        folder.add("adjust_factors", chain[(chain["effective_date"] > end) & (chain["effective_date"] <= to)], min(begun(pd.concat([new["retrieved_at"], empty])), end_of(to)),
                    joined_on=str(join.date()), older_rows=older_rows(new, old, "adjust_factors", min(end, join)), rescaled={str(s): float(v) for s, v in moved.items()},
                    not_joined=doubtful.to_dict(), from_notices=by_notice)
         old, new = (pd.read_parquet(used[name]) for name in ("certified_corporate_actions", "corporate_actions"))
         rows = pd.concat([old[old["ex_date"] <= join], new[new["ex_date"] > join]], ignore_index=True)
-        folder.add("dividends", rows[(rows["ex_date"] > end) & (rows["ex_date"] <= to)], day_before(new["retrieved_at"]), joined_on=str(join.date()),
+        folder.add("dividends", rows[(rows["ex_date"] > end) & (rows["ex_date"] <= to)], min(begun(new["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
                    older_rows=older_rows(new, old, "dividends", min(end, join)), not_in_the_vendors_table=by_notice)
     return join
 
@@ -275,7 +294,7 @@ def base_histories(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
             said = {"older_rows": older_rows(whole, registered, name, end), "already registered": had}
             if name == "industry":
                 said["closed on another day than before their successor"] = later.closed_otherwise(registered, whole, end)
-            up_to = pd.Timestamp(covered).normalize() if covered else day_before(whole["retrieved_at"])
+            up_to = min(end_of(covered), end_of(to)) if covered else begun(whole["retrieved_at"])                     # shares and industry: when their last whole reading began
             folder.add(name, rows, up_to, **said)
 
 
@@ -306,7 +325,7 @@ def base_rests(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> 
         readings = later.after(pd.read_parquet(src.reports / "first_reported_values.parquet"), TABLES["readings"].when, end, to)
         stores = [p for p in (raw.data / "u0/fundamentals/_raw/filings.sqlite", src.reports.parent / "_raw/filings.sqlite") if p.exists()]
         rows = broken(readings, stores, workers, pq.read_schema(raw.path("rests")).names)
-        folder.add("rests", rows, pd.Timestamp(json.loads((src.reports / "manifest.json").read_text())["covered_to"]).normalize(), readings_looked_at=len(readings), by_kind=rows["how"].value_counts().to_dict())
+        folder.add("rests", rows, min(end_of(json.loads((src.reports / "manifest.json").read_text())["covered_to"]), end_of(to)), readings_looked_at=len(readings), by_kind=rows["how"].value_counts().to_dict())
 
 
 def base_turnovers(folder: Folder, to: pd.Timestamp) -> None:
@@ -330,7 +349,7 @@ def base_turnovers(folder: Folder, to: pd.Timestamp) -> None:
             rows = rows[later.KEYS].assign(amount=rows["amount_ref"], available_at=rows["trade_date"] + pd.Timedelta(hours=15), retrieved_at=json.loads((root / "manifest.json").read_text())["retrieved_at"],
                                            quality_status="OK", **{c: registered[c] for c in ("source", "source_endpoint", "confirmed_by")})
         asked = to if not len(lacking) or lacking["trade_date"].max() <= last else last          # the table answers only for bars without an amount
-        folder.add("measured_turnover", rows, asked, bars_without_an_amount=len(lacking), stocks=sorted(lacking["symbol"].unique()), confirmed=confirmed, not_confirmed=len(lacking) - confirmed)
+        folder.add("measured_turnover", rows, end_of(asked), bars_without_an_amount=len(lacking), stocks=sorted(lacking["symbol"].unique()), confirmed=confirmed, not_confirmed=len(lacking) - confirmed)
 
 
 def same_turnover(table: pd.DataFrame) -> pd.Series:
@@ -348,7 +367,7 @@ def base_master(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
         first = pd.concat([pd.read_parquet(f["path"], columns=later.KEYS) for f in folder.more["bars"]["files"]]).groupby("symbol")["trade_date"].min() if folder.more["bars"]["files"] else pd.Series(dtype="datetime64[ns]")
         first = first[~first.index.isin(pd.read_parquet(raw.path("bars"), columns=["symbol"], filters=[("trade_date", "<=", end)])["symbol"].unique())]
         rows, unsure = later.master_after(registered, stock_list(folder.source(src.lists)), delisting_days(folder.source(src.delistings)), end, to, first)
-        folder.add("master", rows, min(to, day_before(pd.read_parquet(src.delistings, columns=["retrieved_at"])["retrieved_at"])), **unsure,
+        folder.add("master", rows, min(end_of(to), begun(pd.read_parquet(src.delistings, columns=["retrieved_at"])["retrieved_at"])), **unsure,
                    listed_since=int((rows["listing_date"] > end).sum()), delisted_since=int((rows["delisting_date"] > end).sum()))
 
 
@@ -391,7 +410,7 @@ def base_flows(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> 
             there = later.after(own, "available_at", end, to)
             rows, had = later.without(later.after(built, "available_at", end, to), own, keys)
             lost = [str(d.date()) for d in pd.date_range(end + pd.Timedelta(days=1), pd.Timestamp(begin) - pd.Timedelta(days=1))] if name == "holders" else []
-            folder.add(name, pd.concat([x for x in (there, rows) if len(x)], ignore_index=True), to if name != "margin" else raw.sessions[raw.sessions < to][-1],
+            folder.add(name, pd.concat([x for x in (there, rows) if len(x)], ignore_index=True), end_of(to),
                        of_the_registered_file=len(there), in_both=had, days_nobody_asked_for=lost)
     shutil.rmtree(work)
 
@@ -417,7 +436,7 @@ def base_minutes(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -
             begin = raw.sessions[raw.sessions > until][0]
         rows = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         reached = to if not lost or max(lost) != str(to.date()) else raw.sessions[raw.sessions < pd.Timestamp(min(lost))][-1]
-        folder.add("intraday", rows, reached, parts=held, missing_sessions=lost)
+        folder.add("intraday", rows, end_of(reached), parts=held, missing_sessions=lost)
 
 
 def cmd_base(args) -> int:
@@ -429,7 +448,8 @@ def cmd_base(args) -> int:
         with new_folder(args.out) as work:
             folder = Folder(work, raw)
             for name in TABLES:
-                folder.add(name, None, to)
+                folder.add(name, None, end_of(to))
+            add_ex_days(folder, None, end_of(to))
             finish(folder, args.out, to, "base")
         return 0
     src = Sources.newest(raw.data, **{k: getattr(args, k) for k in ("forward", "shares", "industry", "reports", "lists", "delistings", "present", "flow_answers", "flows_from")})
@@ -444,9 +464,10 @@ def cmd_base(args) -> int:
         for names, make in ((FLOWS, base_flows), (("intraday",), base_minutes)):
             if left & set(names) or src.present is None:
                 for name in names:
-                    folder.add(name, None, raw.end, reason="left out" if left & set(names) else "no --present: nobody made it")
+                    folder.add(name, None, end_of(raw.end), reason="left out" if left & set(names) else "no --present: nobody made it")
             else:
                 make(folder, src, to, args.workers)
+        add_ex_days(folder, None, end_of(to))
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())})
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
@@ -468,6 +489,10 @@ class Vendor:
 
     def __init__(self) -> None:
         self.asked: dict[str, int] = {}
+
+    def now(self, day: pd.Timestamp) -> pd.Timestamp:
+        """The time in China that a fetch which begins now answers for."""
+        return pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).floor("s")
 
     def count(self, host: str, n: int = 1) -> None:
         self.asked[host] = self.asked.get(host, 0) + n
@@ -518,6 +543,11 @@ class Stored(Vendor):
     def __init__(self, pit: Path, shares: Path, industry: Path, silent: Sequence[str] = ()) -> None:
         super().__init__()
         self.pit, self.share_table, self.industry_table, self.silent = pit, shares, industry, set(silent)
+
+    def now(self, day: pd.Timestamp) -> pd.Timestamp:
+        """They were asked for earlier days, and answer for no later one than that of ``day`` and of their own reading."""
+        read = [pd.read_parquet(self.pit / f"{name}.parquet", columns=["retrieved_at"])["retrieved_at"] for name in ("adjust_factors", "corporate_actions")]
+        return min(begun(pd.concat(read)), end_of(day))
 
     def pages(self, kind: str, symbols: Sequence[str]) -> tuple[pd.DataFrame, dict[str, str]]:
         name = "adjust_factors" if kind == "adjust_factors" else "corporate_actions"
@@ -676,40 +706,43 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
         with folder.timed("prices"):
             bars, evidence, origin = capture_files(args, day)
             folder.sources |= origin
-            bars, evidence = later.night_bars(bars, evidence, day)
+            bars, evidence = later.night_bars(bars, evidence, day, raw.sessions[raw.sessions > day][0] + TOO_LATE)
+            captured = min(later.moments(f["available_at"]).min() for f in (bars, evidence))
             master, rows = evening_master(raw, src, evidence, day, previous)
             before = later.Before(previous, session_rows(raw, "panel", previous), master, public(raw, "adjust_factors", previous), public(raw, "dividends", previous), on.get("open", {}))
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
+            asked_at = vendor.now(day)
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions)
-            folder.add("panel", made["panel"], day, files["panel"], **made["said"])
+            folder.add("panel", made["panel"], captured, files["panel"], **made["said"])
             bar_columns = pq.read_schema(raw.path("bars")).names
-            folder.add("bars", made["bars"][bar_columns], day, files["bars"], without_an_amount=int(made["bars"]["amount"].isna().sum()))
-            folder.add("adjust_factors", made["steps"], day, files["adjust_factors"])
-            folder.add("dividends", made["dividends"], day, files["dividends"])
-            folder.add("master", rows, day, [], replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
-            asked_before = pd.Timestamp(named["measured_turnover"]["fetched up to"])
+            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], without_an_amount=int(made["bars"]["amount"].isna().sum()))
+            folder.add("adjust_factors", made["steps"], asked_at, files["adjust_factors"])
+            folder.add("dividends", made["dividends"], asked_at, files["dividends"])
+            add_ex_days(folder, None, asked_at)
+            folder.add("master", rows, captured, [], replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
             whole = not made["bars"]["amount"].isna().any()
-            folder.add("measured_turnover", None, day if whole and asked_before >= previous else asked_before, files["measured_turnover"], why="every bar of the capture has its amount")
+            folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
             answered = on["tables"].get("shares", {}).get("still different", {})
             table = public(raw, "shares", previous)
             names, found = later.share_questions(table, evidence, day, answered)
             new, had = later.without(later.after(vendor.shares(names), "available_at", raw.end, day), table, TABLES["shares"].keys)
             still = later.share_questions(pd.concat([table, new], ignore_index=True), evidence, day, {})[1]
-            folder.add("shares", new, day, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still})
+            folder.add("shares", new, raw.more["shares"].up_to, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still})
         with folder.timed("industry"):
+            asked_at = vendor.now(day)
             whole = vendor.industry(src.industry, master["symbol"])
-            folder.add("industry", later.industry_after(whole, raw.end, day), day, [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
+            folder.add("industry", later.industry_after(whole, raw.end, day), asked_at, [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
                        closed_otherwise=later.closed_otherwise(pd.read_parquet(raw.path("industry")), whole, raw.end))
         with folder.timed("stored filings"):
-            evening_filings(folder, src, files, named, day, args.workers)
+            evening_filings(folder, src, files, day, args.workers)
         for names, make in ((FLOWS, evening_flows), (("intraday",), evening_minutes)):
             if left & set(names) or src.present is None:
                 for name in names:
                     folder.said[name] = {"new rows": 0, "reason": "left out" if left & set(names) else "no --present: nobody made it"}
             else:
-                make(folder, src, files, named, day, args)
+                make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, open=dict.fromkeys(made["open"], str(day.date())) | dict(on.get("open", {})))
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "open", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["open"] else 0
@@ -738,25 +771,25 @@ def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Times
     return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
 
 
-def evening_filings(folder: Folder, src: Sources, files: dict, named: dict, day: pd.Timestamp, workers: int) -> None:
+def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
     """Reports, figures read in them and shareholder counts that are stored and not handed on yet. Their site is not asked."""
     raw = folder.raw
-    covered = pd.Timestamp(json.loads((src.reports / "manifest.json").read_text())["covered_to"]).normalize()
-    counted = pd.Timestamp(covered_by(raw, {})) if raw.path("reports").with_name("announcements.manifest.json").exists() else raw.end
+    covered = end_of(json.loads((src.reports / "manifest.json").read_text())["covered_to"])
+    counted = end_of(covered_by(raw, {})) if raw.path("reports").with_name("announcements.manifest.json").exists() else end_of(raw.end)
     for name, path, up_to in (("reports", src.reports / "periodic_reports.parquet", covered), ("readings", src.reports / "first_reported_values.parquet", covered), ("holder_counts", raw.path("holder_counts"), counted)):
         keys = list(TABLES[name].keys)
         whole = pd.read_parquet(path)
         there = pd.concat([whole.loc[whole["available_at"] <= raw.end + later.LATEST, keys], *(pd.read_parquet(p, columns=keys) for p in raw.rest(name))])
         rows, _ = later.without(later.after(whole, "available_at", raw.end, day), there, keys)
-        folder.add(name, rows, max(min(up_to, day), pd.Timestamp(named[name]["fetched up to"])), files[name])
+        folder.add(name, rows, max(min(up_to, end_of(day)), raw.more[name].up_to), files[name])
         if name == "readings":
             columns = pq.read_schema(raw.path("rests")).names
             stores = [p for p in (raw.data / "u0/fundamentals/_raw/filings.sqlite", src.reports.parent / "_raw/filings.sqlite") if p.exists()]
             rests = broken(rows, stores, workers, columns) if len(rows) and stores else None
-            folder.add("rests", rests, max(min(up_to, day), pd.Timestamp(named["rests"]["fetched up to"])) if stores else pd.Timestamp(named["rests"]["fetched up to"]), files["rests"], readings_looked_at=len(rows))
+            folder.add("rests", rests, max(min(up_to, end_of(day)), raw.more["rests"].up_to) if stores else raw.more["rests"].up_to, files["rests"], readings_looked_at=len(rows))
 
 
-def evening_flows(folder: Folder, src: Sources, files: dict, named: dict, day: pd.Timestamp, args) -> None:
+def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, args) -> None:
     """The five tables of trading events: the answers of this evening, which hold the sessions before once more, without the rows that are there."""
     raw = folder.raw
     with folder.timed("flows"):
@@ -768,6 +801,7 @@ def evening_flows(folder: Folder, src: Sources, files: dict, named: dict, day: p
             raise Refused(f"no answers of {day.date()} in {store}")
         status = json.loads(folder.source(found[-1]).read_text(encoding="utf-8"))
         stamp = found[-1].name.removesuffix(".json").rsplit("_", 1)[1]
+        asked_at = pd.to_datetime(f"{found[-1].parent.name} {stamp}", format="%Y-%m-%d %H%M%S")                # the program names its folder and its files by the time in China at which it began
         for name in FLOWS:
             keys, one = list(TABLES[name].keys), status["tables"].get(name)
             parts = []
@@ -782,15 +816,15 @@ def evening_flows(folder: Folder, src: Sources, files: dict, named: dict, day: p
             fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys) if len(rows) else (rows, 0)
             seen = there[pd.MultiIndex.from_frame(there[keys]).isin(pd.MultiIndex.from_frame(rows[keys]))] if len(rows) else there.iloc[:0]
             moved = later.compare(rows, seen, keys, [c for c in ORIGIN if c in seen and c not in keys])["different"] if len(seen) else 0
-            before, needed = pd.Timestamp(named[name]["fetched up to"]), [pd.Timestamp(d) for d in (one or {}).get("sessions needed", [])]
-            joins = bool(needed) and before >= raw.sessions[raw.sessions < needed[0]][-1]
-            up_to = needed[-1] if one and one["published"] and joins else before
+            needed = [pd.Timestamp(d) for d in (one or {}).get("sessions needed", [])]
+            joins = bool(needed) and raw.answers_for(name) >= raw.sessions[raw.sessions < needed[0]][-1]
+            up_to = asked_at if one and one["published"] and joins else raw.more[name].up_to
             dated = "trade_date" if "trade_date" in fresh else "notice_date"
             folder.add(name, fresh, up_to, files[name], **{"published": bool(one and one["published"]), "lacking": (one or {}).get("lacking"), "provisional": bool((one or {}).get("provisional")),
                                                            "in the table already": had, "of them changed since": moved, "rows of earlier sessions that came late": int((fresh[dated] < (needed[-1] if needed else day)).sum()) if len(fresh) else 0})
 
 
-def evening_minutes(folder: Folder, src: Sources, files: dict, named: dict, day: pd.Timestamp, args) -> None:
+def evening_minutes(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, args) -> None:
     """The minute statistics of the evening from our own captures, which hold five sessions, compared with the bars of these sessions."""
     raw = folder.raw
     with folder.timed("intraday"):
@@ -806,8 +840,8 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, named: dict, day:
         keys = list(TABLES["intraday"].keys)
         there = public(raw, "intraday", day)[keys]
         fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys)
-        before = pd.Timestamp(named["intraday"]["fetched up to"])
-        reached = before if str(day.date()) in said["missing"] or before < raw.sessions[raw.sessions < pd.Timestamp(said["sessions"][0])][-1] else day
+        hole = str(day.date()) in said["missing"] or raw.answers_for("intraday") < raw.sessions[raw.sessions < pd.Timestamp(said["sessions"][0])][-1]
+        reached = raw.more["intraday"].up_to if hole else begun(rows.loc[rows["trade_date"].eq(day), "retrieved_at"])
         folder.add("intraday", fresh, reached, files["intraday"], **{"evening": said, "in the table already": had})
         daily.unlink()
         shutil.rmtree(work)
@@ -930,7 +964,7 @@ def cmd_evenings(args) -> int:
         previous = sessions[sessions < day][-1]
         if rows["trade_date"].max() != previous:
             raise Refused(f"no rows of {previous.date()} to go on from")
-        night, evidence = later.night_bars(*(f if n else align_to_tickflow(f, hours_counted(captures)) for n, f in enumerate(captures.load_published(day))), day, pd.Timedelta(days=2))
+        night, evidence = later.night_bars(*(f if n else align_to_tickflow(f, hours_counted(captures)) for n, f in enumerate(captures.load_published(day))), day, sessions[sessions > day][0] + TOO_LATE)
         ahead = pd.read_parquet(used["corporate_actions"]).query("ex_date > @previous and ex_date <= @day")
         before = later.Before(previous, rows, later.known_stocks(stocks[stocks["listing_date"] <= day], day), factors, pd.concat([dividends[dividends["ex_date"] <= previous], ahead], ignore_index=True), still_open)
         made = tonight(before, bars, night, evidence, vendor, day, sessions)

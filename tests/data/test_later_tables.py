@@ -124,24 +124,29 @@ def test_a_stock_is_written_off_once_and_on_the_first_session_after_it_left():
 
 # -- the closing capture --------------------------------------------------------------------------------------
 
+UNTIL = D("2025-06-09 09:15")
+
+
 def capture(day=TO, at="2025-06-06 17:13:00"):
     evidence = pd.DataFrame({"symbol": ["600001.SH", "600002.SH", "900957.SH"], "trade_date": day, "trading_status": ["TRADED", "HALTED", "TRADED"], "available_at": at})
     return pd.DataFrame({"symbol": ["600001.SH", "900957.SH"], "trade_date": day, "available_at": at}), evidence
 
 
 def test_a_capture_is_of_the_day_of_its_evening_and_of_a_shares():
-    bars, evidence = later.night_bars(*capture(), TO)
+    bars, evidence = later.night_bars(*capture(), TO, UNTIL)
     assert bars["symbol"].tolist() == ["600001.SH"] and evidence["symbol"].tolist() == ["600001.SH", "600002.SH"]
-    later.night_bars(*capture(at="2025-06-06 22:00:00"), TO)
-    with pytest.raises(ValueError, match="after 22:00"):
-        later.night_bars(*capture(at="2025-06-06 22:00:01"), TO)
+    for at in ("2025-06-06 15:30:00", "2025-06-09 09:15:00"):                     # the closing prices stay what they are until the next session
+        later.night_bars(*capture(at=at), TO, UNTIL)
+    for at in ("2025-06-06 15:29:59", "2025-06-09 09:15:01"):
+        with pytest.raises(ValueError, match="not made between 15:30 and 2025-06-09 09:15"):
+            later.night_bars(*capture(at=at), TO, UNTIL)
     with pytest.raises(ValueError, match="one row per stock of 2025-06-06"):
-        later.night_bars(*capture(day=D("2025-06-05")), TO)
+        later.night_bars(*capture(day=D("2025-06-05")), TO, UNTIL)
     bars, evidence = capture()
     with pytest.raises(ValueError, match="one row per stock"):
-        later.night_bars(pd.concat([bars, bars]), evidence, TO)
+        later.night_bars(pd.concat([bars, bars]), evidence, TO, UNTIL)
     with pytest.raises(ValueError, match="traded in the evidence and not in the bars.*600002"):
-        later.night_bars(bars, evidence.assign(trading_status="TRADED"), TO)
+        later.night_bars(bars, evidence.assign(trading_status="TRADED"), TO, UNTIL)
 
 
 def test_what_the_capture_does_not_say_stays_unknown():

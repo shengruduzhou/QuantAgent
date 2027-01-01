@@ -18,7 +18,7 @@ import hybrid_later_tables as program  # noqa: E402
 from quantagent.data.ashare import notice_distributions  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
-from quantagent.research.hybrid_evening_tables import TABLES, Refused  # noqa: E402
+from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time  # noqa: E402
 
 D = pd.Timestamp
 SESSIONS = pd.bdate_range("2025-04-01", "2025-09-30")
@@ -248,8 +248,8 @@ def test_a_capture_made_too_late_or_with_an_unknown_old_stock_is_refused(world):
     vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet", world.later / "industry.parquet")
     place = capture(world.out / "late", FIRST, EVENINGS[FIRST])
     frame = pd.read_parquet(place / "daily_bars.parquet")
-    frame.assign(available_at="2025-06-05 22:10:00").to_parquet(place / "daily_bars.parquet")
-    with pytest.raises(ValueError, match="after 22:00"):
+    frame.assign(available_at="2025-06-06 09:16:00").to_parquet(place / "daily_bars.parquet")
+    with pytest.raises(ValueError, match="not made between 15:30 and 2025-06-06 09:15"):
         program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=base, out=world.out / "x", capture=place), vendor)
     put(world.later / "lists.parquet", pd.DataFrame({"symbol": ["600888.SH"], "name": "N", "listing_date": ["1999-01-04"], "source": "list", "source_timestamp": "x"}))
     with pytest.raises(Refused, match="no table knows, listed long ago.*600888"):
@@ -338,31 +338,32 @@ def test_the_events_of_an_evening_are_those_that_are_not_there_yet(world, monkey
     asked = {"published": True, "sessions needed": ["2025-06-05"]}
     for name in program.FLOWS:
         answer = {"columns": list(FLOW_TABLES[name].columns), "rows": [], "retrieved_at": "2025-06-05T12:00:00+00:00"}
-        (store / f"2025-06-05/2025-06-05_{name}_w_200000.json.gz").write_bytes(gzip.compress(json.dumps(answer).encode()))
+        (store / f"2025-06-05/2025-06-05_{name}_w_220400.json.gz").write_bytes(gzip.compress(json.dumps(answer).encode()))
     status = {"tables": {name: asked for name in program.FLOWS} | {"unusual": {"published": False, "sessions needed": ["2025-06-05"], "lacking": "the day"}, "margin": {"published": True, "sessions needed": ["2025-06-06"]}}}
-    put_json(store / "2025-06-05/2025-06-05_status_200000.json", status)
+    put_json(store / "2025-06-05/2025-06-05_status_220400.json", status)
     monkeypatch.setattr(program, "present", lambda *a, **k: pytest.fail("nobody is asked without --allow-network"))
     base = start(world)
     _, first, said = evening(world, FIRST, base, present=Path("x"), flow_store=store, without=["intraday"])
     assert rows(first, "block_trades").index.tolist() == [CHAIN] and said["tables"]["block_trades"]["rows of earlier sessions that came late"] == 0
     more = json.loads((first / "more.json").read_text())
-    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == {"margin": "2025-06-04", "block_trades": "2025-06-05", "unusual": "2025-06-04", "institutions": "2025-06-05", "holders": "2025-06-05"}      # not published, or with a hole before it
+    begun, older = "2025-06-05T22:04:00+08:00", "2025-06-05T00:00:00+08:00"
+    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == {"margin": older, "block_trades": begun, "unusual": older, "institutions": begun, "holders": begun}      # not published, or with a hole before it
     (store / "2025-06-06").mkdir()
     for path in list((store / "2025-06-05").iterdir()):
         (store / "2025-06-06" / path.name.replace("2025-06-05_", "2025-06-06_")).write_bytes(path.read_bytes())
-    put_json(store / "2025-06-06/2025-06-06_status_200000.json", {"tables": {name: {"published": True, "sessions needed": ["2025-06-06"]} for name in program.FLOWS}})
+    put_json(store / "2025-06-06/2025-06-06_status_220400.json", {"tables": {name: {"published": True, "sessions needed": ["2025-06-06"]} for name in program.FLOWS}})
     _, second, said = evening(world, SECOND, first, present=Path("x"), flow_store=store, without=["intraday"])
     more = json.loads((second / "more.json").read_text())
     assert said["tables"]["block_trades"]["in the table already"] == 1 and not (second / "block_trades.parquet").exists()                    # the same row, served again
-    assert more["block_trades"]["fetched up to"] == "2025-06-06" and more["unusual"]["fetched up to"] == "2025-06-04"                       # the day that was never answered stays a hole
-    (store / "2025-06-05/2025-06-05_block_trades_w_200000.json.gz").write_bytes(gzip.compress(json.dumps({"columns": columns[1:], "rows": [], "retrieved_at": "x"}).encode()))
+    assert more["block_trades"]["fetched up to"] == "2025-06-06T22:04:00+08:00" and more["unusual"]["fetched up to"] == older                       # the day that was never answered stays a hole
+    (store / "2025-06-05/2025-06-05_block_trades_w_220400.json.gz").write_bytes(gzip.compress(json.dumps({"columns": columns[1:], "rows": [], "retrieved_at": "x"}).encode()))
     with pytest.raises(Refused, match="another question"):
         evening(world, FIRST, base, name="other", present=Path("x"), flow_store=store, without=["intraday"])
     with pytest.raises(Refused, match="no answers of 2025-06-05"):
         evening(world, FIRST, base, name="none", present=Path("x"), flow_store=world.out / "empty", without=["intraday"])
 
 
-@pytest.mark.parametrize("missing, reached", [([], "2025-06-05"), (["2025-06-05"], "2025-06-04")])
+@pytest.mark.parametrize("missing, reached", [([], "2025-06-05T17:20:00+08:00"), (["2025-06-05"], "2025-06-05T00:00:00+08:00")])
 def test_the_minutes_reach_the_day_only_with_its_session(world, monkeypatch, missing, reached):
     (world.out / "live/2025-06-05").mkdir(parents=True)
     given = {}
@@ -373,7 +374,7 @@ def test_the_minutes_reach_the_day_only_with_its_session(world, monkeypatch, mis
         work, daily = Path(args[args.index("--out") + 1]), pd.read_parquet(args[args.index("--daily") + 1])
         assert not daily.duplicated(["symbol", "trade_date"]).any() and daily["trade_date"].nunique() == 5 and daily["trade_date"].max() == FIRST
         days = [d for d in (END, FIRST) if str(d.date()) not in missing]
-        put(work / "intraday.parquet", pd.DataFrame({"symbol": OPEN, "trade_date": days, "available_at": [d + pd.Timedelta(hours=21) for d in days], **ORIGIN, "twap": np.float32(1)}))
+        put(work / "intraday.parquet", pd.DataFrame({"symbol": OPEN, "trade_date": days, "available_at": [d + pd.Timedelta(hours=21) for d in days], **ORIGIN, "retrieved_at": [f"{d.date()}T09:20:00+00:00" for d in days], "twap": np.float32(1)}))
         put_json(work / "intraday_manifest.json", {"extra": {"evening": {"missing": missing, "sessions": ["2025-06-04", "2025-06-05"]}}})
 
     monkeypatch.setattr(program, "present", made)
@@ -428,7 +429,7 @@ def test_the_prices_go_on_from_one_set_of_evidence(world, monkeypatch):
     assert (row["volume"], row["amount"]) == (10.0, 100.0) and folder.said["panel"]["corrected"] == [f"{OPEN} 2025-06-05"]
     assert pd.read_parquet(folder.at / "bars.parquet")["trade_date"].min() == FIRST and folder.said["bars"]["older_rows"]["volume_differs"] == 0
     assert folder.said["adjust_factors"]["joined_on"] == "2025-06-06" and folder.more["adjust_factors"]["files"] == []                       # the certified steps count up to the join, and there is none
-    assert folder.more["adjust_factors"]["fetched up to"] == "2025-06-30"                                                                        # read on 2025-07-01: a day less
+    assert folder.more["adjust_factors"]["fetched up to"] == "2025-06-07T00:00:00+08:00"                                                        # read on 2025-07-01, for days up to the 6th
     assert folder.said["panel"]["holes"] == {"st_unknown": {"names": 1, "which": [OPEN]}}
     used = world.data / "u0/later/adjust_factors.parquet"
     VENDOR_FACTORS.iloc[:3].to_parquet(used, index=False)
@@ -457,10 +458,10 @@ def test_whole_histories_give_what_came_after_the_end(world):
     folder, src = folder_of(world)
     program.base_histories(folder, src, SECOND)
     assert pd.read_parquet(folder.at / "shares.parquet")[["symbol", "total_shares"]].values.tolist() == [[OPEN, 2e8], [NEW, 3e8]]
-    assert rows(folder.at, "reports").index.tolist() == [QUIET] and folder.more["reports"]["fetched up to"] == "2025-06-30" and folder.more["shares"]["fetched up to"] == "2025-06-30"
+    assert rows(folder.at, "reports").index.tolist() == [QUIET] and folder.more["reports"]["fetched up to"] == "2025-06-07T00:00:00+08:00" and folder.more["shares"]["fetched up to"] == "2025-07-01T08:00:00+08:00"      # the moment of the whole reading
     assert folder.said["industry"]["closed on another day than before their successor"] == [] and folder.said["shares"]["older_rows"]["equal"] == 4
     program.base_master(add_bars(folder), src, SECOND)
-    assert rows(folder.at, "master").index.tolist() == [NEW] and folder.more["master"]["fetched up to"] == str(SECOND.date())
+    assert rows(folder.at, "master").index.tolist() == [NEW] and folder.more["master"]["fetched up to"] == "2025-06-07T00:00:00+08:00"
 
 
 def add_bars(folder) -> program.Folder:
@@ -469,9 +470,23 @@ def add_bars(folder) -> program.Folder:
     return folder
 
 
-def test_a_table_reaches_the_day_before_it_was_read():
-    assert program.day_before(pd.Series(["2026-12-26T00:10:00+00:00", "2026-12-25T15:50:00+00:00"])) == D("2026-12-24")             # 23:50 in Beijing on the 25th
-    assert program.day_before(pd.Series(["2026-12-25T16:10:00+00:00"])) == D("2026-12-25")                                          # 00:10 on the 26th
+def test_a_table_answers_for_what_came_before_its_reading_began():
+    assert program.begun(pd.Series(["2026-12-26T00:10:00+00:00", "2026-12-25T15:50:00+00:00"])) == D("2026-12-25 23:50")
+    assert program.end_of("2026-12-24 00:00:00") == D("2026-12-25") and program.in_china(D("2026-12-25 23:50")) == "2026-12-25T23:50:00+08:00"
+
+
+def test_an_evening_says_when_each_reading_began_and_never_a_day_alone(world):
+    """Prices count from the capture on, the distributions from the first question to the vendor, and shares from their last whole reading, whoever was asked in between."""
+    _, first, _ = evening(world, FIRST, start(world))
+    at = {name: one["fetched up to"] for name, one in json.loads((first / "more.json").read_text()).items()}
+    assert set(at) == {*TABLES, "ex_days"} and all(a_time(x) is not None for x in at.values())
+    assert {at[n] for n in ("panel", "bars", "master", "measured_turnover")} == {"2025-06-05T17:13:00+08:00"} and {at[n] for n in ("adjust_factors", "dividends", "ex_days")} == {"2025-06-06T00:00:00+08:00"}
+    assert at["shares"] == json.loads((world.out / "base/more.json").read_text())["shares"]["fetched up to"] and rows(first, "shares").index.tolist() == [OPEN]
+
+
+def test_the_clock_of_a_question_is_that_of_china():
+    now = program.Network().now(FIRST)
+    assert now.tzinfo is None and abs(now - pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)) < pd.Timedelta(minutes=1)
 
 
 def test_a_turnover_needs_two_sources_that_agree():
@@ -495,7 +510,7 @@ def test_the_events_since_the_end_are_built_by_the_other_program(world, monkeypa
     monkeypatch.setattr(program, "present", built)
     program.base_flows(folder, src, SECOND, 1)
     assert rows(folder.at, "block_trades")["trade_date"].tolist() == [FIRST, SECOND] and not (folder.at / "_flows").exists()
-    assert folder.more["margin"]["fetched up to"] == "2025-06-05" and folder.more["block_trades"]["fetched up to"] == "2025-06-06"           # the margin of a session is published on the next one
+    assert {folder.more[n]["fetched up to"] for n in program.FLOWS} == {"2025-06-07T00:00:00+08:00"}           # the margin of a session is published on the next one
     assert folder.said["holders"]["days_nobody_asked_for"] == ["2025-06-05", "2025-06-06", "2025-06-07", "2025-06-08"]
     assert called[0][:2] == ("u0_flow_tables.py", "build") and "--allow-quarantined" not in called[0][2]
 
@@ -517,10 +532,10 @@ def test_the_minutes_come_from_one_collection_after_the_other(world, monkeypatch
     monkeypatch.setattr(program, "present", made)
     program.base_minutes(folder, src, SECOND, 1)
     assert [(c["--source"], c["--start"], c["--end"], Path(c["--raw"]).name) for c in called] == [("collection", "2025-06-05", "2025-06-05", "a"), ("capture", "2025-06-06", "2025-06-06", "one")]
-    assert folder.more["intraday"]["fetched up to"] == "2025-06-06" and folder.said["intraday"]["new rows"] == 2
+    assert folder.more["intraday"]["fetched up to"] == "2025-06-07T00:00:00+08:00" and folder.said["intraday"]["new rows"] == 2
     lost.append("2025-06-06")
     program.base_minutes(folder, src, SECOND, 1)
-    assert folder.more["intraday"]["fetched up to"] == "2025-06-05"
+    assert folder.more["intraday"]["fetched up to"] == "2025-06-06T00:00:00+08:00"
 
 
 def test_figures_broken_over_a_line_end_are_taken_where_the_reading_used_them(monkeypatch):

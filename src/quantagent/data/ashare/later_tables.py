@@ -18,9 +18,11 @@ from quantagent.data.ashare.symbols import identify
 from quantagent.market_rules.ashare import half_up_cents
 
 KEYS = ["symbol", "trade_date"]
-#: 22:00 in Beijing, after which nothing counts for the list of an evening
+#: 22:00 in Beijing: what was published later does not count for the list of an evening
 LATEST = pd.Timedelta(hours=22)
 PROVIDER = "tencent_eod_snapshot"
+#: 15:30 in Beijing: from then on the closing prices are final
+CLOSED = pd.Timedelta(hours=15, minutes=30)
 #: shares of the closing capture and of the table that differ by less are the same number, rounded
 SHARES_ROUNDED = 0.5
 
@@ -149,6 +151,15 @@ def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Se
 
 # -- an evening -------------------------------------------------------------------------------------------
 
+#: the small table of the ex-days that are not simply the vendor's, as the evening's program reads it
+EX_COLUMNS = ["symbol", "ex_date", "treated", "close_before", "reference_price", "step_exchange", "step_terms", "cash_per_share", "new_shares_per_share", "reason", "first_seen", "retrieved_at"]
+
+
+def no_ex_days() -> pd.DataFrame:
+    kinds = {"ex_date": "datetime64[ns]", "first_seen": "datetime64[ns]", **dict.fromkeys(EX_COLUMNS[3:9], float)}
+    return pd.DataFrame({c: pd.Series(dtype=kinds.get(c, object)) for c in EX_COLUMNS})
+
+
 @dataclass(frozen=True)
 class Before:
     """What was there on the evening before. ``rows``: the panel rows of the session before; ``master``: every stock known by then, its delisting only where it was over;
@@ -161,15 +172,15 @@ class Before:
     open: Mapping[str, str]
 
 
-def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, latest: pd.Timedelta = LATEST) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(bars, evidence) of the capture, of A shares only; refuses one of another day, one made after 22:00 and a stock with a bar that the evidence does not call traded."""
+def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, until: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(bars, evidence) of the capture, of A shares only; refuses one of another day, one that was not made between 15:30 and ``until``, and a stock with a bar that the evidence does not call traded."""
     a_share = {s: identify(s).security_type == "A_share" for s in {*bars["symbol"], *evidence["symbol"]}}
     bars, evidence = (f[f["symbol"].map(a_share)].reset_index(drop=True) for f in (bars, evidence))
     for what, frame in (("bars", bars), ("evidence", evidence)):
         if not len(frame) or frame["trade_date"].ne(day).any() or frame["symbol"].duplicated().any():
             raise ValueError(f"the {what} of the capture are not one row per stock of {day.date()}")
-        if (moments(frame["available_at"]) > day + latest).any():
-            raise ValueError(f"the capture of {day.date()} was made after 22:00: it does not count for the list of that evening")
+        if not moments(frame["available_at"]).between(day + CLOSED, until).all():
+            raise ValueError(f"the capture of {day.date()} was not made between 15:30 and {until}: it does not count for the list of that evening")
     if other := sorted(set(evidence.loc[evidence["trading_status"].eq("TRADED"), "symbol"]) ^ set(bars["symbol"])):
         raise ValueError(f"traded in the evidence and not in the bars, or the other way round: {other[:5]}")
     return bars, evidence
@@ -260,5 +271,5 @@ def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timesta
     return sorted(s for s, row in found.items() if list(answered.get(s, [None, None]))[:2] != row[:2]), found
 
 
-__all__ = ["Before", "KEYS", "LATEST", "PROVIDER", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+__all__ = ["Before", "EX_COLUMNS", "KEYS", "LATEST", "PROVIDER", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
+           "night_bars", "no_ex_days", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
