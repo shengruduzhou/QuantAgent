@@ -15,6 +15,7 @@ from quantagent.data.manifest import hash_file
 from quantagent.research import alpha_result
 from quantagent.research.trial_ledger import TrialLedger, TrialRecord
 from services.quant_api.adapters.backtests import BacktestAdapter
+from services.quant_api.adapters.model_result import published_result
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings
 from services.quant_api.language import CHINESE, translate
@@ -649,3 +650,72 @@ def test_only_the_hybrid_says_where_its_gain_came_from(home: Path, capsys) -> No
     with pytest.raises(SystemExit):
         publish.main(["ALPHA_C34", "--add-where-from"])
     assert "only ALPHA_C37" in capsys.readouterr().err
+
+
+def result(home: Path):
+    """What the model page is told, as the backtest page's own adapter reads the folder."""
+    settings = ApiSettings(project_root=home.parent, runtime_root=home, cache_root=home / "cache", jobs_root=home / "jobs").ensure()
+    return published_result(BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)))
+
+
+def full(out: Path) -> None:
+    """after.json in the form of the program that writes it, every figure made up."""
+    path = after(out)
+    found = json.loads(path.read_text())
+    one = {"estimate": 1.0, "low": -1.0, "high": 3.0}
+    found["five styles"] = {"left without the styles, pp a year": one, "share of the variance explained": 0.5,
+                            "styles": {name: {"explains, pp a year": float(at)} for at, name in enumerate(("small size", "low volatility", "low turnover", "reversal", "value"))}}
+    found["size"] = {"parts, pp a year": {key: one for key in ("chosen among the small third", "chosen among the middle third", "chosen among the large third",
+                                                              "weights of the three thirds", "costs and all else")}, "mean share of the book": {"small": 0.5, "middle": 0.3, "large": 0.2}}
+    path.write_text(json.dumps(found))
+
+
+def test_the_model_page_gets_the_result_only_from_the_published_run(home: Path) -> None:
+    out = hybrid(home)
+    assert result(home) is None
+    full(out)
+    publish.main(["ALPHA_C37"])
+    said = result(home)
+    assert (said["state"], said["verdict"], said["inconclusive"], said["trustClass"]) == ("published", "EFFECTIVE", False, "searched_validation")
+    assert said["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and len(said["conditions"]) == 14
+    assert [part["id"] for part in said["contributions"]] == list(publish.WITHOUT) and said["contributions"][3] == {"id": "no_own", "point": 1.0, "low": -1.0, "high": 3.0}
+    assert said["lessFirstRound"] == {"id": "first", "point": 1.5, "low": -0.5, "high": 3.5}
+    assert said["measure"] and said["backtestId"] and said["sourcePath"] == "runtime/research/ALPHA_C37/verdict.json"
+    gained = said["whereFrom"]
+    assert (gained["state"], gained["explained"], gained["shares"]["small"], [style["explains"] for style in gained["styles"]]) == ("published", 0.5, 0.5, [0.0, 1.0, 2.0, 3.0, 4.0])
+    assert [part["id"] for part in gained["size"]] == ["small", "middle", "large", "weights", "rest"]
+    assert [text for text in [said["measure"], *said["standingReasons"]] if CHINESE.search(translate(text))] == []
+
+
+def test_without_after_the_result_says_nothing_about_where_the_gain_came_from(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    assert result(home)["whereFrom"] is None
+
+
+@pytest.mark.parametrize("name", ["verdict.json", "main_0_8/backtest/nav.csv", "where_from.json"])
+def test_a_changed_file_gives_no_figure(home: Path, name: str) -> None:
+    full(hybrid(home))
+    publish.main(["ALPHA_C37"])
+    path = published(home) / name
+    path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    # The backtest page's rule: one changed file, and none of the run's figures counts.
+    assert result(home) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}
+
+
+def test_a_file_that_the_manifest_does_not_name_is_not_read(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    (published(home) / publish.WHERE).write_text("{}", encoding="utf-8")            # written, and the program was killed before it sealed
+    said = result(home)
+    assert said["state"] == "published" and said["whereFrom"] == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37/where_from.json"}
+
+
+def test_a_verdict_without_a_contribution_gives_no_figure(home: Path) -> None:
+    hybrid(home)
+    publish.main(["ALPHA_C37"])
+    verdict = json.loads((published(home) / "verdict.json").read_text(encoding="utf-8"))
+    del verdict["contributions"]["no_nets"]
+    publish.write(published(home) / "verdict.json", verdict)
+    publish.seal(published(home), "ALPHA_C37", verdict["window"])                  # the checksums hold and the file does not
+    assert result(home) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}

@@ -36,7 +36,7 @@ REASON_INVALID_RUN = "这次运行已被标为作废"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
 
 #: How a registration measures "more a year", where that is not the difference of the two compounded yearly returns.
-_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", **dict.fromkeys(("ALPHA_C33", "ALPHA_C34"), "每日对数收益之差的平均，乘以 252")}
+_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", **dict.fromkeys(("ALPHA_C33", "ALPHA_C34", "ALPHA_C37"), "每日对数收益之差的平均，乘以 252")}
 
 #: A registered criterion in plain words, what it measures (or a sentence with {0} for the value), and the key of each
 #: measured value (with what it was measured on, if there are several) where
