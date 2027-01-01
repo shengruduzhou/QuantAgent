@@ -109,3 +109,17 @@ def test_a_stock_is_unread_when_the_list_has_a_newer_report():
     announced = pd.DataFrame({"symbol": ["a", "a", "b", "c", "x"], "report_period": pd.to_datetime(["2026-09-30", "2026-12-31", "2026-12-31", "2026-12-31", "2026-12-31"])})
     read = pd.DataFrame({"symbol": ["a", "b", "d"], "report_period": pd.to_datetime(["2026-09-30", "2026-12-31", "2026-09-30"])})
     assert rules.unread(announced, read, ["a", "b", "c", "d"]) == 2
+
+
+def test_the_figures_that_the_program_reads_are_those_of_the_study():
+    """Made by ``scripts/hybrid_evening.py reference``, never by hand: columns of every group, a share for each date, and the hash of every file behind them."""
+    import json
+    from pathlib import Path
+
+    said = json.loads((Path(__file__).parents[2] / "configs/hybrid_evening_reference.json").read_text())
+    assert said["days"] == {"first": "2019-01-02", "last": "2025-08-28", "number": 1616} and said["quantile"] == rules.QUANTILE and said["formulas of"] == 2025
+    assert set(said["coverage"]) >= {"ret_1d", "alpha096", "gtja060", "bp", "loans"} and all(0 <= x <= 1 for x in said["coverage"].values())
+    for name in (rules.REPORTS, rules.COUNTS):
+        share = said["already on the newer one"][name]
+        assert len(share) == 121 and share["01-07"] < rules.FEW < share["02-28"] and share["03-31"] > rules.MANY
+    assert all(len(x) == 64 for x in said["made from, sha256"].values()) and said["code"]["scripts/hybrid_evening.py"]

@@ -400,7 +400,10 @@ def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if list(day["names"]) != wanted.names:
         raise SystemExit("the inputs do not hold the columns that their manifest names")
     behind = {name: pd.Timestamp(last) for name, last in said["sources that were behind"].items()}
-    return rules.may_be_scored(evening.seen(day, pd.Timestamp(said["day"]), wanted, behind), read_json(args.reference))
+    seen, figures = evening.seen(day, pd.Timestamp(said["day"]), wanted, behind), read_json(args.reference)
+    if absent := sorted(set(seen.coverage) - set(figures["coverage"])):
+        raise SystemExit(f"{args.reference} was made from a study with other columns, it lacks {absent[:3]}{' ...' if absent[3:] else ''}: make it again with the command reference")
+    return rules.may_be_scored(seen, figures)
 
 
 def say(found: rules.Answer) -> None:

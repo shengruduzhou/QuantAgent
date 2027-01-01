@@ -328,6 +328,10 @@ def test_an_evening_that_rule_3_does_not_let_be_scored_has_no_score(evening_of, 
         program.main(["ask", "--inputs", str(s.out)])
     out = capsys.readouterr().out
     assert ended.value.code == 3 and "今晚不打分 / no score tonight" in out and f"{name} 0.00% / 95.00%" in out
+    keep_json(s.reference, {**reference, "coverage": {k: v for k, v in reference["coverage"].items() if k != name}})
+    with pytest.raises(SystemExit, match="made from a study with other columns.*make it again"):
+        program.main(["ask", "--inputs", str(s.out)])
+    keep_json(s.reference, {**reference, "coverage": {**reference["coverage"], name: 0.95}})
     _accepted(s, monkeypatch)
     with pytest.raises(SystemExit, match="rule 3 does not let this evening be scored"):
         program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
