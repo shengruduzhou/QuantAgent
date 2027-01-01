@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import gzip
-import json
 
 import pandas as pd
 import pyarrow.parquet as pq
