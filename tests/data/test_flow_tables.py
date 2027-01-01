@@ -180,6 +180,7 @@ def script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("u0_flow_tables", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "AFTER_A_FAILURE", 0)
     days = SESSIONS.append(pd.DatetimeIndex(["2025-12-31"]))
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
 
@@ -395,7 +396,7 @@ def test_the_vendor_is_asked_at_most_once_a_second_and_once(script, monkeypatch)
     how = {}
     monkeypatch.setattr(script, "HttpClient", lambda **words: how.update(words))
     monkeypatch.setitem(script.http.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
-    script.vendor()
+    script.Vendor()
     assert script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 1.0 and how["max_attempts"] == 1
 
 
@@ -550,3 +551,19 @@ def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
     assert script.evening(list(TABLES), EVENING, pd.Timestamp(LAST), tmp_path / "out") == 4 and len(asked) == 1
     said = json.loads(next((tmp_path / "out").rglob("*_status_*.json")).read_text())
     assert not any(one["published"] for one in said["tables"].values())
+
+
+def test_a_lost_connection_is_asked_again_and_a_wrong_answer_is_not(script, tmp_path):
+    class Shaky(Vendor):
+        def get_json(self, url, params=None):
+            self.asked.append(params)
+            if len(self.asked) in (1, 2, 4):
+                return FetchOutcome(ok=False, endpoint=url, retry_class="TRANSIENT", error="ReadTimeout")
+            self.asked, held = [], self.asked
+            try:
+                return super().get_json(url, params)
+            finally:
+                self.asked = held
+    vendor = Shaky([_notice("2024-09-10"), _notice("2024-10-09")])
+    assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-09-01", "--end", "2024-10-31", vendor=vendor) == 0
+    assert len(vendor.asked) == 5 and len(list((tmp_path / "raw/holders").glob("*.gz"))) == 2              # never three in a row

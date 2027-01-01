@@ -46,7 +46,7 @@ from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
     SHANGHAI_FILE, TABLES, difference, fetch, fill_gap, normalise, published, shanghai_rows, windows)
-from quantagent.data.ashare.http import HttpClient, utc_now  # noqa: E402
+from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
 
@@ -57,7 +57,7 @@ COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.
 MAX_FAILURES = 3
 REFUSED = re.compile(r"HTTP (401|403|429|501|555)\b")      # an answer that means: go away
-PACE = 1.0                                       # seconds between two requests to the vendor
+PACE, AFTER_A_FAILURE = 1.0, 5.0                 # seconds between two requests to the vendor, and before the same question again
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
@@ -119,34 +119,54 @@ def fetch_shanghai(client: HttpClient, days: list[pd.Timestamp], raw: Path) -> i
     return 0
 
 
-def vendor() -> HttpClient:
-    """One attempt for each question: what failed is asked again by the next run, and a refusal is not argued with."""
-    http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PACE
-    return HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+class Stopped(DatacenterError):
+    """The vendor refused, or nothing came three times in a row."""
+
+
+class Vendor:
+    """Asks a question again when the connection failed; stops at a refusal and at the third failure in a row."""
+
+    def __init__(self) -> None:
+        http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PACE
+        self.client = HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+        self.failures = 0
+
+    def ask(self, name: str, window: tuple[str, str], **how) -> list[dict]:
+        while True:
+            try:
+                rows = fetch(self.client, TABLES[name], *window, **how)
+            except DatacenterError as exc:
+                self.failures += 1
+                print(f"{name} {window[0]}: {exc}", flush=True)
+                if REFUSED.search(str(exc)) or self.failures >= MAX_FAILURES:
+                    raise Stopped(f"stopped after {self.failures} failures in a row, the last one: {exc}") from exc
+                if RETRY_TRANSIENT not in str(exc):          # an answer, but not a whole one: another run may ask again
+                    raise
+                time.sleep(AFTER_A_FAILURE)
+            else:
+                self.failures = 0
+                return rows
 
 
 def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: Path, shanghai: list[pd.Timestamp]) -> int:
-    client, lost = vendor(), 0
+    vendor, lost = Vendor(), 0
     for name in names:
         missing = [w for w in wanted[name] if not answer_path(raw, name, w).exists()]
         print(f"{name}: {len(missing)} answers to fetch", flush=True)
-        failures = 0
         for done, window in enumerate(missing, 1):
             try:
-                rows = fetch(client, TABLES[name], *window)
-            except DatacenterError as exc:
-                failures, lost = failures + 1, lost + 1
-                print(f"{name} {window[0]}: {exc}", flush=True)
-                if failures == MAX_FAILURES or REFUSED.search(str(exc)):
-                    print(f"stopped after {failures} failures in a row, the last one: {exc}", flush=True)
-                    return 4
+                rows = vendor.ask(name, window)
+            except Stopped as exc:
+                print(exc, flush=True)
+                return 4
+            except DatacenterError:
+                lost += 1
                 continue
-            failures = 0
             store(answer_path(raw, name, window), rows, name)
             if done % 100 == 0 or done == len(missing):
                 print(f"{name}: {done} of {len(missing)}, now {window[0]}, {len(rows)} rows", flush=True)
     if "margin" in names:
-        lost += fetch_shanghai(client, shanghai, raw)
+        lost += fetch_shanghai(vendor.client, shanghai, raw)
     return 4 if lost else 0
 
 
@@ -173,20 +193,19 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     here = sessions.get_loc(day)
     asked, now = sessions[here - LATE:here + 1], pd.Timestamp.now(tz="Asia/Shanghai")
     first, last, folder, stamp = f"{asked[0].date()}", f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
-    client, said, begun, failures = vendor(), {}, time.monotonic(), 0
+    vendor, said, begun, stopped = Vendor(), {}, time.monotonic(), False
     for name in names:
         table, rows, lost = TABLES[name], [], []
         for window in [(f"{d.date()}",) * 2 for d in asked] if table.by_session else [(first, last)]:
-            if failures == MAX_FAILURES:
+            if stopped:
                 lost.append(f"{window[0]}: not asked, the source failed before")
                 continue
             try:
-                found = fetch(client, table, *window, empty_ok=True)
+                found = vendor.ask(name, window, empty_ok=True)
             except DatacenterError as exc:
+                stopped = isinstance(exc, Stopped)
                 lost.append(f"{window[0]}: {exc}")
-                failures = MAX_FAILURES if REFUSED.search(str(exc)) else failures + 1
                 continue
-            failures = 0
             store(folder / f"{last}_{name}_{'_'.join(dict.fromkeys(window))}_{stamp}.json.gz", found, name)
             rows += found
         said[name] = published(table, rows, asked, now)
