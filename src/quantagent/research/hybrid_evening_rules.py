@@ -17,13 +17,21 @@ COVERED = 0.60                                   # a column below both this cove
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK = 5, 1
 LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
+WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 REPORTS, COUNTS = "reports", "holder_counts"
 DECISION = pd.Timedelta(hours=22)
 
 
+UNRESOLVED = "unresolved"
+#: what the table of ex-days says of a stock, in both languages
+EX_DAYS = {"stand-in": ("用交易所公布的昨收代替", "the exchange's previous close stands in"), "stand-in after the fifth session": ("代替已满 5 个交易日", "with a stand-in and five sessions old"),
+           UNRESOLVED: ("没有代替，不得买入，已持有的保留", "without a stand-in, not to be bought and kept if held")}
+
+
 @dataclass(frozen=True)
 class Seen:
-    """What is known of an evening before it is scored. ``behind``: the sources that do not answer for it, with the last day for which they do."""
+    """What is known of an evening before it is scored. ``behind``: the sources that do not answer for it, with the last day for which they do; ``read_whole``: when share capital and
+    industries were last read whole; ``ex_days``: the stocks with an ex-day for which the vendor shows no step, by what was done with them."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
     absent: int                                  # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
@@ -33,6 +41,8 @@ class Seen:
     behind: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     unread: Mapping[str, int] = field(default_factory=dict)                   # of the reports or the shareholder counts, the stocks with one that the official list of disclosures has and we have not read
     may_lack: Mapping[str, float] = field(default_factory=dict)               # without that list: the share by ``published_between`` from the last day that the source answers for
+    read_whole: Mapping[str, pd.Timestamp] = field(default_factory=dict)
+    ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -58,7 +68,7 @@ class Answer:
 
 NAMED = {"reports": ("财报", "company reports"), "readings": ("财报里的数字", "figures of the reports"), "rests": ("财报里补读的数字", "figures of the reports that were read later"), "holder_counts": ("股东户数", "numbers of shareholders"),
          "margin": ("融资融券", "margin trading"), "block_trades": ("大宗交易", "block trades"), "unusual": ("龙虎榜", "the exchange's list of unusual trading"), "institutions": ("龙虎榜机构席位", "trades of institutions on that list"),
-         "holders": ("股东增减持", "trades of large shareholders"), "intraday": ("分钟线", "minute bars")}
+         "holders": ("股东增减持", "trades of large shareholders"), "intraday": ("分钟线", "minute bars"), "shares": ("股本表", "table of share capital"), "industry": ("行业表", "table of industries")}
 
 
 def _share(x: float) -> str:
@@ -97,6 +107,9 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         zh, en = NAMED[name]
         if name in seen.unread:
             share, how = seen.unread[name] / seen.universe, ("按官方披露名单数出", "counted from the official list of disclosures")
+        elif name in seen.behind and a_year(seen.behind[name], seen.day):
+            against.append(Reason(f"{zh}只取全到 {seen.behind[name].date()}，已满一年。", f"{en[0].upper()}{en[1:]} were read completely up to {seen.behind[name].date()} only, a year or more ago."))
+            continue
         elif name in seen.behind:
             last = seen.behind[name].date()
             share, how = seen.may_lack[name], (f"只取全到 {last}，没有官方名单，取 2019–2025 年同一段日子里公布过定期报告的股票占比，最大的一年",
@@ -116,6 +129,18 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
             (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {stocks} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理。",
                                                              f"Of the columns that share the flag {flag}, {stocks} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing."))
 
+    for how, who in seen.ex_days.items():
+        zh, en = EX_DAYS[how]
+        share = len(who) / seen.universe
+        (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日供应商没有复权变动，{zh}：{len(who)} 只（{_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
+                                                                              f"Ex-days for which the vendor shows no step, {en}: {len(who)} stocks ({_share(share)}{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
+
+    for name, last in seen.read_whole.items():
+        zh, en = NAMED[name]
+        for limit, where in ((WHOLE_STOP, against), (WHOLE_MARK, marks)):
+            if seen.day - last > limit:
+                where.append(Reason(f"{zh}上次整张重读是 {last.date()}，已超过 {limit.days} 天。", f"The {en} was last read whole on {last.date()}, more than {limit.days} days ago."))
+                break
     for name, last in seen.behind.items():
         if name not in (REPORTS, COUNTS):
             zh, en = NAMED[name]
@@ -134,6 +159,10 @@ def last_list(on: np.ndarray) -> np.ndarray:
 def coverage(there: np.ndarray, could: np.ndarray) -> np.ndarray:
     """Share of the stocks that can have a value which have one, by session. Where nobody can, nothing is covered."""
     return (there & could).sum(0) / np.maximum(could.sum(0), 1)
+
+
+def a_year(last: pd.Timestamp, day: pd.Timestamp) -> bool:
+    return day >= last + pd.DateOffset(years=1)
 
 
 def published_between(first: pd.DataFrame, universe: pd.DataFrame, answered: pd.Timestamp, day: pd.Timestamp, years: Sequence[int], last: pd.Timestamp) -> float:
@@ -163,4 +192,4 @@ def unread(announced: pd.DataFrame, read: pd.DataFrame, universe: Collection[str
     return int((theirs.notna() & ~(ours >= theirs)).sum())
 
 
-__all__ = ["Answer", "COVERED", "FEW", "LIST_BACK", "MANY", "MINUTE_SESSIONS", "Reason", "Seen", "coverage", "last_list", "may_be_scored", "published_between", "unread"]
+__all__ = ["Answer", "COVERED", "FEW", "LIST_BACK", "MANY", "MINUTE_SESSIONS", "Reason", "Seen", "coverage", "last_list", "may_be_scored", "a_year", "published_between", "unread"]

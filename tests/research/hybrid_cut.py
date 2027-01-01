@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 
 from quantagent.data.manifest import hash_file
 from quantagent.factors.fields import DECISION, PANELS
-from quantagent.research.hybrid_evening_tables import TABLES, Raw, moments
+from quantagent.research.hybrid_evening_tables import EX_COLUMNS, EX_DAYS, TABLES, Raw, moments
 
 
 def _new(path: Path, out: Path) -> Path:
@@ -67,6 +67,7 @@ def cut(whole: Raw, out: Path, end: pd.Timestamp, last: pd.Timestamp, names: tup
             pq.write_table(pa.Table.from_pandas(table.assign(end_date=table["end_date"].where(followed | ~(table["end_date"] > end))), schema=schema, preserve_index=False), place)
         path = second / name / "0.parquet"
         more[name] = {"files": [{"path": str(path), "sha256": hash_file(path)}] if pq.ParquetFile(path).metadata.num_rows else [], "fetched up to": at(until)}
+    more[EX_DAYS] = ex_days(_new(second / EX_DAYS / "0.parquet", out)) | {"fetched up to": at(until)}
     for name in beside:                          # last, and only where no table of ours lies
         if (whole.data / name).exists():
             shutil.copyfile(whole.data / name, _new(first / name, out))
@@ -76,6 +77,14 @@ def cut(whole: Raw, out: Path, end: pd.Timestamp, last: pd.Timestamp, names: tup
 def at(moment: pd.Timestamp) -> str:
     """A time in China as the notes of the later tables have it."""
     return f"{moment:%Y-%m-%dT%H:%M:%S}+08:00"
+
+
+def ex_days(path: Path, rows: list[tuple] = ()) -> dict:
+    """The table of ex-days without a step of the vendor, rows of (stock, day, what was done), and its entry among the later tables but for the time."""
+    frame = pd.DataFrame(rows, columns=["symbol", "ex_date", "treated"]).astype({"ex_date": "datetime64[ns]"}).reindex(columns=list(EX_COLUMNS))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_parquet(path, index=False)
+    return {"files": [{"path": str(path), "sha256": hash_file(path)}]}
 
 
 def same(a: pd.DataFrame, b: pd.DataFrame) -> bool:

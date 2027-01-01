@@ -198,7 +198,7 @@ PARTS: dict[str, tuple[Callable, Callable, tuple[str, ...]]] = {
     "library": (library_part, lambda raw: bars_as_registered(raw.data / "u0"), tuple(OF_THE_LIBRARY.values())),
     "company": (lambda raw, day, work: company_part(raw, day), lambda raw: company.inputs(raw.data), ("panel", "reports", "readings", "rests", "shares", "industry", "master")),
     "published": (lambda raw, day, work: published_part(raw, day), lambda raw: published.pinned(raw.data), ("panel", "shares", "industry", "master", "dividends"))}
-OF_THE_FIELDS = ("panel", "shares", "industry", "master", *runner.files.FLOWS, "intraday", "holder_counts")
+OF_THE_FIELDS = ("panel", "shares", "industry", "master", *runner.files.FLOWS, "intraday", "holder_counts", tables.EX_DAYS)
 
 
 def read_by(name: str, raw: evening.Raw, day: pd.Timestamp) -> dict[str, str]:
@@ -284,7 +284,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     np.savez(work / DAY, **given)
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
-                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()},
+                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day),
                                  "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
                                  "newest session of the later tables": None if (newest := raw.newest()) is None else str(newest.date()),
                                  "files": {p.name: hash_file(p) for p in sorted(work.glob("*.parquet")) + [work / DAY]}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
@@ -404,11 +404,11 @@ def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise SystemExit("the inputs do not hold the columns that their manifest names")
-    behind = {name: pd.Timestamp(last) for name, last in said["sources that were behind"].items()}
+    behind, read_whole = ({name: pd.Timestamp(last) for name, last in said[what].items()} for what in ("sources that were behind", "tables last read whole"))
     if both := [behind[name] for name in (rules.REPORTS, "readings") if name in behind]:                                   # a report whose figures were not read has not been read
         behind[rules.REPORTS] = min(both)
-    late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind}
-    seen = evening.seen(day, when, wanted, behind=behind, may_lack=may_lack(figures, late, when) if late else {})
+    late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind and not rules.a_year(behind[name], when)}
+    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], may_lack=may_lack(figures, late, when) if late else {})
     if absent := sorted(set(seen.coverage) - set(figures["lowest coverage"])):
         raise SystemExit(f"{args.reference} was made from a study with other columns, it lacks {absent[:3]}{' ...' if absent[3:] else ''}: make it again with the command reference")
     return rules.may_be_scored(seen, figures["lowest coverage"])

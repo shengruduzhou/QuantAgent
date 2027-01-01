@@ -231,7 +231,7 @@ def test_a_day_is_made_when_every_table_goes_on_to_it(complete):
     _asked(complete, lambda more: more["shares"].update(files=[]))                                               # a source that was asked and had nothing new
 
 
-@pytest.mark.parametrize("name", tables.TABLES)
+@pytest.mark.parametrize("name", [*tables.TABLES, tables.EX_DAYS])
 def test_a_table_that_is_left_out_is_named(complete, name):
     with pytest.raises(tables.Refused, match=f"nobody names what goes on with: {name}$"):
         _asked(complete, lambda more: more.pop(name))
@@ -245,7 +245,7 @@ def _at(name, moment):
 HOURS = {"evening": "22:00:00", "close": "15:30:00", "margin": "09:00:00"}
 
 
-@pytest.mark.parametrize("name", tables.TABLES)
+@pytest.mark.parametrize("name", [*tables.TABLES, tables.EX_DAYS])
 def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, name):
     """One second decides, and the day before counts: what is then missing is told for the sources that may be behind, and every other table stops the evening."""
     table = tables.TABLES.get(name)
@@ -253,7 +253,8 @@ def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, n
     assert _asked(complete, _at(name, LAST + pd.Timedelta(hours=33))).behind(LAST) == {}                                # a fetch of the next morning
     if read == "monthly":
         last = LAST - pd.Timedelta(days=300)
-        assert _asked(complete, _at(name, last + pd.Timedelta(hours=10))).behind(LAST) == {}
+        raw = _asked(complete, _at(name, last + pd.Timedelta(hours=10)))
+        assert raw.behind(LAST) == {} and raw.read_whole(LAST)[name] == last and set(raw.read_whole(LAST)) == {"shares", "industry"} and raw.read_whole(CUT) == {}
         return
     enough = LAST + pd.Timedelta(HOURS[read])
     early = _at(name, enough - pd.Timedelta(seconds=1))
@@ -274,6 +275,23 @@ def test_what_was_asked_up_to_the_end_of_a_day_answers_for_that_day(complete):
     raw = _asked(complete, _at("unusual", DAYS[88]))
     assert raw.behind(LAST) == {"unusual": DAYS[88] - pd.Timedelta(days=1)}
     assert raw.without_answer(DAYS[85:91])["unusual"].tolist() == [False, False, False, True, True, True]
+
+
+def test_the_ex_days_without_a_step_of_the_vendor(complete, tmp_path):
+    def given(rows):
+        return lambda more: more[tables.EX_DAYS].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", rows))
+
+    rows = [(NAMES[3], LAST, "stand-in"), (NAMES[1], DAYS[85], "unresolved"), (NAMES[0], LAST, "unresolved"), (NAMES[2], DAYS[86], "known since"), (NAMES[4], DAYS[91], "stand-in"), (NAMES[4], DAYS[82], "stand-in after the fifth session")]
+    raw = _asked(complete, given(rows))
+    assert raw.ex_days(LAST) == {"stand-in": [f"{NAMES[3]} ({LAST.date()})"], "unresolved": [f"{NAMES[1]} ({DAYS[85].date()})", f"{NAMES[0]} ({LAST.date()})"], "stand-in after the fifth session": [f"{NAMES[4]} ({DAYS[82].date()})"]}
+    assert raw.ex_days(CUT) == {} and _asked(complete).ex_days(LAST) == {} and set(tables.TREATED) == {*evening.rules.EX_DAYS, "known since"} and tables.UNRESOLVED == evening.rules.UNRESOLVED
+    for wrong, why in (([(NAMES[0], LAST, "replaced")], "treated otherwise"), ([rows[0], rows[0]], "named twice"), ([(NAMES[0], CUT, "stand-in")], "from before the end")):
+        with pytest.raises(tables.Refused, match=f"ex_days .*{why}"):
+            _asked(complete, given(wrong))
+    with pytest.raises(tables.Refused, match="ex_days: 0 files instead of the one"):
+        _asked(complete, lambda more: more[tables.EX_DAYS].update(files=[]))
+    with pytest.raises(tables.Refused, match="ex_days .*not the file whose sha256"):
+        _asked(complete, lambda more: more[tables.EX_DAYS]["files"][0].update(sha256="0" * 64))
 
 
 def _other(complete, tmp_path, name, change, match):
@@ -321,7 +339,7 @@ def test_the_file_of_later_tables_has_one_form(more):
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):
     """The files are not there: who opened one would say so."""
-    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05 22:04")) for name in tables.TABLES})
+    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05 22:04")) for name in (*tables.TABLES, tables.EX_DAYS)})
     for ask in (lambda: tables.check(raw, pd.Timestamp("2026-01-05")), lambda: raw.later("shares", pd.Timestamp("2026-01-05")), lambda: raw.rest("panel"), lambda: raw.known("shares", pd.Timestamp("2026-01-05"))):
         with pytest.raises(tables.Refused, match="has not decided"):
             ask()
@@ -335,6 +353,6 @@ def test_the_program_reads_the_file_for_a_later_day_only(complete, tmp_path, mon
     for name, value in (("DATA", raw.data), ("FLOWS", raw.flows), ("CALENDAR", raw.calendar)):
         monkeypatch.setattr(program.first, name, value)
     monkeypatch.setattr(program.evening, "Raw", lambda *a: tables.Raw(*a, end=CUT))
-    assert set(program.raw_tables(LAST, path).more) == set(tables.TABLES) and program.raw_tables(CUT, path).more == {}
+    assert set(program.raw_tables(LAST, path).more) == {*tables.TABLES, tables.EX_DAYS} and program.raw_tables(CUT, path).more == {}
     with pytest.raises(tables.Refused, match="nobody names what goes on with: panel, bars"):
         program.raw_tables(LAST)

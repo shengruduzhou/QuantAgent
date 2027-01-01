@@ -1,8 +1,8 @@
 """The raw tables behind an evening of the hybrid: the registered files up to the last day of the study, and after it other files that go on where they end.
 
 A registered file counts up to the end of the study and no further, whatever it holds after it. What goes on is named in one file, ``{table: {"files": [{"path", "sha256"}], "fetched up to": "2027-01-07T22:04:00+08:00"}}``:
-a file there has the columns and types of the registered one and only rows that came after its end. A day after that end is made only if every table is named and reaches it (``TABLES``); no builder
-falls back on an older state. Some sources may be behind: then what they would have said is missing on the day, and rule 3 of section 12 says whether it is scored.
+a file there has the columns and types of the registered one and only rows that came after its end. A day after that end is made only if every table is named and reaches it (``TABLES``), and with them the
+small table of the ex-days that are not simply the vendor's (``EX_DAYS``); no builder falls back on an older state. Some sources may be behind: then what they would have said is missing on the day, and rule 3 of section 12 says whether it is scored.
 """
 from __future__ import annotations
 
@@ -87,6 +87,11 @@ EVENT_FIELDS = {"block_trades": ("block_amount", "block_discount", "block_instit
                 "institutions": ("institutions_bought", "institutions_sold"), "holders": ("holders_change",)}
 #: rule (5) of the supplement, China time: from when on a fetch counts for its own day. The margin numbers of a session are published before the next one opens
 EVENING, CLOSE, MARGIN = pd.Timedelta(hours=22), pd.Timedelta(hours=15, minutes=30), pd.Timedelta(hours=9)
+#: rule (7): one row per stock and ex-day after the end of the study for which the vendor had shown no step that evening. It replaces the one of the evening before
+EX_DAYS = "ex_days"
+EX_COLUMNS = ("symbol", "ex_date", "treated", "close_before", "reference_price", "step_exchange", "step_terms", "cash_per_share", "new_shares_per_share", "reason", "first_seen", "retrieved_at")
+UNRESOLVED, KNOWN = "unresolved", "known since"
+TREATED = ("stand-in", "stand-in after the fifth session", UNRESOLVED, KNOWN)
 
 
 @dataclass(frozen=True)
@@ -107,8 +112,8 @@ def a_time(x: object) -> pd.Timestamp | None:
 
 def read_more(said: Mapping) -> dict[str, Later]:
     """The file that ``--more`` names, by its form alone; nothing that it names is opened."""
-    wrong, out = [f"{name}: no such table" for name in said if name not in TABLES], {}
-    for name in set(said) & set(TABLES):
+    wrong, out = [f"{name}: no such table" for name in said if name not in (*TABLES, EX_DAYS)], {}
+    for name in set(said) & {*TABLES, EX_DAYS}:
         one = said[name] if isinstance(said[name], Mapping) else {}
         listed, up_to = one.get("files"), a_time(one.get("fetched up to"))
         if not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) != {"files", "fetched up to"}:
@@ -221,7 +226,7 @@ class Raw:
 
     def answers_for(self, name: str) -> pd.Timestamp:
         """The last day that the fetch of a later table answers for: its own day from the hour on that rule (5) names, else the day before; of the margin numbers the last session after which another has begun."""
-        moment, read = self.more[name].up_to, TABLES[name].read
+        moment, read = self.more[name].up_to, TABLES[name].read if name in TABLES else "evening"
         day = moment.normalize()
         if read == "margin":
             return self.sessions[:-1][self.sessions[1:] + MARGIN <= moment][-1]
@@ -233,6 +238,17 @@ class Raw:
             return {}
         before = self.sessions[self.sessions < day][-1]
         return {name: last for name, table in TABLES.items() if table.late and name in self.more and (last := self.answers_for(name)) < (before if table.read == "margin" else day)}
+
+    def read_whole(self, day: pd.Timestamp) -> dict[str, pd.Timestamp]:
+        """Of the monthly tables the day of the last whole reading; rule (8) says how old it may be."""
+        return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} if day > self.end else {}
+
+    def ex_days(self, day: pd.Timestamp) -> dict[str, list[str]]:
+        """Rule (7): the stocks with an ex-day by ``day`` for which the vendor still shows no step, each with that day, by what was done with them."""
+        if day <= self.end:
+            return {}
+        rows = pd.read_parquet(self.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated"]).query("ex_date <= @day and treated != @KNOWN").sort_values(["ex_date", "symbol"])
+        return {how: [f"{symbol} ({ex.date()})" for symbol, ex in zip(one["symbol"], one["ex_date"])] for how, one in rows.groupby("treated")}
 
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
         """Of each event table the sessions for which its source has not answered: there no row means nothing."""
@@ -289,6 +305,21 @@ def _seam(raw: Raw) -> list[str]:
     return [f"panel: the adjustment factor of {int(moved.sum())} stocks moves without a reason where the files meet, {both.loc[moved, 'symbol'].head(3).tolist()}"] if moved.any() else []
 
 
+def _ex_days_faults(raw: Raw) -> list[str]:
+    listed = raw.more[EX_DAYS].files
+    if len(listed) != 1:
+        return [f"{EX_DAYS}: {len(listed)} files instead of the one that replaces that of the evening before"]
+    (path, digest), = listed.items()
+    if not raw.rest(EX_DAYS)[0].is_file() or hash_file(path) != digest:
+        return [f"{EX_DAYS} ({path}): not there, or not the file whose sha256 is named"]
+    rows = pd.read_parquet(path)
+    if tuple(rows) != EX_COLUMNS or not pd.api.types.is_datetime64_any_dtype(rows["ex_date"]) and len(rows):
+        return [f"{EX_DAYS} ({path}): not the columns {', '.join(EX_COLUMNS)}, with a date as ex_date"]
+    wrong = [what for what, some in ((f"treated otherwise than {', '.join(TREATED)}", ~rows["treated"].isin(TREATED)), ("without a stock or a day, or named twice", rows[["symbol", "ex_date"]].isna().any(axis=1) | rows.duplicated(["symbol", "ex_date"])),
+                                     ("from before the end of the registered files", pd.to_datetime(rows["ex_date"]) <= raw.end)) if some.any()]
+    return [f"{EX_DAYS} ({path}): rows {', '.join(wrong)}"] if wrong else []
+
+
 def check(raw: Raw, day: pd.Timestamp) -> None:
     """Refuses a day after ``raw.end`` unless every table goes on to it. Nothing to ask for an earlier day: it needs the registered files alone."""
     may_read(day, raw.decision)
@@ -296,9 +327,11 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
         return
     if day not in raw.sessions:
         raise Refused(f"{day.date()} is no session of the calendar")
-    if absent := [name for name in TABLES if name not in raw.more]:
+    if absent := [name for name in (*TABLES, EX_DAYS) if name not in raw.more]:
         raise Refused(f"{day.date()} lies after the last day of the registered files, {raw.end.date()}, and nobody names what goes on with: {', '.join(absent)}")
-    wanted, wrong = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)], []
+    wanted, wrong = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)], _ex_days_faults(raw)
+    if raw.answers_for(EX_DAYS) < day:
+        wrong.append(f"{EX_DAYS}: made from what was there at {raw.more[EX_DAYS].up_to}, which does not answer for this evening")
     for name, table in TABLES.items():
         paths = raw.rest(name)
         if faults := [x for path in paths for x in _faults(raw, name, path, raw.more[name].files[path])]:
@@ -325,4 +358,4 @@ def hashes(raw: Raw, names: Sequence[str], day: pd.Timestamp) -> dict[str, str]:
     return {f"later {name}, {path}": hash_file(path) for name in names for path in raw.rest(name)} if day > raw.end else {}
 
 
-__all__ = ["END", "EVENT_FIELDS", "Later", "Raw", "Refused", "TABLES", "Table", "a_time", "check", "hashes", "may_read", "moments", "read_more"]
+__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "read_more"]

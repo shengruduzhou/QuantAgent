@@ -64,9 +64,31 @@ def test_without_a_list_the_share_of_the_same_stretch_counts(name, share, score,
     assert (found.score, len(found.marks)) == (score, marks) and "2027-03-22" in (found.marks or found.against or found.told)[0].zh
 
 
+@pytest.mark.parametrize(("last", "score"), [("2026-04-01", True), ("2026-03-31", False)])
+def test_reports_last_read_a_year_ago_stop_the_evening_whatever_the_share(last, score):
+    found = _say(behind={"reports": pd.Timestamp(last)}, may_lack={"reports": 0.0})
+    assert found.score == score and (score or "已满一年" in found.against[0].zh)
+    assert rules.a_year(pd.Timestamp("2027-02-28"), pd.Timestamp("2028-02-28")) and not rules.a_year(pd.Timestamp("2028-02-29"), pd.Timestamp("2029-02-27")) and rules.a_year(pd.Timestamp("2028-02-29"), pd.Timestamp("2029-02-28"))
+
+
 @pytest.mark.parametrize(("stocks", "score"), [(0, True), (50, True), (51, False)])
 def test_columns_of_one_flag_may_be_torn_for_one_stock_in_a_hundred(stocks, score):
     assert _say(torn={"missing_bp": stocks}).score == score
+
+
+@pytest.mark.parametrize(("how", "stocks", "score"), [("unresolved", 50, True), ("unresolved", 51, False), ("stand-in", 51, True), ("stand-in after the fifth session", 51, True)])
+def test_ex_days_without_a_step_stop_the_evening_when_too_many_are_unresolved(how, stocks, score):
+    """Rule (7): each is named with its day, in both languages."""
+    found = _say(ex_days={how: [f"s{n} (2027-03-31)" for n in range(stocks)]})
+    (one,) = found.told or found.against
+    assert found.score == score and bool(found.told) == score and all(f"s{stocks - 1} (2027-03-31)" in text for text in vars(one).values())
+
+
+@pytest.mark.parametrize("name", ["shares", "industry"])
+@pytest.mark.parametrize(("days", "score", "marks"), [(0, True, 0), (35, True, 0), (36, True, 1), (70, True, 1), (71, False, 0)])
+def test_the_monthly_tables_get_a_mark_after_35_days_and_stop_the_evening_after_70(name, days, score, marks):
+    found = _say(read_whole={name: DAY - pd.Timedelta(days=days)})
+    assert (found.score, len(found.marks)) == (score, marks) and (score or "70" in found.against[0].zh)
 
 
 def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():
