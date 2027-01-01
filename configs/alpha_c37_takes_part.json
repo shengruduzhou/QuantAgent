@@ -1,0 +1,29 @@
+{
+ "tables": {
+  "company items": {"file": "u0/fundamentals/company_items_v1/r8/company_events.parquet", "sha256": "96488a6db544989bac13476f8dadfde558eb90c62d7eb819845b1314b0f9865c"},
+  "company manifest": {"file": "u0/fundamentals/company_items_v1/r8/company_events.manifest.json", "sha256": "f7fdf711a9d45f233a126e71f7fa661cb158b9c0831aa17b9e342a43f09d81d0"},
+  "published items": {"file": "u0/published_items_v2/manifest.json", "sha256": "96d98685f5e5bdb19cbd2acb9c30e2e2650bab94994c309305986a79a1d73086"}
+ },
+ "gates": {
+  "company": {"file": "u0/fundamentals/company_items_v1/r8/gates.json", "sha256": "8c57a329490b8a8e0fc094384a7c5bfc6b4153e2076e0eadc3daede321d8f48d"},
+  "published": {"file": "u0/published_items_v2/gates.json", "sha256": "1f8cedc889de43313517bd259e76ca2c35aad3119187663ad8d3db5a7287cdd4"}
+ },
+ "proofs": {
+  "library": {"file": "u0/library_cut_days_v1/proof.json", "commit": "cb6cda6668ab1d3024b98023846c909958a9cd90"},
+  "company": {"file": "u0/fundamentals/company_items_v1/r8/proof.json", "commit": "f00db9f6f6ff3c666f6a6414153ff4d4e33f7df4"},
+  "published": {"file": "u0/published_items_v2/proof.json", "commit": "27f881f857dbb0c361e1b91d9139ecc15831f425"}
+ },
+ "files": {
+  "holders": {"file": "u0/fundamentals/holders_v5/holders.parquet", "sha256": "99cd5bba42725edafbc82b9be56ae72ca5ebdc1bc0fdc76cdf2330afc2d3ffff"}
+ },
+ "items": {
+  "holders_number_change": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 98.0%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
+  "value_per_holder": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 98.5%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
+  "report_earlier": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 97.0%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
+  "reduction_running": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
+  "company_buying": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
+  "inquiry": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
+  "investigation": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
+  "industry_attention": {"on": false, "why": "一名读者三次没有照事先写好的次序作答，照 POLICY_C33 §10 停止，信息门没有结果", "evidence": "u0/policy_c33/v1/sessions_words_claude-sonnet-5-6.json"}
+ }
+}

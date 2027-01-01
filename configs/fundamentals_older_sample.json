@@ -1,0 +1,28 @@
+{
+ "documents": 1600,
+ "sha256": "6911c11fea4d2c46f861c73e247a9c3baa985627db51a3d96146d63da620a337",
+ "not_stored": [],
+ "commit": "5f61c216f143cb02a7505deb27b398f9d91a1f71",
+ "versions": {
+  "python": "3.12.2",
+  "pandas": "2.3.3",
+  "numpy": "2.4.5",
+  "pyarrow": "23.0.1"
+ },
+ "reader_commit": "77d5402ed537b03c30333ec3019a5bb70841ca9c",
+ "reader_sha256": {
+  "filing_values.py": "599b128febf37a2cfaf40c21875bafed1fe7593f735f11bfaf464d6f47f4f47a",
+  "broken_figures.py": "c19eec1efcd1cc0aa39fe689d6a63a651040508a8919c74a1c277cf92e106ccf",
+  "filing_store.py": "04f60afa8fcf348463848e5cecfad2d4c049c05931577a0ad4af3f5db714d632",
+  "disclosures.py": "a6e0f834763f051b5e97374197faca5e6b9c0415b3b354afff46dedde19da660",
+  "u0_fundamentals_build.py": "85a758664289594ce163c22656e512e1de11a22e34ee119585a8dbc613627432"
+ },
+ "other_stores_with_a_text_of_the_population": {
+  "_raw/filings.sqlite": 0,
+  "addendum_20261226/_raw/filings.sqlite": 0,
+  "fwd_20261225/_raw/filings.sqlite": 0,
+  "vintage_audit/filings.sqlite": 0
+ },
+ "reader_last_changed": "2026-12-26T22:45:33+09:00",
+ "first_older_text": "2026-12-26T23:06:34+00:00"
+}
