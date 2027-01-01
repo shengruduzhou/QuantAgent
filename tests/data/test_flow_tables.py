@@ -896,6 +896,21 @@ def test_no_session_drops_out_when_the_first_evening_of_all_was_called_once(toni
     assert code == 0 and [path.split("_margin_")[1][:10] for path in said["tables"]["margin"]["files"]] == ["2024-10-09", "2024-10-10", LAST]
 
 
+def test_a_later_session_that_somebody_stored_does_not_move_the_beginning(script, tonight, tmp_path):
+    """Stored for its number, not handed on: what the first evening read once still has to come."""
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    script.store(script.answer_path(tmp_path / "raw", "margin", (NEXT, NEXT)), _evening_rows("margin", NEXT, MANY), "margin")
+    _, _, vendor = tonight(_all_rows("2024-10-16"), "2024-10-16 22:00:00", "2024-10-16")
+    assert _asked(vendor, "margin") == [f"(DATE='2024-10-{d}')" for d in ("09", "10", "11", "14", "15")]
+
+
+def test_what_a_check_hands_on_is_not_asked_for_again(check, tonight):
+    _evening(tonight, _all_rows())                                                      # up to the 10th, and the check to the 11th
+    assert check()[0] == 0
+    _, _, vendor = tonight(_all_rows("2024-10-17"), "2024-10-17 22:00:00", "2024-10-17")
+    assert _asked(vendor, "margin") == [f"(DATE='2024-10-{d}')" for d in ("11", "14", "15", "16")]
+
+
 def test_a_session_that_was_refused_is_asked_for_until_it_is_handed_on(second):
     """Too many rows gone on one evening: the next ones ask again, and the first whole one hands it on."""
     lose = _drop("margin", MANY[:1], day=_before(LAST))
