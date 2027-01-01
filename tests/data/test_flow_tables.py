@@ -702,6 +702,13 @@ def test_a_table_that_needs_one_reading_needs_it_in_time(second, tonight, at, se
     assert all(said[name]["complete"] and said[name]["settled"] is settled for name in ("holders", "margin"))
 
 
+def test_a_reading_belongs_to_the_evening_when_it_began_in_time(second, tonight):
+    """Begun a minute before the end, and ended after it."""
+    second()
+    one = tonight(_all_rows(NEXT), "2024-10-15 09:14:00", NEXT, words=("--table", "unusual"), takes=60)[1]["tables"]["unusual"]
+    assert one["settled"] and one["sessions"][NEXT]["published"] and one["sessions"][NEXT]["readings"][-1]["last ended"] > "2024-10-15T09:16"
+
+
 def test_margin_that_came_after_the_evening_says_when(second, tonight):
     """The session before was only there the next day, and the one before that could not be read again then."""
     second(lambda rows: rows.update(margin=[row for row in rows["margin"] if row["DATE"][:10] < LAST]))
@@ -1164,6 +1171,31 @@ def test_the_first_session_of_a_check_is_measured_by_the_one_before_the_seventy_
 def test_the_first_session_of_a_check_may_be_measured_by_what_is_stored_of_it(check, tmp_path):
     _forget(tmp_path, _before(SINCE))
     assert check()[0] == 0
+
+
+def test_a_check_uses_no_answers_of_later_evenings_than_its_own(tonight, script, tmp_path):
+    """The check of the 11th, run when the evening of the 14th had read the 10th again."""
+    for day in [d for d in _before_all(LAST) if d >= _before(SINCE, 5)]:
+        script.answer_path(tmp_path / "raw", "margin", (day, day)).unlink(missing_ok=True)
+        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, MANY), "margin")
+    _evening(tonight, _all_rows())
+    later = {**_all_rows(NEXT), "margin": [{**row, "RZYE": 9.0} for row in _all_rows(NEXT)["margin"]]}
+    assert _evening(tonight, later, NEXT)[1]["tables"]["margin"]["settled"]
+    said = tonight(later, "2024-10-15 11:00:00", LAST, "margin")[1]["sessions"]
+    assert f"/{LAST}_margin_" in said["2024-10-10"]["compared with"] and said["2024-10-10"]["changed"][0]["RZYE"] == [None, 9.0]
+
+
+def test_the_rows_that_a_check_counts_by_are_those_that_are_stored(tonight, script, tmp_path):
+    """Three of a hundred are gone twice: few enough by their number, too many for the 98 %."""
+    codes, last = [*MANY[:100], *MANY[160:]], _before(LAST)
+    for path in (tmp_path / "raw/margin").iterdir():
+        path.unlink()
+    days = [d for d in _before_all(LAST) if d >= "2024-07-26"]
+    for day in days:
+        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, codes), "margin")
+    rows = [row for day in days for row in _evening_rows("margin", day, codes) if day != last or row["SCODE"] not in MANY[:3]]
+    code, said, _ = tonight({"margin": rows}, f"{LAST} 10:00:00", LAST, "margin")
+    assert code == 4 and len(said["sessions"][last]["gone"]) == 3 and said["why not"] == f"{last}: SH has 97 rows, {_before(LAST, 2)} 100"
 
 
 @pytest.mark.parametrize("at", ["23:30:00", "next"])
