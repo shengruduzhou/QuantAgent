@@ -49,9 +49,8 @@ def old_lists(raw: Path, windows: dict[str, list]) -> dict:
     """What the stored answers of the short days asked: ``windows`` is {window: [days]}.
 
     Returns {(window, day): {"stated": number, "ids": {code: {id}}, "last": {code: {the later
-    id of each list}}, "row_id": {code: id on its rows}}}.
+    id of each list}}}}.
     """
-    row_ids: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     out: dict = {}
     for name, days in sorted(windows.items()):
         for day in days:
@@ -59,9 +58,6 @@ def old_lists(raw: Path, windows: dict[str, list]) -> dict:
                               "last": collections.defaultdict(set)}
         for answer in answers(raw / f"{name}.jsonl.gz"):
             query = answer["query"]
-            for row in answer["answer"].get("announcements") or []:
-                if row.get("orgId"):
-                    row_ids[str(row.get("secCode"))][str(row["orgId"])] += 1
             first, last = query["seDate"].split("~")
             if first != last or (name, first) not in out:
                 continue
@@ -77,9 +73,6 @@ def old_lists(raw: Path, windows: dict[str, list]) -> dict:
             for code, orgs in listed.items():
                 entry["ids"][code].update(orgs)
                 entry["last"][code].add(orgs[-1])
-    own = {code: counts.most_common(1)[0][0] for code, counts in row_ids.items()}
-    for entry in out.values():
-        entry["row_id"] = own
     return out
 
 
@@ -87,7 +80,7 @@ def gap_pairs(raw: Path, windows: dict[str, list], table: Path, own_ids: dict[st
     """Every company and short day where a code listed with two ids has no row in ``table``.
 
     ``own_ids``: code -> the id of the site's own company list; a code it does not name takes
-    the id on its rows.
+    the id on most of its rows anywhere in ``table``.
     """
     lists = old_lists(raw, windows)
     doubled: dict[str, set] = {name: set() for name in windows}
@@ -100,6 +93,9 @@ def gap_pairs(raw: Path, windows: dict[str, list], table: Path, own_ids: dict[st
                     ids[code] |= orgs
         doubled[name] = {code for code, orgs in ids.items() if len(orgs) > 1}
         every |= doubled[name]
+    named = pq.read_table(table, columns=["sec_code", "org_id"],
+                          filters=[("sec_code", "in", sorted(every))]).to_pandas()
+    row_ids = {code: ids.value_counts().index[0] for code, ids in named.dropna().groupby("sec_code")["org_id"]}
     days = sorted({day for _, day in lists})
     frame = pq.read_table(table, columns=["sec_code", "org_id", "dated", "plate"],
                           filters=[("dated", ">=", pd.Timestamp(days[0])),
@@ -120,7 +116,7 @@ def gap_pairs(raw: Path, windows: dict[str, list], table: Path, own_ids: dict[st
         for code in sorted(doubled[name]):
             if (code, day) in have:
                 continue
-            org = own_ids.get(code) or entry["row_id"].get(code)
+            org = own_ids.get(code) or row_ids.get(code)
             if not org:
                 raise ValueError(f"{code}: neither the site's list nor a row names its company id")
             rows.append({"window": name, "plate": plate, "day": day, "code": code, "org_id": org,
