@@ -197,7 +197,7 @@ def script(tmp_path, monkeypatch):
 
 def test_fetching_goes_on_where_it_stopped_and_only_a_complete_period_is_built(script, tmp_path, capsys, monkeypatch):
     period = ("--table", "margin", "--start", "2024-09-30", "--end", "2024-10-09")
-    rows = [row for day in ("2024-09-30", "2024-10-08", "2024-10-09") for row in _margin(CODES[:2], day)]
+    rows = [row for day in ("2024-09-30", "2024-10-08", "2024-10-09") for row in _margin(CODES[2:4], day)]
     monkeypatch.setattr(pd, "read_excel", lambda file, **how: pd.read_csv(file, dtype=str))
     monkeypatch.setattr(script, "SHANGHAI_PAUSE", 0)
     first = Exchange([row for row in rows if "10-08" not in row["DATE"]], {})
@@ -274,7 +274,7 @@ def test_what_the_script_refuses(script, words):
 
 def test_a_built_folder_and_an_answer_to_another_question_are_refused(script, tmp_path, monkeypatch):
     period = ("--table", "margin", "--start", "2024-09-30", "--end", "2024-09-30")
-    assert script.run("fetch", "--allow-network", *period, vendor=Exchange(_margin(CODES[:1]), {})) == 4       # only the exchange's file is lacking
+    assert script.run("fetch", "--allow-network", *period, vendor=Exchange(_margin(CODES[2:4]), {})) == 4       # only the exchange's file is lacking
     (tmp_path / "v1").mkdir()
     with pytest.raises(SystemExit) as refused:
         script.run("build", *period, "--out", str(tmp_path / "v1"))
@@ -497,8 +497,8 @@ def test_asked_again_the_rows_that_came_went_or_changed_are_counted(script, tmp_
 def test_of_margin_the_same_twenty_sessions_are_asked_again(script, monkeypatch, tmp_path):
     days = [f"{day.date()}" for day in pd.bdate_range("2024-01-01", periods=50)]
     for day in days:
-        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _margin(CODES[:1], day), "margin")
-    vendor = Vendor([row for day in days for row in _margin(CODES[:1], day)])
+        script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _margin(CODES[2:4], day), "margin")
+    vendor = Vendor([row for day in days for row in _margin(CODES[2:4], day)])
     monkeypatch.setattr(script, "HttpClient", lambda **how: vendor)
     (tmp_path / "later").mkdir()
     assert script.again(["margin"], "2024-01-05", "2024-12-31", tmp_path / "raw", tmp_path / "later", script.Vendor()) == 0
@@ -752,12 +752,14 @@ def test_margin_is_measured_by_the_session_before():
     two, three = _before(LAST, 2), _before(LAST, 3)
     for stored in ({two: (100, 100)}, {three: (100, 100)}):                            # the newest session that is stored, the day before or not
         assert lacking((98, 98), **stored) == set() and lacking((97, 98), **stored) == {"SH"} and lacking((98, 97), **stored) == {"SZ"} and lacking((100, 0), **stored) == {"SZ"}
-    assert lacking((100, 100), **{two: (0, 100)}) == {"SH"}
     assert lacking((100, 100)) == lacking((100, 100), (100, 100)) == {"SH", "SZ"}      # nothing stored: nobody has judged the session before either
     assert lacking((50, 100), (50, 100), **{three: (100, 100)}) == {"SH"} and lacking((98, 98), (99, 99), **{three: (100, 100)}) == set()
     assert lacking((98, 98), (100, 100), **{three: (90, 90)}) == set() and lacking((97, 100), (100, 100), **{three: (90, 90)}) == {"SH"}
     assert lacking((99, 99), (50, 100), **{two: (100, 100)}) == set() and lacking((50, 100), (50, 100), **{two: (100, 100)}) == {"SH"}       # what is stored of it, not the bad reading
     assert lacking((89, 99), (50, 100), **{two: (90, 100), three: (100, 100)}) == set()
+    for last_rows, where in (((100, 0), {"SZ"}), ((0, 100), {"SH"})):                 # an exchange without a row, whatever is stored
+        assert lacking(last_rows, **{last: last_rows, two: (100, 100)}) == where and lacking((100, 100), **{two: last_rows, three: (100, 100)}) == set()
+        assert lacking((100, 100), **{two: last_rows}) == {"SH", "SZ"}
     assert lacking((50, 100), **{last: (50, 100)}) == set() and lacking((50, 100), **{last: (51, 100), two: (100, 100)}) == {"SH"}
 
 
@@ -936,6 +938,24 @@ def test_half_an_exchange_does_not_pass_an_evening(script, tonight, tmp_path, da
     one = said["tables"]["margin"]
     assert code == 4 and not one["complete"] and not one["settled"] and {d for d, x in one["sessions"].items() if not x["published"]} == set(days)
     assert all("SH has 80 rows" in one["sessions"][d]["why"] for d in days)
+
+
+def test_a_session_of_which_one_exchange_is_stored_does_not_settle_an_evening(script, tonight, tmp_path):
+    """Stored too early with Shanghai alone, and read the same way in the evening."""
+    rows, day = _all_rows(), _before(LAST)
+    rows["margin"] = [row for row in rows["margin"] if row["DATE"][:10] != day or row["SCODE"][0] == "6"]
+    script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, MANY[:160]), "margin")
+    code, said, _ = _evening(tonight, rows)
+    assert code == 4 and not said["tables"]["margin"]["complete"] and said["tables"]["margin"]["sessions"][day]["why"] == f"SZ has 0 rows, {_before(LAST, 2)} 160"
+
+
+def test_fetch_does_not_store_a_session_with_one_exchange(script, tmp_path, capsys):
+    rows = _margin(CODES, "2024-10-08") + _margin(CODES[3:], "2024-10-09")
+    monday = ("fetch", "--allow-network", "--table", "margin", "--start", "2024-10-08", "--end", "2024-10-09")
+    script.fetch_shanghai = lambda *what: 0
+    assert script.run(*monday, vendor=Vendor(rows)) == 4
+    assert [path.name for path in (tmp_path / "raw/margin").iterdir()] == ["2024-10-08.json.gz"] and "margin 2024-10-09: {'SH': 2, 'SZ': 0}, one exchange has no row" in capsys.readouterr().out
+    assert script.run(*monday, vendor=Vendor(rows + _margin(CODES[:3], "2024-10-09"))) == 0 and len(list((tmp_path / "raw/margin").iterdir())) == 2
 
 
 @pytest.mark.parametrize("fewer_first", [True, False])
@@ -1233,7 +1253,7 @@ def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeyp
             script.run(what, "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-10", "--out", str(tmp_path / "x"), vendor=vendor)
         assert refused.value.code == 2 and not vendor.asked
     assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09", vendor=vendor) == 0
-    margin = Vendor([row for day in ("2024-10-08", "2024-10-09") for row in _margin(CODES[:1], day)])
+    margin = Vendor([row for day in ("2024-10-08", "2024-10-09") for row in _margin(CODES[2:4], day)])
     words = ("fetch", "--allow-network", "--table", "margin", "--start", "2024-10-08", "--end")
     for end, at in (("2024-10-10", "2024-10-11 08:59"), ("2024-10-11", "2024-10-13 12:00")):      # the next session's morning, and a weekend between
         clock.now = staticmethod(lambda tz=None, at=at: pd.Timestamp(at, tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))

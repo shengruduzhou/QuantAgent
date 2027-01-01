@@ -57,8 +57,8 @@ from quantagent.data.ashare import flow_checks, http  # noqa: E402
 from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
-    APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, add_reading, apart, china, days_outside,
-    difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
+    APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, add_reading, apart, both_exchanges, china,
+    days_outside, difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
 from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
@@ -214,6 +214,10 @@ def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: P
                 print(exc, flush=True)
                 return 4
             except DatacenterError:
+                lost += 1
+                continue
+            if TABLES[name].by_session and not both_exchanges(counts := rows_by_day(TABLES[name], rows).get(window[0], dict.fromkeys(PLACES, 0))):
+                print(f"{name} {window[0]}: {counts}, one exchange has no row: this is not the whole session and is not stored, ask again later", flush=True)
                 lost += 1
                 continue
             store(answer_path(raw, name, window), rows, name)

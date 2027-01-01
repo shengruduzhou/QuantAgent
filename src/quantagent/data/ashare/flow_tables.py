@@ -230,6 +230,10 @@ def apart(run: dict[str, Any]) -> bool:
     return pd.Timestamp(run["last began"]) >= pd.Timestamp(run["first ended"]) + APART
 
 
+def both_exchanges(rows: dict[str, int]) -> bool:
+    return all(rows[place] for place in PLACES)
+
+
 def _too_few(rows: dict[str, int], before: dict[str, int]) -> list[str]:
     return [place for place in PLACES if not before[place] or rows[place] < WHOLE * before[place]]
 
@@ -241,7 +245,7 @@ def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, i
         rows = runs[day][-1]["rows"] if runs.get(day) else None
         if rows and newest and not _too_few(rows, newest[1]):
             newest = day, rows
-        elif day in stood:
+        elif day in stood and both_exchanges(stood[day]):
             newest = day, stood[day]
     return newest
 
@@ -265,7 +269,7 @@ def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], sessi
         known = newest_entry is not None and newest_entry >= session
         return {} if known else dict.fromkeys(PLACES, f"the newest entry of the table is of {newest_entry}")
     if table.by_session:
-        if last["rows"] == (stood or {}).get(f"{session.date()}"):
+        if last["rows"] == (stood or {}).get(f"{session.date()}") and both_exchanges(last["rows"]):
             return {}
         before = _measure(readings[name], stood or {}, f"{session.date()}")
         if before is None:
@@ -351,5 +355,5 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
 
 
 __all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "WHOLE",
-           "Table", "add_reading", "apart", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
+           "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
            "normalise", "rows_by_day", "shanghai_rows", "windows"]
