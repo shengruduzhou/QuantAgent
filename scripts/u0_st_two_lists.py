@@ -33,6 +33,7 @@ from quantagent.data.ashare import st_two_lists as rule  # noqa: E402
 
 CONFIG = REPO / "configs/st_two_lists.json"
 PREREG = REPO / "docs/research/preregistrations/ENG_ST36_preregistration.md"
+LEDGER = REPO / "docs/research/ledgers/EXPERIMENT_LEDGER.md"
 ENDPOINT = f"{eod.eod.ENDPOINT}; tickflow.exchanges.get_instruments"
 
 
@@ -126,6 +127,15 @@ def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([out[~here], own], ignore_index=True)
 
 
+def ledger_problems() -> list[str]:
+    """§6: what the blinded test does with these sessions is registered before the first one is used."""
+    lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    places = {"its own entry": "**D-F11 ", "the list of second results": "D-F6（用过后备时", "point 11": "11. **第二结果**"}
+    after = {name: next((i for i, line in enumerate(lines) if text in line), None) for name, text in places.items()}
+    missing = [name for name, i in after.items() if i is None or "D-F11" not in " ".join(lines[i:i + 3])]
+    return [f"D-F11 is not in EXPERIMENT_LEDGER.md: {', '.join(missing)}"] if missing else []
+
+
 def _publish(facts: dict) -> None:
     if ended_path().exists():
         raise daily.Refused(f"{rule.REGISTRATION} ended: a register contradicted it, see {ended_path()}")
@@ -134,6 +144,7 @@ def _publish(facts: dict) -> None:
     result = json.loads(result_path().read_text())["verdict"] if result_path().exists() else "NOT_RUN"
     if result != "PASS":
         reasons.append(f"the replay of {rule.REGISTRATION} did not pass: {result}")
+    reasons += ledger_problems()
     if gap.sessions[-1] > rule.LAST_SESSION:
         reasons.append(f"{rule.REGISTRATION} covers sessions up to {rule.LAST_SESSION.date()}")
     if reasons:

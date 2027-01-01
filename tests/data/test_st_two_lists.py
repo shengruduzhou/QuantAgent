@@ -104,6 +104,10 @@ def test_only_stocks_of_the_last_complete_read_are_carried():
 
 # --- the commands ----------------------------------------------------------------
 
+LEDGER = ("- **D-F11 两份当日名单（ENG_ST36）**", "     D-F5（…）、D-F6（用过后备时：去掉后备日）、\n     D-F10、D-F11。",
+          "  11. **第二结果**：D-F3、D-F6、D-F11 照上面")
+
+
 class TwoLists(Market):
     def __init__(self, root: Path, monkeypatch) -> None:
         self.answers = True                                           # up to the last complete read
@@ -114,6 +118,8 @@ class TwoLists(Market):
         self.names = importlib.import_module("u0_st_two_lists")
         monkeypatch.setattr(self.names, "CONFIG", root / "two_lists.json")
         monkeypatch.setattr(self.names, "PREREG", root / "registration.md")
+        monkeypatch.setattr(self.names, "LEDGER", root / "ledger.md")
+        self.ledger(*LEDGER)
         self.switch(False)                                            # ENG_ST33 is off
         self.allow()
         self.verdict("PASS")
@@ -121,6 +127,9 @@ class TwoLists(Market):
     def allow(self, **changes) -> None:
         self.names.CONFIG.write_text(json.dumps({"registration": "ENG_ST36", "enabled": True,
                                                  "decision": "owner, test", **changes}))
+
+    def ledger(self, *lines: str) -> None:
+        self.names.LEDGER.write_text("\n\n\n\n".join(lines), encoding="utf-8")
 
     def verdict(self, text: str) -> None:
         self.cmd.HOME.mkdir(parents=True, exist_ok=True)
@@ -239,6 +248,21 @@ def test_it_is_refused_when_switched_off_untested_or_without_a_session(market):
 def test_the_shipped_switch_is_off():
     config = json.loads((Path(__file__).resolve().parents[2] / "configs/st_two_lists.json").read_text())
     assert config == {"registration": "ENG_ST36", "enabled": False, "decision": ""}
+
+
+@pytest.mark.parametrize("without", [0, 1, 2])
+def test_nothing_is_used_before_the_blinded_test_knows_what_to_do_with_it(market, without):
+    _two_days(market)
+    market.ledger(*(line.replace("D-F11", "D-F12") if i == without else line for i, line in enumerate(LEDGER)))
+    _refused(market, "D-F11 is not in EXPERIMENT_LEDGER.md: "
+                     + ("its own entry", "the list of second results", "point 11")[without])
+
+
+def test_the_ledger_has_the_two_lists_that_must_name_the_rule():
+    """Their wording is what the check looks for; the entry itself is written when the owner decides."""
+    names = importlib.import_module("u0_st_two_lists")
+    text = names.LEDGER.read_text(encoding="utf-8")
+    assert text.count("D-F6（用过后备时") == 1 and text.count("11. **第二结果**") == 1
 
 
 def test_the_last_session_of_the_rule_is_the_31st_of_march(market, monkeypatch):
