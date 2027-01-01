@@ -241,22 +241,44 @@ def _together(store, day, ranks, texts):
     return model.own_features(longer, int(days[0]), int(days[-1]), 1, texts, "cpu")[:, :, [day - days[0]]]
 
 
-def test_control_3_asks_the_fitted_models_twice(made, whole, evening):
+def _rounds_a_day_alone_otherwise(monkeypatch):
+    """What the card always does and some processors do: what is computed for one day alone has other last bits than within a year. Here every third stock has the next number."""
+    def put(where, name, alone, plain):
+        def other(*given):
+            x = plain(*given)
+            return torch.where((torch.arange(x.shape[-2]) % 3 == 0)[:, None], torch.nextafter(x, torch.tensor(torch.inf)), x) if alone(*given, x) else x
+        monkeypatch.setattr(where, name, other)
+
+    for where, name in ((model, "formula_ranks"), (model, "line"), (nets, "score_small"), (nets, "score_gru")):
+        put(where, name, lambda *given: given[-1].shape[-1] == 1, getattr(where, name))
+
+
+@pytest.mark.parametrize("rounds", ["as it does", "a day alone otherwise"])
+def test_control_3_asks_the_fitted_models_twice(made, whole, evening, monkeypatch, rounds):
+    """What decides compares arrays of one length, and has to agree to the last bit on every processor: a fault raises. What a day computed alone gives instead of the year is only told,
+    because the last bits of a product depend on the length of the arrays, on the card and on some processors: of these counts only the form is asked here, never that they are 0."""
     store, own, _, _ = made
     day, alone, together, bars, cut = evening
-    year = _year(store, own)
-    fine, said = model.twice_on(year, day, alone, together())
-    assert fine.place == 60 and said == {"cells": 0, "inputs": 0, "largest": 0}                        # a processor rounds alike
-    out, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])
-    assert story["main"][ALONE] == {fine.day: {"ridge": 0, "trees": 0, "small": 0}}
+    if other := rounds != "as it does":
+        _rounds_a_day_alone_otherwise(monkeypatch)
+        alone = torch.cat([model.own_features(cut, day, day, 1, TEXTS, "cpu"), alone[world.FACTORS + len(TEXTS):]])
+    year, scored = _year(store, own), int(np.asarray(store["universe"][:, day]).sum())
+    fine, said = model.twice_on(year, day, alone, together())                                              # raises unless the inputs in arrays of one length are the same bits
+    assert fine.place == 60 and set(said) == {"cells", "inputs", "largest"} and type(said["cells"]) is type(said["inputs"]) is int
+    assert 0 <= said["inputs"] <= len(TEXTS) and said["inputs"] <= said["cells"] <= said["inputs"] * world.STOCKS and (said["largest"] > 0) == (said["cells"] > 0)      # only a formula is computed; the rest is read
+    out, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])      # raises unless every learner says the same of both
+    told, gru = story["main"][ALONE], model.gru_twice(year, bars, whole[1], whole[2], day, TINY)
+    assert list(told) == [fine.day] and list(told[fine.day]) == ["ridge", "trees", "small"]
+    assert all(type(n) is int and 0 <= n <= scored for n in told[fine.day].values()) and type(gru) is int and 0 <= gru <= world.STOCKS
+    if other:
+        assert said["cells"] and told[fine.day]["ridge"] and told[fine.day]["small"] and gru                # the imitation is at work
     assert _bits(out, whole[0], ["main"])                                                              # and what was asked beside leaves the scores as they are
-    assert model.gru_twice(year, bars, whole[1], whole[2], day, TINY) == 0
     with pytest.raises(ValueError, match="what was known on .* of the GRU is another one"):
         model.gru_twice(year, bars | {"high": bars["high"] * 1.01}, whole[1], whole[2], day, TINY)
-    other = alone.clone()
-    other[0] = -other[0]
+    wrong = alone.clone()
+    wrong[0] = -wrong[0]
     with pytest.raises(ValueError, match="control 3: from what was known on 20.* the score is another one.*ridge"):
-        _scores(store, own, twice=[fine, model.Twice(fine.day, fine.stored, other)])
+        _scores(store, own, twice=[fine, model.Twice(fine.day, fine.stored, wrong)])
     with pytest.raises(ValueError, match="not those of 60 sessions"):
         model.gru_twice(year, model.bars(cut, day - 1, day)[0], whole[1], whole[2], day, TINY)
 
