@@ -193,6 +193,7 @@ LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
 JUDGED = 60                                      # sessions that an evening says something about
 TWICE = ("block_trades", "unusual", "institutions")
 PLACES = ("SH", "SZ")
+UNMEASURED = "no earlier session is stored or judged, by which it could be measured"
 _A_SHARE = re.compile(r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ")
 
 
@@ -234,17 +235,25 @@ def both_exchanges(rows: dict[str, int]) -> bool:
     return all(rows[place] for place in PLACES)
 
 
-def _too_few(rows: dict[str, int], before: dict[str, int]) -> list[str]:
-    return [place for place in PLACES if not before[place] or rows[place] < WHOLE * before[place]]
+def fall_is_real(run: dict[str, Any]) -> bool:
+    """Whether a session of margin with fewer rows than the rule asks counts all the same. ``run``: its last rows, with the first and the
+    last reading that had them. Whether two evenings with the same number may count by themselves is asked of the statistician; until he
+    has answered only a person settles it, by storing the session. This is the one place of that decision."""
+    return False
+
+
+def _too_few(run: dict[str, Any], before: dict[str, int]) -> list[str]:
+    rows = run["rows"]
+    few = [place for place in PLACES if not before[place] or rows[place] < WHOLE * before[place]]
+    return [] if few and both_exchanges(rows) and both_exchanges(before) and fall_is_real(run) else few
 
 
 def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, int]], until: str) -> tuple[str, dict[str, int]] | None:
     """The newest session of margin before ``until`` that may measure the next one, and its rows: it is stored, or was itself measured."""
     newest = None
     for day in sorted(day for day in {*runs, *stood} if day < until):
-        rows = runs[day][-1]["rows"] if runs.get(day) else None
-        if rows and newest and not _too_few(rows, newest[1]):
-            newest = day, rows
+        if runs.get(day) and newest and not _too_few(runs[day][-1], newest[1]):
+            newest = day, runs[day][-1]["rows"]
         elif day in stood and both_exchanges(stood[day]):
             newest = day, stood[day]
     return newest
@@ -273,8 +282,8 @@ def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], sessi
             return {}
         before = _measure(readings[name], stood or {}, f"{session.date()}")
         if before is None:
-            return dict.fromkeys(PLACES, "no earlier session is stored or judged, by which it could be measured")
-        return {place: f"{place} has {last['rows'][place]} rows, {before[0]} {before[1][place]}" for place in _too_few(last["rows"], before[1])}
+            return dict.fromkeys(PLACES, UNMEASURED)
+        return {place: f"{place} has {last['rows'][place]} rows, {before[0]} {before[1][place]}" for place in _too_few(last, before[1])}
     same = list(itertools.takewhile(lambda run: run["rows"] == last["rows"], reversed(runs)))
     its_evening = session == day or pd.Timestamp(runs[0]["first began"]) < over
     if its_evening and not any(map(apart, same)):          # of an earlier day that nobody read on its evening the number of rows is enough
@@ -354,6 +363,6 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "WHOLE",
+__all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "UNMEASURED", "WHOLE",
            "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
            "normalise", "rows_by_day", "shanghai_rows", "windows"]

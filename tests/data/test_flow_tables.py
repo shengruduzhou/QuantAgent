@@ -899,6 +899,52 @@ def test_a_session_that_was_refused_is_asked_for_until_it_is_handed_on(second):
     assert one["settled"] and [path.split("_margin_")[1][:10] for path in one["files"]] == [_before(LAST), LAST, NEXT]
 
 
+def _fallen():
+    """A real fall: from LAST on five stocks of Shanghai less, 155 after 160."""
+    return lambda rows: rows.update(margin=[row for row in rows["margin"] if row["DATE"][:10] < LAST or row["SCODE"] not in MANY[:5]])
+
+
+def test_a_refused_session_says_what_settles_it(second, script, tmp_path):
+    for at in ("22:00:00", "22:31:00"):
+        one = second(_fallen(), at)[1]["tables"]["margin"]
+    assert f"{LAST}: SH has 155 rows, 2024-10-10 160" in one["why not"] and "look first whether its number still grows" in one["why not"]
+    for at in ("22:00:00", "22:31:00"):
+        one = second(_fallen(), at, "2024-10-15")[1]["tables"]["margin"]
+    command = f"fetch --allow-network --table margin --start {LAST} --end {LAST} --raw {tmp_path / 'raw'}"
+    assert one["why not"].count("fetch") == 1 and one["why not"].endswith(command)          # the first of the two: it measures the other
+    script.fetch_shanghai = lambda *what: 0
+    rows = [row for row in _evening_rows("margin", LAST, MANY) if row["SCODE"] not in MANY[:5]]
+    assert script.run(*command.split(" --raw ")[0].split(), "--raw", str(tmp_path / "raw"), vendor=Vendor(rows)) == 0
+    assert second(_fallen(), "23:02:00", "2024-10-15")[1]["tables"]["margin"]["settled"]
+
+
+@pytest.mark.parametrize(("codes", "stored"), [(MANY[160:], False), (MANY[:80], True)])
+def test_a_command_is_named_only_where_it_helps(second, script, tmp_path, codes, stored):
+    """Not when an exchange has no row, nor when more rows of the session are stored already."""
+    if stored:
+        script.store(script.answer_path(tmp_path / "raw", "margin", (LAST, LAST)), _evening_rows("margin", LAST, MANY), "margin")
+    one = second(_drop("margin", codes, day=LAST))[1]["tables"]["margin"]
+    assert not one["complete"] and "fetch" not in one["why not"]
+
+
+def test_a_check_names_the_command_too(check, tmp_path, monkeypatch, script):
+    _forget(tmp_path, LAST)
+    monkeypatch.setattr(script, "check_window", lambda start, end: SimpleNamespace(start=start, end=end, reason="a", evidence="b") if start == LAST == end else None)
+    for at in ("10:00:00", "10:31:00"):
+        code, said, *_ = check(_less(MANY[:5], LAST), at=f"{NEXT} {at}")
+    assert code == 4 and said["why not"].endswith(f'--start {LAST} --end {LAST} --raw {tmp_path / "raw"} --allow-quarantined "<reason>"')
+
+
+def test_whether_a_fall_counts_by_itself_is_decided_in_one_place(second, monkeypatch):
+    seen = []
+    monkeypatch.setattr(flow_tables, "fall_is_real", lambda run: seen.append(run) or run["last began"][:10] > run["first began"][:10])
+    for at in ("22:00:00", "22:31:00"):
+        assert not second(_fallen(), at)[1]["tables"]["margin"]["complete"]
+    for at in ("22:00:00", "22:31:00"):
+        one = second(_fallen(), at, "2024-10-15")[1]["tables"]["margin"]
+    assert one["settled"] and seen and all(x["published"] for x in one["sessions"].values())
+
+
 def test_what_lies_further_back_than_an_evening_reads_is_named_until_it_is_stored(script, tonight, tmp_path, monkeypatch):
     monkeypatch.setattr(script, "JUDGED", 3)
     _evening(tonight, _all_rows())                                                      # handed on up to the 10th

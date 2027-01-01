@@ -57,7 +57,7 @@ from quantagent.data.ashare import flow_checks, http  # noqa: E402
 from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
-    APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, add_reading, apart, both_exchanges, china,
+    APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, UNMEASURED, add_reading, apart, both_exchanges, china,
     days_outside, difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
 from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
@@ -298,13 +298,25 @@ def margin_that_stood(out: Path, until: str) -> dict[str, Path]:
     return stood
 
 
+def when_it_stays_so(refused: dict[str, tuple[dict[str, str], dict[str, int]]], raw: Path) -> list[str]:
+    """What settles margin that has fewer rows than the rule asks. ``refused``: by session why, and its rows by exchange. Only a person does,
+    who stores the first of them; it then measures the others. Not when an exchange has no row, or when the session is stored: then the
+    source has lost something."""
+    for d, (few, rows) in refused.items():
+        if UNMEASURED not in few.values() and both_exchanges(rows) and not answer_path(raw, "margin", (d, d)).exists():
+            return [f"if {d} stays so, look first whether its number still grows from reading to reading, and whether the lists of the two exchanges for that day are as short; only "
+                    f"then store it, and the next call measures by it: scripts/u0_flow_tables.py fetch --allow-network --table margin --start {d} --end {d} --raw {raw}"
+                    + (' --allow-quarantined "<reason>"' if check_window(d, d) else "")]
+    return []
+
+
 class Evening:
     """What is known on the evening of ``day``, from the files under ``out`` alone: its own readings, the last status of the evenings
     before, and the last whole check of margin; and from the answers under ``raw`` how many rows margin had before the first evening.
     The same files always give the same answer."""
 
     def __init__(self, sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path) -> None:
-        self.sessions, self.day, self.out, self.here, self.over = sessions, day, out, sessions.get_loc(day), evening_over(day, sessions)
+        self.sessions, self.day, self.out, self.raw, self.here, self.over = sessions, day, out, raw, sessions.get_loc(day), evening_over(day, sessions)
         self.judged = sessions[max(0, self.here + 1 - JUDGED):self.here + 1]
         status = [path for path in out.glob("*/*_status_*.json") if path.name[:10] < f"{day.date()}"]
         status.sort(key=lambda path: (path.name[:10], path.parent.name, path.name), reverse=True)
@@ -329,7 +341,7 @@ class Evening:
         self.new_check = self.check is not None and self.held.get("margin", {}).get("checked whole") != self.check["began"]
         #: sessions of margin that lie further back than an evening reads, and that it therefore can only name
         self.out_of_reach: list[str] = []
-        self.margin_days = self._margin_days(raw)
+        self.margin_days = self._margin_days()
         for d, one in (self.check["sessions"].items() if self.new_check else ()):
             self._add("margin", d, one["rows"], pd.Timestamp(self.check["began"]), pd.Timestamp(self.check["ended"]))
             self.stood[d] = one["rows"]
@@ -345,7 +357,7 @@ class Evening:
     def _add(self, name: str, d: str, rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp) -> None:
         add_reading(self.readings[name].setdefault(d, []), rows, began, ended, evening_over(pd.Timestamp(d), self.sessions))
 
-    def _margin_days(self, raw: Path) -> list[pd.Timestamp]:
+    def _margin_days(self) -> list[pd.Timestamp]:
         """The session before, whose numbers the evening takes, and the one before that; and all since the newest that was handed on, in the
         files of a whole evening or of a whole check. A session that an evening read without being whole was not handed on. Before the
         first whole evening: all since the newest that is stored, or since the first that an evening read."""
@@ -353,7 +365,7 @@ class Evening:
         since = [max(handed)] if handed else [*sorted(self.stored)[-1:], *sorted(d for d, runs in self.readings["margin"].items() if runs)[:1]]
         days = self.sessions[(self.sessions >= min([self.sessions[self.here - 2], *map(pd.Timestamp, since)])) & (self.sessions < self.day)]
         days = [d for d in days if f"{d.date()}" not in TABLES["margin"].gaps]
-        self.out_of_reach = [f"{d.date()}" for d in days if d < self.judged[0] and f"{d.date()}" not in handed and not answer_path(raw, "margin", (f"{d.date()}",) * 2).exists()]
+        self.out_of_reach = [f"{d.date()}" for d in days if d < self.judged[0] and f"{d.date()}" not in handed and not answer_path(self.raw, "margin", (f"{d.date()}",) * 2).exists()]
         return [d for d in days if d >= self.judged[0]]
 
     def _tonight(self, name: str) -> list[Reading]:
@@ -404,7 +416,8 @@ class Evening:
             if self.new_check:
                 kept |= {d: one["file"] for d, one in self.check["sessions"].items()}
                 files = [path for d, path in kept.items() if d in self.check["sessions"] and pd.Timestamp(d) not in self.margin_days]
-            why += [f"{d.date()}: {'; '.join(dict.fromkeys(few.values()))}" for d in self.margin_days if (few := self.lacks(name, d)) and f"{d.date()}" in self.readings[name]]
+            refused = {f"{d.date()}": (few, self.readings[name][f"{d.date()}"][-1]["rows"]) for d in self.margin_days if f"{d.date()}" in self.readings[name] and (few := self.lacks(name, d))}
+            why += [f"{d}: {'; '.join(dict.fromkeys(few.values()))}" for d, (few, _) in refused.items()] + when_it_stays_so(refused, self.raw)
             if self.out_of_reach:
                 why.append(f"{len(self.out_of_reach)} sessions since {self.out_of_reach[0]} lie further back than an evening reads, to {self.out_of_reach[-1]}: they are missing until fetch has stored them")
             for d in self.margin_days:
@@ -489,7 +502,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
         return judged.get(d) or next((path for path in [answer_path(raw, "margin", (d, d))] if path.exists()), None)
     days = [f"{d.date()}" for d in sessions[(sessions >= day - LOOK_BACK) & (sessions < day)] if f"{d.date()}" not in table.gaps]
     before = next((d for d in (f"{d.date()}" for d in reversed(sessions[sessions < pd.Timestamp(days[0])][-MEASURED_FROM:])) if held(d)), None)
-    stood, runs, said, broken, again_from, ended = {before: rows_of_session(held(before), before)} if before else {}, {}, {}, "", None, now
+    stood, runs, said, refused, broken, again_from, ended = {before: rows_of_session(held(before), before)} if before else {}, {}, {}, {}, "", None, now
     for d in days:
         old, why = held(d), ""
         then = stored(old, "margin")["rows"] if old else []
@@ -520,13 +533,14 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
         if held(d):
             stood[d] = rows_by_day(table, then).get(d, dict.fromkeys(PLACES, 0))
         few = lacks("margin", {"margin": runs}, pd.Timestamp(d), day, sessions, stood=stood)
+        refused |= {d: (few, rows)} if few else {}
         why = "; ".join([*([why] if why else []), *dict.fromkeys(few.values())])
         said[d] = {"rows": rows, "file": one.path.relative_to(out).as_posix(), "compared with": str(old) if old else None, **({"why not": why} if why else {}),
                    "gone": [named(table, row) for row in gone], "came": came,
                    "changed": [{"row": named(table, a), **{c: [a[c], b[c]] for c in table.columns if a[c] != b[c]}} for a, b in changed]}
     gone, bad = sum(len(one["gone"]) for one in said.values()), {d: one["why not"] for d, one in said.items() if "why not" in one}
     why = "; ".join([*([broken] if broken else []), *(f"{d}: {what}" for d, what in list(bad.items())[:3]), *([f"and {len(bad) - 3} sessions more"] if len(bad) > 3 else []),
-                     *([f"{gone} rows are gone"] if gone > MAY_BE_GONE else [])])
+                     *([f"{gone} rows are gone"] if gone > MAY_BE_GONE else []), *when_it_stays_so(refused, raw)])
     write_down(folder / f"{last}_whole_{stamp}.json", {
         "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
         "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), "sessions": said})
