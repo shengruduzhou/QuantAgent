@@ -125,8 +125,8 @@ def study(small, tmp_path, monkeypatch):  # noqa: F811
     return SimpleNamespace(study=study, first=first_round, calibration=calibration, tmp=tmp_path)
 
 
-def _keep(s, out):
-    program.main(["keep", "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(out), "--device", "cpu"])
+def _keep(s, out, *more):
+    program.main(["keep", *more, "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(out), "--device", "cpu"])
 
 
 def test_from_the_study_to_the_scores_of_a_day(study, monkeypatch, capsys):
@@ -197,6 +197,16 @@ def test_nothing_is_fitted_from_other_files_than_the_study_was(study, monkeypatc
     with pytest.raises(SystemExit, match="not what the study was made from.*" + {"store": "close", "code": "alpha_c37"}.get(what, what)):
         _keep(s, s.tmp / "kept")
     assert not (s.tmp / "kept").exists()
+
+
+def test_a_changed_file_of_the_fitting_code_must_be_named_and_is_written_down(study):
+    name = "src/quantagent/data/ashare/minute_bars.py"
+    args = SimpleNamespace(study=study.study, first=study.first, calibration=study.calibration, year=2019, other_code=[name])
+    with pytest.raises(SystemExit, match="not what the study was made from.*minute_bars"):                       # named, but it is the registered one
+        program.same_study(args)
+    made = program.read_json(study.study / "made_from.json")
+    keep_json(study.study / "made_from.json", made | {"code": made["code"] | {name: "0"}})
+    assert program.same_study(args)["code that has changed since, as told"] == {name: hash_file(program.REPO / name)}
 
 
 def test_a_later_day_is_refused_by_every_way_in(study, capsys):

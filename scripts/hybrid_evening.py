@@ -260,16 +260,18 @@ def published_values(folder: Path, symbols: pd.Index, when: pd.Timestamp) -> dic
 # -- the fitted model -----------------------------------------------------------------------------------------
 
 def same_study(args: argparse.Namespace) -> dict:
-    """The study, its first round, its calibration and the registered code are those its scores were made from, by sha256; else nothing is fitted."""
+    """The study, its first round, its calibration and the registered code are those its scores were made from, by sha256; else nothing is fitted.
+    A code file that has changed since must be named with --other-code; the manifest says so, and what the change does to the fit is what the comparison with the study's scores shows."""
     made, pins, here = read_json(args.study / "made_from.json"), read_json(args.study / "pins.json")["files"], {}
-    wrong = [name for name in runner.FITTED_BY if made["code"].get(name) != hash_file(REPO / name)]
+    changed = {name: hash_file(REPO / name) for name in runner.FITTED_BY if made["code"].get(name) != hash_file(REPO / name)}
+    wrong = sorted(set(changed) ^ set(args.other_code))                  # one that is named and has not changed is a mistake too
     for step in ("store", "inputs", f"year_{args.year}", f"gru_{args.year}"):
         here |= {args.study / name: digest for name, digest in read_json(args.study / f"done/{step}.json")["made"].items()}
     here |= {args.first / name: digest for name, digest in pins.items() if name.startswith("store/")} | {args.calibration: made["inputs"]["calibration"]}
     wrong += [str(path) for path, digest in here.items() if not path.is_file() or hash_file(path) != digest]
     if wrong:
         raise SystemExit(f"these are not what the study was made from: {wrong}")
-    return {"study": str(args.study), "first round": str(args.first), "files": {str(path): digest for path, digest in here.items()}, "inputs of the study": made["inputs"], "code of the study": {name: made["code"][name] for name in runner.FITTED_BY}, "versions of the study": made.get("versions")}
+    return {"study": str(args.study), "first round": str(args.first), "files": {str(path): digest for path, digest in here.items()}, "inputs of the study": made["inputs"], "code of the study": {name: made["code"][name] for name in runner.FITTED_BY}, "code that has changed since, as told": changed, "versions of the study": made.get("versions")}
 
 
 def cmd_keep(args: argparse.Namespace) -> None:
@@ -347,6 +349,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
+    parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
     args = parser.parse_args(argv)
     needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "score": ("model", "inputs", "out"), "part": ("name", "day", "out")}[args.command]
