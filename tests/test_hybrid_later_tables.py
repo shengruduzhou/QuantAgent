@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hybrid_later_tables as program  # noqa: E402
@@ -395,6 +396,21 @@ def held(out: Path, name: str) -> pd.DataFrame:
     return pd.concat([pd.read_parquet(f["path"]) for f in files], ignore_index=True) if files else pd.DataFrame(columns=["symbol"])
 
 
+def test_the_filings_answer_for_no_later_day_than_they_were_read_for(world):
+    """The announcements were read up to the third, the shareholder counts up to the fourth: an evening after them does not move their times."""
+    (world.later / "reports/manifest.json").write_text('{"covered_to": "2025-06-03"}')
+    (world.data / TABLES["reports"].file).with_name("announcements.manifest.json").write_text('{"end_date": "2025-06-04"}')
+    base = start(world)
+    _, first, said = evening(world, FIRST, base)
+    _, second, said = evening(world, SECOND, first)
+    at, before = (json.loads((out / "more.json").read_text()) for out in (second, base))
+    assert {n: at[n]["fetched up to"] for n in ("reports", "readings", "holder_counts", "rests")} == {n: before[n]["fetched up to"] for n in ("reports", "readings", "holder_counts", "rests")} == dict.fromkeys(("reports", "readings", "holder_counts", "rests"), "2025-06-05T00:00:00+08:00")
+    assert {"reports", "readings", "holder_counts"} <= set(said["behind"])
+    (world.later / "reports/manifest.json").write_text('{"covered_to": "2025-06-05"}')
+    _, again, _ = evening(world, SECOND, first, name="again")
+    assert json.loads((again / "more.json").read_text())["reports"]["fetched up to"] == "2025-06-06T00:00:00+08:00"
+
+
 @pytest.mark.parametrize("why", ["the question fails", "the source has it a day late", "its notice comes a day late"])
 def test_a_number_of_shares_is_asked_for_until_the_source_has_it(world, monkeypatch, why):
     """A change that the source does not give on its day comes on the evening on which it does, and until then the stock is named for the program that scores."""
@@ -467,6 +483,49 @@ def test_an_evening_with_an_unread_page_does_not_count(world):
         evening(world, SECOND, world.out / "x")
 
 
+def test_nothing_stands_in_while_the_dividend_table_was_not_read(world):
+    """Rule (7) asks for the whole dividend table of the evening: with one page unread no ex-day has a stand-in, also not one whose own terms were announced before."""
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet", withheld=pd.DatetimeIndex(["2025-06-05"]))
+    vendor.lacks = {"dividends": [[(HALT, None)]]}
+    place = capture(world.out / "c", FIRST, EVENINGS[FIRST])
+    assert program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=start(world), out=world.out / "x", capture=place), vendor) == 4
+    assert ex_days(world.out / "x")["treated"].to_dict() == {HALT: "unresolved", CHAIN: "unresolved"} and "is not complete" in ex_days(world.out / "x").loc[CHAIN, "reason"]
+
+
+@pytest.mark.parametrize("read, up_to, behind", [("2025-06-04T21:08:00+00:00", "2025-06-05T17:13:00+08:00", False), ("2025-06-04T15:59:00+00:00", "2025-06-04T23:59:00+08:00", True)])
+def test_the_register_of_delistings_is_read_on_the_morning_of_the_day(world, read, up_to, behind):
+    """Who left on the day before has to be known: a register of an earlier day does not answer for tonight."""
+    base = start(world)
+    put(world.later / "delistings.parquet", pd.read_parquet(world.later / "delistings.parquet").assign(retrieved_at=read))
+    code, first, said = evening(world, FIRST, base)
+    assert json.loads((first / "more.json").read_text())["master"]["fetched up to"] == up_to
+    assert ("master: fetched only up to 2025-06-04 23:59:00" in (said["the evening's program refuses"] or "")) == behind
+
+
+def test_an_evening_made_days_later_is_marked(world):
+    base, place = start(world), capture(world.out / "c", FIRST, EVENINGS[FIRST])
+    vendor = program.Stored(world.later / "vendor", world.later / "shares.parquet")
+    for name, asked_at, marked in (("in time", "2025-06-06 09:14:59", None), ("late", "2025-06-06 09:15:00", "asked at 2025-06-06T09:15:00+08:00: the folder only carries the evenings after it")):
+        vendor.now = lambda day: D(asked_at)
+        assert program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=base, out=world.out / name, capture=place), vendor) == 4
+        assert json.loads((world.out / name / "manifest.json").read_text())["too late for a list of its own"] == marked
+
+
+def test_what_the_capture_doubts_is_named(world):
+    place = capture(world.out / "c", FIRST, EVENINGS[FIRST])
+    for file, name in (("daily_bars.parquet", OPEN), ("security_evidence.parquet", HALT)):
+        frame = pd.read_parquet(place / file)
+        put(place / file, frame.assign(quality_status=np.where(frame["symbol"].eq(name), "SUSPECT", "OK")))
+    program.cmd_day(args_of(world, "day", day=str(FIRST.date()), on=start(world), out=world.out / "x", capture=place), program.Stored(world.later / "vendor", world.later / "shares.parquet"))
+    assert json.loads((world.out / "x/manifest.json").read_text())["tables"]["bars"]["suspect"] == {"in the bars": [OPEN], "in the evidence": [HALT]}
+
+
+def test_a_stock_that_the_second_source_was_not_asked_for_is_a_gap(world, monkeypatch):
+    monkeypatch.setattr(program.Stored, "bars", lambda self, symbols, day: (pd.DataFrame(), dict.fromkeys(symbols, "not read: another program has the quota of the source")))
+    code, _, said = evening(world, FIRST, start(world), states={s: v for s, v in EVENINGS[FIRST].items() if s != QUIET})
+    assert code == 4 and said["not read completely"]["bars"] == f"2 stocks that the capture lacks, ['{QUIET}', '600009.SH']: not read: another program has the quota of the source"
+
+
 def test_every_stock_whose_page_was_not_read_is_named(world):
     names = [OPEN, HALT, CHAIN, QUIET]
     nobody = SimpleNamespace(pages=lambda kind, symbols: (pd.DataFrame(), dict.fromkeys(symbols, "not read: HTTP 502")))
@@ -495,6 +554,12 @@ def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
         evening(world, FIRST, base)
     with pytest.raises(Refused, match="asks its vendors"):
         program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / "none", vendor=None))
+    for name in ("ex_days_remembered.parquet", "published_during_a_halt.parquet"):                                                             # what only the next evening reads
+        whole = (first / name).read_bytes()
+        pd.read_parquet(first / name).iloc[:0].assign(more=1).to_parquet(first / name, index=False)
+        with pytest.raises(Refused, match=f"{name} is not the file that"):
+            evening(world, SECOND, first)
+        (first / name).write_bytes(whole)
     frame = pd.read_parquet(first / "panel.parquet")
     frame.assign(close=1.0).to_parquet(first / "panel.parquet", index=False)
     with pytest.raises(Refused, match="not the files that"):
@@ -578,7 +643,14 @@ def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(wo
     monkeypatch.setitem(sys.modules, "u0_eod_snapshot", SimpleNamespace(load_published=published, _ledger=lambda: ([{"passed": True, "convention": {"STAR": "a"}}], 0)))
     monkeypatch.setattr(program, "align_to_tickflow", lambda frame, hours: frame)
     given = args_of(world, "evenings", before=earlier, forward=place, days=[str(FIRST.date()), str(SECOND.date())], report=world.out / "counts.json", allow_quarantined="prices only")
+    window = program.check_window("2025-09-01", "2025-09-02")
+    monkeypatch.setattr(program, "check_window", lambda first, last: window if (first, last) == (FIRST, SECOND) else None)                      # as if these days were closed ones
     assert program.cmd_evenings(given) == 0
+    record, = (json.loads(line) for line in (world.out / "counts.access.jsonl").read_text().splitlines())                                       # beside the report, not in the register of the repository
+    assert record["reason"] == "prices only" and record["requested_window"] == ["2025-06-05", "2025-06-06"]
+    with pytest.raises(Refused, match="a new file"):
+        program.cmd_evenings(given)
+    given.report = world.out / "other.json"
     said = json.loads((world.out / "counts.json").read_text())
     assert not any("the step is not the exchange's" in said[d]["ex-days"] for d in ("2025-06-05", "2025-06-06")) and "published" not in {word for d in said if d[:2] == "20" for word in json.dumps(said[d]["ex-days"]).split()}          # no price of a closed day
     assert said["read for"] == "prices only" and said["2025-06-05"]["volume"]["differ"] == 4
@@ -616,12 +688,12 @@ def test_a_capture_without_most_stocks_is_none(world, monkeypatch):
 
 def test_the_second_source_is_asked_slowly_and_not_while_another_program_has_its_quota(tmp_path, monkeypatch):
     (tmp_path / "u0/bars").mkdir(parents=True)
-    waited, given = [], []
+    waited, given, says = [], [], {QUIET: "TRANSIENT"}
     bar = panel_rows([END, FIRST]).query("symbol == @OPEN").assign(**ORIGIN)
 
     def asked(symbol, first, last):
         given.append((symbol, first, last))
-        return SimpleNamespace(rows=2, frame=bar, retry_class="OK", error=None) if symbol == OPEN else SimpleNamespace(rows=0, frame=bar.iloc[:0], retry_class="EMPTY" if symbol == HALT else "BLOCKED", error="HTTP 403")
+        return SimpleNamespace(rows=2, frame=bar, retry_class="OK", error=None) if symbol == OPEN else SimpleNamespace(rows=0, frame=bar.iloc[:0], retry_class=says.get(symbol, "EMPTY"), error=says.get(symbol))
 
     monkeypatch.setattr(program, "DATA", tmp_path)
     monkeypatch.setattr(program, "TickFlowSource", lambda max_retries: SimpleNamespace(daily_bars=asked))
@@ -629,8 +701,11 @@ def test_the_second_source_is_asked_slowly_and_not_while_another_program_has_its
     monkeypatch.setattr(program.extend, "quota_owner_running", lambda: None)
     monkeypatch.setattr(program.extend, "in_reserved_window", lambda now: False)
     vendor = program.Network()
-    frame, none = vendor.bars([OPEN, HALT, QUIET], FIRST)
-    assert frame["trade_date"].tolist() == [FIRST] and none == {HALT: "no bar of the day", QUIET: "not read: HTTP 403"} and waited == [0, 7.5, 7.5] and vendor.asked == {"tickflow": 3}
+    frame, none = vendor.bars([OPEN, HALT, QUIET, NEW], FIRST)
+    ended = "not read: the source is not asked any more after "
+    assert frame["trade_date"].tolist() == [FIRST] and none == {HALT: "no bar of the day", QUIET: f"{ended}TRANSIENT", NEW: f"{ended}TRANSIENT"} and waited == [0, 7.5, 7.5, 7.5] and vendor.asked == {"tickflow": 4}         # twice in a row
+    says[QUIET] = "RATE_LIMITED"
+    assert vendor.bars([QUIET, OPEN], FIRST)[1] == dict.fromkeys([QUIET, OPEN], f"{ended}RATE_LIMITED") and len(given) == 5
     assert given[0][1] < FIRST == given[0][2]
     for name, answer in (("quota_owner_running", lambda: "fresh_blind_daily.py"), ("in_reserved_window", lambda now: True)):
         with monkeypatch.context() as patch:
@@ -638,7 +713,7 @@ def test_the_second_source_is_asked_slowly_and_not_while_another_program_has_its
             assert "has the quota" in vendor.bars([OPEN], FIRST)[1][OPEN]
     with (tmp_path / "u0/bars/tickflow_quota.lock").open("a") as other:
         program.fcntl.flock(other, program.fcntl.LOCK_EX)
-        assert vendor.bars([OPEN], FIRST)[1] == {OPEN: "not read: the program that extends the panel has the quota of the source"} and len(given) == 3
+        assert vendor.bars([OPEN], FIRST)[1] == {OPEN: "not read: the program that extends the panel has the quota of the source"} and len(given) == 5
 
 
 # -- the two commands of the other program -----------------------------------------------------------------------
@@ -967,6 +1042,26 @@ def test_whole_histories_give_what_came_after_the_end(world):
     assert rows(folder.at, "master").index.tolist() == [NEW] and folder.more["master"]["fetched up to"] == "2025-06-07T00:00:00+08:00"
 
 
+def test_an_older_source_gives_a_base_its_own_age(world, monkeypatch):
+    """Reports, figures and broken figures as far as the announcements were read, the delistings when their register was: not the day of the base."""
+    folder, src = folder_of(world)
+    monkeypatch.setattr(program, "broken", lambda readings, stores, workers, columns: pd.DataFrame(columns=columns))
+    (world.later / "reports/manifest.json").write_text('{"covered_to": "2025-06-04"}')
+    put(world.later / "delistings.parquet", pd.read_parquet(world.later / "delistings.parquet").assign(retrieved_at="2025-06-05T01:00:00+00:00"))
+    program.base_histories(folder, src, SECOND), program.base_rests(folder, src, SECOND, 1), program.base_master(add_bars(folder), src, SECOND)
+    assert {n: folder.more[n]["fetched up to"] for n in ("reports", "readings", "rests", "master")} == dict.fromkeys(("reports", "readings", "rests"), "2025-06-05T00:00:00+08:00") | {"master": "2025-06-05T09:00:00+08:00"}
+
+
+def test_a_stock_whose_later_page_is_not_used_goes_on_as_unresolved(world):
+    folder, _ = folder_of(world)
+    folder.add("panel", panel_rows([FIRST, SECOND]).assign(delisting_writeoff=lambda f: f["symbol"].eq(QUIET)), SECOND)
+    folder.add("adjust_factors", None, SECOND, not_joined=dict.fromkeys([CHAIN, QUIET, "600777.SH"], "the newer page has no level at the join"))
+    found = program.pages_not_joined(folder, SECOND)
+    assert found[["symbol", "ex_date", "treated"]].values.tolist() == [[CHAIN, SECOND, "unresolved"]] and "no level at the join" in found["reason"].iloc[0]                # the second has left, the third is nowhere
+    program.add_ex_days(folder, found, SECOND)
+    assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, found, SECOND, THIRD)["the vendor had no step for an ex-day"] == [CHAIN]
+
+
 def add_bars(folder) -> program.Folder:
     bars = pd.read_parquet(folder.raw.path("bars"))
     folder.add("bars", pd.concat([bars[bars["trade_date"] > END], bars.iloc[:1].assign(symbol=NEW, trade_date=SECOND)]), SECOND)
@@ -1012,14 +1107,14 @@ def test_a_day_of_holders_counts_once_something_was_entered_on_it():
 def test_the_events_since_the_end_are_built_by_the_other_program(world, monkeypatch):
     folder, src = folder_of(world)
     src = program.replace(src, flows_from="2025-06-09")
-    called = []
+    called, read = [], ORIGIN["retrieved_at"]
 
     def built(src, script, command, *args, allowed=(0,)):
         called.append((script, command, list(map(str, args))))
         work = Path(args[args.index("--out") + 1])
         for name in program.FLOWS:
             own = pd.read_parquet(world.data / f"u0/flows/v1/{name}.parquet")
-            put(work / f"{name}.parquet", own.iloc[-3:])
+            put(work / f"{name}.parquet", own.iloc[-3:].assign(retrieved_at=read))
 
     monkeypatch.setattr(program, "present", built)
     program.base_flows(folder, src, SECOND, 1)
@@ -1029,6 +1124,9 @@ def test_the_events_since_the_end_are_built_by_the_other_program(world, monkeypa
     assert folder.more["margin"]["checked whole"] == in_china_of(ORIGIN["retrieved_at"], SECOND)
     assert folder.said["holders"]["days_nobody_asked_for"] == ["2025-06-05", "2025-06-06", "2025-06-07", "2025-06-08"]
     assert called[0][:2] == ("u0_flow_tables.py", "build") and "--allow-quarantined" not in called[0][2]
+    read = "2025-06-05T14:31:00+00:00"                                                                       # the last seventy days were read before the day of the base
+    program.base_flows(folder, src, SECOND, 1)
+    assert folder.more["margin"]["checked whole"] == "2025-06-05T22:31:00+08:00"
 
 
 def test_the_minutes_come_from_one_collection_after_the_other(world, monkeypatch):
@@ -1067,19 +1165,67 @@ def test_figures_broken_over_a_line_end_are_taken_where_the_reading_used_them(mo
 
 # -- who is asked -------------------------------------------------------------------------------------------------
 
+class Site:
+    """Answers of a made-up host in turn, the last one for good: a status, a text, or an error of the connection."""
+
+    def __init__(self, monkeypatch, *turns):
+        from quantagent.data.ashare import http
+        self.turns, self.urls, self.waits = list(turns), [], []
+        monkeypatch.setattr(program.HttpClient, "_send", lambda client, method, url, *how: self.send(url))
+        monkeypatch.setattr(http, "_PACER", SimpleNamespace(wait=lambda host: self.waits.append(http.HOST_MIN_INTERVAL[host]) or 0.0))
+        monkeypatch.setattr(program.time, "sleep", lambda s: None)
+
+    def send(self, url):
+        self.urls.append(url)
+        answer = self.turns.pop(0) if len(self.turns) > 1 else self.turns[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(status_code=answer if isinstance(answer, int) else 200, text=answer if isinstance(answer, str) else "", encoding=None)
+
+
+PAGE = 'var x={"total": 1, "data": [{"d": "2020-01-01", "f": "1.0"}]}'
+STRANGE = [f"60{n:04d}.SH" for n in range(170)]
+
+
+@pytest.mark.parametrize("turns, questions, read", [
+    ([403], 1, 0), ([429], 1, 0), ([501], 1, 0), ([456], 1, 0), ([302], 2, 0), ([500], 2, 0),                                           # a refusal; an answer from elsewhere, or none, twice
+    ([PAGE, 500, PAGE, 500, PAGE], 172, 170), ([PAGE, 403], 2, 1), (["please wait"], 2, 0), ([PAGE, "please wait", PAGE], 170, 169)])                  # one failure is made good; two pages of words in a row
+def test_a_host_is_not_asked_any_more_after_a_refusal_or_two_failures_in_a_row(monkeypatch, turns, questions, read):
+    site, vendor = Site(monkeypatch, *turns), program.Network()
+    frame, none = vendor.pages("adjust_factors", STRANGE)
+    assert (len(site.urls), len(frame)) == (questions, read) and len(none) == 170 - read and all(x.startswith("not read") for x in none.values())
+    assert vendor.asked == {"finance.sina.com.cn": questions} and set(site.waits) == {1.0} and not vendor.client.follow_redirects and vendor.client.max_bytes == program.MAX_PAGE_BYTES
+
+
+def test_the_hosts_are_counted_by_their_names_and_one_ends_without_the_other(monkeypatch):
+    site, vendor = Site(monkeypatch, 403), program.Network()
+    vendor.pages("dividends", STRANGE)
+    with pytest.raises(program.DatacenterError, match="HTTP 403"):
+        vendor.shares([OPEN])
+    with pytest.raises(program.DatacenterError, match="not asked any more"):
+        vendor.shares([OPEN])
+    assert vendor.asked == {"vip.stock.finance.sina.com.cn": 1, "datacenter-web.eastmoney.com": 1} and set(site.waits) == {1.0}
+
+
+def test_a_handshake_that_fails_is_tried_again_only_where_that_is_known(monkeypatch):
+    site = Site(monkeypatch, requests.exceptions.SSLError("incomplete chain"))
+    for handshakes, questions in ((2, 2), (program.HANDSHAKES, 8)):
+        site.urls.clear()
+        assert not program.Careful({}, handshakes=handshakes).get("https://host.invalid/a").ok and len(site.urls) == questions
+
+
 def test_the_network_counts_its_questions_and_names_a_page_that_was_not_read(monkeypatch):
     vendor = program.Network()
     answers = {CHAIN: SimpleNamespace(rows=1, frame=VENDOR_FACTORS.iloc[:1], retry_class="OK", metadata={"total_declared": 1}), OPEN: SimpleNamespace(rows=0, retry_class="EMPTY", error=None, metadata=None), QUIET: SimpleNamespace(rows=0, retry_class="BLOCKED", error="HTTP 456", metadata=None),
                HALT: SimpleNamespace(rows=1, frame=VENDOR_FACTORS.iloc[:1], retry_class="OK", metadata={"total_declared": 3})}
     vendor.sina = SimpleNamespace(adjust_factors=answers.get)
     frame, none = vendor.pages("adjust_factors", [CHAIN, OPEN, QUIET, HALT])
-    assert len(frame) == 1 and none == {OPEN: "an empty page", QUIET: "not read: HTTP 456", HALT: "not read: 1 of the 3 rows that the page declares"} and vendor.asked == {"finance.sina.com.cn": 4}
+    assert len(frame) == 1 and none == {OPEN: "an empty page", QUIET: "not read: HTTP 456", HALT: "not read: 1 of the 3 rows that the page declares"}
     asked = []
     monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
     monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
-    monkeypatch.setattr(program.time, "sleep", lambda s: None)
     vendor.shares([f"{600000 + n}.SH" for n in range(51)])
-    assert len(asked) == 2 and '"600050.SH"' in asked[1] and vendor.asked["datacenter-web.eastmoney.com"] == 2
+    assert len(asked) == 2 and '"600050.SH"' in asked[1]
 
 
 # -- once a month -------------------------------------------------------------------------------------------------
@@ -1108,7 +1254,6 @@ def registers(world, monkeypatch):
     monkeypatch.setattr(program.industry_sw, "parse_history", parse)
     monkeypatch.setattr(program.industry_sw, "parse_level1", lambda content: {"110000": "i"})
     monkeypatch.setattr(program.time, "sleep", lambda s: None)
-    monkeypatch.setitem(program.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
     return held
 
 
@@ -1119,13 +1264,12 @@ def monthly(world, name="2025-06-20", **more) -> tuple[int, dict]:
 
 
 def test_both_registers_are_read_whole_once_a_month(world, registers):
-    registers.fails = {"1984-01-01": 2}
+    registers.fails = {"1984-01-01": 1}
     code, said = monthly(world)
     place = world.data / "u0/hybrid_evening/monthly/2025-06-20"
     assert code == 0 and len(pd.read_parquet(place / "shares/share_capital.parquet")) == 6 and said["tables"]["shares"]["complete"] and said["tables"]["industry"]["questions"] == 3
-    assert registers.asked.count("1984-01-01") == 3 and registers.asked.count("2024-01-01") == 1 and "2025-01-01" not in registers.asked                         # the last part holds two years
+    assert registers.asked.count("1984-01-01") == 2 and registers.asked.count("2024-01-01") == 1 and "2025-01-01" not in registers.asked                         # the last part holds two years
     assert pd.read_parquet(place / "industry/industry_sw.parquet")["symbol"].tolist()[:1] == [OPEN] and len(list((place / "industry/_raw").iterdir())) == 3
-    assert program.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == program.PAUSE
     src = program.Sources.newest(world.data, forward=world.out, reports=world.out, lists=world.out, delistings=world.out)                                       # the evenings take it from now on
     assert src.shares == place / "shares/share_capital.parquet" and src.industry == place / "industry/industry_sw.parquet"
 
@@ -1140,7 +1284,7 @@ def test_a_register_with_holes_is_not_written(world, registers):
     assert said["tables"]["shares"]["complete"] and said["tables"]["shares"]["the source no longer has"] == ["600001.SH 2025-06-05"] and registers.asked.count("2024-01-01") == 2
     assert code == 4 and said["tables"]["industry"]["why not"] == "1 rows, before there were 7" and said["tables"]["industry"]["the source no longer has"] == ["600001 2025-06-01"]
     assert not (world.data / "u0/hybrid_evening/monthly/2025-06-20/industry").exists()
-    registers.fails = {"2003-01-01": 3}
+    registers.fails = {"2003-01-01": 2}
     code, said = monthly(world, "2025-06-21", only="shares")
     assert code == 4 and said["tables"] == {"shares": said["tables"]["shares"]} and said["tables"]["shares"]["why not"].startswith("not read: ") and not (world.data / "u0/hybrid_evening/monthly/2025-06-21/shares").exists()
 
@@ -1151,6 +1295,21 @@ def test_a_monthly_reading_needs_the_network_and_the_decision(world, registers, 
         with pytest.raises(Refused, match=why):
             monthly(world, **given)
     assert registers.asked == []
+
+
+def test_only_a_finished_monthly_reading_counts_and_of_two_the_newer(world):
+    u0 = world.data / "u0"
+    study = put(u0 / "pit_2025-06-01_f/shares/share_capital.parquet", share_rows((OPEN, "2020-01-01", 1.0)))
+    place = u0 / "hybrid_evening/monthly"
+    for name, finished in ((".2025-06-30.x1y2", True), ("2025-07-02", False), ("2025-05-20", True), ("2025-06-20", True)):
+        put(place / name / "shares/share_capital.parquet", share_rows((OPEN, "2020-01-01", 1.0)))
+        _ = finished and put_json(place / name / "manifest.json", {})
+    def newest():
+        return program.Sources.newest(world.data, **dict.fromkeys(("forward", "industry", "reports", "lists", "delistings"), world.out)).shares
+    assert newest() == place / "2025-06-20/shares/share_capital.parquet"
+    for name in ("2025-06-20", "2025-05-20"):
+        (place / name / "manifest.json").unlink()
+    assert newest() == study
 
 
 def test_an_evening_takes_the_newest_whole_reading_and_its_time(world):

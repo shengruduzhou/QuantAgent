@@ -165,8 +165,15 @@ def test_a_capture_is_of_the_day_of_its_evening_and_of_a_shares():
     bars, evidence = capture()
     with pytest.raises(ValueError, match="one row per stock"):
         later.night_bars(pd.concat([bars, bars]), evidence, TO, UNTIL)
-    with pytest.raises(ValueError, match="traded in the evidence and not in the bars.*600002"):
-        later.night_bars(bars, evidence.assign(trading_status="TRADED"), TO, UNTIL)
+    for halted in ("600001.SH", "nobody"):
+        with pytest.raises(ValueError, match="the evidence does not call them traded.*600001"):
+            later.night_bars(bars, evidence.assign(trading_status="HALTED") if halted == "600001.SH" else evidence.iloc[1:], TO, UNTIL)
+
+
+def test_a_stock_halted_during_the_session_has_its_bar_and_one_with_an_unproven_volume_is_missing():
+    bars, evidence = capture()
+    kept = later.night_bars(bars, evidence.assign(trading_status=["TRADED_THEN_HALTED", "TRADED", "TRADED"]), TO, UNTIL)
+    assert kept[0]["symbol"].tolist() == kept[1]["symbol"].tolist() == ["600001.SH"] and not len(later.states_of_tonight(kept[1].assign(risk_warning=False, delisting_period=False), TO)["halts"])
 
 
 def test_what_the_capture_does_not_say_stays_unknown():
@@ -316,6 +323,33 @@ def test_the_vendor_is_asked_for_a_moved_price_an_announcement_a_first_session_a
     records = pd.DataFrame({"symbol": ["c", "a", "a"], "ex_date": [TO, PREVIOUS, D("2025-06-09")]})
     ex = ex_rows(("a", "2025-06-02", "stand-in"), ("c", "2025-05-27", "known since"), ("b", "2025-05-26", "no change after the fifth session"), ("gone", "2025-05-26", "unresolved"))
     assert later.to_ask(pair, records, ex, PREVIOUS, TO) == {"the previous close moved": ["b"], "first session": ["new", "z"], "no previous close": [], "announced for today": ["c"], "the vendor had no step for an ex-day": ["a", "b"]}
+
+
+def test_a_page_is_read_for_a_stock_that_the_capture_gives_no_previous_close():
+    closes, evidence = prices()
+    pair = later.references(closes, evidence.assign(prev_close=evidence["prev_close"].mask(evidence["symbol"].eq("c"))))
+    assert later.to_ask(pair, pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"}), later.no_ex_days(), PREVIOUS, TO)["no previous close"] == ["c"]
+
+
+def test_the_terms_of_a_day_are_all_that_is_paid_on_it():
+    """Two distributions of one ex-day, and new shares out of profit and out of reserves, are one fall of the price."""
+    records = paid(("b", TO, 0.3, 0.1), ("b", TO, 0.2, 0.0)).assign(rights_ratio=[0.3, np.nan])
+    assert later.terms_of(records).loc[("b", TO)].tolist() == pytest.approx([0.5, 0.4])
+    made = tonight(before_tonight(), factors(("b", D("2020-01-01"), 3.0)), terms=(("b", "2025-06-06", 0.3, 0.0), ("b", "2025-06-06", 0.2, 0.0)))
+    assert made.ex_days["treated"].tolist() == ["stand-in"] and made.ex_days["cash_per_share"].tolist() == [0.5]
+
+
+def test_the_steps_of_a_stock_are_known_up_to_its_oldest_open_ex_day():
+    open_days = ex_rows(("b", "2025-06-04", "unresolved"), ("b", "2025-06-03", "unresolved"))
+    made = tonight(before_tonight(ex_days=open_days), factors(("b", D("2020-01-01"), 3.0)), closes=STILL, terms=())
+    assert made.known["b"] == D("2025-06-02") and made.known["a"] == TO
+
+
+def test_a_new_ex_day_of_the_same_size_is_not_the_one_of_the_day_before():
+    """The stand-in of yesterday goes on, and the step that the vendor shows today is that of today: the exchange moved the price again."""
+    made = tonight(before_tonight(factors(("b", D("2020-01-01"), 3.0), ("b", PREVIOUS, 3.0 * 20.5 / 20)).assign(source=["x", "exchange previous close"]), ex_rows(("b", PREVIOUS, "stand-in", 20.5 / 20))),
+                   factors(("b", D("2020-01-01"), 1.0), ("b", TO, 20 / 19.5)))
+    assert made.factors.set_index("effective_date")["hfq_factor"].to_dict() == pytest.approx({TO: 3.0 * 20.5 / 19.5}) and made.ex_days["treated"].tolist() == ["stand-in"] and made.known["b"] == TO
 
 
 def ex_rows(*rows) -> pd.DataFrame:

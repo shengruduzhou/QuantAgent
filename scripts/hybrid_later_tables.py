@@ -40,6 +40,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
@@ -57,10 +58,11 @@ from quantagent.data.ashare import industry_sw, later_tables as later, notice_di
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, PAGE_SIZE, DatacenterError, fetch_rows  # noqa: E402
 from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES, normalise  # noqa: E402
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_EMPTY, RETRY_OK, HttpClient, utc_now  # noqa: E402
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_EMPTY, RETRY_ENTITLEMENT, RETRY_OK, RETRY_RATE_LIMITED, FetchOutcome, HttpClient, utc_now  # noqa: E402
 from quantagent.data.ashare.panel_states import LIMIT_EXCEPTIONS  # noqa: E402
 from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps  # noqa: E402
 from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E402
+from quantagent.backtest.quarantine import check_window, log_access  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
@@ -85,8 +87,10 @@ SECOND_PAUSE, SECOND_MOST = 7.5, 60      # its quota is ten questions a minute f
 MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
 FIRST_SHARES = "1984-01-01"      # the register has nothing older
 REMEMBERED, PUBLISHED = "ex_days_remembered.parquet", "published_during_a_halt.parquet"
-PAUSE = 1.0                      # seconds between two questions to the share register, as in the flow tables
-TRIES, AFTER_A_FAILURE = 3, 30.0      # a part of a monthly reading that failed
+PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
+AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
+REFUSALS = (401, 403, 429, 456, 501)      # 501 is Tencent's and 456 Sina's way of saying 429
+HANDSHAKES = 8                   # Shenwan's: some of its servers show an incomplete chain of certificates; nothing was asked then, and nothing is skipped
 AT_ONCE = 50                     # stocks in one question to it
 
 
@@ -116,8 +120,8 @@ class Sources:
 
         chosen = {k: v for k, v in given.items() if v is not None}
         def whole(name: str) -> Path:
-            """The last monthly reading, or before there is one the folder that the study's followers were made from."""
-            return max(u0.glob(f"{MONTHLY}/*/{name}"), default=None) or last(f"pit_????-??-??*/{name}")
+            """The last finished monthly reading, or before there is one the folder that the study's followers were made from."""
+            return max((p for p in u0.glob(f"{MONTHLY}/[!.]*/{name}") if (p.parents[1] / "manifest.json").is_file()), default=None) or last(f"pit_????-??-??*/{name}")
 
         ways = {"shares": lambda: whole(WHOLE["shares"]), "industry": lambda: whole(WHOLE["industry"]),
                 "reports": lambda: last("fundamentals/fwd_*/tables"), "lists": lambda: last("pit/_st_forward/instrument_snapshots/instruments_*.parquet"),
@@ -304,6 +308,15 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         folder.add("dividends", paid[(paid["ex_date"] > end) & (paid["ex_date"] <= to)], min(begun(paid_newer["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
                    older_rows=older_rows(paid_newer, paid_before, "dividends", min(end, join)), not_in_the_vendors_table=by_notice, from_the_errata=added)
     return join
+
+
+def pages_not_joined(folder: Folder, to: pd.Timestamp) -> pd.DataFrame:
+    """The listed stocks of whose later factor page nothing could be used: nobody knows their steps since, so each goes on as unresolved and is asked for on every evening."""
+    panel = pd.concat([pd.read_parquet(f["path"], columns=["symbol", "delisting_writeoff"], filters=[("trade_date", "==", to)]) for f in folder.more["panel"]["files"]] or [pd.DataFrame(columns=["symbol", "delisting_writeoff"])])
+    listed = set(panel.loc[~panel["delisting_writeoff"].astype(bool), "symbol"])
+    rows = [{"symbol": s, "ex_date": to, "treated": later.UNRESOLVED, "reason": f"the later factor page is not used: {why}", "first_seen": to, "retrieved_at": folder.more["adjust_factors"]["fetched up to"]}
+            for s, why in sorted(folder.said["adjust_factors"]["not_joined"].items()) if s in listed]
+    return pd.DataFrame(rows, columns=later.EX_COLUMNS).astype(later.no_ex_days().dtypes.to_dict())
 
 
 def with_corrections(panel: pd.DataFrame, corrected: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
@@ -630,7 +643,7 @@ def cmd_base(args) -> int:
                     folder.add(name, None, end_of(raw.end), reason="left out" if left & set(names) else "no --present: nobody made it")
             else:
                 make(folder, src, to, args.workers)
-        add_ex_days(folder, None, end_of(to))
+        add_ex_days(folder, pages_not_joined(folder, to), end_of(to))
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())})
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
@@ -646,6 +659,27 @@ def raw_tables(args) -> Raw:
 
 
 # -- day ----------------------------------------------------------------------------------------------------
+
+class Careful(HttpClient):
+    """One question a second and host, no answer from another host, none without an end, and no host is asked any more after its first refusal or the second failure in a row. ``asked``: the questions by host."""
+
+    def __init__(self, asked: dict[str, int], timeout: float = 30, max_bytes: int = MAX_PAGE_BYTES, handshakes: int = 2) -> None:
+        super().__init__(timeout=timeout, max_attempts=1, follow_redirects=False, max_bytes=max_bytes)
+        self.asked, self.handshakes, self.ended = asked, handshakes, {}
+
+    def _request(self, method: str, url: str, **how) -> FetchOutcome:
+        host, n = urlparse(url).netloc, 0
+        HOST_MIN_INTERVAL[host] = max(HOST_MIN_INTERVAL.get(host, 0.0), PAUSE)
+        while host not in self.ended:
+            time.sleep(AFTER_A_FAILURE if n else 0)
+            self.asked[host], n = self.asked.get(host, 0) + 1, n + 1
+            answer = super()._request(method, url, **how)
+            if answer.ok:
+                return answer
+            if answer.status_code in REFUSALS or n >= (self.handshakes if "SSLError" in (answer.error or "") else 2):
+                self.ended[host] = f"{host} is not asked any more after {answer.error}"
+        return FetchOutcome(False, url, RETRY_RATE_LIMITED, error=self.ended[host])
+
 
 class Vendor:
     """Who is asked on an evening. ``asked``: how many questions went to which host."""
@@ -664,14 +698,17 @@ class Vendor:
 class Network(Vendor):
     def __init__(self) -> None:
         super().__init__()
-        self.sina = SinaSource(HttpClient(timeout=20, max_attempts=3))
+        self.client = Careful(self.asked)
+        self.sina = SinaSource(self.client)
 
     def pages(self, kind: str, symbols: Sequence[str]) -> tuple[pd.DataFrame, dict[str, str]]:
-        """(the factor or dividend pages of some stocks, why a stock has none); the endpoint and the pace of u0_pit_intervals.py."""
-        ask, parts, none = getattr(self.sina, kind), [], {}
-        for symbol in symbols:
+        """(the factor or dividend pages of some stocks, why a stock has none); the endpoint of u0_pit_intervals.py. Two pages in a row that cannot be read end the reading: a host may refuse with a page of words."""
+        ask, parts, none, unread = getattr(self.sina, kind), [], {}, 0
+        for n, symbol in enumerate(symbols):
+            if unread == 2:
+                none |= dict.fromkeys(symbols[n:], f"not read: nobody asked after two pages in a row that could not be read, the last of {symbols[n - 1]}")
+                break
             answer = ask(symbol)
-            self.count("finance.sina.com.cn" if kind == "adjust_factors" else "vip.stock.finance.sina.com.cn")
             declared = (answer.metadata or {}).get("total_declared")
             if answer.rows and isinstance(declared, int) and declared > answer.rows:
                 none[symbol] = f"not read: {answer.rows} of the {declared} rows that the page declares"
@@ -679,6 +716,7 @@ class Network(Vendor):
                 parts.append(answer.frame)
             else:
                 none[symbol] = "an empty page" if answer.retry_class == RETRY_EMPTY else f"not read: {answer.error}"
+            unread = unread + 1 if none.get(symbol, "").startswith("not read") else 0
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(), none
 
     def bars(self, symbols: Sequence[str], day: pd.Timestamp) -> tuple[pd.DataFrame, dict[str, str]]:
@@ -694,24 +732,29 @@ class Network(Vendor):
                 return pd.DataFrame(), dict.fromkeys(symbols, f"not read: {owner} has the quota of the source")
             source = TickFlowSource(max_retries=0)
             for n, symbol in enumerate(symbols):
-                time.sleep(SECOND_PAUSE if n else 0)
-                answer = source.daily_bars(symbol, day - pd.Timedelta(days=3), day)                                           # its bounds are midnights of another zone
-                self.count("tickflow")
+                for again in (False, True):                                                                                # the second failure in a row ends it, as the first refusal does
+                    time.sleep(SECOND_PAUSE if n or again else 0)
+                    answer = source.daily_bars(symbol, day - pd.Timedelta(days=3), day)                                           # its bounds are midnights of another zone
+                    self.count("tickflow")
+                    failed = not answer.rows and answer.retry_class != RETRY_EMPTY
+                    if not failed or answer.retry_class in (RETRY_RATE_LIMITED, RETRY_ENTITLEMENT):
+                        break
+                if failed:
+                    none |= dict.fromkeys(symbols[n:], f"not read: the source is not asked any more after {answer.error}")
+                    break
                 rows = answer.frame[answer.frame["trade_date"].eq(day) & answer.frame["volume"].gt(0)] if answer.rows else answer.frame
                 if len(rows):
                     parts.append(rows)
                 else:
-                    none[symbol] = "no bar of the day" if answer.rows or answer.retry_class == RETRY_EMPTY else f"not read: {answer.error}"
+                    none[symbol] = "no bar of the day"
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(), none
 
     def shares(self, symbols: Sequence[str]) -> pd.DataFrame:
-        client, parts = HttpClient(timeout=30, max_attempts=3, follow_redirects=False, max_bytes=MAX_PAGE_BYTES), []
+        parts = []
         for n in range(0, len(symbols), AT_ONCE):
-            time.sleep(PAUSE if n else 0)
             names = ",".join(f'"{s}"' for s in symbols[n:n + AT_ONCE])
             where = f'(SECURITY_TYPE_CODE="{share_capital.A_SHARE_TYPE}")(SECUCODE in ({names}))(END_DATE>=\'{pd.Timestamp.now().year - 1}-01-01\')'
-            parts.append(share_capital.normalise(fetch_rows(client, share_capital.REPORT, share_capital._FIELDS, where, ("SECUCODE", "END_DATE"), empty_ok=True), utc_now()))
-            self.count("datacenter-web.eastmoney.com")
+            parts.append(share_capital.normalise(fetch_rows(self.client, share_capital.REPORT, share_capital._FIELDS, where, ("SECUCODE", "END_DATE"), empty_ok=True), utc_now()))
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=share_capital.COLUMNS)
 
 
@@ -959,24 +1002,29 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             folder.sources |= origin
             before = later.Before(previous, session_rows(raw, "panel", previous), None, public(raw, "adjust_factors", previous), public(raw, "dividends", previous),
                                   *remembered(args.on, on))
-            bars, evidence = later.night_bars(bars, evidence, day, raw.sessions[raw.sessions > day][0] + TOO_LATE)
+            limit = raw.sessions[raw.sessions > day][0] + TOO_LATE
+            bars, evidence = later.night_bars(bars, evidence, day, limit)
             captured = min(later.moments(f["available_at"]).min() for f in (bars, evidence))
             master, rows = evening_master(raw, src, evidence, day, previous)
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, master=master, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             bars, sources = with_second_source(bars, evidence, master, vendor, day)
+            if unread := {s: why for s, why in sources["in no source"].items() if why.startswith("not read")}:
+                folder.incomplete["bars"] = f"{len(unread)} stocks that the capture lacks, {sorted(unread)}: {next(iter(unread.values()))}"
             asked_at = vendor.now(day)
             errata_files(folder)
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions, errata(raw.data, raw.end, day), asked_at,
                            lambda first, names: pd.concat([x for p in raw.rest("panel") if len(x := pd.read_parquet(p, filters=[("symbol", "in", names), ("trade_date", ">=", first)]))]), errata_days(raw.data))
             folder.add("panel", together(made["panel"], made["again"]), captured, folder.without_rows("panel", files["panel"], made["again"][later.KEYS]), **made["said"])
             bar_columns = pq.read_schema(raw.path("bars")).names
-            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, without_an_amount=int(made["bars"]["amount"].isna().sum()))
+            folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, suspect={"in the bars": suspect(bars), "in the evidence": suspect(evidence)}, without_an_amount=int(made["bars"]["amount"].isna().sum()))
             for name, rows_of_it, stale in (("adjust_factors", made["steps"], made["stale steps"]), ("dividends", made["dividends"], made["stale dividends"])):
                 reading = made["readings"][name]
                 folder.add(name, rows_of_it, raw.more[name].up_to if reading.why else asked_at, folder.without_rows(name, files[name], stale), **folder.read(name, reading))
             add_ex_days(folder, made["ex_days"], asked_at, made["published"])
-            folder.add("master", rows, captured, [], replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            register = begun(pd.read_parquet(folder.source(src.delistings), columns=["retrieved_at"])["retrieved_at"])
+            # a stock is written off on the session after its delisting: what the register said on the morning of the day is enough
+            folder.add("master", rows, captured if register >= day else register, [], delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
@@ -993,9 +1041,16 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                     folder.said[name] = {"new rows": 0, "reason": "left out" if left & set(names) else "no --present: nobody made it"}
             else:
                 make(folder, src, files, day, args)
-        manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{"number of shares still unknown": sorted(folder.said["shares"]["still different"])})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
-    return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["not read completely"] else 0
+        manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
+            "number of shares still unknown": sorted(folder.said["shares"]["still different"]),
+            "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
+    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["not read completely"] or manifest["too late for a list of its own"] else 0
+
+
+def suspect(frame: pd.DataFrame) -> list[str]:
+    """Stocks of which the capture itself says that something does not fit: they are used and named."""
+    return sorted(frame.loc[frame["quality_status"].eq("SUSPECT"), "symbol"])
 
 
 def remembered(place: Path, manifest: dict) -> tuple[pd.DataFrame, pd.Series]:
@@ -1190,21 +1245,18 @@ def share_windows(until: pd.Timestamp) -> list[tuple[str, str]]:
 
 
 def all_shares(client: HttpClient, stored: pd.DataFrame, until: pd.Timestamp) -> tuple[later.Reading, int]:
-    """(every entry of the share register up to a day, how many questions it took). A part that fails is asked for again, three times in all."""
+    """(every entry of the share register up to a day, how many questions it took). A part that fails is asked for once more."""
     windows, asked, parts = share_windows(until), [0], {}
 
     def part(window: tuple[str, str]) -> pd.DataFrame:
-        for n in range(TRIES):
-            try:
-                rows = share_capital.fetch_window(client, *window)
-            except DatacenterError as no:
-                print(f"{window[0]}: {no}", flush=True)
-                if n + 1 == TRIES:
-                    raise
-                time.sleep(AFTER_A_FAILURE)
-            else:
-                asked[0] += -(-len(rows) // PAGE_SIZE)
-                return rows
+        try:
+            rows = share_capital.fetch_window(client, *window)
+        except DatacenterError as no:
+            print(f"{window[0]}: {no}", flush=True)
+            time.sleep(AFTER_A_FAILURE)
+            rows = share_capital.fetch_window(client, *window)
+        asked[0] += -(-len(rows) // PAGE_SIZE)
+        return rows
 
     def again(gone: list[str]) -> pd.DataFrame:
         for window in {w for w in windows for x in gone if w[0] <= x.split(" ")[1] <= w[1]}:
@@ -1246,7 +1298,6 @@ def cmd_monthly(args) -> int:
         raise Refused("the two registers are read from their sites: --allow-network")
     data, about = args.data, {"until": str(until.date()), "began": in_china(now.floor("s")), "commit": gold._source_commit(), "tables": {}}
     src = Sources.newest(data, **{k: getattr(args, k) for k in ("shares", "industry", "lists", "reports", "delistings")}, forward=data)
-    HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PAUSE
     with new_folder(args.out) as work:
         for name, left in (("shares", args.only == "industry"), ("industry", args.only == "shares")):
             if left:
@@ -1254,11 +1305,11 @@ def cmd_monthly(args) -> int:
             begin, target = time.perf_counter(), work / WHOLE[name]
             try:
                 if name == "shares":
-                    reading, asked = all_shares(HttpClient(timeout=30, max_attempts=3, follow_redirects=False, max_bytes=MAX_PAGE_BYTES), pd.read_parquet(src.shares), until)
+                    reading, asked = all_shares(Careful({}), pd.read_parquet(src.shares), until)
                     table = reading.frame
                 else:
                     symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
-                    reading, books, table = all_industries(HttpClient(timeout=60, max_attempts=8, follow_redirects=False, max_bytes=industry_sw.MAX_FILE_BYTES), src.industry.parent / "_raw", symbols, until)
+                    reading, books, table = all_industries(Careful({}, 60, industry_sw.MAX_FILE_BYTES, HANDSHAKES), src.industry.parent / "_raw", symbols, until)
                     asked = len(books) + bool(reading.gone)
             except (DatacenterError, industry_sw.IndustrySourceError) as no:
                 reading, asked, table = later.Reading(pd.DataFrame(), f"not read: {no}"), None, pd.DataFrame()
@@ -1285,6 +1336,8 @@ def cmd_against(args) -> int:
     on = json.loads((args.on / "manifest.json").read_text(encoding="utf-8"))
     args.pretended_end, args.day = on["end of the registered files"], on["day"]
     raw, day = raw_tables(args), pd.Timestamp(on["day"])
+    if args.report and args.report.exists():
+        raise Refused(f"{args.report} exists; nothing is overwritten")
     if raw.end == END:
         raise Refused("only a folder with a pretended end has registered rows to compare with")
     raw = replace(raw, more=read_more(json.loads((args.on / "more.json").read_text())))
@@ -1371,6 +1424,10 @@ def cmd_evenings(args) -> int:
     if args.forward is None or not (args.allow_quarantined or "").strip():
         raise Refused("evenings needs --forward, the panel to compare with, and --allow-quarantined with the reason: it reads prices of a closed window")
     days = pd.DatetimeIndex(args.days)
+    if args.report is None or args.report.exists():
+        raise Refused("evenings needs --report, a new file: nothing is overwritten, and the record of the access goes beside it")
+    if hit := check_window(days[0], days[-1]):
+        log_access(hit, args.allow_quarantined.strip(), days[0].date(), days[-1].date(), log_path=args.report.resolve().with_suffix(".access.jsonl"))
     about = json.loads((args.before / forward.MANIFEST_FILE).read_text())
     right = json.loads((args.forward / forward.MANIFEST_FILE).read_text())
 
@@ -1413,8 +1470,7 @@ def cmd_evenings(args) -> int:
         stored = together(later.without(stored, made["again"], later.KEYS)[0], made["again"], rows)
         bars = pl.concat([bars, as_bars(pl.from_pandas(made["bars"][BARS]))])
     text = json.dumps(report, indent=1, ensure_ascii=False, default=str)
-    if args.report:
-        args.report.write_text(text, encoding="utf-8")
+    args.report.write_text(text, encoding="utf-8")
     print(text)
     return 0
 

@@ -261,7 +261,9 @@ class Before:
 
 
 def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, until: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(bars, evidence) of the capture, of A shares only; refuses one of another day, one that was not made between 15:30 and ``until``, and a stock with a bar that the evidence does not call traded."""
+    """(bars, evidence) of the capture, of A shares only; refuses one of another day, one that was not made between 15:30 and ``until``, and a stock with a bar that the evidence does not call traded.
+
+    A stock that was halted during the session has its bar. One that traded and whose volume the capture could not prove has none there: it counts as missing from the capture."""
     a_share = {s: identify(s).security_type == "A_share" for s in {*bars["symbol"], *evidence["symbol"]}}
     bars, evidence = (f[f["symbol"].map(a_share)].reset_index(drop=True) for f in (bars, evidence))
     for what, frame in (("bars", bars), ("evidence", evidence)):
@@ -269,9 +271,10 @@ def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, un
             raise ValueError(f"the {what} of the capture are not one row per stock of {day.date()}")
         if not moments(frame["available_at"]).between(day + CLOSED, until).all():
             raise ValueError(f"the capture of {day.date()} was not made between 15:30 and {until}: it does not count for the list of that evening")
-    if other := sorted(set(evidence.loc[evidence["trading_status"].eq("TRADED"), "symbol"]) ^ set(bars["symbol"])):
-        raise ValueError(f"traded in the evidence and not in the bars, or the other way round: {other[:5]}")
-    return bars, evidence
+    traded = evidence["trading_status"].isin(["TRADED", "TRADED_THEN_HALTED"])
+    if other := sorted(set(bars["symbol"]) - set(evidence.loc[traded, "symbol"])):
+        raise ValueError(f"in the bars, and the evidence does not call them traded: {other[:5]}")
+    return bars, evidence[~traded | evidence["symbol"].isin(bars["symbol"])].reset_index(drop=True)
 
 
 def last_prices(closes: pd.DataFrame, before: Before) -> pd.Series:
