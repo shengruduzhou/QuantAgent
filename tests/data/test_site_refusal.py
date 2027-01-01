@@ -181,7 +181,7 @@ def test_a_second_run_of_the_day_ends_with_the_same_code_and_asks_nothing(monkey
     monkeypatch.setattr(sys, "argv", ["x", "crawl", "--cache", str(tmp_path), "--start", "2026-12-01", "--end", "2026-12-31"])
     monkeypatch.setenv("CNINFO_CALLER", "morning")
     assert [st30.main(), st30.main()] == [77, 77] and len(site.asked) == 1
-    said = capsys.readouterr().err.splitlines()
+    said = [line for line in capsys.readouterr().err.splitlines() if "begins anew" not in line]      # the door's first state
     assert len(said) == 2 and all(operations_health._REFUSAL.search(line) for line in said)      # the workstation counts both
 
 

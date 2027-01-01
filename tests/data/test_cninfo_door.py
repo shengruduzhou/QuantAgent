@@ -31,6 +31,7 @@ from quantagent.data.crawler.http_client import CrawlerHttpClient, HttpResponse
 from scripts import u0_notice_index as notice_index
 from scripts import u0_quality_features as quality
 from scripts import u0_st_announcements as st30
+from services.quant_api.services import operations_health
 
 REPO = Path(__file__).resolve().parents[2]
 REAL_FOLDER = door.folder                      # conftest gives every test a folder of its own
@@ -231,7 +232,7 @@ def test_the_next_day_one_request_finds_out_and_the_others_wait_for_its_answer(c
     second = Site(200)
 
     def first():
-        with pytest.raises(door.NotNow, match="another request is finding out"):
+        with pytest.raises(door.NotNow, match="is finding out"):
             door.ask(second)
         return response(555)
 
@@ -267,7 +268,9 @@ def test_a_request_that_never_comes_back_is_forgotten(clock, as_morning):
         door.ask(Site(555))
     clock.until(31, 6)
     assert door._take_turn("morning") is True             # and its process is killed
-    assert "finding out" in door.why_not()
+    with pytest.raises(door.NotNow, match="finding out") as stopped:
+        door.ask(Site(200))
+    assert not stopped.value.refused and not operations_health._REFUSAL.search(str(stopped.value))     # 75, and the chain tries again
     clock.now += door.ANSWER_WITHIN
     door.ask(Site(200))
 
@@ -295,6 +298,47 @@ def test_bulk_goes_on_only_after_a_person_has_looked(clock, as_morning):
     assert state()["refused"] is None and "removed by hand" in door.why_not()
     door.marker().unlink()
     door.ask(Site(200))
+
+
+@pytest.mark.parametrize("left", ["", "[]", "null", None])
+def test_a_lost_state_is_said_and_shown(clock, as_morning, capsys, left):
+    as_morning(True)
+    with pytest.raises(door.Refused):
+        door.ask(Site(555))
+    path = door.folder() / "cninfo_door.json"
+    path.write_text(left) if left is not None else path.unlink()
+    capsys.readouterr()
+    door.ask(Site(200))
+    assert "begins anew" in capsys.readouterr().err
+    door.ask(Site(200))
+    door.main(["status"])
+    said = capsys.readouterr()
+    assert said.err == "" and json.loads(said.out)["begun_anew"] == "2026-12-30T06:00:00+09:00"
+
+
+def test_a_clock_set_back_does_not_end_a_refusal_and_does_not_hold_it_for_weeks(clock, as_morning):
+    as_morning(True)
+    clock.now += 40 * 86400
+    with pytest.raises(door.Refused):
+        door.ask(Site(555))
+    clock.now -= 40 * 86400
+    with pytest.raises(door.NotNow, match="nobody asks again before 2026-12-31"):
+        door.ask(Site(200))
+    clock.until(31, 6)
+    door.ask(Site(200))
+
+
+def test_a_refusal_that_cannot_be_written_down_is_a_refusal_all_the_same(clock, monkeypatch, capsys):
+    real = door._told
+
+    def full(status, finding_out):
+        monkeypatch.setattr(door.os, "replace", lambda *_: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        real(status, finding_out)
+
+    monkeypatch.setattr(door, "_told", full)
+    with pytest.raises(door.Refused, match="HTTP 555"):
+        door.ask(Site(555))
+    assert "could not be written down" in capsys.readouterr().err
 
 
 def test_a_record_that_is_there_is_not_written_over(clock):

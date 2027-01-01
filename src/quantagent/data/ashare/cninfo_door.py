@@ -95,14 +95,17 @@ def _state() -> Iterator[dict[str, Any]]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        text = path.read_text() if path.exists() else "{}"
+        text = path.read_text() if path.exists() else None
         try:
-            state = json.loads(text)
+            state = json.loads(text or "")
             if not isinstance(state, dict):
                 raise ValueError("not a state")
-        except ValueError:                       # half written in a power cut: kept aside, and begun anew
-            path.replace(path.with_suffix(f".unreadable-{time.time():.0f}"))
-            state = {}
+        except ValueError:                       # never written, deleted, or half written in a power cut (kept aside)
+            if text is not None:
+                path.replace(path.with_suffix(f".unreadable-{time.time():.0f}"))
+            state = {"begun_anew": _when(time.time())}
+            print(f"cninfo_door: {path} {'could not be read' if text is not None else 'was not there'} and begins anew: what was counted today "
+                  "and a refusal of today, if there was one, are not known", file=sys.stderr, flush=True)
         for name, empty in (("last", 0.0), ("morning", 0.0), ("refused", None), ("days", {})):
             state.setdefault(name, empty)
         yield state
@@ -125,10 +128,11 @@ def _closed(state: dict, who: str, now: float) -> NotNow | None:
     day, tomorrow = _when(now)[:10], _when(now + timedelta(days=1).total_seconds())[:10]
     if held := state["refused"]:
         said = f"cninfo refused this machine at {held['at']}, HTTPError: {held['status']}"
-        if held["at"][:10] == day:
+        if held["at"][:10] >= day:               # a later day: the clock was set back since
             return NotNow(f"{said}; nobody asks again before {tomorrow}", refused=True)
         if 0 <= now - held.get("asking", 0) < ANSWER_WITHIN:
-            return NotNow(f"{said}; another request is finding out whether that is over", refused=True)
+            return NotNow(f"a request of less than {ANSWER_WITHIN / 60:.0f} minutes ago is finding out whether the refusal of {held['at']} "
+                          "is over; ask again after that", refused=False)
     if who == "other" and (known := refusal(marker())):
         return NotNow(f"cninfo refused this machine at {known.get('at')} ({known.get('reason')}); only the morning chain asks it until "
                       f"{marker()} has been looked at and removed by hand", refused=True)
@@ -146,14 +150,15 @@ def _take_turn(who: str) -> bool:
     while True:
         with _state() as state:
             now = time.time()
-            if closed := _closed(state, who, now):
-                raise closed
             for name in ("last", "morning"):     # the clock was set back: as if it had been now, and not for ever
                 state[name] = min(state[name], now)
+            if state["refused"]:
+                state["refused"]["at"] = min(state["refused"]["at"], _when(now))
+            closed = _closed(state, who, now)
             wait = state["last"] + SECONDS - now
             if who == "other" and state["morning"]:
                 wait = max(wait, state["morning"] + MORNING_GOES_FIRST - now)
-            if wait <= 0:
+            if not closed and wait <= 0:
                 state["last"] = now
                 if who == "morning":
                     state["morning"] = now
@@ -161,6 +166,8 @@ def _take_turn(who: str) -> bool:
                 if state["refused"]:
                     state["refused"]["asking"] = now
                 return bool(state["refused"])
+        if closed:
+            raise closed
         time.sleep(wait)
 
 
@@ -193,7 +200,10 @@ def ask(send: Callable[..., Any], *args: Any, **how: Any) -> Any:
         answer = send(*args, **how)
         status = answer.status_code
     finally:
-        _told(status, finding_out)
+        try:
+            _told(status, finding_out)
+        except OSError as error:                 # a full disk: the answer counts for this program all the same
+            print(f"cninfo_door: the answer {status} could not be written down: {error}", file=sys.stderr, flush=True)
     if status in REFUSALS:
         raise Refused(status)
     return answer
@@ -237,7 +247,7 @@ def allow(number: int, reason: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("status")
+    sub.add_parser("status", help="the marker, the state, today's counts and who may ask; asks nothing")
     more = sub.add_parser("allow")
     more.add_argument("--requests", type=int, required=True, help="how many the others may send today in all")
     more.add_argument("--reason", required=True)
@@ -246,8 +256,10 @@ def main(argv: list[str] | None = None) -> int:
         allow(args.requests, args.reason)
     with _state() as state:
         now = time.time()
-        print(json.dumps({"state": str(folder() / "cninfo_door.json"), "refused": state["refused"], "today": state["days"].get(_when(now)[:10]),
-                          "limits": LIMITS, "closed": {who: str(why) if (why := _closed(state, who, now)) else None for who in LIMITS}},
+        print(json.dumps({"state": str(folder() / "cninfo_door.json"), "begun_anew": state.get("begun_anew"), "refused": state["refused"],
+                          "marker": {"path": str(marker()), "says": refusal(marker())}, "today": state["days"].get(_when(now)[:10]),
+                          "limits": {who: _limit(state, who, now) for who in LIMITS},
+                          "may_ask": {who: str(_closed(state, who, now) or "yes") for who in LIMITS}},
                          ensure_ascii=False, indent=1))
     return 0
 
