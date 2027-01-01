@@ -7,7 +7,7 @@
            manifest.refused.json with what differs, the program ends with 1, and nothing scores with that model
   inputs   --day 2025-08-29 (--model KEPT | --study FOLDER --year 2025) --out NEW
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
-           the other, each in a process of its own; one that has finished is not run again after a stop
+           the other, each in a process of its own; one that has finished is not run again after a stop if its raw files and its code are still the same
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
@@ -19,6 +19,7 @@ Days after 2025-08-29 are refused until the owner has decided (configs/hybrid_ev
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gc
 import json
 import os
@@ -26,7 +27,8 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -48,7 +50,7 @@ from quantagent.research.alpha_steps import TRAINING_FROM  # noqa: E402
 from scripts import u0_company_items as company  # noqa: E402
 from scripts import u0_library_cuts as cuts  # noqa: E402
 from scripts import u0_published_items as published  # noqa: E402
-from scripts.u0_cut_days import aside, code_files, usage, write_json  # noqa: E402
+from scripts.u0_cut_days import aside, code_files, unchanged, usage, write_json  # noqa: E402
 
 first, read_json, instead = runner.first, runner.read_json, runner.instead
 DECISION = REPO / "configs/hybrid_evening.json"
@@ -58,6 +60,25 @@ REFUSED = "manifest.refused.json"
 
 def raw_tables(more: Mapping[str, Sequence[Path]] | None = None) -> evening.Raw:
     return evening.Raw(first.DATA, first.FLOWS, first.CALENDAR, read_json(DECISION), more or {})
+
+
+@contextmanager
+def alone(out: Path) -> Iterator[None]:
+    """One program at a time writes ``out``: they would share its unfinished folder. The lock goes with the process, however that ends."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    path = out.with_name(f".{out.name}.lock")
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ours = path.stat().st_ino == os.fstat(lock.fileno()).st_ino                     # the one before us may just have taken the file away
+        except OSError:
+            ours = False
+        if not ours:
+            raise SystemExit(f"another run is writing {out}")
+        try:
+            yield
+        finally:
+            path.unlink()
 
 
 # -- the builders of one evening ---------------------------------------------------------------------------
@@ -147,17 +168,32 @@ PARTS: dict[str, tuple[Callable, Callable]] = {
 
 
 def cmd_part(args: argparse.Namespace) -> None:
-    """One builder, in a process of its own, which gives its memory back."""
+    """One builder, in a process of its own, which gives its memory back. Its raw files and its code are looked at before and after."""
     started, raw, day = time.perf_counter(), raw_tables(), pd.Timestamp(args.day)
     evening.may_read(day, raw.decision)
     build, registered = PARTS[args.name]
-    before = registered(raw)
+    before, code = registered(raw), code_files()
     with aside(args.out / f"work_{args.name}") as work:
         found = build(raw, day, work)
+    code = unchanged(before, lambda: registered(raw), code)
     found.to_parquet(args.out / f"{args.name}.parquet", index=False)
-    write_json(args.out / f"{args.name}.json", {"day": str(day.date()), "stocks": len(found), "columns": len(found.columns) - 2, "sha256": hash_file(args.out / f"{args.name}.parquet"), "inputs": before, "code": code_files(),
+    write_json(args.out / f"{args.name}.json", {"day": str(day.date()), "stocks": len(found), "columns": len(found.columns) - 2, "sha256": hash_file(args.out / f"{args.name}.parquet"), "inputs": before, "code": code,
                                                 "runtime": usage(started)})
     print(args.name, found.shape, usage(started), flush=True)
+
+
+def may_be_taken_over(work: Path, name: str, raw: evening.Raw, day: pd.Timestamp) -> bool:
+    """Whether a part that lies there finished is what its builder would give now: of this day, as it was left, from the same raw files and by the same code."""
+    if not (work / f"{name}.json").exists():
+        return False
+    said = read_json(work / f"{name}.json")
+    code = said.get("code") or {}
+    wrong = [what for what, same in (("day", said.get("day") == str(day.date())), ("values", said.get("sha256") == hash_file(work / f"{name}.parquet")),
+                                     ("code", bool(code) and all((REPO / file).is_file() and hash_file(REPO / file) == digest for file, digest in code.items())),
+                                     ("raw files", bool(said.get("inputs")) and said["inputs"] == PARTS[name][1](raw))) if not same]
+    if wrong:
+        print(f"the finished part {name} in {work} is made anew: {', '.join(wrong)} not those of now", flush=True)
+    return not wrong
 
 
 def formulas(study: Path, year: int, first_round: Path | None) -> list[str]:
@@ -192,9 +228,10 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     work = args.out.with_name(f"{args.out.name}.unfinished")
-    work.mkdir(parents=True, exist_ok=True)
+    work.mkdir(exist_ok=True)
     for name in PARTS:
-        if not (work / f"{name}.json").exists():
+        if not may_be_taken_over(work, name, raw, day):
+            (work / f"{name}.json").unlink(missing_ok=True)
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work)], check=True)
     parts = {name: read_json(work / f"{name}.json") for name in PARTS}
     if other := [name for name, one in parts.items() if one["day"] != str(day.date()) or one["sha256"] != hash_file(work / f"{name}.parquet")]:
@@ -377,7 +414,8 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("score --study needs --first")
     args.device = args.device or ("cuda" if args.command in ("keep", "score") else "cpu")
     try:
-        {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "score": cmd_score, "part": cmd_part}[args.command](args)
+        with alone(args.inputs if args.command == "compare" else args.out / args.name if args.command == "part" else args.out):
+            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "score": cmd_score, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
         raise SystemExit(f"REFUSED: {why}") from None
 

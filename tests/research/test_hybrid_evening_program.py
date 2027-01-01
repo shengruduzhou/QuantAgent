@@ -142,7 +142,8 @@ def evening_of(study, monkeypatch):
         x = pd.DataFrame({"symbol": store.symbols, **{n: v[:, -1] for n, v in table.values[group].items()}, **({program.QUARTER: table.quarter[:, -1]} if name == "company" else {})})
         x.to_parquet(work / f"{name}.parquet", index=False)
     for name in program.PARTS:
-        keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet")})
+        keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet"), "inputs": {"raw": name}, "code": {"scripts/hybrid_evening.py": hash_file(Path(program.__file__))}})
+    monkeypatch.setattr(program, "PARTS", {name: (None, lambda raw, name=name: {"raw": name}) for name in program.PARTS})
     raw, stored = s.tmp / "a raw file", s.tmp / "stored 乙"
     raw.write_text("x")
     stored.mkdir()
@@ -298,17 +299,48 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
     for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
         with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
             program.main(command)
-    assert not (study.tmp / "day").exists() and not list(study.tmp.glob("*unfinished*"))
+    assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
 
 
-def test_a_part_of_another_day_is_not_taken(study, monkeypatch):
-    work = study.tmp / "day.unfinished"
-    work.mkdir()
-    for name in program.PARTS:
-        (work / f"{name}.parquet").write_text(name)
-        keep_json(work / f"{name}.json", {"day": "2020-01-02", "sha256": hash_file(work / f"{name}.parquet")})
-    with pytest.raises(SystemExit, match="of another day"):
-        program.main(["inputs", "--day", "2020-01-03", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")])
+@pytest.mark.parametrize("what", ["nothing", "day", "values", "code", "code that is gone", "no code", "raw files"])
+def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evening_of, monkeypatch, what):
+    s, ran = evening_of, []
+    work = s.tmp / "day.unfinished"
+    path = work / "published.json"
+    said = program.read_json(path)
+    now = (work / "published.parquet").read_bytes()
+
+    def again(command, check):                                                                                      # the builder in its own process
+        ran.append(command[command.index("--name") + 1])
+        assert not path.exists()
+        (work / "published.parquet").write_bytes(now)
+        keep_json(path, said)
+
+    monkeypatch.setattr(program.subprocess, "run", again)
+    if what == "values":
+        (work / "published.parquet").write_bytes(b"another")
+    else:
+        keep_json(path, said | {"nothing": {}, "day": {"day": "2019-01-04"}, "code": {"code": {"scripts/hybrid_evening.py": "0"}}, "code that is gone": {"code": {"scripts/gone.py": "0"}}, "no code": {"code": {}}, "raw files": {"inputs": {"raw": "0"}}}[what])
+    s.build()
+    assert ran == ([] if what == "nothing" else ["published"]) and (s.out / "inputs.npz").exists()
+
+
+def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypatch):
+    hashes = iter([{"a": "1"}, {"a": "2"}])
+    monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes))})
+    with pytest.raises(SystemExit, match="an input changed during the run"):
+        program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path)])
+    assert [p.name for p in tmp_path.iterdir()] == []
+
+
+def test_two_runs_do_not_write_one_folder(evening_of):
+    s = evening_of
+    with program.alone(s.out):
+        with pytest.raises(SystemExit, match="another run is writing"):
+            s.build()
+        assert (s.tmp / "day.unfinished/library.json").exists()
+    s.build()
+    assert (s.out / "manifest.json").exists() and not list(s.tmp.glob(".*.lock"))
 
 
 def test_the_formulas_come_from_the_file_that_the_study_pinned(tmp_path):
