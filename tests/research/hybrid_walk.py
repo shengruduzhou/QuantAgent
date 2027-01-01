@@ -154,6 +154,8 @@ def market(runner) -> None:
 
 def tables(runner) -> None:
     """甲, 乙 and 丁 with their gates, the proofs of control 3 and the file that names all of them. It wants the store of the first round, for what counts as coverage."""
+    import alpha_c37_item_gates
+
     from quantagent.factors import company_items, published_items
     from quantagent.research import hybrid_inputs as inputs
     from tests.research import hybrid_world
@@ -201,6 +203,15 @@ def tables(runner) -> None:
     saved("u0/published_items_walk/manifest.json", {"extra": {"file_sha256": {path.name: first.hash_file(path) for path in sorted(own.iterdir())}, "inputs": {}}})
     written(hybrid_world.reports(symbols, days).assign(same_number_quarters_ago=pd.array([pd.NA] * len(hybrid_world.reports(symbols, days)), "Int64")), data / "u0/made_up/holders.parquet")
     evidence = saved("u0/made_up/evidence.json", {"table": {"sha256": of("u0/made_up/holders.parquet")["sha256"]}, "items": {name: {"passed": True} for name in inputs.HOLDERS}})["file"]
+    beside, right = "u0/made_up/notices", {"passes": True, "precision": 1.0, "recall": 1.0}                           # the files of the builder of the notices, and the reading of their classes
+    written(hybrid_world.notices(symbols, days, rows=40_000).rename(columns={"symbol": "master_symbol"}), data / f"{beside}/notices.parquet")
+    notices, status = of(f"{beside}/notices.parquet"), dict.fromkeys(runner.files.NOTICE_GATES, "PASS")
+    saved(f"{beside}/notices.manifest.json", {"content_sha256": notices["sha256"], "partial": False})
+    built, vendor = saved(f"{beside}/gates.json", {"gates": {name: {"status": one} for name, one in status.items()}}), saved(f"{beside}/vendor_check.json", {"table_sha256": notices["sha256"]})
+    verdict = saved(f"{beside}/verdict.json", {"verdict": "PASS", "status": status, "gates_sha256": built["sha256"], "vendor_check_sha256": vendor["sha256"]})
+    classes = saved("u0/made_up/classes.json", {"table_sha256": notices["sha256"], "classes": {name: right for own in runner.files.NOTICE_CLASSES.values() for name in own}})
+    alpha_c37_item_gates.main(["notices", "--table", notices["file"], "--classes", classes["file"], "--out", str(data / "u0/made_up/notice_evidence.json")])
+    evidence = dict.fromkeys(inputs.HOLDERS, evidence) | dict.fromkeys(inputs.NOTICES, "u0/made_up/notice_evidence.json")
     rows = pd.DataFrame([(symbols[k], days[2000 + 100 * k], 2.0, 1.5, "second") for k in range(12)], columns=list(runner.hybrid_after.STEP_COLUMNS))
     path, manifest = (data / one for one in runner.STEPS_DIFFER.values())
     written(rows, path)
@@ -243,8 +254,8 @@ def tables(runner) -> None:
                                                  "inputs": {path: first.hash_file(data / path) for path in company_items.READ_AGAIN}, "outputs": {path: first.hash_file(data / path) for path in outputs},
                                                  "code": {builder: runner.file_at(commit, builder)}, "values": {"file": f"{which}.parquet", "sha256": first.hash_file(data / f"u0/made_up/{which}.parquet")}})
         proofs[which] = {"file": f"u0/made_up/proof_{which}.json", "commit": commit}
-    items = {name: {"on": name in inputs.HOLDERS, "why": "as in the study", "evidence": evidence if name in inputs.HOLDERS else None} for name in inputs.GATED}
-    runner.keep_json(runner.TAKES_PART, {"tables": named, "gates": {which: of(f"u0/made_up/gates_{which}.json") for which in ("company", "published")}, "proofs": proofs, "files": {"holders": of("u0/made_up/holders.parquet")}, "items": items})
+    items = {name: {"on": name in evidence, "why": "as the study would have it with the notices", "evidence": evidence.get(name)} for name in inputs.GATED}
+    runner.keep_json(runner.TAKES_PART, {"tables": named, "gates": {which: of(f"u0/made_up/gates_{which}.json") for which in ("company", "published")} | {"notices": verdict, "notice classes": classes}, "proofs": proofs, "files": {"holders": of("u0/made_up/holders.parquet"), "notices": notices}, "items": items})
     print("left out for their coverage:", few)
 
 
