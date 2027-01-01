@@ -662,8 +662,8 @@ def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(wo
     monkeypatch.setitem(sys.modules, "u0_eod_snapshot", SimpleNamespace(load_published=published, _ledger=lambda: ([{"passed": True, "convention": {"STAR": "a"}}], 0)))
     monkeypatch.setattr(program, "align_to_tickflow", lambda frame, hours: frame)
     given = args_of(world, "evenings", before=earlier, forward=place, days=[str(FIRST.date()), str(SECOND.date())], report=world.out / "counts.json", allow_quarantined="prices only")
-    window = program.check_window("2025-09-01", "2025-09-02")
-    monkeypatch.setattr(program, "check_window", lambda first, last: window if (first, last) == (FIRST, SECOND) else None)                      # as if these days were closed ones
+    windows = [program.replace(program.load_windows()[0][0], start=D(a), end=D(b)) for a, b in (("2025-06-06", "2025-06-30"), ("2025-06-07", "2025-06-30"))]                      # as if the second day were a closed one
+    monkeypatch.setattr(program, "load_windows", lambda: (windows, None))
     assert program.cmd_evenings(given) == 0
     record, = (json.loads(line) for line in (world.out / "counts.access.jsonl").read_text().splitlines())                                       # beside the report, not in the register of the repository
     assert record["reason"] == "prices only" and record["requested_window"] == ["2025-06-05", "2025-06-06"]

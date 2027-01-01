@@ -62,7 +62,7 @@ from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_EMPTY, RETRY_EN
 from quantagent.data.ashare.panel_states import LIMIT_EXCEPTIONS  # noqa: E402
 from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps  # noqa: E402
 from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E402
-from quantagent.backtest.quarantine import check_window, log_access  # noqa: E402
+from quantagent.backtest.quarantine import load_windows, log_access  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
@@ -1434,7 +1434,7 @@ def cmd_evenings(args) -> int:
     days = pd.DatetimeIndex(args.days)
     if args.report is None or args.report.exists():
         raise Refused("evenings needs --report, a new file: nothing is overwritten, and the record of the access goes beside it")
-    if hit := check_window(days[0], days[-1]):
+    for hit in (w for w in load_windows()[0] if days[0] <= w.end and days[-1] >= w.start):                  # a record, no guard: the reason was asked for above
         log_access(hit, args.allow_quarantined.strip(), days[0].date(), days[-1].date(), log_path=args.report.resolve().with_suffix(".access.jsonl"))
     about = json.loads((args.before / forward.MANIFEST_FILE).read_text())
     right = json.loads((args.forward / forward.MANIFEST_FILE).read_text())
