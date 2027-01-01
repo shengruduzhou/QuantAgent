@@ -68,6 +68,15 @@ def cut_bars(sources: Sequence[Path], target: Path, moment: pd.Timestamp) -> Non
                 writer.write_batch(batch.filter(pa.array(cuts.known(batch.column("available_at"), moment))).cast(writer.schema))
 
 
+def bars_as_registered(u0: Path) -> dict[str, str]:
+    """sha256 of the four files that the values of the library come from, which must be the registered ones. The panel's other inputs give states only, and the daily jobs rewrite some of them."""
+    registered = json.loads(cuts.gold.REGISTERED_INPUTS.read_text(encoding="utf-8"))["sha256"]
+    found = {name: hash_file(u0 / cuts.gold.INPUT_FILES[name]) for name in cuts.CUT_FILES}
+    if other := [name for name, digest in found.items() if digest != registered[name]]:
+        raise SystemExit(f"not the registered inputs of the panel: {other}")
+    return {f"u0/{cuts.gold.INPUT_FILES[name]}": digest for name, digest in found.items()}
+
+
 def library_part(u0: Path, day: pd.Timestamp, work: Path, more: Sequence[Path] = ()) -> pd.DataFrame:
     """The 158 factors of every stock with a row on ``day``, by their builders, from raw bars, turnovers, factors and master that hold only what was known at 22:00 of it.
     Whole histories, as the builders want them; of the values only those of the day are kept, so the disk never holds the two families."""
@@ -129,7 +138,7 @@ def published_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
 QUARTER, WORKERS = "quarter of the newest report", 6
 #: of each part its builder, and what says that the raw files are the registered ones
 PARTS: dict[str, tuple[Callable, Callable]] = {
-    "library": (lambda raw, day, work: library_part(raw.data / "u0", day, work, raw.rest("bars")), lambda raw: {x["path"]: x["sha256"] for x in cuts.gold.registered_inputs(raw.data / "u0").values()}),
+    "library": (lambda raw, day, work: library_part(raw.data / "u0", day, work, raw.rest("bars")), lambda raw: bars_as_registered(raw.data / "u0")),
     "company": (lambda raw, day, work: company_part(raw, day), lambda raw: company.inputs(raw.data)),
     "published": (lambda raw, day, work: published_part(raw, day), lambda raw: published.pinned(raw.data))}
 

@@ -24,6 +24,7 @@ from tests.factors import test_company_items as companies  # noqa: E402
 from tests.factors import test_published_items as measures  # noqa: E402
 from tests.factors.test_library_cuts import data, ready  # noqa: E402, F401
 from tests.research import hybrid_world as world  # noqa: E402
+from tests.test_label_end_dates import register_inputs  # noqa: E402
 from tests.research.test_alpha_c37_runner import built, small  # noqa: E402, F401
 
 company_world, measure_files, measure_world, measures_built = companies.world, measures.files, measures.world, measures.built
@@ -52,6 +53,18 @@ def test_bars_that_go_on_in_another_file_give_the_same_library(ready, tmp_path):
     found = program.library_part(tmp_path / "u0", day, tmp_path / "work", [tmp_path / "later.parquet"])
     (tmp_path / "again").mkdir()
     pd.testing.assert_frame_equal(found, program.library_part(ready / "u0", day, tmp_path / "again"), check_exact=True)
+
+
+def test_only_the_files_behind_the_values_must_be_the_registered_ones(ready, tmp_path, monkeypatch):  # noqa: F811
+    """A daily job rewrites the notices of delistings, which give states and no value."""
+    shutil.copytree(ready / "u0", tmp_path / "u0")
+    register_inputs(tmp_path / "u0", monkeypatch)
+    names = program.cuts.gold.INPUT_FILES
+    (tmp_path / "u0" / names["delisting_notices"]).write_bytes(b"another")
+    assert set(program.bars_as_registered(tmp_path / "u0")) == {f"u0/{names[name]}" for name in program.cuts.CUT_FILES}
+    (tmp_path / "u0" / names["adjust_factors"]).write_bytes(b"another")
+    with pytest.raises(SystemExit, match="adjust_factors"):
+        program.bars_as_registered(tmp_path / "u0")
 
 
 @pytest.fixture(scope="module", name="world_of_companies")
