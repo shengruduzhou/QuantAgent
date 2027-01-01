@@ -7,6 +7,7 @@ from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from quantagent.data.ashare import cninfo_door
 from quantagent.data.crawler.canonicalize import url_host
 from quantagent.data.crawler.config import CrawlerConfig
 from quantagent.data.crawler.metrics import CrawlerMetrics
@@ -54,6 +55,8 @@ class CrawlerHttpClient:
             headers["If-None-Match"] = etag
         if last_modified:
             headers["If-Modified-Since"] = last_modified
+        if url_host(url) in cninfo_door.HOSTS:       # its own pace, and after a refusal no second try and no proxy
+            return cninfo_door.ask(self._request_once, url, headers, None)
         proxy = self.proxy_provider.get_proxy()
         last_response: HttpResponse | None = None
         for attempt in range(self.config.max_retries + 1):

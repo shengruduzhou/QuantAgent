@@ -10,7 +10,9 @@ a network failure. This module centralises:
   a caller could mistake for "this security has no history".
 
 ``FetchOutcome`` is the only thing adapters return upward, so provenance and the
-retry classification are always carried with the payload.
+retry classification are always carried with the payload. The one exception is
+cninfo: a refusal, and a request its door does not let through, are raised
+(``cninfo_door``), because nothing may go on as after a failed page.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 import requests
+
+from quantagent.data.ashare import cninfo_door
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -54,11 +58,8 @@ HOST_MIN_INTERVAL: dict[str, float] = {
     "web.archive.org": 2.5,
     "www.cffex.com.cn": 1.0,
     "www.csindex.com.cn": 1.0,
-    # Measured 2026-12-22/23 from this host, with no throttling observed: cninfo
-    # answered 15 announcement queries/s, Sina's statement endpoint 6 real payloads/s
-    # (~2 MB each, ~170 kB gzipped). Paced well below both.
-    "www.cninfo.com.cn": 0.25,
-    "static.cninfo.com.cn": 0.25,
+    # Sina's statement endpoint answered 6 real payloads/s on 2026-12-22/23 (~2 MB each, ~170 kB gzipped);
+    # paced well below. cninfo is not in this table: cninfo_door has its pace, for all processes together.
     "quotes.sina.cn": 0.25,
     "reportapi.eastmoney.com": 0.5,
 }
@@ -179,13 +180,16 @@ class HttpClient:
                  headers: Mapping[str, str] | None = None,
                  encoding: str | None = None) -> FetchOutcome:
         host = urlparse(url).netloc
+        at_cninfo = urlparse(url).hostname in cninfo_door.HOSTS
         started = time.monotonic()
         last_error: str | None = None
         status: int | None = None
         for attempt in range(1, self.max_attempts + 1):
-            self.rate_limit_waits += _PACER.wait(host)
+            if not at_cninfo:
+                self.rate_limit_waits += _PACER.wait(host)
             try:
-                resp = self._send(method, url, params, data, dict(headers or {}))
+                sent = (method, url, params, data, dict(headers or {}))
+                resp = cninfo_door.ask(self._send, *sent) if at_cninfo else self._send(*sent)
                 status = resp.status_code
                 if encoding:
                     resp.encoding = encoding

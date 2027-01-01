@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from tests import repo_write_guard
 
 #: Variables the shipped `.env` injects that must not reach a test run. They are
@@ -94,3 +96,23 @@ def pytest_sessionfinish(session, exitstatus) -> None:
             for line in found:
                 reporter.write_line(line)
         session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def _a_cninfo_door_of_its_own(monkeypatch, tmp_path_factory):
+    """Every test finds cninfo's door open and without its pace; the folder is made only when a test uses it.
+
+    One shared state would let a test with a refusal close the door for all that follow.
+    """
+    from quantagent.data.ashare import cninfo_door
+
+    made: list = []
+
+    def folder():
+        if not made:
+            made.append(tmp_path_factory.mktemp("cninfo_door"))
+        return made[0]
+
+    monkeypatch.setattr(cninfo_door, "folder", folder)
+    monkeypatch.setattr(cninfo_door, "SECONDS", 0.0)
+    monkeypatch.delenv(cninfo_door.CALLER, raising=False)
