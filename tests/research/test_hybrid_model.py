@@ -71,8 +71,6 @@ def test_the_first_round_comes_out_again(made):
         model.as_the_first_round(store, 2019, TEXTS[:1], before, "cpu")
 
 
-
-
 def test_the_first_round_comes_out_again_whatever_the_width_of_its_arrays_does(made, monkeypatch):
     """Its inputs end with its last 5-day label, three signals after the last with a target. On the card ``zscore`` rounds otherwise in arrays that end elsewhere; a processor
     does not at so small a difference, so here the formulas are made to depend on the end of the arrays."""
