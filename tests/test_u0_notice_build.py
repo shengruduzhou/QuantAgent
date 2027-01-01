@@ -144,14 +144,58 @@ def test_a_known_time_after_the_documents_date_and_an_unlisted_filler_fail(tmp_p
     assert got["unlisted_heaps"][0]["time"] == "18:00:05"
 
 
+def delisted_case(notices, codes, listed, windows=("sz_201812", "sz_201901")):
+    """notices: (code, master symbol, company id, date); codes: (symbol, delisting date); listed: master rows."""
+    index = pd.DataFrame(notices, columns=["sec_code", "master_symbol", "org_id", "dated"])
+    index["dated"] = pd.to_datetime(index["dated"])
+    delisted = pd.DataFrame(codes, columns=["symbol", "delisting_date"])
+    delisted["delisting_date"] = pd.to_datetime(delisted["delisting_date"])
+    master = pd.DataFrame(listed, columns=["symbol", "listing_date", "delisting_date"])
+    for column in ("listing_date", "delisting_date"):
+        master[column] = pd.to_datetime(master[column])
+    return ni.gate_delisted(index, delisted, dict.fromkeys(windows, {}), master)
+
+
 def test_delisted_companies_need_a_notice_in_their_last_month():
-    index = pd.DataFrame({"master_symbol": ["000001.SZ", "000002.SZ"],
-                          "dated": pd.to_datetime(["2019-01-20", "2018-10-01"])})
-    delisted = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "000003.SZ"],
-                             "delisting_date": pd.to_datetime(["2019-01-25", "2019-01-25", "2020-05-01"])})
-    got = ni.gate_delisted(index, delisted, {"sz_201812": {}, "sz_201901": {}})
+    got = delisted_case([("000001", "000001.SZ", "a", "2019-01-20"), ("000002", "000002.SZ", "b", "2018-10-01")],
+                        [("000001.SZ", "2019-01-25"), ("000002.SZ", "2019-01-25"), ("000003.SZ", "2020-05-01")],
+                        [("000001.SZ", "1991-01-01", "2019-01-25"), ("000002.SZ", "1991-01-01", "2019-01-25"),
+                         ("000003.SZ", "1991-01-01", "2020-05-01")])
     assert got["status"] == "FAIL" and got["judged"] == 2 and got["months_not_yet_downloaded"] == 1
-    assert [x["symbol"] for x in got["not_covered"]] == ["000002.SZ"]
+    assert [x["codes"] for x in got["not_covered"]] == [["000002.SZ"]]
+
+
+def test_two_delisted_codes_of_one_company_are_one_company():
+    got = delisted_case([("000018", "000018.SZ", "a", "2019-01-20"), ("200018", "200018.SZ", "a", "2018-10-01")],
+                        [("000018.SZ", "2019-01-25"), ("200018.SZ", "2019-01-25")],
+                        [("000018.SZ", "1992-01-01", "2019-01-25"), ("200018.SZ", "1992-01-01", "2019-01-25")])
+    assert (got["status"], got["companies"], got["judged"]) == ("PASS", 1, 1)
+    assert got["by_code"]["judged"] == 2 and got["by_code"]["covered_share"] == 0.5
+
+
+def test_a_changed_code_and_a_b_share_whose_a_share_goes_on_are_not_delisted():
+    got = delisted_case(
+        [("000022", "000022.SZ", "c", "2018-12-01"), ("001872", "001872.SZ", "c", "2019-01-20"),
+         ("200002", "200002.SZ", "v", "2018-10-01"), ("000002", "000002.SZ", "v", "2019-01-20"),
+         ("000005", "000005.SZ", "z", "2019-01-24")],
+        [("000022.SZ", "2018-12-25"), ("200002.SZ", "2019-01-25"), ("000005.SZ", "2019-01-25")],
+        [("000022.SZ", "1993-01-01", "2018-12-25"), ("001872.SZ", "2018-12-26", None),
+         ("200002.SZ", "1993-01-01", "2019-01-25"), ("000002.SZ", "1991-01-01", None),
+         ("000005.SZ", "1991-01-01", "2019-01-25")])
+    assert [x["codes"] for x in got["not_delisted_as_companies"]] == [["000022.SZ"], ["200002.SZ"]]
+    assert (got["status"], got["companies"], got["judged"]) == ("PASS", 3, 1)
+    assert got["by_code"]["not_covered"][0]["symbol"] == "200002.SZ"
+
+
+def test_a_relisting_years_later_does_not_undo_a_delisting():
+    got = delisted_case([("600087", "600087.SH", "d", "2018-10-01"), ("601975", "601975.SH", "d", "2019-01-20")],
+                        [("600087.SH", "2019-01-10")],
+                        [("600087.SH", "1997-01-01", "2019-01-10"), ("601975.SH", "2024-01-08", None)],
+                        windows=("sh_201812", "sh_201901"))
+    assert (got["judged"], got["not_delisted_as_companies"]) == (1, [])
+    assert got["relisted_later_and_counted"][0]["listed_later"] == ["601975.SH"]
+    # the notice under the later code, after the delisting, does not cover the company
+    assert got["not_covered"] == [{"codes": ["600087.SH"], "delisted": "2019-01-10", "last_notice": "2018-10-01"}]
 
 
 def test_title_stem_drops_the_company_and_numbers():
@@ -194,6 +238,12 @@ def test_the_verdict_takes_gate_2c_from_the_comparison(tmp_path):
     assert build.write_verdict(tmp_path, "FAIL") == "BLOCKED"
     assert build.write_verdict(tmp_path, "PASS") == "PASS"
     assert json.loads((tmp_path / "gates.json").read_text())["gates"]["2c_vendor"]["status"] == "NOT_RUN"
+    # a later regate replaces the gates the verdict reads, not the files
+    (tmp_path / "gates_abc.json").write_text(json.dumps(
+        {"gated_at": "2027-01-01T00:00:00+00:00", "gates": {"1_windows": {"status": "FAIL"},
+                                                            "2c_vendor": {"status": "NOT_RUN"}}}))
+    assert build.write_verdict(tmp_path, "PASS") == "BLOCKED"
+    assert json.loads((tmp_path / "verdict.json").read_text())["gates_file"] == "gates_abc.json"
 
 
 def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):
@@ -217,9 +267,12 @@ def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):
 
 def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used(tmp_path):
     build = builder()
-    raw = tmp_path / "raw"
+    raw, second = tmp_path / "raw", tmp_path / "raw_relation"
     for month, day in (("201901", "2019-01-09"), ("201902", "2019-02-11"), ("201903", "2019-03-11")):
         window(raw, f"sz_{month}", [row(1, "000001", f"{day} 00:00:00")], day[:8] + "01", day[:8] + "28")
+        # the second tab was fetched a week shorter for the last month
+        for name in (f"all_{month}", f"bj_{month}"):
+            window(second, name, [], day[:8] + "01", day[:8] + ("21" if month == "201903" else "28"))
     columns = {"master_symbol": ["000001.SZ"], "name": ["甲"], "title": ["公告"], "dated": pd.to_datetime(["2019-01-09"])}
     for tag, windows, relation in (("old", ["sz_201901"], {}),
                                    ("new", ["sz_201901", "sz_201902", "sz_201903"],
@@ -228,12 +281,71 @@ def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used
         out.mkdir()
         for name in ("notices", "relation"):
             pd.DataFrame(columns).to_parquet(out / f"{name}.parquet")
-        (out / "notices.manifest.json").write_text(json.dumps(
-            {"raw_sha256": dict.fromkeys(windows, "x"), "relation_tab": relation}))
-    table, built, _ = build.vendor_inputs(tmp_path, "new", ["old"])
+        def shas(folder, names):
+            return {n: json.loads((folder / f"{n}.json").read_text())["raw_sha256"] for n in names}
+
+        manifest = {"raw_sha256": shas(raw, windows), "content_sha256": ni.file_sha256(out / "notices.parquet"),
+                    "relation_tab": relation and {**relation, "raw_sha256": shas(second, relation["windows"]),
+                                                  "content_sha256": ni.file_sha256(out / "relation.parquet")}}
+        (out / "notices.manifest.json").write_text(json.dumps(manifest))
+    table, built, downloaded, _ = build.vendor_inputs(tmp_path, "new", ["old"])
     assert built == {("sz", "201902")} and sorted(table["tab"]) == ["notices", "relation"]
+    # what can be judged is all the build holds, not only what is drawn from
+    assert downloaded == {("sz", "201901"): "2019-01-28", ("sz", "201902"): "2019-02-28",
+                          ("sz", "201903"): "2019-03-21"}
     with pytest.raises(SystemExit, match="second tab"):
         build.vendor_inputs(tmp_path, "old", [])
+    window(raw, "sz_201902", [], "2019-02-01", "2019-02-14")          # fetched again since the build
+    with pytest.raises(SystemExit, match="not those the table was built from"):
+        build.vendor_inputs(tmp_path, "new", ["old"])
+    window(raw, "sz_201902", [row(1, "000001", "2019-02-11 00:00:00")], "2019-02-01", "2019-02-28")
+    for name in ("relation", "notices"):
+        whole = (tmp_path / f"new/{name}.parquet").read_bytes()
+        pd.DataFrame(columns).head(0).to_parquet(tmp_path / f"new/{name}.parquet")
+        with pytest.raises(SystemExit, match=f"{name}.parquet is not the table"):
+            build.vendor_inputs(tmp_path, "new", ["old"])
+        (tmp_path / f"new/{name}.parquet").write_bytes(whole)
+
+
+def test_the_result_names_what_was_left_out_and_compare_takes_the_same(tmp_path, monkeypatch):
+    import argparse
+
+    build = builder()
+    monkeypatch.setattr(build, "code_state", lambda: {"commit": "x"})
+    manifest = {"content_sha256": "n", "relation_tab": {"content_sha256": "r"}}
+    monkeypatch.setattr(build, "vendor_inputs", lambda *a: (None, set(), set(), manifest))
+    asked = {}
+
+    def run(table, master, built, folder, scope, **how):
+        asked.update(how)
+        return {"status": "FAIL"}
+
+    monkeypatch.setattr(build.vendor_check, "run", run)
+    (tmp_path / "v2").mkdir()
+    (tmp_path / "v2/gates.json").write_text(json.dumps({"gates": {}}))
+    master = tmp_path / "master.parquet"
+    pd.DataFrame({"listing_date": ["1991-01-01"], "delisting_date": [None]}).to_parquet(master)
+    args = argparse.Namespace(root=tmp_path, tag="v2", allow_network=True, master=master, draw_sha256="abc",
+                              scope=REPO / "configs/notice_vendor_scope.json", exclude_tag=["trial_4", "trial_1"])
+    build.cmd_vendor_check(args)
+    result = json.loads((tmp_path / "v2/vendor_check.json").read_text())
+    assert result["exclude_tags"] == ["trial_1", "trial_4"] and asked["expect_draw"] == "abc"
+    assert (result["table_sha256"], result["relation_sha256"]) == ("n", "r")
+    # a result that stands is neither asked for again nor written over
+    asked.clear()
+    stands = (tmp_path / "v2/vendor_check.json").read_bytes()
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        build.cmd_vendor_check(args)
+    assert not asked and (tmp_path / "v2/vendor_check.json").read_bytes() == stands
+
+    for tag in ("v2", "v3"):
+        (tmp_path / tag).mkdir(exist_ok=True)
+        (tmp_path / tag / "notices.manifest.json").write_text("{}")
+    monkeypatch.setattr(build, "check_tables", lambda *a: None)
+    compare = argparse.Namespace(root=tmp_path, old="v2", tag="v3", gap=tmp_path / "none.csv",
+                                 exclude_tag=["trial_4"], scope=args.scope)
+    with pytest.raises(SystemExit, match="give the same"):
+        build.cmd_compare(compare)
 
 
 def test_the_cancel_mark_is_a_column_and_not_part_of_the_title(tmp_path):
@@ -245,3 +357,58 @@ def test_the_cancel_mark_is_a_column_and_not_part_of_the_title(tmp_path):
     got = pd.read_parquet(tmp_path / "t.parquet")
     assert got["title"].tolist() == ["年度报告", "年度报告（更新后）"]
     assert got["marked_cancelled_later"].tolist() == [True, False] and got["stage"].tolist() == ["", ""]
+
+
+def test_the_title_sheets_keep_the_rules_answers_apart(tmp_path):
+    import argparse
+
+    build = builder()
+    (tmp_path / "v").mkdir()
+    n = 500
+    pd.DataFrame({"announcement_id": [str(i) for i in range(n)], "name": ["甲公司"] * n, "title": ["公告"] * n,
+                  "dated": pd.to_datetime([f"{2012 + i % 10}-03-01" for i in range(n)]), "kind": [""] * n,
+                  "classes": [RULES.names[i % len(RULES.names)] if i % 2 else "" for i in range(n)],
+                  "stage": [""] * n}).to_parquet(tmp_path / "v/notices.parquet")
+    args = argparse.Namespace(root=tmp_path, tag="v", classes=REPO / "configs/notice_classes.json")
+    build.cmd_titles(args)
+    sheet = pd.read_csv(tmp_path / "titles_v/titles.csv")
+    assert list(sheet.columns) == ["item", "year", "name", "title"] and sheet["item"].is_unique
+    assert sorted(p.name for p in (tmp_path / "titles_v").iterdir()) == ["classes.csv", "how_to_read.txt",
+                                                                        "titles.csv"]
+    assert len(pd.read_csv(tmp_path / "titles_v_key/answers.csv")) == len(sheet)
+    with pytest.raises(SystemExit, match="refusing"):
+        build.cmd_titles(args)
+
+
+def test_compare_judges_the_carried_draw_by_all_downloaded_months(tmp_path, monkeypatch):
+    import argparse
+
+    build = builder()
+    monkeypatch.setattr(build, "code_state", lambda: {"commit": "x"})
+    monkeypatch.setattr(build, "check_tables", lambda *a: None)
+    monkeypatch.setattr(build.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(build.notice_gap, "read_pairs", lambda path: {})
+    monkeypatch.setattr(build.notice_gap, "compare_tables",
+                        lambda *a: {"same_but_for_the_listed_rows": True, "added_rows": 0})
+    drawn_from, held = {("sz", "201901")}, {("sz", "201812"), ("sz", "201901")}
+    monkeypatch.setattr(build, "vendor_inputs", lambda root, tag, exclude: (tag, drawn_from, held, {}))
+    given = {}
+
+    def carry(result, store, old, new, downloaded, scope):
+        given.update(old=old, new=new, downloaded=downloaded)
+        return {"status": "FAIL"}
+
+    monkeypatch.setattr(build.notice_gap, "carry_vendor", carry)
+    for tag in ("v2", "v3"):
+        (tmp_path / tag).mkdir()
+        (tmp_path / tag / "notices.manifest.json").write_text(json.dumps(
+            {"content_sha256": tag, "classes_sha256": "c", "commit": "x"}))
+        (tmp_path / tag / "relation.parquet").write_bytes(b"same")
+    (tmp_path / "v2/vendor_check.json").write_text(json.dumps(
+        {"table_sha256": "v2", "status": "PASS", "exclude_tags": []}))
+    (tmp_path / "v3/gates.json").write_text(json.dumps({"gates": {}}))
+    monkeypatch.setattr(build.ni, "file_sha256",
+                        lambda path: path.parent.name if path.name == "notices.parquet" else "s")
+    build.cmd_compare(argparse.Namespace(root=tmp_path, old="v2", tag="v3", gap=tmp_path / "pairs.csv",
+                                         exclude_tag=[], scope=REPO / "configs/notice_vendor_scope.json"))
+    assert given == {"old": "v2", "new": "v3", "downloaded": held}
