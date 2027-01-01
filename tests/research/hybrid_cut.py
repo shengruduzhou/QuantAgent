@@ -66,11 +66,16 @@ def cut(whole: Raw, out: Path, end: pd.Timestamp, last: pd.Timestamp, names: tup
             followed = (table.sort_values("start_date").groupby("symbol")["start_date"].shift(-1)).reindex(table.index).notna()
             pq.write_table(pa.Table.from_pandas(table.assign(end_date=table["end_date"].where(followed | ~(table["end_date"] > end))), schema=schema, preserve_index=False), place)
         path = second / name / "0.parquet"
-        more[name] = {"files": [{"path": str(path), "sha256": hash_file(path)}] if pq.ParquetFile(path).metadata.num_rows else [], "fetched up to": str(last.date())}
+        more[name] = {"files": [{"path": str(path), "sha256": hash_file(path)}] if pq.ParquetFile(path).metadata.num_rows else [], "fetched up to": at(until)}
     for name in beside:                          # last, and only where no table of ours lies
         if (whole.data / name).exists():
             shutil.copyfile(whole.data / name, _new(first / name, out))
     return replace(whole, data=first, flows=first / "flows", end=end), more
+
+
+def at(moment: pd.Timestamp) -> str:
+    """A time in China as the notes of the later tables have it."""
+    return f"{moment:%Y-%m-%dT%H:%M:%S}+08:00"
 
 
 def same(a: pd.DataFrame, b: pd.DataFrame) -> bool:

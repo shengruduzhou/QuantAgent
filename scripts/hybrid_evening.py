@@ -285,6 +285,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
                                  "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()},
+                                 "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
                                  "newest session of the later tables": None if (newest := raw.newest()) is None else str(newest.date()),
                                  "files": {p.name: hash_file(p) for p in sorted(work.glob("*.parquet")) + [work / DAY]}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
     os.replace(work, args.out)

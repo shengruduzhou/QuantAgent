@@ -47,9 +47,9 @@ def test_they_go_on_with_the_signal_days_of_the_study():
 
 
 @pytest.mark.parametrize(("day", "newest", "now", "why"), [
-    ("2027-01-07", "2027-01-07", "2027-01-07 22:30", None), ("2027-01-07", "2027-01-07", "2027-01-08 09:14", None), ("2027-01-28", "2027-01-28", "2027-01-28 15:00", None), ("2027-02-04", "2027-02-04", "2027-02-14 20:00", None),
+    ("2027-01-07", "2027-01-07", "2027-01-07 22:30", None), ("2027-01-07", "2027-01-07", "2027-01-08 09:14", None), ("2027-01-28", "2027-01-28", "2027-01-28 22:00", None), ("2027-02-04", "2027-02-04", "2027-02-14 20:00", None),
     ("2027-01-08", "2027-01-08", "2027-01-08 22:30", "is no signal day"), ("2027-01-07", "2027-01-08", "2027-01-07 22:30", "not the newest session"), ("2027-01-07", None, "2027-01-07 22:30", "not the newest session"),
-    ("2027-01-07", "2027-01-07", "2027-01-08 09:15", "past evening"), ("2027-01-07", "2027-01-07", "2027-01-07 14:59", "not the evening"), ("2026-12-30", "2026-12-30", "2027-01-07 22:30", "past evening")])
+    ("2027-01-07", "2027-01-07", "2027-01-08 09:15", "past evening"), ("2027-01-07", "2027-01-07", "2027-01-07 21:59", "lasts from 22:00 to 09:15"), ("2026-12-30", "2026-12-30", "2027-01-07 22:30", "past evening")])
 def test_only_the_present_evening_of_a_signal_day_has_a_list(counted, day, newest, now, why):
     asked = (pd.Timestamp(day), SESSIONS, None if newest is None else pd.Timestamp(newest), pd.Timestamp(now, tz=lists.PLACE).tz_convert("Asia/Tokyo"))
     if why is None:

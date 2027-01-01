@@ -21,7 +21,7 @@ from quantagent.research.trial_ledger import TrialLedger
 
 #: The first signal day of the study in phase 0, ``alpha_books.signal_days(store, 0)``; the phases 1 to 4 begin on 2019-01-02, -03, -04 and -07.
 FIRST_SIGNAL_DAY = pd.Timestamp("2019-01-08")
-CLOSES, OPENS, PLACE = pd.Timedelta(hours=15), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
+BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15), "Asia/Shanghai"
 FAMILY, LEDGER, LIST = "hybrid_evening_lists", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
@@ -33,14 +33,14 @@ def list_days(sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:
 
 
 def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Timestamp | None, now: pd.Timestamp) -> None:
-    """Refuses any evening but the present one. ``newest``: the last session in the tables that the inputs were made from; ``now``: with its time zone. An evening lasts until the next session opens."""
+    """Refuses any evening but the present one, from 22:00 until 09:15 of the next session, in China. ``newest``: the last session in the tables that the inputs were made from; ``now``: with its time zone."""
     if day not in list_days(sessions):
         raise Refused(f"{day.date()} is no signal day; the last list stays")
     if newest != day:
         raise Refused(f"{day.date()} is not the newest session of its own tables ({'not told' if newest is None else newest.date()}): no list is made for a past evening")
     here = now.tz_convert(PLACE).tz_localize(None)
-    if here < day + CLOSES or here >= sessions[sessions > day][0] + OPENS:
-        raise Refused(f"it is {here:%Y-%m-%d %H:%M} in China, which is not the evening of {day.date()}: no list is made for a past evening")
+    if here < day + BEGINS or here >= sessions[sessions > day][0] + OPENS:
+        raise Refused(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
 
 
 def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:

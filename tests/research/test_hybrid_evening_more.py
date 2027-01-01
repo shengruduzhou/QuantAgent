@@ -65,14 +65,19 @@ def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
         mine, theirs = evening.fields_on(raw, DAYS[t]), evening.fields_on(whole, DAYS[t])
         assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
         assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
-    for name in names[4:]:                       # the source of this one answered up to the session before: what it would say is missing, whatever its file holds
-        late = evening.fields_on(replace(raw, more={**raw.more, name: replace(raw.more[name], up_to=DAYS[109])}), day)
-        silent = [field for field in tables.EVENT_FIELDS.get(name, ())]
-        for field, x in late.values.items():
-            if field in silent:
-                assert np.isnan(x[:, -1]).all() and np.array_equal(x[:, :-1], evening.fields_on(whole, day).values[field][:, :-1], equal_nan=True) and np.isfinite(x[:, -2]).any()
-            else:
-                assert np.array_equal(x, theirs.values[field], equal_nan=True)
+    for name in names[4:]:                       # this one was last read at 21:59: what it would say of the evening is missing, whatever its file holds
+        late = evening.fields_on(replace(raw, more={**raw.more, name: replace(raw.more[name], up_to=DAYS[109] + pd.Timedelta("21:59:00"))}), DAYS[109]).values
+        there = evening.fields_on(whole, DAYS[109]).values
+        other = {field for field, x in late.items() if not np.array_equal(x, there[field], equal_nan=True)}
+        if name == "intraday":
+            assert np.array_equal(late["twap"], there["twap"], equal_nan=True)                                       # the exchanges close at 15:00
+            continue
+        if name == "margin":                     # and the lenders' numbers of the session before are out at 09:00
+            assert not other
+            continue
+        assert other == set(tables.EVENT_FIELDS[name])
+        for field in other:
+            assert np.isnan(late[field][:, -1]).all() and np.array_equal(late[field][:, :-1], there[field][:, :-1], equal_nan=True) and np.isfinite(late[field][:, -2]).any()
 
 
 def test_the_measures_of_two_parts_are_those_of_the_whole(tmp_path, monkeypatch):
@@ -103,6 +108,7 @@ def test_the_company_figures_of_two_parts_are_those_of_the_whole(tmp_path, monke
     panel.loc[at, ["ca_share_ratio", "ca_basis"]] = [1.0, "corporate_action"]
     listed = pd.concat([listed, pd.Series({"688999.SH": pd.Timestamp("2019-05-20")})])
     shares = pd.concat([shares, shares.tail(1).assign(effective_date=pd.Timestamp("2019-05-22"), notice_date=pd.Timestamp("2019-05-22"), available_at=pd.Timestamp("2019-05-22"), total_shares=5e8)], ignore_index=True)
+    reports, readings, rests = (x.assign(ann_date=pd.to_datetime(x["available_at"]).dt.normalize() - pd.Timedelta(days=1)) for x in (reports, readings, rests))
     folder = _put(tmp_path / "whole", {F.PANELS["2012-01-04"]: panel[early].drop(columns="buy_excluded"), F.PANELS["2016-01-04"]: panel[~early], "u0/pit/share_capital/share_capital.parquet": shares, "u0/pit/industry_sw/industry_sw.parquet": member,
                                        "u0/security_master.parquet": listed.rename("listing_date").rename_axis("symbol").reset_index().assign(delisting_date=pd.NaT),
                                        tables.TABLES["reports"].file: reports, tables.TABLES["readings"].file: readings, tables.TABLES["rests"].file: rests,
@@ -157,9 +163,9 @@ def test_the_library_of_two_parts_is_that_of_the_whole(ready, tmp_path, monkeypa
 def test_the_shareholder_counts_go_on_too(tmp_path):
     day = pd.Timestamp("2025-06-13")
     counts = pd.DataFrame({name: pd.Series(dtype=object) for name in evening.files.HOLDERS})
-    rows = pd.DataFrame({"symbol": "a", "report_period": pd.to_datetime(["2024-12-31", "2025-03-31", "2025-06-30"]), "available_at": pd.to_datetime(["2025-04-01", "2025-05-06", "2025-08-01"]), "holders": [1, 2, 3], "quality_status": "OK"}).reindex(columns=list(counts))
+    rows = pd.DataFrame({"symbol": "a", "report_period": pd.to_datetime(["2024-12-31", "2025-03-31", "2025-06-30"]), "available_at": pd.to_datetime(["2025-04-01", "2025-05-06", "2025-08-01"]), "ann_date": pd.to_datetime(["2025-03-31", "2025-05-05", "2025-07-31"]), "holders": [1, 2, 3], "quality_status": "OK"}).reindex(columns=list(counts))
     _put(tmp_path, {"u0/security_master.parquet": pd.DataFrame({"symbol": ["a", "b", "c"], "listing_date": pd.to_datetime(["2000-01-04", "2025-06-13", "2025-06-16"])}), tables.TABLES["holder_counts"].file: rows[:1], "second.parquet": rows[1:]})
-    raw = tables.Raw(tmp_path, tmp_path, tmp_path, {}, {"holder_counts": tables.Later({tmp_path / "second.parquet": ""}, day)}, pd.Timestamp("2025-04-30"))
+    raw = tables.Raw(tmp_path, tmp_path, tmp_path, {}, {"holder_counts": tables.Later({tmp_path / "second.parquet": ""}, day + pd.Timedelta(hours=22))}, pd.Timestamp("2025-04-30"))
     whole = evening.inputs.Sources(raw.listed, holders=rows)                                                    # the registered loader has read more than counts here
     found = evening.sources_on(raw, whole, day)
     assert found.holders["holders"].tolist() == [1, 2] and list(found.listed.index) == ["a", "b"]
@@ -231,28 +237,43 @@ def test_a_table_that_is_left_out_is_named(complete, name):
         _asked(complete, lambda more: more.pop(name))
 
 
-#: what is published on a day is known on the next session, so these must have answered up to the day, or the session, before
-A_DAY_LATER = {"reports", "readings", "rests", "holder_counts", "margin"}
+def _at(name, moment):
+    return lambda more: more[name].update({"fetched up to": hybrid_cut.at(moment)})
+
+
+#: rule (5): from which time on a fetch answers for the evening of ``LAST``
+HOURS = {"evening": "22:00:00", "close": "15:30:00", "margin": "09:00:00"}
 
 
 @pytest.mark.parametrize("name", tables.TABLES)
-def test_a_table_that_does_not_reach_the_day_stops_it_or_is_told(complete, name):
-    def until(day):
-        return lambda more: more[name].update({"fetched up to": str(day.date())})
-
-    table, one_less = tables.TABLES[name], until(DAYS[89])
-    if name in A_DAY_LATER:
-        assert LAST - DAYS[89] == pd.Timedelta(days=1)
-        assert _asked(complete, one_less).behind(LAST) == {} and _asked(complete, until(DAYS[88])).behind(LAST) == {name: DAYS[88]}
-    elif table.late:
-        assert _asked(complete, one_less).behind(LAST) == {name: DAYS[89]}
-    elif table.sessions:                         # the rows say it, not the note
-        _asked(complete, one_less)
-        with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
-            _asked(complete, day=DAYS[91])
+def test_a_table_that_was_fetched_too_early_stops_the_day_or_is_told(complete, name):
+    """One second decides, and the day before counts: what is then missing is told for the sources that may be behind, and every other table stops the evening."""
+    table = tables.TABLES.get(name)
+    read = table.read if table else "evening"
+    assert _asked(complete, _at(name, LAST + pd.Timedelta(hours=33))).behind(LAST) == {}                                # a fetch of the next morning
+    if read == "monthly":
+        last = LAST - pd.Timedelta(days=300)
+        assert _asked(complete, _at(name, last + pd.Timedelta(hours=10))).behind(LAST) == {}
+        return
+    enough = LAST + pd.Timedelta(HOURS[read])
+    early = _at(name, enough - pd.Timedelta(seconds=1))
+    assert _asked(complete, _at(name, enough)).behind(LAST) == {}
+    if table and table.late:
+        raw = _asked(complete, early)
+        assert raw.behind(LAST) == {name: DAYS[88] if read == "margin" else LAST - pd.Timedelta(days=1)} and raw.behind(CUT) == {}
     else:
-        with pytest.raises(tables.Refused, match=f"{name}: fetched only up to {DAYS[89].date()}"):
-            _asked(complete, one_less)
+        with pytest.raises(tables.Refused, match=f"{name}: (fetched only up to|made from what was there at) {(enough - pd.Timedelta(seconds=1))}"):
+            _asked(complete, early)
+    if table and table.sessions:                 # the rows are looked at too, and not the note alone
+        with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
+            _asked(complete, _at(name, DAYS[91] + pd.Timedelta(hours=22)), day=DAYS[91])
+
+
+def test_what_was_asked_up_to_the_end_of_a_day_answers_for_that_day(complete):
+    """For a source that was asked for earlier days only the note is 00:00 of the next one."""
+    raw = _asked(complete, _at("unusual", DAYS[88]))
+    assert raw.behind(LAST) == {"unusual": DAYS[88] - pd.Timedelta(days=1)}
+    assert raw.without_answer(DAYS[85:91])["unusual"].tolist() == [False, False, False, True, True, True]
 
 
 def _other(complete, tmp_path, name, change, match):
@@ -290,8 +311,9 @@ def test_a_file_must_be_the_one_that_is_named(complete, tmp_path):
         _asked(complete, day=DAYS[80] + pd.Timedelta(days=(5 - DAYS[80].dayofweek)))
 
 
-@pytest.mark.parametrize("more", [{"panels": {"files": [], "fetched up to": "2026-01-05"}}, {"panel": ["a"]}, {"panel": {"files": []}}, {"panel": {"files": [], "fetched up to": "soon"}}, {"panel": {"files": ["a"], "fetched up to": "2026-01-05"}},
-                                  {"panel": {"files": [{"path": "a", "sha256": "1"}], "fetched up to": "2026-01-05"}}, {"panel": {"files": [{"path": "a", "sha256": "0" * 64}] * 2, "fetched up to": "2026-01-05"}}])
+@pytest.mark.parametrize("more", [{"panels": {"files": [], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"panel": ["a"]}, {"panel": {"files": []}}, {"panel": {"files": [], "fetched up to": "soon"}}, {"panel": {"files": [], "fetched up to": "2026-01-05"}}, {"panel": {"files": [], "fetched up to": "2026-01-05T22:04:00"}},
+                                  {"panel": {"files": [], "fetched up to": "2026-01-05T22:04:00+09:00"}}, {"panel": {"files": [], "fetched up to": "2026-02-30T22:04:00+08:00"}}, {"panel": {"files": ["a"], "fetched up to": "2026-01-05T22:04:00+08:00"}},
+                                  {"panel": {"files": [{"path": "a", "sha256": "1"}], "fetched up to": "2026-01-05T22:04:00+08:00"}}, {"panel": {"files": [{"path": "a", "sha256": "0" * 64}] * 2, "fetched up to": "2026-01-05T22:04:00+08:00"}}])
 def test_the_file_of_later_tables_has_one_form(more):
     with pytest.raises(tables.Refused, match="cannot be used"):
         tables.read_more(more)
@@ -299,7 +321,7 @@ def test_the_file_of_later_tables_has_one_form(more):
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):
     """The files are not there: who opened one would say so."""
-    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05")) for name in tables.TABLES})
+    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05 22:04")) for name in tables.TABLES})
     for ask in (lambda: tables.check(raw, pd.Timestamp("2026-01-05")), lambda: raw.later("shares", pd.Timestamp("2026-01-05")), lambda: raw.rest("panel"), lambda: raw.known("shares", pd.Timestamp("2026-01-05"))):
         with pytest.raises(tables.Refused, match="has not decided"):
             ask()

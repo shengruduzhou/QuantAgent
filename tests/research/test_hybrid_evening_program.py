@@ -426,7 +426,7 @@ def test_an_evening_that_may_have_no_list_leaves_nothing_behind(list_of, monkeyp
         monkeypatch.setattr(program.rules, "may_be_scored", lambda *a: program.rules.Answer((program.rules.Reason("缺", "missing"),), (), ()))
     else:
         (s.tmp / "kept/trees.txt").write_text("x")
-    with pytest.raises(SystemExit, match={"past": "past evening", "older tables": "not the newest session", "no signal day": "no signal day", "rule 3": "rule 3 does not let", "model": "not those of its manifest"}[what]):
+    with pytest.raises(SystemExit, match={"past": "lasts from 22:00 to 09:15", "older tables": "not the newest session", "no signal day": "no signal day", "rule 3": "rule 3 does not let", "model": "not those of its manifest"}[what]):
         s.list()
     assert not list(s.book.rglob("*")) if s.book.exists() else True
 
