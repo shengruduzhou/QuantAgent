@@ -50,12 +50,14 @@ def may_read(day: pd.Timestamp, said: Mapping) -> None:
 @dataclass(frozen=True)
 class Table:
     """One raw table. ``when``: the column by which a row belongs to the time before or after the end of the registered file. ``keys``: what names a row. ``sessions``: it has rows of every session.
-    ``late``: the source may be behind, which makes values missing; without it a day cannot be made at all."""
+    ``late``: the source may be behind, which makes values missing; without it a day cannot be made at all. ``needed``: the last day whose answer an evening needs: the day itself, the calendar
+    day before it, because what is published on a day is known on the next one, or the session before it."""
     file: str
     when: str
     keys: tuple[str, ...]
     sessions: bool = False
     late: bool = False
+    needed: str = "the day"
 
 
 DAILY, EVENT = ("symbol", "trade_date"), "available_at"
@@ -70,16 +72,16 @@ TABLES: dict[str, Table] = {
     "shares": Table("u0/pit/share_capital/share_capital.parquet", EVENT, ("symbol", "effective_date")),
     "industry": Table("u0/pit/industry_sw/industry_sw.parquet", EVENT, ("symbol", "start_date")),
     "dividends": Table("u0/pit/corporate_actions.parquet", "ex_date", ("symbol", "ex_date")),
-    "reports": Table("u0/fundamentals/v6_20261226a/periodic_reports.parquet", EVENT, REPORT, late=True),
-    "readings": Table("u0/fundamentals/v6_20261226a/first_reported_values.parquet", EVENT, REPORT, late=True),
-    "rests": Table("u0/fundamentals/rests_20261226b/figures.parquet", EVENT, ("announcementId", "field"), late=True),
-    "margin": Table("flows/margin.parquet", EVENT, DAILY, late=True),
+    "reports": Table("u0/fundamentals/v6_20261226a/periodic_reports.parquet", EVENT, REPORT, late=True, needed="the day before"),
+    "readings": Table("u0/fundamentals/v6_20261226a/first_reported_values.parquet", EVENT, REPORT, late=True, needed="the day before"),
+    "rests": Table("u0/fundamentals/rests_20261226b/figures.parquet", EVENT, ("announcementId", "field"), late=True, needed="the day before"),
+    "margin": Table("flows/margin.parquet", EVENT, DAILY, late=True, needed="the session before"),
     "block_trades": Table("flows/block_trades.parquet", EVENT, (*DAILY, "rank_of_day"), late=True),
     "unusual": Table("flows/unusual.parquet", EVENT, (*DAILY, "reason_code"), late=True),
     "institutions": Table("flows/institutions.parquet", EVENT, (*DAILY, "reason"), late=True),
     "holders": Table("flows/holders.parquet", EVENT, ("symbol", "notice_date", "first_trade", "last_trade", "holder", "direction", "shares"), late=True),
     "intraday": Table(fields.MINUTES, EVENT, DAILY, late=True),
-    "holder_counts": Table("u0/fundamentals/holders_v5/holders.parquet", EVENT, REPORT, late=True),
+    "holder_counts": Table("u0/fundamentals/holders_v5/holders.parquet", EVENT, REPORT, late=True, needed="the day before"),
 }
 #: the fields that say 0 where an event table has no row. They say it only of a session whose answer was fetched
 EVENT_FIELDS = {"block_trades": ("block_amount", "block_discount", "block_institutions_bought", "block_institutions_sold"), "unusual": ("unusual_day", "unusual_bought", "unusual_sold"),
@@ -200,8 +202,11 @@ class Raw:
         return self.known("shares", day)
 
     def behind(self, day: pd.Timestamp) -> dict[str, pd.Timestamp]:
-        """The sources that had not answered for ``day`` when it was made, with the last day for which they had."""
-        return {name: self.more[name].up_to for name, table in TABLES.items() if table.late and name in self.more and self.more[name].up_to < day} if day > self.end else {}
+        """The sources that had not answered up to where the evening needs them, with the last day for which they had."""
+        if day <= self.end:
+            return {}
+        needed = {"the day": day, "the day before": day - pd.Timedelta(days=1), "the session before": self.sessions[self.sessions < day][-1]}
+        return {name: self.more[name].up_to for name, table in TABLES.items() if table.late and name in self.more and self.more[name].up_to < needed[table.needed]}
 
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
         """Of each event table the sessions for which its source has not answered: there no row means nothing."""

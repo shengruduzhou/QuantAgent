@@ -147,6 +147,11 @@ def evening_of(study, monkeypatch):
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
                                 (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
+    s.reference = s.tmp / "reference.json"
+    some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
+    keep_json(s.reference, {"coverage": dict.fromkeys(some, 0.0), "already on the newer one": {"reports": {}, "holder_counts": {}}})
+    was = program.main
+    monkeypatch.setattr(program, "main", lambda argv: was([*argv, "--reference", str(s.reference)]))
     s.day, s.out, s.stored = str(day.date()), s.tmp / "day", stored
     s.build = lambda *more: program.main(["inputs", "--day", s.day, *(more or ("--study", str(s.study), "--first", str(s.first), "--year", "2019")), "--out", str(s.out)])
     s.compare = lambda: program.main(["compare", "--inputs", str(s.out), "--study", str(s.study), "--first", str(s.first)])
@@ -176,6 +181,7 @@ def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
     program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(scored), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
     told = read(scored / "score.json")
     assert set(told["against the study"]) == {"score", *(f"rank_{x}" for x in model.LEARNERS)} and all(one["largest"] < 1e-6 for one in told["against the study"].values())
+    assert told["rule 3"] == {"score": True, "against": [], "marks": [], "told": []} and told["reference figures"] == hash_file(s.reference)
     assert told["what the numbers are"] == evening.MEANING and told["stocks"] == len(pd.read_parquet(scored / "scores.parquet")) and told["model of the test year"] == 2019
     assert list(pd.read_parquet(scored / "contributions.parquet")) == ["symbol", "learner", "group", "contribution"]
 
@@ -301,6 +307,74 @@ def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, mon
     monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
     with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
         program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
+
+
+def test_an_evening_that_rule_3_does_not_let_be_scored_has_no_score(evening_of, monkeypatch, capsys):
+    """A column that no stock has today, and that every day of the study had."""
+    s = evening_of
+    s.build()
+    said = program.read_json(s.out / "manifest.json")
+    name = said["columns of 甲 to 丁 and flags"][0]["name"]
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    day["places"][0] = program.inputs.MISSING
+    np.savez(s.out / "inputs.npz", **day)
+    _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
+    reference = program.read_json(s.reference)
+    program.main(["ask", "--inputs", str(s.out)])
+    keep_json(s.reference, {**reference, "coverage": {**reference["coverage"], name: 0.95}})
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ended:
+        program.main(["ask", "--inputs", str(s.out)])
+    out = capsys.readouterr().out
+    assert ended.value.code == 3 and "今晚不打分 / no score tonight" in out and f"{name} 0.00% / 95.00%" in out
+    _accepted(s, monkeypatch)
+    with pytest.raises(SystemExit, match="rule 3 does not let this evening be scored"):
+        program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
+    assert not (s.tmp / "scored").exists()
+
+
+def _accepted(s, monkeypatch):
+    """A kept model whose manifest says that it is the study's; what it would say is not asked here."""
+    (s.tmp / "kept").mkdir()
+    keep_json(s.tmp / "kept/manifest.json", {"files": {}, "year": 2019, **{what: {name: {"cells": 1, "different": 0, "largest": 0.0} for name in evening.HELD_SCORES} for what in evening.HELD}})
+    monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
+
+
+def test_what_moves_further_than_rule_1_allows_stops_the_program():
+    fine = {"stocks": 500, "stocks on another place": 5, "furthest move in places": 10}
+    assert not program.too_far(fine) and program.too_far({**fine, "stocks on another place": 6}) and program.too_far({**fine, "furthest move in places": 11})
+
+
+def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study(evening_of, monkeypatch):
+    s, store = evening_of, evening_of.store
+    data = s.tmp / "data"
+    window = [store.windows[y].test for y in program.TEST_YEARS]
+    rows = pd.DataFrame({"symbol": store.symbols[:6], "report_period": pd.Timestamp("2018-12-31"), "available_at": pd.Timestamp("2019-02-01")})
+    for path in (*program.company.REPORTS, program.tables.TABLES["holder_counts"].file):
+        (data / path).parent.mkdir(parents=True, exist_ok=True)
+        rows.to_parquet(data / path, index=False)
+    days = np.arange(window[0][0], window[-1][1] + 1)
+    grid = pd.MultiIndex.from_product([store.symbols, store.sessions[days]], names=["symbol", "trade_date"]).to_frame(index=False)
+    library = {}
+    for n, (path, names) in enumerate(program.first.LIBRARY.items()):
+        x = grid.assign(**{name: 1.0 for name in names})
+        x.loc[x["symbol"].isin(store.symbols[:40]) & x["trade_date"].isin(store.sessions[days[:60]]), names[0]] = np.nan
+        x.to_parquet(data / f"{n}.parquet", index=False)
+        library[data / f"{n}.parquet"] = names
+    for name, value in (("DATA", data), ("LIBRARY", library)):
+        monkeypatch.setattr(program.first, name, value)
+    program.main(["reference", "--study", str(s.study), "--first", str(s.first), "--year", "2019", "--out", str(s.tmp / "figures.json")])
+    found, universe = program.read_json(s.tmp / "figures.json"), np.asarray(store["universe"][:, days])
+    names = next(iter(library.values()))
+    missing = np.zeros_like(universe)
+    missing[:40, :60] = True
+    assert found["coverage"][names[0]] == pytest.approx(np.quantile((universe & ~missing).sum(0) / universe.sum(0), 0.01), abs=1e-6) and found["coverage"][names[1]] == 1
+    columns = program.inputs.Inputs(s.study / "inputs", store)
+    some = (columns.raw(days, "bp") != program.inputs.MISSING) & universe
+    assert found["coverage"]["bp"] == pytest.approx(np.quantile(some.sum(0) / universe.sum(0), 0.01), abs=1e-6) and not [name for name in found["coverage"] if name.startswith("missing_")]
+    assert found["days"]["number"] == len(days) and 0 < found["already on the newer one"]["reports"]["02-01"] <= 6 / universe[:, 0].sum() * 1.2 and found["already on the newer one"]["reports"]["01-31"] >= 0
+    assert set(found["already on the newer one"]["holder_counts"]) == set(found["already on the newer one"]["reports"]) and len(found["already on the newer one"]["reports"]) == 121
 
 
 def test_what_the_scores_of_a_day_are_held_against(study):

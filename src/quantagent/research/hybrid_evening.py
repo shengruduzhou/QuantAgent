@@ -20,7 +20,10 @@ import torch
 from quantagent.factors import fields
 from quantagent.factors.company_items import members_known
 from quantagent.factors.fields import STATES, UNITS, Fields
+from quantagent.factors.formula import parse
+from quantagent.factors.formula_engine import Engine
 from quantagent.factors.library import library_ranks
+from quantagent.research import hybrid_evening_rules as rules
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research import hybrid_model as model
 from quantagent.research import hybrid_nets as nets
@@ -105,26 +108,33 @@ def evening_store(known: Fields, ranks: np.ndarray | None) -> model.Known:
     return model.Known(whole, len(known.sessions) - 1, known, ranks)
 
 
-def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], columns: Sequence[Mapping]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``hybrid_inputs.as_known_on`` for a day that nobody has stored: the places of every column on the last session of ``store``, as they are packed; the values behind them; and the states."""
+def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], columns: Sequence[Mapping]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``hybrid_inputs.as_known_on`` for a day that nobody has stored: the places of every column on the last session of ``store``, as they are packed; the values behind them; the states; and for
+    each flag that stands for several columns how many stocks lack only some of them. By rule 3 of section 12 such a stock lacks them all: it has no place in any of them, and the flag is 1."""
     day = len(store.sessions) - 1
     universe, exchange = np.asarray(store["universe"][:, day:]), store.symbols.str[-2:].to_numpy()
-    wanted, now, values = {c["name"] for c in columns}, {}, {}
+    wanted, now, values, torn = {c["name"] for c in columns}, {}, {}, np.zeros(len(columns), dtype=np.int32)
+    together, given = {name for c in columns if len(c.get("of", ())) > 1 for name in c["of"]}, {}
     for column, x, group in inputs.every_value(store, tables, sources, switches, day, day):
         if column.name in wanted:
             now[column.name], values[column.name] = inputs.placed(column, x, group, universe, exchange), np.asarray(x, dtype=np.float32)
-    for column in columns:
-        if column["group"] == inputs.FLAGS:
-            lost = (now[column["of"][0]] == inputs.MISSING) & universe
-            if other := [name for name in column["of"] if (((now[name] == inputs.MISSING) & universe) != lost).any()]:
-                raise ValueError(f"the model has one flag for {column['of']}, and on this day {other} are missing in other cells than the first")
-            now[column["name"]], values[column["name"]] = inputs.packed(inputs.places(lost, universe)), lost.astype(np.float32)
-    if absent := [c["name"] for c in columns if c["name"] not in now]:
+            if column.name in together:
+                given[column.name] = column, x, group
+    if absent := [name for c in columns for name in c.get("of", [c["name"]]) if name not in now]:
         raise ValueError(f"nobody computes these columns of the model: {absent}")
+    for n, column in enumerate(columns):
+        if column["group"] == inputs.FLAGS:
+            each = np.stack([(now[name] == inputs.MISSING) & universe for name in column["of"]])
+            lost = each.any(0)
+            if (only_some := lost & ~each.all(0)).any():
+                torn[n] = only_some.sum()
+                for one, x, group in (given[name] for name in column["of"]):
+                    now[one.name] = inputs.placed(one, np.where(lost, np.nan, x), group, universe, exchange)
+            now[column["name"]], values[column["name"]] = inputs.packed(inputs.places(lost, universe)), lost.astype(np.float32)
     states = np.stack([inputs.terciles(store[name][0])[-1:] for name in sorted(STATES)])
     if not np.isfinite(states).all():
-        raise ValueError("a state of the market has too little history")
-    return tuple(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)) + (np.where(universe.T, states, 0).astype(np.float32),)
+        raise Refused("a state of the market cannot be computed, and without all of them no evening is scored (rule 3)")
+    return *(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)), np.where(universe.T, states, 0).astype(np.float32), torn
 
 
 def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu") -> dict[str, np.ndarray]:
@@ -134,11 +144,44 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
     ranks = library_ranks(names, known.symbols, known.sessions[-1:], universe)
     store = evening_store(known, ranks)
     own = model.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
-    places, values, states = columns_on(store, tables, sources, switches, wanted.columns)
+    places, values, states, torn = columns_on(store, tables, sources, switches, wanted.columns)
     bars = model.bars(store, at, at)[0]
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
             "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
-            "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32)}
+            "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32),
+            **about_the_evening(known, store, wanted, device), "torn": torn}
+
+
+def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
+    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which stocks of the session before have no bar today, which of the last sessions have minute bars."""
+    at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
+    minutes = np.isfinite(known.values["twap"][:, -rules.MINUTE_SESSIONS:]) & known.universe[:, -rules.MINUTE_SESSIONS:]
+    return {"formulas_there": formulas_there(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
+            "absent": known.universe[:, -2] & ~np.isfinite(known.values["close"][:, -1]), "minutes": minutes.any(0)}
+
+
+def leaves(texts: Sequence[str]) -> set[str]:
+    """The fields that some formulas read."""
+    return {node.op for text in texts for node in parse(text).nodes() if not node.args} or {"close"}
+
+
+def formulas_there(engine: Engine, texts: Sequence[str]) -> np.ndarray:
+    """Where a formula has a value, formulas x stocks x signals; its rank says 0 for a missing one and for the middle."""
+    return np.stack([engine.signals(parse(text)).isfinite().cpu().numpy() for text in texts]) if texts else np.zeros((0, *engine.at_signals(engine.universe).shape), dtype=bool)
+
+
+def listed_only() -> set[str]:
+    """The columns that only a margin stock can have, as the registered count of coverage has it."""
+    return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
+
+
+def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, behind: Mapping[str, pd.Timestamp], unread: Mapping[str, int] | None = None) -> rules.Seen:
+    """What rule 3 looks at, from the inputs of an evening alone. ``unread``: counts from the official list of disclosures, if there is one."""
+    universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
+    names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
+    there = np.concatenate([np.isfinite(day["library_values"]), day["formulas_there"], day["places"][of] != inputs.MISSING])
+    coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
+    return rules.Seen(when, int(universe.sum()), int(day["absent"].sum()), coverage, day["minutes"].tolist(), {c["name"]: int(n) for c, n in zip(wanted.columns, day["torn"], strict=True) if n}, dict(behind), dict(unread or {}))
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -373,4 +416,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "sources_on", "taking", "unlike"]
+__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "formulas_there", "known_by", "leaves", "listed_only", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "seen", "sources_on", "taking", "unlike"]

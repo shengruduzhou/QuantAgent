@@ -149,14 +149,51 @@ def test_a_stock_that_is_not_there_yet_is_looked_up_in_the_study(made, day):
     assert found["library"]["cells"] == found["library"]["expected"] - world.FACTORS and "library" in evening.not_allowed(found)
 
 
-def test_columns_that_share_a_flag_must_still_be_missing_together(made, day):
+def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
+    """Rule 3: none of them has a place for it, its flag is 1, and how many such stocks there are is told. Everybody else has the place that he has without them."""
     store, columns, sources, folder, *_ = made
-    at, _, path = day
-    t, flag = world.tables(store, at), next(c for c in columns.said["columns"] if c["group"] == inputs.FLAGS and "bp" in c["of"])
+    at, given, path = day
+    wanted = evening.Kept.load(folder / "kept", "cpu").wanted
+    assert not given["torn"].any()
+    names, flag = [c["name"] for c in wanted.columns], next(c for c in wanted.columns if c["group"] == inputs.FLAGS and "bp" in c["of"])
     assert set(flag["of"]) >= {"ep_ttm", "bp"}
-    t.values[inputs.COMPANY]["bp"][:, -1] = np.nan
-    with pytest.raises(ValueError, match="missing in other cells than the first"):
-        evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(folder / "kept", "cpu").wanted)
+    there = np.flatnonzero(given["universe"] & (given["places"][names.index("bp")] != inputs.MISSING))[:3]
+
+    def with_gaps(*some):
+        t = world.tables(store, at)
+        for name in some:
+            t.values[inputs.COMPANY][name][there, -1] = np.nan
+        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
+
+    torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
+    assert torn["torn"][names.index(flag["name"])] == 3 == torn["torn"].sum() and not whole["torn"].any()
+    np.testing.assert_array_equal(torn["places"], whole["places"])
+    assert (torn["places"][[names.index(name) for name in flag["of"]]][:, there] == inputs.MISSING).all() and (torn["values"][names.index(flag["name"]), there] == 1).all()
+    seen = evening.seen(torn, store.sessions[at], wanted, {})
+    assert seen.torn == {flag["name"]: 3} and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted, {}).coverage["bp"]
+
+
+def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
+    store, columns, sources, folder, *_ = made
+    at, given, path = day
+    wanted = evening.Kept.load(folder / "kept", "cpu").wanted
+    seen = evening.seen(given, store.sessions[at], wanted, {"margin": store.sessions[at - 1]}, {"reports": 2})
+    there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
+    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), 0, [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
+    assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
+    for name in ("bp", "loans", "twap_to_close", "loans_net_20"):
+        if name in columns.place:
+            could = there & (evening.rules.last_list(store["on_margin_list"][:, at - 5:at + 1])[:, -1] if name in only else True)
+            assert seen.coverage[name] == ((columns.raw(np.array([at]), name)[:, 0] != inputs.MISSING) & could).sum() / could.sum()
+    known = world.fields(store, at)
+    for name, x in known.values.items():
+        known.values[name] = x.copy()
+    gone = int(np.flatnonzero(known.universe[:, -2] & known.universe[:, -1])[0])
+    known.values["close"][gone, -1], known.universe[gone, -1], known.values["twap"][:, -3] = np.nan, False, np.nan
+    other = evening.about_the_evening(known, evening.evening_store(known, None), wanted, "cpu")
+    assert other["absent"].sum() == 1 and other["absent"][gone] and other["minutes"].tolist() == [True, True, False, True, True]
+    values = evening.formulas_there(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
+    np.testing.assert_array_equal(values, given["formulas_there"])
 
 
 def test_what_is_unlike_is_counted():

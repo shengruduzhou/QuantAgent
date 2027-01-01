@@ -12,8 +12,13 @@
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
-  score    --model KEPT --inputs DAY --out NEW [--study FOLDER]
-           score and ranks of each stock, and what each group of inputs gives to each learner; with --study against the study's own scores of the day
+  ask      --inputs DAY [--reference FILE]
+           may this evening be scored? Rule 3 of section 12: score, score with marks, or no score, with the reasons in Chinese and English
+  score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
+           score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
+           1 at the end when more places have moved than rule 1 allows
+  reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
+           the figures that rule 3 needs, from the study's own inputs: how many stocks had a value of each column on its days, and how many were already on a newer report by the date
 
 Days after 2025-08-29 are refused until the owner has decided (configs/hybrid_evening.json). Nothing of the study is written to, and no file of its registration is changed.
 """
@@ -46,10 +51,11 @@ from quantagent.data.manifest import hash_file, utc_now_iso  # noqa: E402
 from quantagent.factors import company_items as ci  # noqa: E402
 from quantagent.factors import published_items as pi  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research import hybrid_inputs as inputs  # noqa: E402
 from quantagent.research import hybrid_model as model  # noqa: E402
-from quantagent.research.alpha_steps import TRAINING_FROM  # noqa: E402
+from quantagent.research.alpha_steps import TEST_YEARS, TRAINING_FROM  # noqa: E402
 from scripts import u0_company_items as company  # noqa: E402
 from scripts import u0_library_cuts as cuts  # noqa: E402
 from scripts import u0_published_items as published  # noqa: E402
@@ -58,7 +64,7 @@ from scripts.u0_cut_days import aside, code_files, unchanged, usage, write_json 
 first, read_json, instead = runner.first, runner.read_json, runner.instead
 DECISION = REPO / "configs/hybrid_evening.json"
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
-REFUSED = "manifest.refused.json"
+REFUSED, REFERENCE = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json"
 
 
 def raw_tables(day: pd.Timestamp, more: Path | None = None) -> evening.Raw:
@@ -382,6 +388,81 @@ def cmd_keep(args: argparse.Namespace) -> None:
         raise SystemExit(f"this is not the model of the study, and nothing may be scored with it: {'; '.join(wrong)}")
 
 
+def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
+    """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
+    wanted = evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
+    if list(day["names"]) != wanted.names:
+        raise SystemExit("the inputs do not hold the columns that their manifest names")
+    behind = {name: pd.Timestamp(last) for name, last in said["sources that were behind"].items()}
+    return rules.may_be_scored(evening.seen(day, pd.Timestamp(said["day"]), wanted, behind), read_json(args.reference))
+
+
+def say(found: rules.Answer) -> None:
+    print("可以打分 / score" if found.score else "今晚不打分 / no score tonight")
+    for what, some in (("原因 / why", found.against), ("标明 / to be marked", found.marks), ("另外 / besides", found.told)):
+        for one in some:
+            print(f"  {what}: {one.zh}\n    {one.en}")
+
+
+def cmd_ask(args: argparse.Namespace) -> None:
+    said, day = read_day(args.inputs)
+    evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
+    say(found := answer(args, said, day))
+    if not found.score:
+        raise SystemExit(3)
+
+
+def cmd_reference(args: argparse.Namespace) -> None:
+    """Nothing but whether a value is there, and the day on which a report was public: no score, label or return is opened."""
+    started, store = time.perf_counter(), store_of(args)
+    if args.out.exists():
+        raise SystemExit(f"refusing to write: {args.out} is there")
+    made = read_json(args.study / "done/inputs.json")["made"]
+    if other := [name for name, digest in made.items() if hash_file(args.study / name) != digest]:
+        raise SystemExit(f"these inputs are not as the study left them: {other}")
+    years, columns = list(TEST_YEARS), inputs.Inputs(args.study / "inputs", store)
+    first_, last = store.windows[years[0]].test[0], store.windows[years[-1]].test[1]
+    days, back = np.arange(first_, last + 1), rules.LIST_BACK
+    universe = np.asarray(store["universe"][:, first_ - back:last + 1])
+    could = {"": universe[:, back:], "margin": universe[:, back:] & rules.last_list(store["on_margin_list"][:, first_ - back:last + 1])[:, back:]}
+    only, low = evening.listed_only(), {}
+
+    def count(name: str, there: np.ndarray) -> None:
+        low[name] = round(float(np.quantile(rules.coverage(there, could["margin" if name in only else ""]), rules.QUANTILE)), 6)
+
+    sessions = store.sessions[days]
+    for path, names in first.LIBRARY.items():
+        for n in range(0, len(names), 10):
+            rows = pd.read_parquet(path, columns=["symbol", "trade_date", *names[n:n + 10]], filters=[("trade_date", ">=", sessions[0]), ("trade_date", "<=", sessions[-1])])
+            row, column = store.symbols.get_indexer(rows["symbol"]), sessions.get_indexer(rows["trade_date"])
+            inside = (row >= 0) & (column >= 0)
+            for name in names[n:n + 10]:
+                there = np.zeros((len(store.symbols), len(days)), dtype=bool)
+                there[row[inside], column[inside]] = np.isfinite(rows[name].to_numpy(dtype=np.float32)[inside])
+                count(name, there)
+    print("library", usage(started), flush=True)
+    texts = formulas(args.study, args.year or years[-1], args.first)
+    engine = store.engine(first_, last, 1, args.device, evening.leaves(texts))
+    for text in texts:
+        count(text, evening.formulas_there(engine, [text])[0])
+    del engine
+    print("formulas", usage(started), flush=True)
+    for name, group in columns.group.items():
+        if group != inputs.FLAGS:
+            count(name, columns.raw(days, name) != inputs.MISSING)
+    raw = evening.Raw(first.DATA, first.FLOWS, first.CALENDAR, read_json(DECISION))
+    newest = {rules.REPORTS: [raw.data / p for p in company.REPORTS], rules.COUNTS: [raw.path(rules.COUNTS)]}
+    there = pd.DataFrame(np.asarray(store["universe"][:, first_ - 30:last + 1]).T, index=store.sessions[first_ - 30:last + 1], columns=store.symbols)
+    newer = {name: rules.on_the_newer_one(pd.concat([pd.read_parquet(p, columns=["symbol", "report_period", "available_at"], filters=[("available_at", "<=", raw.until(raw.end))]) for p in paths]), there, years) for name, paths in newest.items()}
+    read = {**{str(path): hash_file(path) for paths in newest.values() for path in paths}, **{str(path): hash_file(path) for path in first.LIBRARY}, **{f"{args.study.name}/{name}": digest for name, digest in made.items()},
+            **{f"{args.first.name}/store/{name}.npy": hash_file(args.first / f"store/{name}.npy") for name in ("universe", "on_margin_list", *sorted(evening.leaves(texts)))}}
+    write_json(args.out, {"what": "Figures for rule 3 of ALPHA_C37 section 12: on the study's own days, how many of the stocks that can be scored had a value of each column (margin items: of the margin stocks), its 1 % quantile over the "
+                                  "days; and for each date from January to April the largest share of these stocks, over 2019 to 2025, whose newest report was already one of the year's end or later. No label and no return was read.",
+                          "days": {"first": str(sessions[0].date()), "last": str(sessions[-1].date()), "number": len(days)}, "quantile": rules.QUANTILE, "coverage": low, "already on the newer one": newer, "formulas of": args.year or years[-1],
+                          "made from, sha256": read, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+    print(args.out, len(low), "columns", usage(started), flush=True)
+
+
 def cmd_score(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
@@ -394,15 +475,28 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit(f"this model has not passed the comparison with its study: {'; '.join(wrong)}")
     if other := [name for name, digest in about["files"].items() if hash_file(args.model / name) != digest]:
         raise SystemExit(f"these files of the model are not those of its manifest: {other}")
+    say(found := answer(args, said, day))
+    if not found.score:
+        raise SystemExit("REFUSED: rule 3 does not let this evening be scored; the list stays the one before")
     table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
     with aside(args.out) as work:
         table.to_parquet(work / SCORES, index=False)
         parts.to_parquet(work / "contributions.parquet", index=False)
         write_json(work / "score.json", {"day": said["day"], "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
-                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table) if args.study else None, "model": about["files"], "inputs": said["files"],
+                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table) if args.study else None, "model": about["files"], "inputs": said["files"], "rule 3": found.as_dict(), "reference figures": hash_file(args.reference),
                                          **runner.machine(args.device), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
-    print(args.out, len(table), "stocks", json.dumps(read_json(args.out / "score.json")["against the study"], ensure_ascii=False), usage(started), flush=True)
+    held = read_json(args.out / "score.json")["against the study"]
+    print(args.out, len(table), "stocks", json.dumps(held, ensure_ascii=False), usage(started), flush=True)
+    if isinstance(held, dict) and too_far(held["score"]):
+        raise SystemExit(f"more has moved than rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
+
+
+MOVED, FURTHEST = 0.01, 10                       # rule 1 of section 12, for the three days that the study has scored too
+
+
+def too_far(one: Mapping) -> bool:
+    return one["stocks on another place"] > MOVED * one["stocks"] or one["furthest move in places"] > FURTHEST
 
 
 def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, table: pd.DataFrame) -> dict | str:
@@ -429,7 +523,7 @@ def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, t
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("keep", "inputs", "compare", "score", "part"))
+    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "reference", "part"))
     parser.add_argument("--study", type=Path, help="folder of ALPHA_C37, or of a rehearsal of it")
     parser.add_argument("--first", type=Path, help="folder of its first round")
     parser.add_argument("--calibration", type=Path)
@@ -439,19 +533,20 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
+    parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
     args = parser.parse_args(argv)
-    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "score": ("model", "inputs", "out"), "part": ("name", "day", "out")}[args.command]
+    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
     if lost := [name for name in needed if getattr(args, name) is None]:
         parser.error(f"{args.command} needs {' '.join('--' + name for name in lost)}")
     if args.command == "score" and args.study and not args.first:
         parser.error("score --study needs --first")
     args.device = args.device or ("cuda" if args.command in ("keep", "score") else "cpu")
     try:
-        with alone(args.inputs if args.command == "compare" else args.out / args.name if args.command == "part" else args.out):
-            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "score": cmd_score, "part": cmd_part}[args.command](args)
+        with alone(args.inputs if args.command in ("compare", "ask") else args.out / args.name if args.command == "part" else args.out):
+            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
         raise SystemExit(f"REFUSED: {why}") from None
 
