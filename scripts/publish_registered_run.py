@@ -267,6 +267,23 @@ def seal(folder: Path, name: str, window: list[str]) -> None:
                  output_paths=tuple(files), quality_status="ok", content_hashes={file: hash_file(folder / file) for file in files}).write(folder / "manifest.json")
 
 
+def measured(register: dict, asked: dict, verdict: dict) -> None:
+    """The start page draws the newest test of returns from the register's own ``excess`` and ``comparison``: without them it would head an
+    earlier round as the newest, and a mistyped one would stand there beside the verdict."""
+    there, excess = asked.get("excess"), verdict["excess"]
+    own = {"point": excess["point"], "low": excess["ci95"][0], "high": excess["ci95"][1]}
+    goal = (register.get("goal") or {}).get("comparison")
+    try:                                                   # the register has two decimals of a point
+        same = all(abs(float(there[key]) - value * 100) <= 0.005 + 1e-9 for key, value in own.items())
+    except (KeyError, TypeError, ValueError):
+        same = False
+    if not same:
+        figures = ", ".join(f'"{key}": {value * 100:.2f}' for key, value in own.items())
+        raise Refused(f"{REGISTER.name} says excess {there} for {HYBRID}, the verdict has {{{figures}}}")
+    if not goal or asked.get("comparison") != goal:
+        raise Refused(f"{REGISTER.name} says comparison {asked.get('comparison')!r} for {HYBRID}; the verdict was measured against that of the goal, {goal!r}")
+
+
 def add_where_from(out: Path, books: dict[str, dict[str, str]], verdict: dict) -> None:
     """One more file in a published run, and its checksum. The run's files must be what they were: a new manifest must not vouch for a change."""
     try:
@@ -308,9 +325,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.add_where_from:
         raise Refused(f"{experiment} is not published yet; publishing it copies {WHERE} by itself")
-    status = {row["id"]: row["status"] for row in json.loads(REGISTER.read_text(encoding="utf-8"))["questions"]}.get(experiment)
+    register = json.loads(REGISTER.read_text(encoding="utf-8"))
+    asked = next((row for row in register["questions"] if row["id"] == experiment), {})
+    status = asked.get("status")
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
+    if experiment == HYBRID:
+        measured(register, asked, verdict)
     judged = {name: checked(book) for name, book in books.items()}
     beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
     gained = where_from(books, verdict["ledger"]["record_hash"]) if experiment == HYBRID else None

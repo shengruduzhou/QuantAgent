@@ -34,7 +34,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("QUANTAGENT_HOME", str(home))
     register = home.parent / "configs/register.json"
     register.parent.mkdir(parents=True)
-    register.write_text(json.dumps({"questions": [
+    register.write_text(json.dumps({"goal": {"comparison": "可交易股票的等权组合"}, "questions": [
         {"id": "FUND_C33", "question": "只用财报选股？", "status": "passed", "result": "通过，但有限制。", "comparison": "同一批股票等权"},
         {"id": "ALPHA_C33", "question": "搜索出的新因子？", "status": "running", "result": "有结果。", "comparison": "可交易股票的等权组合"},
         {"id": "ALPHA_C34", "question": "第二轮？", "status": "closed", "result": "第二轮的结果。", "comparison": "可交易股票的等权组合"},
@@ -529,7 +529,7 @@ def hybrid(home: Path, change=lambda found: None, outcome: str = "EFFECTIVE") ->
                                  for kind, metrics, said in (("books", {"folder": str(folder), "lists": lists}, "started"), ("verdict", found, outcome))])
     register = home.parent / "configs/register.json"
     asked = json.loads(register.read_text())
-    asked["questions"][-1]["status"] = "effective"
+    asked["questions"][-1] |= {"status": "effective", "excess": {"point": 7.0, "low": 2.0, "high": 12.0}}
     register.write_text(json.dumps(asked))
     return folder.parent.parent
 
@@ -792,3 +792,27 @@ def test_the_sentence_of_an_effective_result_follows_the_conditions_it_missed(ho
     assert row["standing"] == "effective" and said in row["standingReasons"][0] and "不能投入资金" in row["standingReasons"][0]
     assert ("是否冻结" in row["standingReasons"][0]) == (missed == 0)
     assert not CHINESE.search(translate(row["standingReasons"][0]))
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"excess": None}, "says excess None"), ({"excess": {"point": 10.27, "low": 4.1, "high": 16.42}}, "says excess"), ({"excess": {"point": 7.0, "low": 2.0}}, "says excess"),
+    ({"excess": {"point": 7.01, "low": 2.0, "high": 12.0}}, "says excess"), ({"comparison": None}, "says comparison None"), ({"comparison": "别的组合"}, "says comparison"),
+])
+def test_the_register_must_carry_the_figures_the_start_page_draws(home: Path, capsys, change: dict, why: str) -> None:
+    hybrid(home)
+    register = home.parent / "configs/register.json"
+    asked = json.loads(register.read_text())
+    asked["questions"][-1] |= change
+    register.write_text(json.dumps(asked))
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C37"])
+    assert stopped.value.code == 3 and why in capsys.readouterr().err and not published(home).exists()
+
+
+def test_the_register_may_round_to_two_decimals_of_a_point(home: Path) -> None:
+    def change(found: dict) -> None:
+        found["net excess a year, pp"] = {"estimate": 7.004, "low": 1.996, "high": 12.0049}
+
+    hybrid(home, change)
+    publish.main(["ALPHA_C37"])
+    assert published(home).exists()
