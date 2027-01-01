@@ -324,6 +324,7 @@ def test_a_clock_set_back_does_not_end_a_refusal_and_does_not_hold_it_for_weeks(
     with pytest.raises(door.Refused):
         door.ask(Site(555))
     clock.now -= 40 * 86400
+    assert "refused this machine" in door.why_not()       # what a status page says, before anybody has asked
     with pytest.raises(door.NotNow, match="nobody asks again before 2026-12-31"):
         door.ask(Site(200))
     clock.until(31, 6)
