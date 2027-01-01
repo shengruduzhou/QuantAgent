@@ -20,6 +20,7 @@ import pandas as pd
 import torch
 
 from quantagent.factors import fields
+from quantagent.factors.company_items import members_known
 from quantagent.factors.fields import STATES, UNITS, Fields
 from quantagent.factors.library import library_ranks
 from quantagent.research import hybrid_inputs as inputs
@@ -125,9 +126,10 @@ def _joined(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:
 
 
 def fields_on(raw: Raw, day: pd.Timestamp) -> Fields:
-    """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening."""
+    """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening.
+    An industry that ended stays in force until the next one is known, as in the whole table that the study read (``members_known``)."""
     evening, whole = day + fields.DECISION, raw.membership
-    membership = whole[pd.to_datetime(whole["available_at"]) <= evening]
+    membership = members_known(whole, day, raw.sessions)
     flows = {name: raw.known(name, raw.flows / f"{name}.parquet", day) for name in files.FLOWS} | {"intraday": raw.known("intraday", raw.data / fields.MINUTES, day)}
     out = fields.build(raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS), raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
     if out.sessions[-1] != day:

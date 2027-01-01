@@ -271,3 +271,35 @@ def test_inputs_for_another_model_are_refused(made, day):
 def test_what_the_numbers_are_is_said():
     assert set(model.LEARNERS) < set(evening.MEANING) and "must not be added across learners" in evening.MEANING["together"]
     assert f"for {inputs.FLAGS} (who lacks a value) and {inputs.MARKET} (states of the market) 0 is the middle only" in evening.MEANING["small"]
+
+
+def test_the_part_of_a_group_is_the_output_less_that_without_all_of_its_columns(made, day):
+    """All columns of a group are put in the middle together: one at a time would be another number."""
+    _, given, _ = day
+    kept = evening.Kept.load(made[3] / "kept", "cpu")
+    x, its = torch.tensor(evening.features_of(given)), np.flatnonzero(np.array(kept.wanted.groups) == inputs.COMPANY)
+    who, parts = np.flatnonzero(given["universe"]), evening.score(kept, given)[1]
+    assert len(its) > 1
+
+    def without(columns):
+        middle = x.clone()
+        middle[columns] = 0
+        return (evening.nets.score_small(kept.small, x) - evening.nets.score_small(kept.small, middle))[who, 0].double().numpy()
+
+    told = parts[parts["learner"].eq("small") & parts["group"].eq(inputs.COMPANY)].set_index("symbol")["contribution"].loc[given["symbols"][who]].to_numpy()
+    np.testing.assert_array_equal(told, without(its))
+    assert not np.allclose(told, without(its[:1])) and not np.allclose(told, sum(without([i]) for i in its), atol=1e-4)
+
+
+def test_the_states_are_those_of_the_day_and_not_of_the_day_before(made, day):
+    """On a session on which a state of the market changes."""
+    store, columns, sources, folder, *_ = made
+    window = store.windows[2019].test
+    days = np.arange(window[0] + 40, window[1])
+    states = np.stack([columns.states(np.array([t]), np.ones((world.STOCKS, 1), bool))[:, 0, 0] for t in days])
+    changes = days[1:][(states[1:] != states[:-1]).any(1)]
+    assert len(changes)
+    at = int(changes[0])
+    given = evening.columns_on(evening.evening_store(world.fields(store, at), None), world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(folder / "kept", "cpu").wanted.columns)[2]
+    there = np.asarray(store["universe"][:, at])
+    assert (given[:, there] == states[at - days[0]][:, None]).all() and (states[at - days[0]] != states[at - days[0] - 1]).any()

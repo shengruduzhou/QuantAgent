@@ -357,6 +357,19 @@ def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypat
     assert [p.name for p in tmp_path.iterdir()] == []
 
 
+def test_a_raw_file_that_changes_while_the_day_is_joined_leaves_no_day(evening_of, monkeypatch):
+    s, was = evening_of, program.evening.fields_on
+
+    def meanwhile(raw, day):
+        (s.tmp / "a raw file").write_text("another")
+        return was(raw, day)
+
+    monkeypatch.setattr(program.evening, "fields_on", meanwhile)
+    with pytest.raises(SystemExit, match="an input changed meanwhile"):
+        s.build()
+    assert not s.out.exists()
+
+
 def test_two_runs_do_not_write_one_folder(evening_of):
     s = evening_of
     with program.alone(s.out):
