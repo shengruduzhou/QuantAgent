@@ -12,14 +12,19 @@ the title matcher was repaired and the official site's second tab was added.
 The second draw (seed 20270103) failed too: found 2,342 of 2,367 = 98.94 %. All 25 others
 were in the table under another writing. Three differences of writing are now undone: the
 site's later mark "(已取消)", numbers written in Chinese characters, and the vendor's own
-trailing "(n)" when the table holds at least n documents of that name near that day. The
-next draw is on the full table with a new seed.
+trailing "(n)" when the table holds at least n documents of that name near that day.
 
 The statistician, 2027-01-01, before anything of that draw was asked: where the table holds
 only part of a month's days (December 2026, to the 25th), the vendor is asked only for the
 days held, and the table's last day counts as the edge of a month does: a notice of that
 day the table lacks is not judged, and such notices are counted apart. This holds for every
 draw and for the carry-over to a later table; the draw, the seed and the limits stay.
+
+The third draw (seed 20270108, the full table v2, 2027-01-01) failed: 5 of 200 silent
+company-months had a notice the table lacks (2.5 %), and 2,076 of 2,120 were found
+(97.92 %). By the rule fixed beforehand the source is out of that round and nothing more is
+drawn for it. A later use needs its own registration, a corrected matcher, a new seed and
+new samples; the drawn company-months serve development only.
 """
 from __future__ import annotations
 
@@ -50,7 +55,7 @@ MIN_INTERVAL = 1.0
 
 # Limits (fixed before the first look-up).
 SAMPLE = 200                       # company-months drawn of each of the two sorts
-SEED = 20270108                    # earlier draws: 20261227, 20270103 (both failed)
+SEED = 20270108                    # the last draw, made 2027-01-01; like 20261227 and 20270103 it failed
 MAX_SILENT_WITH_UNSEEN = 0.01      # silent company-months with a vendor notice the table lacks
 MIN_VENDOR_FOUND = 0.99            # vendor notices of the other company-months found in the table
 DAYS_APART = 1
