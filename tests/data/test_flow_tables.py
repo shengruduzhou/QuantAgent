@@ -688,7 +688,7 @@ def test_the_evening_ends_at_a_quarter_past_nine_of_the_next_session(tonight, se
     for name, one in said["tables"].items():
         assert one["settled"] is its_own and (pd.Timestamp(one["began"]) == pd.Timestamp(f"{LAST} 22:00:00" if its_own else second, tz="Asia/Shanghai")), name
         assert name == "margin" or one["sessions"][LAST]["published"] is its_own
-        assert its_own or one["ask again from"] is None
+        assert its_own or (one["ask again from"] is None and not one["complete"])         # the reading in time does not stand for the days that nobody stored
     if not its_own:                                                                   # a third one, half an hour later: the table is filled, the day is not settled
         at = pd.Timestamp(second, tz="Asia/Shanghai")
         code, said, _ = tonight(_all_rows(), (at + pd.Timedelta(minutes=31)).tz_localize(None))
@@ -700,6 +700,13 @@ def test_the_evening_ends_at_a_quarter_past_nine_of_the_next_session(tonight, se
 def test_a_table_that_needs_one_reading_needs_it_in_time(second, tonight, at, settled):
     said = tonight(_all_rows(NEXT), at, NEXT)[1]["tables"]
     assert all(said[name]["complete"] and said[name]["settled"] is settled for name in ("holders", "margin"))
+
+
+def test_margin_that_came_after_the_evening_says_when(second, tonight):
+    """The session before was only there the next day, and the one before that could not be read again then."""
+    second(lambda rows: rows.update(margin=[row for row in rows["margin"] if row["DATE"][:10] < LAST]))
+    one = tonight(_all_rows(NEXT), "2024-10-15 09:20:00", NEXT, serve=lambda answer, asked: {"message": "busy", "result": None} if asked == 1 else answer, words=("--table", "margin"))[1]["tables"]["margin"]
+    assert len(one["failed"]) == 1 and one["sessions"][LAST]["readings"] and one["began"] == "2024-10-15T09:20:00+08:00" and not one["settled"]
 
 
 def test_a_session_that_was_refused_measures_nothing_on_the_evening_after(second):
@@ -1041,6 +1048,11 @@ def test_a_folder_of_answers_that_does_not_exist_is_refused(script, tmp_path, ca
     with pytest.raises(SystemExit) as refused:
         script.run(what, "--allow-network", "--day", "2024-10-10", "--out", str(tmp_path / "out"), "--raw", str(tmp_path / "nowhere"), vendor=vendor)
     assert refused.value.code == 2 and not vendor.asked and not (tmp_path / "out").exists() and "nowhere" in capsys.readouterr().err
+
+
+def test_the_first_session_of_a_check_may_be_measured_by_what_is_stored_of_it(check, tmp_path):
+    _forget(tmp_path, _before(SINCE))
+    assert check()[0] == 0
 
 
 def test_a_check_is_held_against_the_newest_of_several_judged_answers(check):
