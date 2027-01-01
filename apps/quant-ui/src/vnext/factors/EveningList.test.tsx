@@ -282,6 +282,10 @@ test("an older list says so at the top, leads to the newest one, and speaks of n
   await table();
   expect(text()).toContain("这是 2027-01-05 的旧名单，最新一份是 2027-01-12。");
   expect(text()).not.toMatch(/下一份名单在|正在做/);
+  cleanup();
+  open({ data: { ...old(), status: evening().status }, path: "/factors?view=list&day=2027-01-05" });
+  await table();
+  expect(text()).not.toContain("下一份名单在");
   fireEvent.click(screen.getByRole("button", { name: "看最新一份" }));
   expect(screen.getByLabelText("地址").textContent).toBe("?view=list");
 });

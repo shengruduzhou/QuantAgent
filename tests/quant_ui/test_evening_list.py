@@ -377,7 +377,7 @@ def test_a_command_that_has_not_said_anything_for_a_quarter_of_an_hour_is_not_at
 
 
 def test_a_refusal_that_names_thousands_of_stocks_is_read(home: ApiSettings) -> None:
-    long = books.pair("、".join(f"{n:06d}.SH" for n in range(3100)), "x")
+    long = books.pair("、".join(f"{n:06d}.SH" for n in range(6000)), "x")
     books.status(home.runtime_root, "no list", "2027-01-12", why=[long])
     assert view(home, "2027-01-12T23:00")["status"]["why"] == [long]
 
@@ -405,12 +405,22 @@ def test_a_void_first_list_leaves_no_row_at_all(home: ApiSettings) -> None:
     assert (found["state"], found["list"], found["days"], found["voided"]["day"]) == ("none", None, [], "2027-01-05")
 
 
-@pytest.mark.parametrize("damage", ["no list before", "a list after", "no reason"])
+def test_an_older_void_evening_shows_the_list_before_it_not_a_later_one(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
+    books.void(home.runtime_root, "2027-01-12")
+    books.evening(home.runtime_root, "2027-01-19", before="2027-01-05")
+    found = view(home, "2027-01-20T12:00", day="2027-01-12")
+    assert (found["list"]["day"], found["voided"]["day"], found["newest"]["day"]) == ("2027-01-05", "2027-01-12", "2027-01-19")
+    assert view(home, "2027-01-20T12:00")["voided"] is None
+
+
+@pytest.mark.parametrize("damage", ["no list before", "of an evening without a list", "a list after", "no reason"])
 def test_a_void_line_that_does_not_fit_is_broken_records(home: ApiSettings, damage: str) -> None:
     from quantagent.research.trial_ledger import TrialLedger
 
     if damage != "no list before":
-        books.evening(home.runtime_root, "2027-01-05")
+        books.evening(home.runtime_root, "2027-01-05", verdict="NO LIST WITHIN THE LIMITS" if damage == "of an evening without a list" else "LIST")
     if damage == "no reason":
         TrialLedger(home.runtime_root / "paper/hybrid_evening/ledger.jsonl").record_trial(
             "hybrid_evening_lists", "hybrid_evening_lists:2027-01-05", "test", "c0ffee", "config", {"signal": "2027-01-05"}, {}, "VOID", trials=0)
