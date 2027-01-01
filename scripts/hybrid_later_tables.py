@@ -4,7 +4,8 @@
   base     every table from the sources that are stored, up to the session --to, in the new folder --out: one file for each table with the
            columns of the registered one, more.json, and manifest.json with the sources, their sha256, counts and holes. Asks nobody
   day      on the evening of --day the rows of that session, on top of the folder --on, which ends on the session before. Files of earlier
-           evenings are named again in more.json, not copied. --allow-network asks the vendors; --vendor FOLDER reads stored answers instead
+           evenings are named again in more.json, not copied. --allow-network asks the vendors, from 22:00 in China on; --vendor FOLDER reads stored
+           answers instead. An ex-day for which the vendor shows no step yet is in ex_days.parquet, with its stand-in or the reason why there is none
   monthly  both registers that are read whole once a month, into the new folder --out: the share capital of every stock since 1984 (datacenter-web.eastmoney.com,
            about 400 questions) and Shenwan's list of industry changes (www.swsresearch.com, 3 files). ``day`` takes the newest of these folders
   against  the files of --on with the registered ones, row by row: counts only. For a folder with a pretended end
