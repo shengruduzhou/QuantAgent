@@ -32,6 +32,15 @@ keep_json, hash_file = program.first.keep_json, program.hash_file
 NOBODY = {"decision": None}
 
 
+@pytest.fixture(autouse=True)
+def nobody_has_decided(tmp_path_factory, monkeypatch):
+    """Whatever the owner has decided meanwhile: the tests have a file of their own, and it is empty."""
+    path = tmp_path_factory.mktemp("decision") / "hybrid_evening.json"
+    keep_json(path, NOBODY)
+    monkeypatch.setattr(program, "DECISION", path)
+    return path
+
+
 def _raw(data, **more):
     return evening.Raw(data, data / "flows", data / program.published.CALENDAR, NOBODY, **more)
 
@@ -298,6 +307,15 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
         with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
             program.main(command)
     assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
+
+
+def test_a_day_after_the_last_of_the_decision_is_refused_by_every_way_in(study, nobody_has_decided):
+    keep_json(nobody_has_decided, {"decision": "yes", "decided_by": "the owner", "decided_on": "2026-01-01", "up_to": "2026-05-29"})
+    for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+        with pytest.raises(SystemExit, match="REFUSED.*2026-06-01 lies after 2026-05-29, the last day of the owner's decision"):
+            program.main(command)
+    with pytest.raises(SystemExit, match="REFUSED.*nobody names what goes on with"):                                # the last day itself is allowed, and then the tables are asked for
+        program.main(["part", "--name", "library", "--day", "2026-05-29", "--out", str(study.tmp)])
 
 
 def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, monkeypatch):

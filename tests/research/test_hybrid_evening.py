@@ -238,9 +238,22 @@ def _raw(folder):
     return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", json.loads(CONFIG.read_text()))
 
 
+def test_the_file_of_the_owners_decision_holds_none_or_a_whole_one():
+    """Empty it refuses every day after the study. A decision in it has all four parts and ends; what it allows stands beside it in either case."""
+    said = json.loads(CONFIG.read_text(encoding="utf-8"))
+    parts = [said[name] for name in ("decision", "up_to", "decided_by", "decided_on")]
+    assert said["limits"] == ["only to compute the inputs of the day", "never whether a stock rose or fell afterwards", "never to change or to choose a model", "every reading leaves a record beside its output"]
+    if said["decision"] is None:
+        assert parts == [None] * 4
+    else:
+        evening.may_read(pd.Timestamp(said["up_to"]), said)
+        assert pd.Timestamp(said["decided_on"]) <= pd.Timestamp(said["up_to"])
+        with pytest.raises(evening.Refused, match="last day of the owner's decision"):
+            evening.may_read(pd.Timestamp(said["up_to"]) + pd.Timedelta(days=1), said)
+
+
 def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
     said = json.loads(CONFIG.read_text())
-    assert [said[name] for name in ("decision", "up_to", "decided_by", "decided_on")] == [None] * 4
     evening.may_read(pd.Timestamp("2025-08-29"), said)
     for day in ("2025-09-01", "2026-05-19", "2027-01-04"):
         with pytest.raises(evening.Refused, match="has not decided"):
