@@ -377,7 +377,7 @@ def reason(raw: Raw, day: pd.Timestamp) -> list[str]:
     return [] if day <= END else ["--allow-quarantined", f"the owner's decision of {raw.decision.get('decided_on')} that the hybrid may be given days up to {raw.decision.get('up_to')}"]
 
 
-def base_flows(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
+def base_flows(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> None:
     """Registered rows that became public after the end (the margin of its last session), and behind them those of the answers since."""
     raw, end = folder.raw, folder.raw.end
     begin = src.flows_from or str((end + pd.offsets.MonthBegin(1)).date())
@@ -396,7 +396,7 @@ def base_flows(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
     shutil.rmtree(work)
 
 
-def base_minutes(folder: Folder, src: Sources, to: pd.Timestamp, workers: int = 4) -> None:
+def base_minutes(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> None:
     raw, end, parts, held, lost = folder.raw, folder.raw.end, [], [], []
     daily = [raw.path("panel"), *(Path(f["path"]) for f in folder.more["panel"]["files"])]
     with folder.timed("intraday"):
@@ -446,7 +446,7 @@ def cmd_base(args) -> int:
                 for name in names:
                     folder.add(name, None, raw.end, reason="left out" if left & set(names) else "no --present: nobody made it")
             else:
-                make(folder, src, to)
+                make(folder, src, to, args.workers)
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())})
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
@@ -908,6 +908,7 @@ def cmd_evenings(args) -> int:
     dividends = pd.concat([pd.read_parquet(used["certified_corporate_actions"]).query("ex_date <= @join"), pd.read_parquet(used["corporate_actions"]).query("ex_date > @join")], ignore_index=True)
     stocks = extend.stocks_since(last, days[-1], pd.read_parquet(newer["instruments"]))
     bars = as_bars(pl.scan_parquet(used["bars"])).filter(pl.col("trade_date") <= last)
+    factors = with_notices(factors[factors["effective_date"] <= last], bars, join, last, list(factors))[0]
     rows, still_open, report = mine[mine["trade_date"].eq(last)], {}, {}
     vendor = Stored(newer["adjust_factors"].parent, Path(), Path())
     for day in days:
@@ -915,7 +916,7 @@ def cmd_evenings(args) -> int:
         previous = sessions[sessions < day][-1]
         if rows["trade_date"].max() != previous:
             raise Refused(f"no rows of {previous.date()} to go on from")
-        night, evidence = later.night_bars(*(f if n else align_to_tickflow(f, hours_counted(captures)) for n, f in enumerate(captures.load_published(day))), day)
+        night, evidence = later.night_bars(*(f if n else align_to_tickflow(f, hours_counted(captures)) for n, f in enumerate(captures.load_published(day))), day, pd.Timedelta(days=2))
         ahead = pd.read_parquet(used["corporate_actions"]).query("ex_date > @previous and ex_date <= @day")
         before = later.Before(previous, rows, later.known_stocks(stocks[stocks["listing_date"] <= day], day), factors, pd.concat([dividends[dividends["ex_date"] <= previous], ahead], ignore_index=True), still_open)
         made = tonight(before, bars, night, evidence, vendor, day, sessions)

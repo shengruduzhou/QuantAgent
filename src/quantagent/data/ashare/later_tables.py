@@ -161,14 +161,14 @@ class Before:
     open: Mapping[str, str]
 
 
-def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
+def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, latest: pd.Timedelta = LATEST) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(bars, evidence) of the capture, of A shares only; refuses one of another day, one made after 22:00 and a stock with a bar that the evidence does not call traded."""
     a_share = {s: identify(s).security_type == "A_share" for s in {*bars["symbol"], *evidence["symbol"]}}
     bars, evidence = (f[f["symbol"].map(a_share)].reset_index(drop=True) for f in (bars, evidence))
     for what, frame in (("bars", bars), ("evidence", evidence)):
         if not len(frame) or frame["trade_date"].ne(day).any() or frame["symbol"].duplicated().any():
             raise ValueError(f"the {what} of the capture are not one row per stock of {day.date()}")
-        if (moments(frame["available_at"]) > day + LATEST).any():
+        if (moments(frame["available_at"]) > day + latest).any():
             raise ValueError(f"the capture of {day.date()} was made after 22:00: it does not count for the list of that evening")
     if other := sorted(set(evidence.loc[evidence["trading_status"].eq("TRADED"), "symbol"]) ^ set(bars["symbol"])):
         raise ValueError(f"traded in the evidence and not in the bars, or the other way round: {other[:5]}")
@@ -194,7 +194,7 @@ def steps_of_tonight(before: Before, pages: pd.DataFrame, pair: pd.DataFrame, as
     A page that was read and has no step although the exchange moved the previous close says nothing: the stock is known up to the session before. A step of an earlier day
     that comes only now is not written over the rows of that day: the stock stays open until the evenings since are made again.
     """
-    mine = before.factors[before.factors["symbol"].isin(asked)]
+    mine = before.factors[before.factors["symbol"].isin(asked) & (before.factors["effective_date"] <= before.session)]
     chain, moved, doubtful = forward.continue_factors(mine, pages[pages["effective_date"] <= day], before.session)
     late = chain[(chain["effective_date"] > before.session) & chain["symbol"].isin(pages["symbol"])]
     level = mine.sort_values("effective_date", kind="mergesort").groupby("symbol")["hfq_factor"].last()
