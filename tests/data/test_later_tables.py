@@ -238,10 +238,10 @@ def factors(*rows) -> pd.DataFrame:
 NIGHTS = pd.bdate_range("2025-05-20", "2025-06-30")
 
 
-def before_tonight(steps=None, ex_days=None, published=None) -> later.Before:
+def before_tonight(steps=None, ex_days=None, published=None, again=None) -> later.Before:
     steps = steps if steps is not None else factors(("a", D("2020-01-01"), 2.0), ("b", D("2020-01-01"), 3.0), ("c", D("2020-01-01"), 1.0))
     return later.Before(PREVIOUS, pd.DataFrame({"symbol": ["a", "b", "c"], "close": [10.0, 19.0, 30.0]}), pd.DataFrame(), steps, pd.DataFrame(), ex_days if ex_days is not None else later.no_ex_days(),
-                        published if published is not None else pd.Series(dtype=float))
+                        published if published is not None else pd.Series(dtype=float), again if again is not None else later.nothing_open())
 
 
 def paid(*rows) -> pd.DataFrame:
@@ -322,13 +322,16 @@ def test_the_vendor_is_asked_for_a_moved_price_an_announcement_a_first_session_a
     assert dict(zip(pair["symbol"], pair["moved"])) == {"a": False, "b": True, "c": False, "new": False, "z": False}
     records = pd.DataFrame({"symbol": ["c", "a", "a"], "ex_date": [TO, PREVIOUS, D("2025-06-09")]})
     ex = ex_rows(("a", "2025-06-02", "stand-in"), ("c", "2025-05-27", "known since"), ("b", "2025-05-26", "no change after the fifth session"), ("gone", "2025-05-26", "unresolved"))
-    assert later.to_ask(pair, records, ex, PREVIOUS, TO) == {"the previous close moved": ["b"], "first session": ["new", "z"], "no previous close": [], "announced for today": ["c"], "the vendor had no step for an ex-day": ["a", "b"]}
+    steps = again_rows(("c", "2025-06-04", later.SIZE), ("a", PREVIOUS, later.NO_TERMS), ("gone", PREVIOUS, later.NO_TERMS))
+    again = later.asked_again(ex, steps, ["new"], ["gone"], TO)
+    assert later.to_ask(pair, records, again, PREVIOUS, TO) == {"the previous close moved": ["b"], "first session": ["new", "z"], "no previous close": [], "announced for today": ["c"], later.NO_STEP: ["a", "b"], later.SIZE: ["c"], later.NO_TERMS: ["a"]}
+    assert set(again["symbol"]) == {"a", "b", "c", "new"} and again.loc[again["why"].eq(later.OTHER_SHARES), ["symbol", "first_seen"]].values.tolist() == [["new", TO]] and list(again) == later.AGAIN_COLUMNS
 
 
 def test_a_page_is_read_for_a_stock_that_the_capture_gives_no_previous_close():
     closes, evidence = prices()
     pair = later.references(closes, evidence.assign(prev_close=evidence["prev_close"].mask(evidence["symbol"].eq("c"))))
-    assert later.to_ask(pair, pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"}), later.no_ex_days(), PREVIOUS, TO)["no previous close"] == ["c"]
+    assert later.to_ask(pair, pd.DataFrame({"symbol": [], "ex_date": []}).astype({"ex_date": "datetime64[ns]"}), later.nothing_open(), PREVIOUS, TO)["no previous close"] == ["c"]
 
 
 def test_the_terms_of_a_day_are_all_that_is_paid_on_it():
@@ -356,6 +359,12 @@ def ex_rows(*rows) -> pd.DataFrame:
     """(stock, ex-day, treated[, step]) of earlier evenings."""
     table = pd.DataFrame([{"symbol": r[0], "ex_date": r[1], "treated": r[2], "step_exchange": r[3] if len(r) > 3 else 1.1, "reason": "x", "first_seen": r[1], "retrieved_at": "before"} for r in rows])
     return table.reindex(columns=later.EX_COLUMNS).astype(later.no_ex_days().dtypes.to_dict())
+
+
+def again_rows(*rows) -> pd.DataFrame:
+    """(stock, ex-day, why[, last close, previous close of the exchange]) of the evening before."""
+    table = pd.DataFrame([{"symbol": r[0], "ex_date": D(r[1]), "why": r[2], "close_before": r[3] if len(r) > 3 else np.nan, "reference_price": r[4] if len(r) > 3 else np.nan, "first_seen": D(r[1])} for r in rows])
+    return table.reindex(columns=later.AGAIN_COLUMNS).astype(later.nothing_open().dtypes.to_dict())
 
 
 def test_a_step_is_put_on_the_level_of_the_panel():
@@ -621,6 +630,37 @@ def test_a_step_of_the_errata_settles_an_ex_day_and_a_stock_without_a_vendor_goe
     made = tonight(before_tonight(own, ex_rows(("b", EX, "unresolved"))), factors(), given=pd.concat([made_up(("b", EX, 1.2), source="factor_errata.csv"), made_up(("b", TO, 20 / 19.5), source="company notices")]))
     assert made.factors[["effective_date", "source"]].values.tolist() == [[EX, "factor_errata.csv"], [TO, "company notices"]] and made.factors["hfq_factor"].tolist() == pytest.approx([1.212, 1.212 * 20 / 19.5])
     assert made.ex_days["reason"].tolist() == [f"factor_errata.csv has the step since {TO.date()}, before that: unresolved"] and made.since == {"b": EX} and made.known["b"] == TO
+
+
+def test_a_step_is_another_size_when_rounding_to_a_fen_cannot_make_it():
+    """The exchange publishes the price after the step to a fen: half a fen is its rounding, in either direction."""
+    for close, published, step, other in ((20.0, 19.5, 20 / 19.505, False), (20.0, 19.5, 20 / 19.495, False), (20.0, 19.5, 20 / 19.506, True), (20.0, 19.5, 20 / 19.494, True), (20.0, np.nan, 2.0, False), (np.nan, 19.5, 2.0, False)):
+        assert later.other_size(step, close, published) == other
+        made = tonight(before_tonight(), page_of((TO, step)), closes=(pd.Series({"b": close}), pd.DataFrame({"symbol": ["b"], "prev_close": [published]})))
+        assert (made.open["why"].tolist() == [later.SIZE]) == other and len(made.factors) == 1
+    made = tonight(before_tonight(), page_of((TO, 1.3)))
+    assert made.open[["symbol", "ex_date", "vendor", "exchange", "first_seen"]].values.tolist() == [["b", TO, pytest.approx(1.3), pytest.approx(20 / 19.5), TO]]
+
+
+def test_a_step_that_is_ours_or_a_settled_one_is_not_disputed():
+    for source in ("exchange previous close", "factor_errata.csv", "company notices"):
+        rows = factors(("b", D("2020-01-01"), 1.0), ("b", EX, 1.3)).assign(source=["x", source])
+        assert later.open_steps("b", rows, {EX: {"close_before": 20.0, "reference_price": 19.5, "first_seen": EX}}, later.terms_of(paid()), (), TO, NIGHTS) == []
+    rows = rows.assign(source="x")
+    look = {EX: {"close_before": 20.0, "reference_price": 19.5, "first_seen": EX}}
+    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid()), (), TO, NIGHTS)] == [later.SIZE, later.NO_TERMS] and later.open_steps("b", rows, look, later.terms_of(paid()), (EX,), TO, NIGHTS) == []
+    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid(("b", EX, 0.0, 0.3))), (), TO, NIGHTS)] == [later.SIZE]
+
+
+def test_only_the_disputed_size_may_change():
+    """The vendor mends the day that was not the exchange's. Another day that changes with it is still a page that is not what was stored."""
+    again = again_rows(("b", EX, later.SIZE, 20.0, 19.0))
+    made = tonight(before_tonight(STORED, again=again), page_of(("2024-06-03", 1.1), (EX, 20 / 19.0)), terms=(("b", EX, 1.0, 0.0),), closes=STILL)
+    assert made.since == {"b": EX} and made.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 20 / 19.0]) and not len(made.ex_days) and made.open.empty
+    made = tonight(before_tonight(STORED, again=again), page_of(("2024-06-03", 1.2), (EX, 20 / 19.0)), **CALM)
+    assert made.factors.empty and "2024-06-03 has another size" in made.ex_days["reason"].iloc[0] and "2025-06-03" not in made.ex_days["reason"].iloc[0] and made.open["why"].tolist() == [later.SIZE, later.NO_TERMS]
+    wrong_again = tonight(before_tonight(STORED, again=again), page_of(("2024-06-03", 1.1), (EX, 1.4)), **CALM)
+    assert wrong_again.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 1.4]) and wrong_again.open[["why", "vendor", "first_seen"]].values.tolist() == [[later.SIZE, pytest.approx(1.4), EX], [later.NO_TERMS, pytest.approx(1.4), EX]]
 
 
 # -- shares ---------------------------------------------------------------------------------------------------

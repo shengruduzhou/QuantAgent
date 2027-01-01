@@ -241,6 +241,32 @@ NO_CHANGE, UNMOVED = "no change after the fifth session", "the price did not mov
 OWN = (NO_CHANGE, UNMOVED)
 
 
+#: the one list of what is asked again on every evening until it is settled, a row for each reason: no step for an ex-day; a step of another size than the exchange's; a step without its terms; the shares
+AGAIN_COLUMNS = ["symbol", "ex_date", "why", "close_before", "reference_price", "vendor", "exchange", "first_seen"]
+NO_STEP, SIZE, NO_TERMS, OTHER_SHARES = "the vendor had no step for an ex-day", "the vendor's step is not the exchange's", "a step without its terms", "another number of shares"
+#: for the statistician: from which relative difference on a disputed step makes the stock unresolved. Until he has said it none does
+SIZE_UNRESOLVED_FROM = np.inf
+#: for the statistician: whether the capture's own numbers stand in while the register of shares has others. Until he has said so the stocks are only named
+SHARES_STAND_IN = False
+
+
+def nothing_open() -> pd.DataFrame:
+    kinds = {"ex_date": "datetime64[ns]", "first_seen": "datetime64[ns]", **dict.fromkeys(AGAIN_COLUMNS[3:7], float)}
+    return pd.DataFrame({c: pd.Series(dtype=kinds.get(c, object)) for c in AGAIN_COLUMNS})
+
+
+def _table(rows: Sequence[Mapping], empty: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame(rows, columns=list(empty)).astype(empty.dtypes.to_dict()) if len(rows) else empty
+
+
+def asked_again(ex_days: pd.DataFrame, steps: pd.DataFrame, shares: Sequence[str], gone: Sequence[str], day: pd.Timestamp) -> pd.DataFrame:
+    """The list after the evening of ``day``. ``steps``: what ``steps_of_tonight`` leaves open of steps that are there; ``shares``: the stocks whose number still differs; ``gone``: delisted ones, which nobody asks for."""
+    waiting = ex_days[ex_days["treated"].ne(KNOWN)]
+    rows = [{**{c: row[c] for c in ("symbol", "ex_date", "close_before", "reference_price", "first_seen")}, "why": NO_STEP, "exchange": row["step_exchange"]} for row in waiting.to_dict("records")]
+    rows += [*steps.to_dict("records"), *({"symbol": s, "why": OTHER_SHARES, "first_seen": day} for s in shares)]
+    return _table([row for row in rows if row["symbol"] not in set(gone)], nothing_open()).sort_values(["why", "ex_date", "symbol"], kind="mergesort").reset_index(drop=True)
+
+
 def no_ex_days() -> pd.DataFrame:
     kinds = {"ex_date": "datetime64[ns]", "first_seen": "datetime64[ns]", **dict.fromkeys(EX_COLUMNS[3:9], float)}
     return pd.DataFrame({c: pd.Series(dtype=kinds.get(c, object)) for c in EX_COLUMNS})
@@ -250,7 +276,7 @@ def no_ex_days() -> pd.DataFrame:
 class Before:
     """What was there on the evening before. ``rows``: the panel rows of the session before; ``master``: every stock known by then, its delisting only where it was over;
     ``factors``: steps on the level of the panel; ``ex_days``: the ex-days that are or were not simply the vendor's;
-    ``published``: the previous close that the exchange gave for the stocks without a trade in that session."""
+    ``published``: the previous close that the exchange gave for the stocks without a trade in that session; ``again``: what is asked again tonight (``asked_again``)."""
     session: pd.Timestamp
     rows: pd.DataFrame
     master: pd.DataFrame
@@ -258,6 +284,7 @@ class Before:
     dividends: pd.DataFrame
     ex_days: pd.DataFrame
     published: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
+    again: pd.DataFrame = field(default_factory=nothing_open)
 
 
 def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, until: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -304,12 +331,12 @@ def references(closes: pd.Series, evidence: pd.DataFrame, others: Sequence[str] 
     return pair.assign(moved=(pair["close"] - pair["prev_close"]).abs() >= MOVED - 1e-9)
 
 
-def to_ask(pair: pd.DataFrame, records: pd.DataFrame, ex_days: pd.DataFrame, previous: pd.Timestamp, day: pd.Timestamp) -> dict[str, list[str]]:
+def to_ask(pair: pd.DataFrame, records: pd.DataFrame, again: pd.DataFrame, previous: pd.Timestamp, day: pd.Timestamp) -> dict[str, list[str]]:
     """The stocks whose pages are read tonight, by the reason. ``records``: distributions that were announced before: a small one may not move the previous close by a fen.
-    The vendor may enter a step late: every ex-day for which it had none is read again on every evening."""
+    The vendor may enter a step late, or mend it: whatever ``again`` says of a page is read again."""
     announced = records.loc[records["ex_date"].gt(previous) & records["ex_date"].le(day), "symbol"]
     why = {"the previous close moved": pair.loc[pair["moved"], "symbol"], "first session": pair.loc[pair["close"].isna(), "symbol"], "no previous close": pair.loc[pair["close"].notna() & pair["prev_close"].isna(), "symbol"],
-           "announced for today": announced, "the vendor had no step for an ex-day": ex_days.loc[ex_days["treated"].ne(KNOWN), "symbol"]}
+           "announced for today": announced, **{reason: again.loc[again["why"].eq(reason), "symbol"] for reason in (NO_STEP, SIZE, NO_TERMS)}}
     return {reason: sorted(set(names) & set(pair["symbol"])) for reason, names in why.items()}
 
 
@@ -341,12 +368,13 @@ def stand_in(close: float, published: float, terms: tuple[float, float] | None, 
 @dataclass(frozen=True)
 class Steps:
     """What an evening knows of the adjustment. ``factors``: the steps of the stocks that were asked for, from ``since`` of the stock on or else of tonight alone; ``known``: the day up to which the distributions
-    of each stock are known; ``since``: the stocks whose stored rows from that day on are wrong now."""
+    of each stock are known; ``since``: the stocks whose stored rows from that day on are wrong now; ``open``: the steps that are there and have another size than the exchange's, or no terms."""
     factors: pd.DataFrame
     known: pd.Series
     ex_days: pd.DataFrame
     since: dict[str, pd.Timestamp]
     said: dict
+    open: pd.DataFrame = field(default_factory=nothing_open)
 
 
 def steps_in(rows: pd.DataFrame) -> pd.Series:
@@ -382,13 +410,37 @@ def _agrees(step: float, close: float, published: float) -> bool:
     return pd.isna(close) or pd.isna(published) or abs(close - published) >= MOVED - 1e-9 or close * abs(1 - 1 / step) < 2 * MOVED
 
 
-def _changed(theirs: pd.Series, have: pd.Series, own: pd.DataFrame, more: Sequence[pd.Timestamp], settled: Sequence[pd.Timestamp], beside: Sequence[pd.Timestamp]) -> list[str]:
-    """Third supplement, point (3): the earlier steps of the page that are not those that were stored from it. ``more``: steps that it shows besides; ``settled``: ex-days in the errata, ``beside``: the sessions next to them."""
+def other_size(step: float, close: float, published: float) -> bool:
+    """Whether the exchange published another previous close than this step gives, by more than its rounding to a fen can make. Without both prices nobody can tell."""
+    return bool(pd.notna(close) and pd.notna(published) and abs(close / step - published) > MOVED + 1e-6)
+
+
+def open_steps(s: str, steps: pd.DataFrame, days: Mapping[pd.Timestamp, Mapping], terms: pd.DataFrame, settled: Sequence[pd.Timestamp], day: pd.Timestamp, sessions: pd.DatetimeIndex) -> list[dict]:
+    """What is still open of steps of the vendor that are there. ``steps``: the stock's factor rows; ``days``: the days to look at, each with the last close, the previous close that the exchange gave, and when it
+    was first seen; ``terms``: of ``terms_of``. The errata settle a day. For terms the vendor is asked as long as for a step: of 608 ex-days of 2024 to July 2026 that it had without terms, none had them in December.
+    """
+    have, vendors, out = _real(steps_in(steps)), set(steps.loc[~steps["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"]), []
+    for e, seen in sorted(days.items()):
+        if e not in have.index or e not in vendors or e in settled:
+            continue
+        close, published = float(seen["close_before"]), float(seen["reference_price"])
+        row = {"symbol": s, "ex_date": e, "close_before": close, "reference_price": published, "vendor": float(have[e]), "exchange": close / published if published > 0 else np.nan, "first_seen": seen["first_seen"]}
+        if other_size(have[e], close, published):
+            out.append(row | {"why": SIZE})
+        told = (s, e) in terms.index and terms.loc[(s, e)].gt(0).any()
+        if not told and ((sessions > e) & (sessions <= day)).sum() < SESSIONS_TO_ANSWER:
+            out.append(row | {"why": NO_TERMS})
+    return out
+
+
+def _changed(theirs: pd.Series, have: pd.Series, own: pd.DataFrame, more: Sequence[pd.Timestamp], settled: Sequence[pd.Timestamp], beside: Sequence[pd.Timestamp], disputed: Sequence[pd.Timestamp] = ()) -> list[str]:
+    """Third supplement, point (3): the earlier steps of the page that are not those that were stored from it. ``more``: steps that it shows besides; ``settled``: ex-days in the errata, ``beside``: the sessions next to them;
+    ``disputed``: days whose size was not the exchange's: that the vendor mends it is what we wait for."""
     vendors = _real(have[have.index.isin(own.loc[~own["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"])])
     out = [f"{d.date()} is new" for d in more if d not in settled and d not in beside]
     out += [f"{d.date()} is gone" for d in vendors.index if d not in _real(theirs).index and d not in settled and d not in beside]
     there = have[have.index.isin(own.loc[~own["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"]) & have.index.isin(_real(theirs).index)]
-    return out + [f"{d.date()} has another size" for d, x in there.items() if abs(theirs[d] / x - 1) > OTHER_SIZE and d not in settled]
+    return out + [f"{d.date()} has another size" for d, x in there.items() if abs(theirs[d] / x - 1) > OTHER_SIZE and d not in settled and d not in disputed]
 
 
 def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, str], given: pd.DataFrame, pair: pd.DataFrame, asked: Sequence[str], records: pd.DataFrame, incomplete: str,
@@ -401,6 +453,10 @@ def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, s
     """
     price, terms = pair.set_index("symbol"), terms_of(records)
     made, rows, since, notes = [], [], {}, {"page not joined": {}, "the vendor has the step on another day": {}, "the vendor has another step on a neighbouring day": {}, "vendor and exchange": []}
+    disputed = before.again[before.again["why"].eq(SIZE)].groupby("symbol")["ex_date"].agg(set).to_dict() if len(before.again) else {}
+    looked_at = [before.again[before.again["why"].isin([SIZE, NO_TERMS])], before.ex_days[before.ex_days["treated"].ne(KNOWN)]]
+    looked_at = pd.concat([x[["symbol", "ex_date", "close_before", "reference_price", "first_seen"]] for x in looked_at if len(x)] or [nothing_open()]).drop_duplicates(["symbol", "ex_date"])
+    days, left = {s: one.set_index("ex_date").to_dict("index") for s, one in looked_at.groupby("symbol")}, []
     tomorrow = [*sessions[sessions > day][:1], day][0]
     parts = {name: dict(tuple(frame.groupby("symbol"))) for name, frame in (("own", before.factors[before.factors["effective_date"] <= before.session]), ("page", pages[pages["effective_date"] <= tomorrow] if len(pages) else pages),
                                                                             ("given", given[given["effective_date"] <= day]), ("ex", before.ex_days[before.ex_days["treated"].ne(KNOWN)])) if len(frame)}
@@ -408,28 +464,37 @@ def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, s
     in_table, in_errata = ({} if frame is None or not len(frame) else frame.groupby("symbol")["ex_date"].agg(set).to_dict() for frame in (records, settled))
     for s in asked:
         own, page, mine, ex = (parts.get(name, {}).get(s, empty) for name, empty in (("own", none), ("page", none), ("given", given.iloc[:0]), ("ex", before.ex_days.iloc[:0])))
-        new, ex, first = _one_stock(s, own, page, unread.get(s, ""), mine, ex, price.loc[s], terms.loc[(s, day)] if (s, day) in terms.index else None, incomplete, before.session, day, sessions, captured, read, notes, in_table.get(s, ()), in_errata.get(s, ()))
+        new, ex, first = _one_stock(s, own, page, unread.get(s, ""), mine, ex, price.loc[s], terms.loc[(s, day)] if (s, day) in terms.index else None, incomplete, before.session, day, sessions, captured, read, notes, in_table.get(s, ()), in_errata.get(s, ()), disputed.get(s, ()))
         made += new
-        rows += ex
         if first is not None:
             since[s] = first
+        now = pd.DataFrame([*own[own["effective_date"] < (first if first is not None else day)].to_dict("records"), *new], columns=list(none))
+        tonights = {"close_before": price.at[s, "close"], "reference_price": price.at[s, "prev_close"], "first_seen": day}
+        still = open_steps(s, now, {day: tonights} | days.get(s, {}), terms, in_errata.get(s, ()), day, sessions)
+        left += still
+        for one in (x for x in still if x["why"] == SIZE and abs(x["vendor"] / x["exchange"] - 1) >= SIZE_UNRESOLVED_FROM):
+            had = next((row for row in ex if row["ex_date"] == one["ex_date"]), {c: one.get(c) for c in EX_COLUMNS} | {"step_exchange": one["exchange"], "retrieved_at": read})
+            ex = [row for row in ex if row["ex_date"] != one["ex_date"]] + [had | {"treated": UNRESOLVED, "reason": f"the vendor's step is {abs(one['vendor'] / one['exchange'] - 1):.2%} away from the exchange's"}]
+        rows += ex
     settled = before.ex_days[~before.ex_days["symbol"].isin(asked) | before.ex_days["treated"].eq(KNOWN)]
     table = pd.concat([x for x in (settled, pd.DataFrame(rows, columns=EX_COLUMNS)) if len(x)] or [no_ex_days()], ignore_index=True)
-    table = table.astype(no_ex_days().dtypes.to_dict()).sort_values(["ex_date", "symbol"], kind="mergesort").reset_index(drop=True)
+    table = table.drop_duplicates(["symbol", "ex_date"], keep="last").astype(no_ex_days().dtypes.to_dict()).sort_values(["ex_date", "symbol"], kind="mergesort").reset_index(drop=True)
+    left += before.again[before.again["why"].isin([SIZE, NO_TERMS]) & ~before.again["symbol"].isin(asked)].to_dict("records")
     known = pd.Series(day, index=pd.Index(pair["symbol"]), dtype="datetime64[ns]")
     for s, first in table[table["treated"].eq(UNRESOLVED)].groupby("symbol")["ex_date"].min().items():
         known[known.index == s] = sessions[sessions < first][-1]
     apart = np.array(notes.pop("vendor and exchange"))
     notes["steps against the exchange's price"] = {"compared": len(apart), "largest relative difference": float(apart.max()) if len(apart) else None, "over one in a thousand": int((apart > 1e-3).sum())}
-    return Steps(pd.DataFrame(made, columns=list(none)).astype(none.dtypes.to_dict()) if made else none, known, table, since, notes)
+    return Steps(pd.DataFrame(made, columns=list(none)).astype(none.dtypes.to_dict()) if made else none, known, table, since, notes, _table(left, nothing_open()))
 
 
 def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given: pd.DataFrame, ex: pd.DataFrame, here: pd.Series, terms: pd.Series | None, incomplete: str, previous: pd.Timestamp, day: pd.Timestamp,
-               sessions: pd.DatetimeIndex, captured: str, read: str, notes: dict, in_table: Sequence[pd.Timestamp] = (), settled: Sequence[pd.Timestamp] = ()) -> tuple[list[dict], list[dict], pd.Timestamp | None]:
+               sessions: pd.DatetimeIndex, captured: str, read: str, notes: dict, in_table: Sequence[pd.Timestamp] = (), settled: Sequence[pd.Timestamp] = (), disputed: Sequence[pd.Timestamp] = ()) -> tuple[list[dict], list[dict], pd.Timestamp | None]:
     """(the rows of the factor table that are new or others now, the stock's ex-days that are not settled, the day of the first stored step that is wrong now).
 
     The page is joined to our steps before the first ex-day that is still open, so that the vendor's step takes the place of a stand-in and everything behind it comes out on the right level.
-    ``page``: up to the session after ``day``; ``in_table``: the stock's ex-days in the dividend table; ``settled``: those in the errata.
+    ``page``: up to the session after ``day``; ``in_table``: the stock's ex-days in the dividend table; ``settled``: those in the errata;
+    ``disputed``: earlier days on which the vendor's step was not the exchange's: what the page shows now counts.
     """
     own, page = own.sort_values("effective_date", kind="mergesort"), page.sort_values("effective_date", kind="mergesort")
     have, standing = steps_in(own), set(own.loc[own["source"].eq(EXCHANGE), "effective_date"])
@@ -472,12 +537,12 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
     notes["the vendor has another step on a neighbouring day"] |= {f"{s} {e.date()}": x for e, x in other.items()}
     beside_settled = {x for d in settled for x in beside(d)}
     unclear = [d for d in loose if d not in apart and d not in beside_settled and d in (day, *marks)]
-    changed = [] if unread else _changed(theirs, have, own, [d for d in loose if d not in apart and d not in unclear], settled, beside_settled)
+    changed = [] if unread else _changed(theirs, have, own, [d for d in loose if d not in apart and d not in unclear], settled, beside_settled, disputed)
 
     fixed = given[given["source"].eq(ERRATA)]
     over = fixed["over"].eq(True) if "over" in fixed else pd.Series(False, index=fixed.index)
     added = fixed.loc[~fixed["effective_date"].isin(own.loc[own["source"].eq(ERRATA), "effective_date"]), "effective_date"]
-    wanting = [d for d in [*ex["ex_date"], *added] if d <= previous]
+    wanting = [d for d in [*ex["ex_date"], *added, *disputed] if d <= previous]
     join = sessions[sessions < min(wanting)][-1] if wanting else previous
     why = unread or _no_level(page, own, join) or (f"the page is not what was stored: {', '.join(changed)}" if changed else "")
     fixed = fixed[over | ~fixed["effective_date"].isin(own.loc[~own["source"].isin([EXCHANGE, ERRATA]), "effective_date"]) & (bool(why) | ~fixed["effective_date"].isin(_real(theirs).index))]
@@ -575,6 +640,15 @@ def shares_on(table: pd.DataFrame, day: pd.Timestamp, column: str) -> pd.Series:
     return known.sort_values(["effective_date", "available_at", "notice_date"], kind="mergesort").groupby("symbol")[column].last().astype(float)
 
 
+def shares_standing_in(table: pd.DataFrame, evidence: pd.DataFrame, symbols: Sequence[str], day: pd.Timestamp) -> pd.DataFrame:
+    """A row of the evening for each of these stocks with the numbers of the capture; what it does not say is that of the last row known. It lasts until the next evening, which decides anew."""
+    mine = evidence[evidence["symbol"].isin(symbols)].set_index("symbol")
+    last = table[table["symbol"].isin(symbols) & (table["available_at"] <= day + LATEST)].sort_values(["effective_date", "available_at"], kind="mergesort").groupby("symbol").last().reindex(mine.index)
+    rows = last.assign(effective_date=day, notice_date=day, change_reason="the closing capture, not the register", available_at=moments(mine["available_at"]), source=PROVIDER, source_endpoint=PROVIDER, retrieved_at=mine["available_at"].astype(str),
+                       quality_status=RETRY_OK, total_shares=mine["total_shares"].astype(float).fillna(last["total_shares"]), listed_a_shares=mine["float_shares"].astype(float).fillna(last["listed_a_shares"]))
+    return rows.reset_index()[list(table)]
+
+
 def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp) -> dict[str, list[float]]:
     """The stocks to ask for, each with [total of the capture, listed of the capture, total of the table, listed of the table]. Nothing is remembered: the source often has a change days late, so it is asked
     on every evening while the numbers differ."""
@@ -587,5 +661,5 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
     return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
-__all__ = ["Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "OWN", "PROVIDER", "Reading", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_open", "open_steps", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "shares_standing_in", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]

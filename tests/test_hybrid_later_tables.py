@@ -399,6 +399,138 @@ def test_an_ex_day_that_only_the_errata_name_is_used(world, monkeypatch):
     assert said["tables"]["panel"]["ex-days"]["asked because"]["the errata name an ex-day"] == 0
 
 
+def vendor_says(world, step=10 / 9.5, paid=0.5) -> None:
+    """The vendor's pages of CHAIN for the ex-day FIRST: the step (none: it shows none) and the cash (none: no row; 0: a row without terms)."""
+    others = VENDOR_FACTORS[~(VENDOR_FACTORS["symbol"].eq(CHAIN) & VENDOR_FACTORS["effective_date"].eq(FIRST))]
+    put(world.later / "vendor/adjust_factors.parquet", pd.concat([others, *([factor_rows((CHAIN, "2025-06-05", step))] if step else [])], ignore_index=True))
+    rest = VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["symbol"].ne(CHAIN)]
+    put(world.later / "vendor/corporate_actions.parquet", pd.concat([rest, *([dividend_rows((CHAIN, "2025-06-05", paid))] if paid is not None else [])], ignore_index=True))
+
+
+def asked_for(out: Path) -> dict:
+    rows = pd.read_parquet(out / "asked_again.parquet")
+    return {why: sorted(one["symbol"]) for why, one in rows.groupby("why")}
+
+
+SIZE, NO_TERMS = program.later.SIZE, program.later.NO_TERMS
+
+
+def test_a_step_of_another_size_than_the_exchanges_is_named_and_asked_for_until_the_vendor_mends_it(world, capsys):
+    """Vendor 1.5, exchange 1.0526: the step is used, as rule (7) says, and everybody can read it. When the vendor mends it, every row since the ex-day is the one that it would have been in time."""
+    vendor_says(world, 1.5)
+    base = start(world)
+    _, first, said = evening(world, FIRST, base)
+    told = [{"symbol": CHAIN, "ex_date": "2025-06-05", "vendor": 1.5, "exchange": 1.052632}]
+    printed = json.loads((text := capsys.readouterr().out)[text.rindex("\n{"):])
+    assert said["size disputed"] == printed["size disputed"] == told and printed["asked again on the next evening"][SIZE] == [f"{CHAIN} 2025-06-05"] and asked_for(first)[SIZE] == [CHAIN]
+    assert not len(ex_days(first)) and not rows(first, "panel").loc[CHAIN, "buy_excluded"] and rows(first, "panel").loc[CHAIN, "adjust_factor"] == 1.5
+    _, second, said = evening(world, SECOND, first)
+    assert said["size disputed"] == told and said["tables"]["panel"]["ex-days"]["asked because"][SIZE] == 1 and said["tables"]["panel"]["ex-days"]["replaced"] == {"steps": {}, "terms": {}} and not said["files of earlier evenings that this one replaces"].get("panel")
+    vendor_says(world)
+    _, third, said = evening(world, THIRD, second)
+    assert said["tables"]["panel"]["ex-days"]["replaced"]["steps"] == {f"{CHAIN} 2025-06-05": {"was": 1.5, "now": 1.052632, "source was": "made up", "source now": "made up"}} and said["size disputed"] == [] and SIZE not in asked_for(third)
+    on = base
+    for day in (FIRST, SECOND, THIRD):
+        _, on, _ = evening(world, day, on, name=f"in time {day.date()}")
+    for name in ("panel", "adjust_factors", "dividends"):
+        one, two = (held(out, name).sort_values(list(TABLES[name].keys)).reset_index(drop=True) for out in (on, third))
+        pd.testing.assert_frame_equal(one, two)
+
+
+def test_what_is_replaced_is_named_by_what_by_and_a_step_of_tonight_is_not():
+    """A step that the files of earlier evenings had otherwise, had not, or had from somebody else."""
+    was = factor_rows((CHAIN, "1900-01-01", 2.0), (CHAIN, "2025-06-03", 3.0), (CHAIN, "2025-06-04", 3.3), (OPEN, "1900-01-01", 1.0), (OPEN, "2025-06-04", 1.1))
+    now = factor_rows((CHAIN, "1900-01-01", 2.0), (CHAIN, "2025-06-03", 2.4), (CHAIN, "2025-06-04", 2.64), (CHAIN, "2025-06-05", 5.28), (CHAIN, "2025-06-06", 6.0), (OPEN, "1900-01-01", 1.0), (OPEN, "2025-06-04", 1.1))
+    now.loc[now["symbol"].eq(OPEN), "source"] = "factor_errata.csv"
+    found = program.replaced_steps(was, now, {CHAIN: D("2025-06-03"), OPEN: END}, FIRST)
+    assert found == {f"{CHAIN} 2025-06-03": {"was": 1.5, "now": 1.2, "source was": "made up", "source now": "made up"}, f"{CHAIN} 2025-06-05": {"was": None, "now": 2.0, "source was": None, "source now": "made up"},
+                     f"{OPEN} 2025-06-04": {"was": 1.1, "now": 1.1, "source was": "made up", "source now": "factor_errata.csv"}}
+
+
+def test_a_wrong_step_that_the_vendor_takes_back_before_it_gives_the_right_one(world):
+    """In between nobody knows, and the stock is not to be bought."""
+    vendor_says(world, 1.5)
+    _, first, _ = evening(world, FIRST, start(world))
+    vendor_says(world, None)
+    _, second, said = evening(world, SECOND, first)
+    assert rows(second, "panel").loc[CHAIN, "buy_excluded"] and "2025-06-05 is gone" in ex_days(second).loc[CHAIN, "reason"] and factors_of(second, CHAIN) == {FIRST: 1.5} and said["size disputed"]
+    vendor_says(world)
+    _, third, said = evening(world, THIRD, second)
+    assert factors_of(third, CHAIN) == {FIRST: pytest.approx(10 / 9.5)} and not panel_of(third, CHAIN)["buy_excluded"].iloc[-1] and said["size disputed"] == []
+
+
+def test_a_step_that_comes_late_with_another_size_is_disputed_and_the_errata_settle_it(world, monkeypatch):
+    monkeypatch.setattr(program, "END", END)
+    vendor_says(world, None)
+    _, first, _ = evening(world, FIRST, start(world))
+    assert ex_days(first).loc[CHAIN, "treated"] == "stand-in" and asked_for(first) == {program.later.NO_STEP: [CHAIN]}
+    vendor_says(world, 1.5)
+    _, second, said = evening(world, SECOND, first)
+    assert factors_of(second, CHAIN) == {FIRST: 1.5} and [x["symbol"] for x in said["size disputed"]] == [CHAIN] and ex_days(second).loc[CHAIN, "treated"] == "known since"
+    assert said["tables"]["panel"]["ex-days"]["replaced"]["steps"][f"{CHAIN} 2025-06-05"] == {"was": 1.052632, "now": 1.5, "source was": "exchange previous close", "source now": "made up"}
+    put_errata(world.data, (CHAIN, "2025-06-05", "step too large", 10 / 9.5, 0.5))
+    _, third, said = evening(world, THIRD, second)
+    assert factors_of(third, CHAIN) == {FIRST: pytest.approx(10 / 9.5)} and said["size disputed"] == [] and asked_for(third) == {}
+
+
+def test_from_the_size_that_the_statistician_names_a_disputed_step_keeps_a_stock_from_being_bought(world, monkeypatch):
+    """One constant; until he has named it, no size does."""
+    vendor_says(world, 10 / 9.5 * 1.02)
+    base = start(world)
+    for bound, kept in ((np.inf, False), (0.0201, False), (0.0199, True)):
+        monkeypatch.setattr(program.later, "SIZE_UNRESOLVED_FROM", bound)
+        _, out, said = evening(world, FIRST, base, name=f"from {bound}")
+        assert bool(rows(out, "panel").loc[CHAIN, "buy_excluded"]) == kept == (CHAIN in ex_days(out).index) and len(said["size disputed"]) == 1 and rows(out, "panel").loc[CHAIN, "adjust_factor"] == pytest.approx(10 / 9.5 * 1.02)
+    assert ex_days(out).loc[CHAIN, ["treated", "reason"]].tolist() == ["unresolved", "the vendor's step is 2.00% away from the exchange's"] and ex_days(out).loc[CHAIN, "step_exchange"] == pytest.approx(10 / 9.5)
+    _, second, _ = evening(world, SECOND, out)
+    assert ex_days(second).loc[CHAIN, "treated"] == "unresolved" and rows(second, "panel").loc[CHAIN, "buy_excluded"]
+    vendor_says(world)
+    _, third, _ = evening(world, THIRD, second)
+    assert ex_days(third).loc[CHAIN, "treated"] == "known since" and not panel_of(third, CHAIN)["buy_excluded"].iloc[-1]
+
+
+@pytest.mark.parametrize("at_first", [None, 0.0])
+def test_a_step_without_its_row_in_the_dividend_table_is_asked_for_and_the_row_comes_late(world, at_first):
+    """The price is right on the first evening; the table of distributions gets its row on the evening on which the vendor has it, and then every table is the one that it would have been in time."""
+    vendor_says(world, paid=at_first)
+    base = start(world)
+    _, first, said = evening(world, FIRST, base)
+    assert asked_for(first) == {NO_TERMS: [CHAIN]} and rows(first, "panel").loc[CHAIN, ["ca_cash_per_share", "ca_basis"]].tolist() == [pytest.approx(0.5), "factor_value_equivalent"] and said["size disputed"] == []
+    vendor_says(world)
+    _, second, said = evening(world, SECOND, first)
+    was = [] if at_first is None else [[0.0, 0.0, 0.0]]
+    assert said["tables"]["panel"]["ex-days"]["replaced"] == {"steps": {}, "terms": {f"{CHAIN} 2025-06-05": {"was": was, "now": [[0.5, 0.0, 0.0]]}}} and asked_for(second) == {}
+    assert said["tables"]["panel"]["ex-days"]["rows of earlier evenings made again"] == {CHAIN: "2025-06-05"} and panel_of(second, CHAIN)["ca_basis"].tolist() == ["corporate_action", ""]
+    on = base
+    for day in (FIRST, SECOND):
+        _, on, _ = evening(world, day, on, name=f"in time {day.date()}")
+    for name in ("panel", "adjust_factors", "dividends"):
+        pd.testing.assert_frame_equal(*(held(out, name).sort_values(list(TABLES[name].keys)).reset_index(drop=True) for out in (on, second)))
+
+
+def test_terms_that_do_not_come_are_asked_for_as_long_as_a_step(world):
+    """Beijing: the vendor has the day and never the terms. Five sessions later that is its answer."""
+    vendor_says(world, paid=0.0)
+    _, first, _ = evening(world, FIRST, start(world))
+    quiet = {s: (c if c else p, c, False) for s, (p, c, _) in EVENINGS[FIRST].items()}
+    assert [NO_TERMS in asked_for(out) for out in sessions_after(world, quiet, 6, first)] == [True] * 4 + [False] * 2
+
+
+def test_what_is_open_stays_open_while_the_page_is_not_read_and_ends_with_the_stock(world):
+    vendor_says(world, 1.5, paid=None)
+    _, first, _ = evening(world, FIRST, start(world))
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
+    vendor.lacks = {"adjust_factors": [[(CHAIN, None)]], "dividends": [[(CHAIN, None)]]}
+    place = capture(world.out / "c", SECOND, EVENINGS[SECOND])
+    assert program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / "x", capture=place, shares=world.later / "whole.parquet"), vendor) == 4
+    assert {SIZE, NO_TERMS} <= set(asked_for(world.out / "x")) and CHAIN in asked_for(world.out / "x")[SIZE]
+    _, second, _ = evening(world, SECOND, first, name="without it", states={s: v for s, v in EVENINGS[SECOND].items() if s != CHAIN})                     # the capture lacks it, and so does the second source
+    assert asked_for(second)[SIZE] == [CHAIN]
+    put(world.later / "delistings.parquet", pd.DataFrame({"symbol": [CHAIN], "effective_start": [THIRD], "retrieved_at": ["2025-07-01T00:00:00+00:00"]}))
+    _, third, _ = evening(world, THIRD, second, states={s: v for s, v in EVENINGS[THIRD].items() if s != CHAIN})
+    assert CHAIN not in sum(asked_for(third).values(), [])
+
+
 def test_an_ex_day_during_a_halt_is_met_once(world):
     """The exchange goes on giving the lowered price while the stock does not trade: that is no second distribution, neither on the next evening nor on the day it trades again."""
     states = EVENINGS[FIRST]
@@ -462,6 +594,42 @@ def test_a_difference_in_shares_is_asked_about_every_evening(world):
     assert said["tables"]["shares"][ASKED] == 1 and list(said["tables"]["shares"]["still different"]) == [OPEN]
     _, _, said = evening(world, SECOND, first)
     assert said["tables"]["shares"][ASKED] == 2 and list(said["tables"]["shares"]["still different"]) == said["number of shares still unknown"] == [NEW, OPEN]
+
+
+def test_a_number_of_shares_that_was_wrong_is_asked_for_while_the_capture_says_nothing(world):
+    whole = pd.read_parquet(world.later / "shares.parquet")
+    put(world.later / "shares.parquet", whole[whole["symbol"].ne(OPEN) | whole["effective_date"].ne(FIRST)])
+    _, first, _ = evening(world, FIRST, start(world))
+    assert asked_for(first) == {program.later.OTHER_SHARES: [OPEN]}
+    place = capture(world.out / "c", SECOND, EVENINGS[SECOND])
+    evidence = pd.read_parquet(place / "security_evidence.parquet")
+    put(place / "security_evidence.parquet", evidence.assign(**{c: evidence[c].mask(evidence["symbol"].eq(OPEN)) for c in ("total_shares", "float_shares")}))
+    for name, has_it in (("still nothing", False), ("has it", True)):
+        put(world.later / "shares.parquet", whole if has_it else whole[whole["symbol"].ne(OPEN) | whole["effective_date"].ne(FIRST)])
+        program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / name, capture=place, shares=world.later / "whole.parquet"), program.Stored(world.later / "vendor", world.later / "shares.parquet"))
+        said = json.loads((world.out / name / "manifest.json").read_text())
+        assert said["tables"]["shares"]["asked, because it had one before"] == [OPEN] and said["number of shares still unknown"] == ([] if has_it else [OPEN]) and (OPEN in set(held(world.out / name, "shares")["symbol"])) == has_it
+
+
+def test_the_numbers_of_the_capture_stand_in_only_when_the_statistician_says_so(world, monkeypatch):
+    """One constant. A stand-in lasts one evening: the next one makes another or has the register's own row, and there are never two."""
+    whole = pd.read_parquet(world.later / "shares.parquet")
+    missing = put(world.later / "shares.parquet", whole[whole["symbol"].ne(OPEN)].reset_index(drop=True))
+    base = start(world)
+    _, plain, said = evening(world, FIRST, base, name="plain")
+    assert not len(held(plain, "shares")) and said["tables"]["shares"]["numbers of the capture standing in"] == []
+    monkeypatch.setattr(program.later, "SHARES_STAND_IN", True)
+    _, first, said = evening(world, FIRST, base)
+    columns = ["symbol", "effective_date", "total_shares", "listed_a_shares", "h_shares", "source"]
+    assert held(first, "shares")[columns].values.tolist() == [[OPEN, FIRST, 2e8, 2e8, 0.0, "tencent_eod_snapshot"]] and said["number of shares still unknown"] == [OPEN] == said["tables"]["shares"]["numbers of the capture standing in"]
+    _, second, said = evening(world, SECOND, first, name="still")
+    assert held(second, "shares").query("symbol == @OPEN")[columns].values.tolist() == [[OPEN, SECOND, 2e8, 2e8, 0.0, "tencent_eod_snapshot"]]
+    monkeypatch.setattr(program.later, "SHARES_STAND_IN", False)                                                            # and it goes with the constant
+    assert OPEN not in set(held(evening(world, SECOND, first, name="off")[1], "shares")["symbol"])
+    monkeypatch.setattr(program.later, "SHARES_STAND_IN", True)
+    put(missing, whole)
+    _, third, said = evening(world, THIRD, second)
+    assert held(third, "shares").query("symbol == @OPEN")[columns].values.tolist() == [[OPEN, FIRST, 2e8, 2e8, 0.0, "made up"]] and said["number of shares still unknown"] == []
 
 
 class Forgetful(program.Stored):
@@ -700,7 +868,7 @@ def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(wo
         program.cmd_evenings(given)
     given.report = world.out / "other.json"
     said = json.loads((world.out / "counts.json").read_text())
-    assert not any("the step is not the exchange's" in said[d]["ex-days"] for d in ("2025-06-05", "2025-06-06")) and "published" not in {word for d in said if d[:2] == "20" for word in json.dumps(said[d]["ex-days"]).split()}          # no price of a closed day
+    assert not any("the previous close is not the exchange's" in said[d]["ex-days"] for d in ("2025-06-05", "2025-06-06")) and "published" not in {word for d in said if d[:2] == "20" for word in json.dumps(said[d]["ex-days"]).split()}          # no price of a closed day
     assert said["read for"] == "prices only" and said["2025-06-05"]["volume"]["differ"] == 4
     assert said["2025-06-05"]["ex-days"]["asked because"]["the previous close moved"] == 2 and said["2025-06-06"]["additional"] == 1
     assert said["2025-06-06"]["by column"]["st_status"] == 1 and said["2025-06-06"]["risk warning and exclusion, here > there"] == {"st_status: UNKNOWN > FALSE": 1, "buy_excluded_reason: st_unknown > ": 1}
@@ -1036,7 +1204,25 @@ def test_a_base_hands_on_what_the_exchanges_published_otherwise(world, monkeypat
     monkeypatch.setattr(program.forward, "load_forward_panel", lambda place, accepted: (pd.read_parquet(place / program.forward.PANEL_FILE), None))
     program.base_prices(folder, src, SECOND)
     steps = [f"{CHAIN} 2025-06-05", f"{OPEN} 2025-06-06"]
-    assert folder.said["panel"]["the step is not the exchange's"] == steps and folder.said["panel"]["differences"] == {"limit_up": [f"{QUIET} 2025-06-05"], "previous_close": steps} and "9.5" not in json.dumps(folder.said["panel"])
+    # CHAIN has a step of 10/9.5 and the exchange published 9.5: the panel differs, the step does not. OPEN has none
+    assert folder.ex_days[["symbol", "ex_date", "treated", "close_before", "reference_price", "step_exchange"]].values.tolist() == [[OPEN, SECOND, "unresolved", 10.0, 9.5, 10 / 9.5]] and not len(folder.open)
+    assert folder.said["panel"]["the previous close is not the exchange's"] == steps and folder.said["panel"]["differences"] == {"limit_up": [f"{QUIET} 2025-06-05"], "previous_close": steps} and "9.5" not in json.dumps(folder.said["panel"])
+
+
+def test_a_base_leaves_open_what_an_evening_would(world):
+    """A step of another size than the exchange's, whenever it was; a step of the last five sessions without terms; no step on a day on which the exchange moved the price. Not what the errata settled, not a stock that has left."""
+    folder, _ = folder_of(world)
+    days = SESSIONS[(SESSIONS > END) & (SESSIONS <= "2025-06-20")]
+    to, old, fifth = days[-1], days[0], days[-5]
+    rows_of_it = panel_rows(days).assign(delisting_writeoff=lambda f: f["symbol"].eq(HALT) & f["trade_date"].eq(to))
+    chain = factor_rows(*((s, "1900-01-01", 1.0) for s in STOCKS), (CHAIN, old, 1.2), (QUIET, fifth, 1.1), (QUIET, days[-6], 1.0 + 1e-4), (HALT, to, 1.1)).sort_values(["symbol", "effective_date"])
+    moved = pd.DataFrame([(CHAIN, old), (OPEN, days[-6]), (OPEN, days[-5]), (HALT, to)], columns=["symbol", "trade_date"]).assign(check="previous_close", ours="10.0", published="9.5")
+    none = pd.DataFrame(columns=["symbol", "ex_date"]).astype({"ex_date": "datetime64[ns]"})
+    ex, left = program.left_by_the_panel(folder.raw, moved, rows_of_it, chain, VENDOR_DIVIDENDS, none, to)
+    assert ex[["symbol", "ex_date", "treated"]].values.tolist() == [[OPEN, days[-6], "no change after the fifth session"], [OPEN, days[-5], "unresolved"]]
+    assert left[["symbol", "ex_date", "why"]].values.tolist() == [[QUIET, fifth, NO_TERMS], [CHAIN, old, SIZE]] and left.iloc[1][["close_before", "reference_price", "vendor"]].tolist() == [10.0, 9.5, 1.2]                          # the price before it is of the registered file
+    settled = program.left_by_the_panel(folder.raw, moved, rows_of_it, chain, VENDOR_DIVIDENDS, pd.DataFrame({"symbol": [CHAIN], "ex_date": [old]}), to)[1]
+    assert SIZE not in set(settled["why"]) and program.left_by_the_panel(folder.raw, pd.DataFrame(), rows_of_it, chain[chain["effective_date"] < END], VENDOR_DIVIDENDS, none, to)[1].empty
 
 
 def test_the_steps_after_the_join_come_from_the_later_pages(world, monkeypatch):
@@ -1144,13 +1330,16 @@ def test_a_stock_whose_later_page_is_not_used_goes_on_as_unresolved(world):
     found = program.pages_not_joined(folder, SECOND)
     assert found[["symbol", "ex_date", "treated"]].values.tolist() == [[CHAIN, SECOND, "unresolved"]] and "no level at the join" in found["reason"].iloc[0]                # the second has left, the third is nowhere
     program.add_ex_days(folder, found, SECOND)
-    assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, found, SECOND, THIRD)["the vendor had no step for an ex-day"] == [CHAIN]
+    assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, program.later.asked_again(found, program.later.nothing_open(), [], [], SECOND), SECOND, THIRD)["the vendor had no step for an ex-day"] == [CHAIN]
 
 
 def test_a_base_hands_on_the_stocks_whose_later_page_is_not_used(world, monkeypatch):
     def prices(folder, src, to):
         folder.add("panel", panel_rows([FIRST, SECOND]), to)
         folder.add("adjust_factors", None, to, not_joined={CHAIN: "the newer page has no level at the join"})
+        row = {"symbol": [CHAIN, OPEN], "ex_date": [SECOND, FIRST], "treated": "unresolved", "reason": "the exchange published another previous close"}          # what left_by_the_panel gives
+        folder.ex_days = pd.DataFrame(row).reindex(columns=program.later.EX_COLUMNS).astype(program.later.no_ex_days().dtypes.to_dict())
+        folder.open = pd.DataFrame({"symbol": [QUIET], "ex_date": [FIRST], "why": SIZE}).reindex(columns=program.later.AGAIN_COLUMNS).astype(program.later.nothing_open().dtypes.to_dict())
         return FIRST
 
     monkeypatch.setattr(program, "base_prices", prices)
@@ -1158,7 +1347,7 @@ def test_a_base_hands_on_the_stocks_whose_later_page_is_not_used(world, monkeypa
         monkeypatch.setattr(program, name, lambda folder, *a: None)
     monkeypatch.setattr(program, "finish", lambda folder, out, to, kind, **said: {"the evening's program refuses": None, "behind": {}, "seconds": 0, "peak memory in MB": 0})
     program.cmd_base(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date()), out=world.out / "base", forward=world.out))
-    assert ex_days(world.out / "base")["treated"].to_dict() == {CHAIN: "unresolved"}
+    assert ex_days(world.out / "base")["treated"].to_dict() == {CHAIN: "unresolved", OPEN: "unresolved"} and asked_for(world.out / "base") == {program.later.NO_STEP: [OPEN, CHAIN], SIZE: [QUIET]}
 
 
 def add_bars(folder) -> program.Folder:

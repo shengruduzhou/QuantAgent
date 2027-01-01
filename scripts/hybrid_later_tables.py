@@ -87,7 +87,7 @@ PRICE_SOURCES = (later.PROVIDER, "tickflow")
 SECOND_PAUSE, SECOND_MOST = 7.5, 60      # its quota is ten questions a minute for everybody here; more stocks than this are no gap in the capture but no capture
 MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
 FIRST_SHARES = "1984-01-01"      # the register has nothing older
-REMEMBERED, PUBLISHED = "ex_days_remembered.parquet", "published_during_a_halt.parquet"
+REMEMBERED, PUBLISHED, AGAIN = "ex_days_remembered.parquet", "published_during_a_halt.parquet", "asked_again.parquet"
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
 REFUSALS = (401, 403, 429, 456, 501)      # 501 is Tencent's and 456 Sina's way of saying 429
@@ -143,6 +143,8 @@ class Folder:
     spent: dict = field(default_factory=dict)
     incomplete: dict = field(default_factory=dict)
     replaced: dict = field(default_factory=dict)       # files of earlier evenings that are no longer named, because a row of them has changed
+    ex_days: pd.DataFrame = field(default_factory=later.no_ex_days)       # of a base: the days on which the exchange's previous close moved and the vendor shows no step,
+    open: pd.DataFrame = field(default_factory=later.nothing_open)        # and the steps of another size or without terms
 
     def source(self, path: Path) -> Path:
         self.sources.setdefault(str(path), hash_file(path))
@@ -190,9 +192,17 @@ class Folder:
         print(f"{what}: {self.spent[what]} s", flush=True)
 
 
+def add_again(folder: Folder, rows: pd.DataFrame) -> dict:
+    """The one list of what is asked again on the next evening, until it is settled (``later.asked_again``), and how a manifest names it."""
+    rows.to_parquet(folder.at / AGAIN, index=False)
+    disputed = rows[rows["why"].eq(later.SIZE)]
+    return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows.groupby("why")},
+            "size disputed": [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]}
+
+
 def add_ex_days(folder: Folder, rows: pd.DataFrame | None, up_to: pd.Timestamp, published: pd.Series | None = None) -> None:
     """The ex-days after the study that are not simply the vendor's. This file replaces that of the evening before, also when it has no row. What this program has to remember besides, the ex-days that count
-    as no change while the vendor is still asked, and the exchange's previous closes of the halted stocks, stands in two files that only the next evening reads."""
+    as no change while the vendor is still asked, and the exchange's previous closes of the halted stocks, stands in two files that only the next evening reads, as the list of ``add_again`` does."""
     rows = later.no_ex_days() if rows is None else rows
     told = rows[~rows["treated"].isin(later.OWN)].reset_index(drop=True)
     path = folder.at / f"{tables.EX_DAYS}.parquet"
@@ -293,6 +303,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         rows = pd.concat([x for x in (certified, panel[(panel["trade_date"] > end) & (panel["trade_date"] <= to)]) if len(x)], ignore_index=True)
         rows, chain, paid, added = with_errata(raw, rows, chain, paid, bars, to)
         errata_files(folder)
+        rows_of_prices = rows[["symbol", "trade_date", "close", "delisting_writeoff"]]
         folder.add("panel", rows, end_of(min(last, to)), from_the_errata=added, certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
                    holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()}, **named_differences(differences, end, to))
     with folder.timed("bars"):
@@ -307,6 +318,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         folder.add("adjust_factors", chain[(chain["effective_date"] > end) & (chain["effective_date"] <= to)], min(begun(pd.concat([newer["retrieved_at"], empty])), end_of(to)),
                    joined_on=str(join.date()), older_rows=older_rows(newer, before, "adjust_factors", min(end, join)), rescaled={str(s): float(v) for s, v in moved.items()},
                    not_joined=doubtful.to_dict(), from_notices=by_notice, from_the_errata=added)
+        folder.ex_days, folder.open = left_by_the_panel(raw, differences, rows_of_prices, chain, paid, errata_days(raw.data), to)
         folder.add("dividends", paid[(paid["ex_date"] > end) & (paid["ex_date"] <= to)], min(begun(paid_newer["retrieved_at"]), end_of(to)), joined_on=str(join.date()),
                    older_rows=older_rows(paid_newer, paid_before, "dividends", min(end, join)), not_in_the_vendors_table=by_notice, from_the_errata=added)
     return join
@@ -315,10 +327,36 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
 def named_differences(differences: pd.DataFrame, end: pd.Timestamp, to: pd.Timestamp) -> dict:
     """What the exchanges published otherwise than the forward panel has it, by stock and day, as an evening hands on its own; no price."""
     if not len(differences):
-        return {"differences": {}, "the step is not the exchange's": []}
+        return {"differences": {}, "the previous close is not the exchange's": []}
     rows = differences[differences["trade_date"].gt(end) & differences["trade_date"].le(to)].sort_values(["trade_date", "symbol"])
     names = {str(check): [f"{s} {d.date()}" for s, d in zip(one["symbol"], one["trade_date"])] for check, one in rows.groupby("check")}
-    return {"differences": names, "the step is not the exchange's": names.get("previous_close", [])}
+    return {"differences": names, "the previous close is not the exchange's": names.get("previous_close", [])}
+
+
+def left_by_the_panel(raw: Raw, differences: pd.DataFrame, rows: pd.DataFrame, chain: pd.DataFrame, paid: pd.DataFrame, settled: pd.DataFrame, to: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(the days of the base on which the exchange's previous close moved and the vendor shows no step; the steps that are there with another size or, of the last sessions, without terms), as an evening leaves them.
+
+    Only what the forward panel's own comparison with the exchange names is looked at. ``rows``: stock, day, close and write-off of the panel; ``chain``, ``paid``: its steps and distributions."""
+    sessions, listed = raw.sessions[raw.sessions <= to], set(rows.loc[rows["trade_date"].eq(to) & ~rows["delisting_writeoff"].astype(bool), "symbol"])
+    moved = differences[differences["check"].eq("previous_close")] if len(differences) else pd.DataFrame(columns=["symbol", "trade_date", "published"])
+    moved = moved[moved["trade_date"].gt(raw.end) & moved["trade_date"].le(to) & moved["symbol"].isin(listed)]
+    recent = chain[chain["effective_date"].isin(sessions[sessions > raw.end][-later.SESSIONS_TO_ANSWER:]) & chain["symbol"].isin(listed)]
+    names = sorted({*moved["symbol"], *recent["symbol"]})
+    closes = pd.concat([pd.read_parquet(raw.path("panel"), columns=["symbol", "trade_date", "close"], filters=[("trade_date", "==", raw.end), ("symbol", "in", names or [""])]), rows.loc[rows["symbol"].isin(names), ["symbol", "trade_date", "close"]]])
+    closes, in_errata, terms = closes.set_index(["symbol", "trade_date"])["close"].astype(float), settled.groupby("symbol")["ex_date"].agg(set).to_dict(), later.terms_of(paid[paid["symbol"].isin(names)])
+    ex_days, left = [], []
+    for s in names:
+        own = chain[chain["symbol"].eq(s)]
+        days = {d: {"close_before": np.nan, "reference_price": np.nan, "first_seen": to} for d in recent.loc[recent["symbol"].eq(s), "effective_date"]}
+        for d, published in moved.loc[moved["symbol"].eq(s), ["trade_date", "published"]].itertuples(index=False):
+            days[d] = {"close_before": closes.get((s, sessions[sessions < d][-1]), np.nan), "reference_price": float(published), "first_seen": to}
+            if d not in later._real(later.steps_in(own)).index:
+                waited = int((sessions > d).sum())
+                ex_days.append({"symbol": s, "ex_date": d, **days[d], "step_exchange": days[d]["close_before"] / days[d]["reference_price"], "retrieved_at": str(to.date()),
+                                "treated": later.NO_CHANGE if waited >= later.SESSIONS_TO_ANSWER else later.UNRESOLVED, "reason": "the exchange published another previous close than the panel has, and the vendor's page shows no step"})
+        left += later.open_steps(s, own, days, terms, in_errata.get(s, ()), to, sessions)
+    empty = later.no_ex_days(), later.nothing_open()
+    return tuple(pd.DataFrame(x, columns=list(e)).astype(e.dtypes.to_dict()) if x else e for x, e in zip((ex_days, left), empty))
 
 
 def pages_not_joined(folder: Folder, to: pd.Timestamp) -> pd.DataFrame:
@@ -637,7 +675,7 @@ def cmd_base(args) -> int:
             for name in TABLES:
                 folder.add(name, None, end_of(to))
             add_ex_days(folder, None, end_of(to))
-            finish(folder, args.out, to, "base")
+            finish(folder, args.out, to, "base", **add_again(folder, later.nothing_open()))
         return 0
     src = Sources.newest(raw.data, **{k: getattr(args, k) for k in ("forward", "shares", "industry", "reports", "lists", "delistings", "present", "flow_answers", "flows_from")})
     left = set(args.without)
@@ -654,9 +692,10 @@ def cmd_base(args) -> int:
                     folder.add(name, None, end_of(raw.end), reason="left out" if left & set(names) else "no --present: nobody made it")
             else:
                 make(folder, src, to, args.workers)
-        add_ex_days(folder, pages_not_joined(folder, to), end_of(to))
-        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())})
-    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "seconds", "peak memory in MB")}, "the step is not the exchange's": folder.said["panel"].get("the step is not the exchange's")}, indent=1, ensure_ascii=False))
+        ex_days = together(pages_not_joined(folder, to), folder.ex_days).drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
+        add_ex_days(folder, ex_days, end_of(to))
+        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to)))
+    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "size disputed", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
 
@@ -910,7 +949,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     names = [*evidence["symbol"], *others]
     closes = past.filter(pl.col("symbol").is_in(names), pl.col("volume") > 0).sort("trade_date").group_by("symbol").agg(pl.col("trade_date", "close").last()).collect().to_pandas()
     pair = later.references(later.last_prices(closes, before), evidence, others)
-    why = later.to_ask(pair, before.dividends, before.ex_days, before.session, day)
+    why = later.to_ask(pair, before.dividends, before.again, before.session, day)
     why["the errata name an ex-day"] = sorted(set(not_used_yet(wrong, before.factors)["symbol"]) & set(names))
     asked = sorted(set().union(*why.values()))
     (pages, no_factors), (table, no_records) = (whole_pages(vendor, kind, asked, stored, when, day) for kind, stored, when in (("adjust_factors", before.factors, "effective_date"), ("dividends", before.dividends, "ex_date")))
@@ -925,7 +964,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     made = later.steps_of_tonight(before, factors, {s: x for s, x in no_factors.items() if x.startswith("not read")}, given, pair, asked, together(records, unread_table), incomplete, day, sessions, captured, in_china(asked_at), settled)
 
     # the terms of an ex-day that is not settled may have come or changed since
-    open_days = before.ex_days.loc[before.ex_days["treated"].ne(later.KNOWN), ["symbol", "ex_date"]]
+    open_days = before.again.loc[before.again["ex_date"].notna(), ["symbol", "ex_date"]].drop_duplicates()
     keys, numbers = ["symbol", "ex_date"], ["symbol", "ex_date", *DIVIDENDS]
     late = records[records["ex_date"] <= before.session].merge(open_days, on=keys)
     late = later.without(late, before.dividends, numbers)[0]
@@ -936,18 +975,44 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     stale = before.factors[before.factors["effective_date"] >= before.factors["symbol"].map(pd.Series(made.since, dtype="datetime64[ns]"))][["symbol", "effective_date"]]
     now = replace(before, factors=together(later.without(before.factors, stale, list(stale))[0], made.factors), dividends=dividends)
 
+    # the rows since a step that is another one now, or since the day of terms that came or changed behind a step
+    stepped = pd.MultiIndex.from_frame(now.factors[["symbol", "effective_date"]])
+    came = late.loc[pd.MultiIndex.from_frame(late[keys]).isin(stepped), keys].groupby("symbol")["ex_date"].min()
+    redo = {s: min(x for x in (made.since.get(s), came.get(s)) if x is not None) for s in sorted({*made.since, *came.index})}
     again = before.rows.iloc[:0]
-    if made.since:
-        first = sessions[sessions < min(made.since.values())][-1]
-        again = made_again(since_then(first, sorted(made.since)), made.since, past, before.master, now.factors, dividends, made.known, sessions)
+    if redo:
+        first = sessions[sessions < min(redo.values())][-1]
+        again = made_again(since_then(first, sorted(redo)), redo, past, before.master, now.factors, dividends, made.known, sessions)
         last = again[again["trade_date"].eq(before.session)]
         now = replace(now, rows=together(before.rows[~before.rows["symbol"].isin(last["symbol"])], last))
     valued = dividends[dividends["ex_date"].gt(before.session) & dividends[DIVIDENDS].fillna(0.0).gt(0).any(axis=1)]
     panel, checks = evening_panel(now, pl.concat([past, as_bars(pl.from_pandas(bars[BARS]))]), evidence, valued, made.known, day, sessions)
-    return {"panel": panel, "again": again, "steps": made.factors, "stale steps": stale, "dividends": together(new, late), "stale dividends": gone, "now": now, "ex_days": made.ex_days, "published": later.published_during_a_halt(before.published, evidence, bars), "bars": bars, "said": {
+    return {"panel": panel, "again": again, "steps": made.factors, "stale steps": stale, "dividends": together(new, late), "stale dividends": gone, "now": now, "ex_days": made.ex_days, "open": made.open, "published": later.published_during_a_halt(before.published, evidence, bars), "bars": bars, "said": {
         "ex-days": {"asked because": {k: len(v) for k, v in why.items()}, "asked": len(asked), "steps": int(made.factors["effective_date"].eq(day).sum()), "from notices or errata": sorted(set(made.factors.loc[made.factors["source"].isin([later.NOTICES, later.ERRATA]), "symbol"])),
-                    "no factor page": no_factors, "no dividend page": no_records, **made.said, "rows of earlier evenings made again": {s: str(d.date()) for s, d in made.since.items()},
-                    "the step is not the exchange's": [x for x in checks["differences"] if " previous_close: " in x]}, "checks": checks}, "readings": {"adjust_factors": pages, "dividends": table}}
+                    "no factor page": no_factors, "no dividend page": no_records, **made.said, "rows of earlier evenings made again": {s: str(d.date()) for s, d in redo.items()},
+                    "replaced": {"steps": replaced_steps(before.factors, now.factors, made.since, before.session), "terms": replaced_terms(before.dividends, dividends, late[keys].drop_duplicates())},
+                    "the previous close is not the exchange's": [x for x in checks["differences"] if " previous_close: " in x]}, "checks": checks}, "readings": {"adjust_factors": pages, "dividends": table}}
+
+
+def replaced_steps(was: pd.DataFrame, now: pd.DataFrame, since: dict[str, pd.Timestamp], previous: pd.Timestamp) -> dict[str, dict]:
+    """By stock and ex-day up to ``previous``, the step that stood in the files of earlier evenings and the one that takes its place, each with the source of its row."""
+    out = {}
+    for s, first in since.items():
+        own = [f[f["symbol"].eq(s)].drop_duplicates("effective_date", keep="last") for f in (was, now)]
+        steps, origin = [later.steps_in(f) for f in own], [f.set_index("effective_date")["source"] for f in own]
+        for d in sorted(d for d in {*steps[0].index, *steps[1].index} if first <= d <= previous):
+            (a, b), (x, y) = ((one.get(d) for one in pair) for pair in (steps, origin))
+            if x != y or not np.isclose(a, b, rtol=1e-9, atol=0):
+                out[f"{s} {d.date()}"] = {"was": None if a is None else round(float(a), 6), "now": None if b is None else round(float(b), 6), "source was": x, "source now": y}
+    return out
+
+
+def replaced_terms(was: pd.DataFrame, now: pd.DataFrame, days: pd.DataFrame) -> dict[str, dict]:
+    """By stock and ex-day, cash, new shares and rights per share as they stood and as they stand now."""
+    def of(frame: pd.DataFrame, s: str, d: pd.Timestamp) -> list:
+        return [[None if pd.isna(x) else float(x) for x in row] for row in frame.loc[frame["symbol"].eq(s) & frame["ex_date"].eq(d), DIVIDENDS].to_numpy()]
+
+    return {f"{s} {d.date()}": {"was": of(was, s, d), "now": of(now, s, d)} for s, d in zip(days["symbol"], days["ex_date"])}
 
 
 def notices_tonight(none: dict[str, str], past: pl.LazyFrame, previous: pd.Timestamp, day: pd.Timestamp) -> pd.DataFrame:
@@ -1045,7 +1110,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
-            evening_shares(folder, src, files["shares"], evidence, day, vendor)
+            evening_shares(folder, src, files["shares"], evidence, day, vendor, sorted(before.again.loc[before.again["why"].eq(later.OTHER_SHARES), "symbol"]))
+            gone = master.loc[master["delisting_date"] <= day, "symbol"]
+            open_now = add_again(folder, later.asked_again(made["ex_days"], made["open"], sorted(folder.said["shares"]["still different"]), gone, day))
         with folder.timed("industry"):
             whole = pd.read_parquet(folder.source(src.industry))
             folder.add("industry", later.industry_after(whole, raw.end, day), begun(whole["retrieved_at"]), [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
@@ -1059,9 +1126,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             else:
                 make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
-            "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful,
+            "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now,
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
 
 
@@ -1079,12 +1146,12 @@ def suspect(bars: pd.DataFrame, evidence: pd.DataFrame) -> dict[str, list[str]]:
     return {**{what: sorted(bars.loc[hit, "symbol"]) for what, hit in wrong.items()}, "in the evidence": sorted(evidence.loc[evidence["quality_status"].eq("SUSPECT"), "symbol"])}
 
 
-def remembered(place: Path, manifest: dict) -> tuple[pd.DataFrame, pd.Series]:
-    """Of the evening before: every ex-day that was not simply the vendor's, and the exchange's previous closes of the halted stocks."""
-    for name in (REMEMBERED, PUBLISHED):
+def remembered(place: Path, manifest: dict) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Of the evening before: every ex-day that was not simply the vendor's, the exchange's previous closes of the halted stocks, and what is asked again."""
+    for name in (REMEMBERED, PUBLISHED, AGAIN):
         if not (place / name).is_file() or hash_file(place / name) != manifest["files"].get(name):
             raise Refused(f"{place / name} is not the file that {place / 'manifest.json'} names")
-    return pd.read_parquet(place / REMEMBERED), pd.read_parquet(place / PUBLISHED).set_index("symbol")["prev_close"]
+    return pd.read_parquet(place / REMEMBERED), pd.read_parquet(place / PUBLISHED).set_index("symbol")["prev_close"], pd.read_parquet(place / AGAIN)
 
 
 def newest_dividends(data: Path) -> Path:
@@ -1110,22 +1177,27 @@ def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Times
     return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
 
 
-def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor) -> None:
-    """The last whole reading of the register, and since it the stocks for which the closing capture shows another number. Where the register now says something else of an entry after the study, that counts."""
+def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor, again: Sequence[str] = ()) -> None:
+    """The last whole reading of the register, and since it the stocks for which the closing capture shows another number, or showed one on the evening before (``again``) and none tonight. Where the register now says something else of an entry after the study, that counts."""
     raw, keys = folder.raw, list(TABLES["shares"].keys)
     whole, table = pd.read_parquet(folder.source(src.shares)), public(raw, "shares", day)
+    stood = table[table["source"].eq(later.PROVIDER)]                                             # numbers of a capture that stood in on the evening before: nobody's answer
+    table = table[table["source"].ne(later.PROVIDER)].reset_index(drop=True)
     registered = later.moments(table["available_at"]) <= raw.end + later.LATEST
     read, before = begun(whole["retrieved_at"]), raw.more["shares"].up_to
     newly = later.without(later.after(whole if read > before else whole.iloc[:0], "available_at", raw.end, day), table[registered], keys)[0]
     found = later.share_differences(together(later.without(table, newly, keys)[0], newly), evidence, day)
-    reading = some_shares(vendor, list(found), table, day)
+    unseen = sorted(set(again) - set(evidence.loc[evidence[["total_shares", "float_shares"]].notna().any(axis=1), "symbol"]))
+    reading = some_shares(vendor, sorted({*found, *unseen}), table, day)
     asked = later.without(later.after(reading.frame, "available_at", raw.end, day), table[registered], keys)[0]
     now = together(asked, later.without(newly, asked, keys)[0])
     new, had = later.without(now, table, [*keys, "total_shares", "listed_a_shares"])
     changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
     still = later.share_differences(together(later.without(table, new, keys)[0], new), evidence, day)
-    folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed),
-               **{"asked, because the capture has another number": len(found), "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
+    still |= {s: [None] * 4 for s in unseen if s not in set(new["symbol"])}                       # the capture says nothing tonight, and the source has nothing new: as open as before
+    standing = together(later.shares_standing_in(together(later.without(table, new, keys)[0], new), evidence, [s for s in still if s not in unseen], day), stood[stood["symbol"].isin(unseen) & stood["symbol"].isin(still)]) if later.SHARES_STAND_IN else stood.iloc[:0]
+    folder.add("shares", together(new, standing), max(read, before), folder.without_rows("shares", files, together(changed, stood[keys])),
+               **{"numbers of the capture standing in": sorted(standing["symbol"]), "asked, because the capture has another number": len(found), "asked, because it had one before": unseen, "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
@@ -1503,7 +1575,7 @@ def cmd_evenings(args) -> int:
     stocks = extend.stocks_since(last, days[-1], pd.read_parquet(newer["instruments"]))
     bars = as_bars(pl.scan_parquet(used["bars"])).filter(pl.col("trade_date") <= last)
     factors = with_notices(factors[factors["effective_date"] <= last], bars, join, last, list(factors))[0]
-    rows, ex_days, published, stored, report = mine[mine["trade_date"].eq(last)], later.no_ex_days(), pd.Series(dtype=float), mine, {"read for": args.allow_quarantined, "before": str(args.before), "forward": str(args.forward)}
+    rows, ex_days, published, again, stored, report = mine[mine["trade_date"].eq(last)], later.no_ex_days(), pd.Series(dtype=float), later.nothing_open(), mine, {"read for": args.allow_quarantined, "before": str(args.before), "forward": str(args.forward)}
     vendor = Stored(newer["adjust_factors"].parent, Path())
     for day in days:
         begun = time.perf_counter()
@@ -1512,7 +1584,7 @@ def cmd_evenings(args) -> int:
             raise Refused(f"no rows of {previous.date()} to go on from")
         night, evidence = later.night_bars(*(f if n else align_to_tickflow(f, hours_counted(captures)) for n, f in enumerate(captures.load_published(day))), day, sessions[sessions > day][0] + TOO_LATE)
         ahead = pd.read_parquet(used["corporate_actions"]).query("ex_date > @previous and ex_date <= @day")
-        before = later.Before(previous, rows, later.known_stocks(stocks[stocks["listing_date"] <= day], day), factors, pd.concat([dividends[dividends["ex_date"] <= previous], ahead], ignore_index=True), ex_days, published)
+        before = later.Before(previous, rows, later.known_stocks(stocks[stocks["listing_date"] <= day], day), factors, pd.concat([dividends[dividends["ex_date"] <= previous], ahead], ignore_index=True), ex_days, published, again)
         night = night.assign(serving_provider=later.PROVIDER, available_at=later.moments(night["available_at"]).dt.strftime("%Y-%m-%d %H:%M:%S"))
         made = tonight(before, bars, night, evidence, vendor, day, sessions, errata(args.data, last, day), vendor.now(day), lambda first, names: stored[stored["trade_date"].ge(first) & stored["symbol"].isin(names)], errata_days(args.data))
         apart = [c for c in ORIGIN if c in theirs]
@@ -1522,9 +1594,10 @@ def cmd_evenings(args) -> int:
         money = (volume["amount"] - volume["amount_there"]).abs()
         report[str(day.date())] = {**said, "volume": {"differ": int(off.gt(0).sum()), "of them STAR": int((off.gt(0) & volume["symbol"].str.startswith("68")).sum()), "largest difference in shares": float(off.max())},
                                    "amount": {"differ": int(money.gt(0).sum()), "largest difference in yuan": float(money.max())},
-                                   "ex-days": {k: v for k, v in made["said"]["ex-days"].items() if k != "the step is not the exchange's"}, "treated": {how: sorted(one["symbol"]) for how, one in made["ex_days"].groupby("treated")}, "checks": {k: v for k, v in made["said"]["checks"].items() if k != "differences"},
+                                   "ex-days": {k: v for k, v in made["said"]["ex-days"].items() if k != "the previous close is not the exchange's"}, "treated": {how: sorted(one["symbol"]) for how, one in made["ex_days"].groupby("treated")}, "open steps": {why: sorted(one["symbol"]) for why, one in made["open"].groupby("why")}, "checks": {k: v for k, v in made["said"]["checks"].items() if k != "differences"},
                                    "risk warning and exclusion, here > there": moves(volume), "stocks that differ from the exchange": sorted({x.split(" ")[0] + " " + x.split(" ")[1].rstrip(":") for x in made["said"]["checks"]["differences"]}), "seconds": round(time.perf_counter() - begun, 1)}
         rows, ex_days, published, factors, dividends = made["panel"], made["ex_days"], made["published"], made["now"].factors, made["now"].dividends
+        again = later.asked_again(ex_days, made["open"], [], [], day)
         stored = together(later.without(stored, made["again"], later.KEYS)[0], made["again"], rows)
         bars = pl.concat([bars, as_bars(pl.from_pandas(made["bars"][BARS]))])
     text = json.dumps(report, indent=1, ensure_ascii=False, default=str)
