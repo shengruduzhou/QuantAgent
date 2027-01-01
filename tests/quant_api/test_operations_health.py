@@ -710,3 +710,63 @@ def test_each_dataset_names_a_script_that_exists(service) -> None:
     for item in service.view(NOW)["datasets"]:
         named = re.findall(r"scripts/\w+\.(?:py|sh)", f"{item['updatedBy']} {item['command']}")
         assert named and all((ROOT / name).is_file() for name in named), item
+
+
+def _refresh(day: str, last: str, at: str = "06:00:03") -> str:
+    return (f"=== ST register refresh start {day}T{at}+09:00 end={day} ===\n"
+            "Traceback (most recent call last):\n"
+            f"{last}\n")
+
+
+_ANSWERED = "=== ST register refresh end 2026-12-22T06:07:06+09:00 ==="
+_REFUSED_LINE = ("RuntimeError: cninfo query failed after 4 attempts: HTTPError: 555 Server Error:  for url: "
+                 "http://www.cninfo.com.cn/new/hisAnnouncement/query")
+_TIMED_OUT = "RuntimeError: cninfo query failed after 4 attempts: ReadTimeout: read timed out"
+
+
+def _stopped_for_st(service: OperationsHealthService, log: str | None) -> dict:
+    _failed(service, "2026-12-22", "historical ST evidence does not cover the catch-up window")
+    if log is not None:
+        path = service.settings.runtime_root / "data/u0/pit/_st_announcements/refresh.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(log, encoding="utf-8")
+    return service.view(NOW)["pipeline"]["cause"]
+
+
+def test_a_site_that_refuses_is_named_with_its_first_day_and_the_tries(service: OperationsHealthService) -> None:
+    cause = _stopped_for_st(service, _refresh("2026-12-18", _ANSWERED) + _refresh("2026-12-21", _REFUSED_LINE)
+                            + _refresh("2026-12-22", _REFUSED_LINE.replace("555", "429")))
+    assert cause["code"] == "st_site_refused"
+    assert "巨潮资讯网）自 2026-12-21 起拒绝本机" in cause["summary"] and "连续 2 次" in cause["summary"]
+    assert "http" not in cause["summary"] + cause["todo"] + cause["action"]
+    assert "试得越多" in cause["todo"] and "自己补齐" in cause["todo"]
+    english = [translate(cause[field]) for field in ("summary", "todo", "action")]
+    assert not any(re.search(r"[\u4e00-\u9fff]", text) for text in english), english
+    assert "since 2026-12-21; 2 refreshes" in english[0]
+    assert service.view(NOW)["pipeline"]["todo"] == cause["todo"]
+
+
+@pytest.mark.parametrize("log", [
+    None,
+    "some other log\n",
+    _refresh("2026-12-21", _REFUSED_LINE) + _refresh("2026-12-22", _ANSWERED),
+    _refresh("2026-12-21", _TIMED_OUT) + _refresh("2026-12-22", _TIMED_OUT),
+    _refresh("2026-12-21", _REFUSED_LINE) + _refresh("2026-12-22", _TIMED_OUT),
+], ids=["no log", "another form", "answered since", "timeouts only", "a timeout since"])
+def test_without_a_refusal_that_still_holds_the_cause_stays_as_it_was(service: OperationsHealthService, log: str | None) -> None:
+    assert _stopped_for_st(service, log)["code"] == "st_evidence_behind"
+
+
+@pytest.mark.parametrize("tail", [
+    "=== ST register refresh start 2026-12-22T06:00:03+09:00 end=2026-12-22 ===\n{\"written\": \"x\"",
+    "=== ST register refresh start 2026-12-22T06:00:03+09:00 end=2026-12-22 ===\nRuntimeError: cninfo query failed after 4 att",
+    "=== ST register refresh start 2026-12-22T06:00:03+09:00 end=2026-12-22 ===\n",
+])
+def test_a_half_written_last_refresh_changes_nothing(service: OperationsHealthService, tail: str) -> None:
+    cause = _stopped_for_st(service, _refresh("2026-12-21", _REFUSED_LINE) + tail)
+    assert cause["code"] == "st_site_refused" and "连续 1 次" in cause["summary"]
+
+
+def test_a_row_that_begins_before_what_is_read_says_at_least(service: OperationsHealthService) -> None:
+    cause = _stopped_for_st(service, _refresh("2026-12-18", _REFUSED_LINE) * 2000)
+    assert "至少自 2026-12-18 起" in cause["summary"] and "or earlier" in translate(cause["summary"])
