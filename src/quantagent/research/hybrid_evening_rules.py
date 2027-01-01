@@ -12,12 +12,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-#: the limits of section 12, rule (3) and its supplement, which are to be read beside that text and changed only with it
+#: the limits of section 12, rule (3) and its two supplements, which are to be read beside that text and changed only with it
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK = 5, 1
 LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
+EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
 DECISION = pd.Timedelta(hours=22)
 
@@ -31,7 +32,8 @@ EX_DAYS = {"stand-in": ("用交易所公布的昨收代替", "the exchange's pre
 @dataclass(frozen=True)
 class Seen:
     """What is known of an evening before it is scored. ``behind``: the sources that do not answer for it, with the last day for which they do; ``read_whole``: when share capital and
-    industries were last read whole; ``ex_days``: the stocks with an ex-day for which the vendor shows no step, by what was done with them."""
+    industries were last read whole; ``ex_days``: the stocks with an ex-day for which the vendor shows no step, by what was done with them; ``missing_days``: of the
+    event tables each session of the last sixty that its source had not published; ``last_read``: when each source was last read."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
     absent: Sequence[str]                        # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
@@ -43,6 +45,8 @@ class Seen:
     may_lack: Mapping[str, float] = field(default_factory=dict)               # without that list: the share by ``published_between`` from the last day that the source answers for
     read_whole: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    missing_days: Sequence[tuple[str, pd.Timestamp]] = ()
+    last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,9 @@ class Answer:
 NAMED = {"reports": ("财报", "company reports"), "readings": ("财报里的数字", "figures of the reports"), "rests": ("财报里补读的数字", "figures of the reports that were read later"), "holder_counts": ("股东户数", "numbers of shareholders"),
          "margin": ("融资融券", "margin trading"), "block_trades": ("大宗交易", "block trades"), "unusual": ("龙虎榜", "the exchange's list of unusual trading"), "institutions": ("龙虎榜机构席位", "trades of institutions on that list"),
          "holders": ("股东增减持", "trades of large shareholders"), "intraday": ("分钟线", "minute bars"), "shares": ("股本表", "table of share capital"), "industry": ("行业表", "table of industries")}
+
+
+WHOLE = {"margin": ("融资融券的最近 70 天，", "last 70 days of margin trading")}
 
 
 def _share(x: float) -> str:
@@ -135,11 +142,21 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日供应商没有复权变动，{zh}：{len(who)} 只（{_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
                                                                               f"Ex-days for which the vendor shows no step, {en}: {len(who)} stocks ({_share(share)}{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
 
+    if seen.missing_days:
+        zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))
+        early = [name for name, d in seen.missing_days if d == seen.day and seen.last_read[name] < seen.day + MORNING]
+        if len(seen.missing_days) > EVENT_DAYS:
+            against.append(Reason(f"四张事件表在最近 60 个交易日里合起来缺 {len(seen.missing_days)} 个表日，最多只能缺 1 个：{zh}。", f"The four event tables lack {len(seen.missing_days)} table-days among the last 60 sessions, and may lack 1: {en}."))
+        elif early:
+            against.append(Reason(f"{zh}，就是当天；次日 07:30 以后再读仍没有公布，才可以打分。", f"Missing: {en}, the day itself. It may be scored only when a reading after 07:30 of the next morning still lacks it."))
+        else:
+            marks.append(Reason(f"{zh}，来源没有公布，记为缺失。", f"Missing, since the source had not published it: {en}."))
+
     for name, last in seen.read_whole.items():
-        zh, en = NAMED[name]
+        zh, en = WHOLE.get(name, NAMED[name])
         for limit, where in ((WHOLE_STOP, against), (WHOLE_MARK, marks)):
             if seen.day - last > limit:
-                where.append(Reason(f"{zh}上次整张重读是 {last.date()}，已超过 {limit.days} 天。", f"The {en} was last read whole on {last.date()}, more than {limit.days} days ago."))
+                where.append(Reason(f"{zh}上次整张重读是 {last.date()}，已超过 {limit.days} 天。", f"The {en}: last read whole on {last.date()}, more than {limit.days} days ago."))
                 break
     for name, last in seen.behind.items():
         if name not in (REPORTS, COUNTS):

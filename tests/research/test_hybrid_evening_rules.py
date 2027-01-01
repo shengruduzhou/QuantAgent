@@ -86,11 +86,25 @@ def test_ex_days_without_a_step_stop_the_evening_when_too_many_are_unresolved(ho
     assert found.score == score and bool(found.told) == score and all(f"s{stocks - 1} (2027-03-31)" in text for text in vars(one).values())
 
 
-@pytest.mark.parametrize("name", ["shares", "industry"])
+@pytest.mark.parametrize("name", ["shares", "industry", "margin"])
 @pytest.mark.parametrize(("days", "score", "marks"), [(0, True, 0), (35, True, 0), (36, True, 1), (70, True, 1), (71, False, 0)])
 def test_the_monthly_tables_get_a_mark_after_35_days_and_stop_the_evening_after_70(name, days, score, marks):
     found = _say(read_whole={name: DAY - pd.Timedelta(days=days)})
     assert (found.score, len(found.marks)) == (score, marks) and (score or "70" in found.against[0].zh)
+
+
+BEFORE = DAY - pd.Timedelta(days=6)
+
+
+@pytest.mark.parametrize(("missing", "read", "score", "marks"), [
+    ([("unusual", BEFORE)], "2027-03-31 22:31", True, 1), ([("holders", BEFORE), ("unusual", BEFORE)], "2027-04-01 08:00", False, 0), ([("unusual", BEFORE), ("unusual", DAY)], "2027-04-01 08:00", False, 0),
+    ([("block_trades", DAY)], "2027-04-01 07:29", False, 0), ([("block_trades", DAY)], "2027-04-01 07:30", True, 1), ([("block_trades", DAY)], "2027-03-31 22:31", False, 0)])
+def test_the_event_tables_may_lack_one_day_and_the_evening_only_after_the_next_morning(missing, read, score, marks):
+    """Point (2) of the second supplement: one table and one day among all four in sixty sessions, with a mark that names both."""
+    found = _say(missing_days=missing, last_read={name: pd.Timestamp(read) for name in ("unusual", "holders", "block_trades")})
+    assert (found.score, len(found.marks)) == (score, marks)
+    (one,) = found.marks or found.against
+    assert all(rules.NAMED[name][0] + "缺 " + str(day.date()) in one.zh and f"{rules.NAMED[name][1]} of {day.date()}" in one.en for name, day in missing)
 
 
 def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():

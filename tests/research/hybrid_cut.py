@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 
 from quantagent.data.manifest import hash_file
 from quantagent.factors.fields import DECISION, PANELS
-from quantagent.research.hybrid_evening_tables import EX_COLUMNS, EX_DAYS, TABLES, Raw, moments
+from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, EX_COLUMNS, EX_DAYS, TABLES, Raw, moments
 
 
 def _new(path: Path, out: Path) -> Path:
@@ -66,7 +66,7 @@ def cut(whole: Raw, out: Path, end: pd.Timestamp, last: pd.Timestamp, names: tup
             followed = (table.sort_values("start_date").groupby("symbol")["start_date"].shift(-1)).reindex(table.index).notna()
             pq.write_table(pa.Table.from_pandas(table.assign(end_date=table["end_date"].where(followed | ~(table["end_date"] > end))), schema=schema, preserve_index=False), place)
         path = second / name / "0.parquet"
-        more[name] = {"files": [{"path": str(path), "sha256": hash_file(path)}] if pq.ParquetFile(path).metadata.num_rows else [], "fetched up to": at(until)}
+        more[name] = {"files": [{"path": str(path), "sha256": hash_file(path)}] if pq.ParquetFile(path).metadata.num_rows else [], "fetched up to": at(until)} | ({"missing sessions": []} if name in EVENT_FIELDS else {"checked whole": at(until)} if name == "margin" else {})
     more[EX_DAYS] = ex_days(_new(second / EX_DAYS / "0.parquet", out)) | {"fetched up to": at(until)}
     for name in beside:                          # last, and only where no table of ours lies
         if (whole.data / name).exists():

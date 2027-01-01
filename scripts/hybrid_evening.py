@@ -297,6 +297,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
                                  "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day),
+                                 "missing sessions": [[name, str(d.date())] for name, d in raw.missing_days(day)],
                                  "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
                                  "newest session of the later tables": None if (newest := raw.newest()) is None else str(newest.date()),
                                  "files": {p.name: hash_file(p) for p in sorted(work.glob("*.parquet")) + [work / DAY]}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
@@ -420,7 +421,8 @@ def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if both := [behind[name] for name in (rules.REPORTS, "readings") if name in behind]:                                   # a report whose figures were not read has not been read
         behind[rules.REPORTS] = min(both)
     late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind and not rules.a_year(behind[name], when)}
-    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], may_lack=may_lack(figures, late, when) if late else {})
+    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], missing_days=[(name, pd.Timestamp(d)) for name, d in said["missing sessions"]],
+                        last_read={name: pd.Timestamp(moment) for name, moment in said["read completely up to, China time"].items()}, may_lack=may_lack(figures, late, when) if late else {})
     if absent := sorted(set(seen.coverage) - set(figures["lowest coverage"])):
         raise SystemExit(f"{args.reference} was made from a study with other columns, it lacks {absent[:3]}{' ...' if absent[3:] else ''}: make it again with the command reference")
     return rules.may_be_scored(seen, figures["lowest coverage"])
@@ -451,12 +453,16 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
+#: how the three entries begin
+RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**")
+
+
 def rules_text() -> str:
-    """The rules of an evening as they stand in the registration: every entry of its log that begins with them or with their supplement. An evening after the study needs both."""
+    """The rules of an evening as they stand in the registration: every entry of its log that begins with them or with one of their two supplements. An evening after the study needs all three."""
     text = re.search(r"^## 12\..*?(?=^## )", DOC.read_text(encoding="utf-8"), re.M | re.S)
-    entries = [one for one in re.split(r"^(?=- )", text[0] if text else "", flags=re.M) if "给某一个晚上打分的四条规则" in one.split("\n")[0] or "四条规则的补充" in one.split("\n")[0]]
-    if len(entries) < 2:
-        raise evening.Refused(f"{DOC.name} does not hold the four rules of an evening and their supplement")
+    entries = [one for one in re.split(r"^(?=- )", text[0] if text else "", flags=re.M) if any(title in one.split("\n")[0] for title in RULES)]
+    if absent := [title for title in RULES if sum(title in one.split("\n")[0] for one in entries) != 1]:
+        raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
     return "\n".join(one.strip() for one in entries)
 
 

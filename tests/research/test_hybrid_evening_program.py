@@ -365,7 +365,7 @@ def list_of(evening_of, monkeypatch):
     monkeypatch.setattr(program, "sessions", lambda: s.store.sessions)
     monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:30", tz="Asia/Shanghai"))
     s.doc = s.tmp / "rules.md"
-    s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n\n## 13. 出处\n- 四条规则的补充\n", encoding="utf-8")
+    s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n- 某日，**四条规则的补充（二）**。\n  （1）三\n\n## 13. 出处\n- **四条规则的补充**\n", encoding="utf-8")
     monkeypatch.setattr(program, "DOC", s.doc)
     s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "book"
     s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
@@ -385,7 +385,7 @@ def test_the_list_of_a_signal_day(list_of):
     (line,) = program.lists.Book(s.book).entries()
     assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
     assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"] and about["text of the rules"] == line["metrics"]["text of the rules"] == program.hashlib.sha256(program.rules_text().encode()).hexdigest()
-    assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二"
+    assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 某日，**四条规则的补充（二）**。\n  （1）三"
 
 
 def _inputs(s, **arrays):
@@ -394,6 +394,18 @@ def _inputs(s, **arrays):
         day = dict(stored)
     np.savez(s.out / "inputs.npz", **day | arrays)
     _say(s, files={**program.read_json(s.out / "manifest.json")["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
+
+
+def test_a_missing_day_of_an_event_table_goes_from_the_notes_to_the_answer(list_of, capsys):
+    s = list_of
+    ask = ["ask", "--inputs", str(s.out), "--book", str(s.book)]
+    _say(s, **{"missing sessions": [["unusual", s.day]], "read completely up to, China time": {"unusual": f"{s.day} 22:31:00"}})
+    with pytest.raises(SystemExit) as ended:
+        program.main(ask)
+    assert ended.value.code == 3 and f"龙虎榜缺 {s.day}，就是当天" in capsys.readouterr().out
+    _say(s, **{"read completely up to, China time": {"unusual": str(pd.Timestamp(s.day) + pd.Timedelta(days=1, hours=8))}})
+    program.main(ask)
+    assert f"标明 / to be marked: 龙虎榜缺 {s.day}，来源没有公布，记为缺失。" in capsys.readouterr().out
 
 
 def _tries(s) -> list:
@@ -477,9 +489,12 @@ def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_o
     book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": "0" * 64})
     with pytest.raises(SystemExit, match="are not those of the first list of this book"):
         s.list()
-    s.doc.write_text("## 12. 修订记录\n- 某日，**给某一个晚上打分的四条规则**。\n\n## 13. 出处\n", encoding="utf-8")
-    with pytest.raises(SystemExit, match="does not hold the four rules of an evening and their supplement"):
-        s.list()
+    for title in program.RULES:
+        whole = s.doc.read_text(encoding="utf-8")
+        s.doc.write_text(whole.replace(title, "**另一条**", 1), encoding="utf-8")
+        with pytest.raises(SystemExit, match="does not hold the rules of an evening and their supplements once each"):
+            s.list()
+        s.doc.write_text(whole, encoding="utf-8")
     assert _tries(s) == []
 
 

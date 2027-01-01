@@ -2,7 +2,8 @@
 
 A registered file counts up to the end of the study and no further, whatever it holds after it. What goes on is named in one file, ``{table: {"files": [{"path", "sha256"}], "fetched up to": "2027-01-07T22:04:00+08:00"}}``:
 a file there has the columns and types of the registered one and only rows that came after its end. A day after that end is made only if every table is named and reaches it (``TABLES``), and with them the
-small table of the ex-days that are not simply the vendor's (``EX_DAYS``); no builder falls back on an older state. Some sources may be behind: then what they would have said is missing on the day, and rule 3 of section 12 says whether it is scored.
+small table of the ex-days that are not simply the vendor's (``EX_DAYS``); no builder falls back on an older state. An event table also names its ``"missing sessions"``, and the margin numbers say when
+their last seventy days were ``"checked whole"``. Some sources may be behind: then what they would have said is missing on the day, and rule 3 of section 12 says whether it is scored.
 """
 from __future__ import annotations
 
@@ -91,6 +92,7 @@ EVENT_FIELDS = {"block_trades": ("block_amount", "block_discount", "block_instit
                 "institutions": ("institutions_bought", "institutions_sold"), "holders": ("holders_change",)}
 #: rule (5) of the supplement, China time: from when on a fetch counts for its own day. The margin numbers of a session are published before the next one opens
 EVENING, CLOSE, MARGIN = pd.Timedelta(hours=22), pd.Timedelta(hours=15, minutes=30), pd.Timedelta(hours=9)
+EVENT_SESSIONS = 60                             # the second supplement, point (2): the sessions in which the missing days of the event tables are counted, the evening's own among them
 #: rule (7): one row per stock and ex-day after the end of the study for which the vendor had shown no step that evening. It replaces the one of the evening before
 EX_DAYS = "ex_days"
 EX_COLUMNS = ("symbol", "ex_date", "treated", "close_before", "reference_price", "step_exchange", "step_terms", "cash_per_share", "new_shares_per_share", "reason", "first_seen", "retrieved_at")
@@ -101,9 +103,22 @@ TREATED = ("stand-in", "stand-in after the fifth session", UNRESOLVED, KNOWN)
 @dataclass(frozen=True)
 class Later:
     """What goes on with one table: its files with their sha256, and the time in China up to which the source has been read completely: that at which the last complete fetch began, or an earlier one if
-    it asked for earlier days only. For a table that is read whole once a month, that of the whole reading."""
+    it asked for earlier days only. For a table that is read whole once a month, that of the whole reading. ``missing``: of an event table the sessions that its source had not published, or not wholly.
+    ``checked``: of the margin numbers when the last seventy days were last held against a new reading."""
     files: Mapping[Path, str]
     up_to: pd.Timestamp
+    missing: tuple[pd.Timestamp, ...] = ()
+    checked: pd.Timestamp | None = None
+
+
+def _own_keys(name: str) -> set[str]:
+    return {"files", "fetched up to"} | ({"missing sessions"} if name in EVENT_FIELDS else {"checked whole"} if name == "margin" else set())
+
+
+def _some_days(x: object) -> tuple[pd.Timestamp, ...] | None:
+    """Calendar days in their order, none of them twice."""
+    days = [_a_day(one) for one in x] if isinstance(x, list) else [None]
+    return tuple(days) if None not in days and days == sorted(set(days)) else None
 
 
 def a_time(x: object) -> pd.Timestamp | None:
@@ -120,10 +135,12 @@ def read_more(said: Mapping) -> dict[str, Later]:
     for name in set(said) & {*TABLES, EX_DAYS}:
         one = said[name] if isinstance(said[name], Mapping) else {}
         listed, up_to = one.get("files"), a_time(one.get("fetched up to"))
-        if not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) != {"files", "fetched up to"}:
-            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"}}')
+        missing, checked = _some_days(one.get("missing sessions", [])), a_time(one.get("checked whole"))
+        if missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) != _own_keys(name):
+            own = {"missing sessions": ', "missing sessions": ["2027-01-05"]', "checked whole": ', "checked whole": "2027-01-02T10:20:00+08:00"'}
+            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}')
             continue
-        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to)
+        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked)
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
     if wrong:
@@ -249,8 +266,15 @@ class Raw:
         return {name: last for name, table in TABLES.items() if table.late and name in self.more and (last := self.answers_for(name)) < (before if table.read == "margin" else day)}
 
     def read_whole(self, day: pd.Timestamp) -> dict[str, pd.Timestamp]:
-        """Of the monthly tables the day of the last whole reading; rule (8) says how old it may be."""
-        return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} if day > self.end else {}
+        """Of the monthly tables the day of the last whole reading, and of the margin numbers that of the last check of seventy days; the rules say how old it may be."""
+        if day <= self.end:
+            return {}
+        return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} | {name: one.checked.normalize() for name, one in self.more.items() if one.checked is not None}
+
+    def missing_days(self, day: pd.Timestamp) -> list[tuple[str, pd.Timestamp]]:
+        """Each event table with each of the last ``EVENT_SESSIONS`` sessions, ``day`` the last, of which it says nothing."""
+        last = self.sessions[self.sessions <= day][-EVENT_SESSIONS:]
+        return [(name, session) for name, where in self.without_answer(last).items() for session in last[where]] if day > self.end else []
 
     def ex_days(self, day: pd.Timestamp) -> dict[str, list[str]]:
         """Rule (7): the stocks with an ex-day by ``day`` for which the vendor still shows no step, each with that day, by what was done with them."""
@@ -260,8 +284,8 @@ class Raw:
         return {how: [f"{symbol} ({ex.date()})" for symbol, ex in zip(one["symbol"], one["ex_date"])] for how, one in rows.groupby("treated")}
 
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
-        """Of each event table the sessions for which its source has not answered: there no row means nothing."""
-        return {name: np.asarray((sessions > self.end) & (sessions > self.answers_for(name))) for name in EVENT_FIELDS if name in self.more}
+        """Of each event table the sessions for which its source has not answered, or had not published them: there no row means nothing, and a row is not all of them."""
+        return {name: np.asarray((sessions > self.end) & ((sessions > self.answers_for(name)) | sessions.isin(self.more[name].missing))) for name in EVENT_FIELDS if name in self.more}
 
 
 # -- is everything there that a day after the end needs ----------------------------------------------------
@@ -342,6 +366,8 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
     if raw.answers_for(EX_DAYS) < day:
         wrong.append(f"{EX_DAYS}: made from what was there at {raw.more[EX_DAYS].up_to}, which does not answer for this evening")
     for name, table in TABLES.items():
+        if strangers := [str(d.date()) for d in raw.more[name].missing if d <= raw.end or d not in raw.sessions]:
+            wrong.append(f"{name}: names as missing what is no session after the registered files, {strangers}")
         paths = raw.rest(name)
         if faults := [x for path in paths for x in _faults(raw, name, path, raw.more[name].files[path])]:
             wrong += faults
