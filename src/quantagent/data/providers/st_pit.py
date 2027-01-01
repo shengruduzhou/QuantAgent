@@ -271,22 +271,37 @@ def attach_historical_st(
     return merged.reset_index(drop=True)
 
 
+def rows_needed(symbols, days, gone: pd.Series | None = None) -> pd.DataFrame:
+    """The (``symbol``, ``trade_date``) pairs whose ST state is needed.
+
+    None from a stock's dated delisting on (``gone``: symbol -> day): it does not trade on
+    that day or after it. A stock without a date there is needed on every day.
+    """
+    pairs = pd.DataFrame([(s, d) for s in symbols for d in days], columns=["symbol", "trade_date"])
+    if gone is None or not len(gone) or pairs.empty:
+        return pairs
+    return pairs[~pairs["trade_date"].ge(pd.to_datetime(pairs["symbol"].map(gone)))].reset_index(drop=True)
+
+
 def require_symbol_coverage(
     evidence: HistoricalSTEvidence,
     symbols,
     start,
     end,
+    gone: pd.Series | None = None,
 ) -> None:
     """Raise :class:`HistoricalSTCoverageError` unless every symbol has evidence
-    for every calendar day in ``[start, end]``.
+    for every calendar day in ``[start, end]`` on which it is needed (:func:`rows_needed`).
 
     Callers run this before fetching market data, so a window the evidence
     cannot cover is refused before any vendor call rather than after it.
     """
     symbols = sorted({str(s).strip() for s in symbols})
     days = pd.date_range(pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize(), freq="D")
-    if not symbols or len(days) == 0:
+    probe = rows_needed(symbols, days, gone)
+    if probe.empty:
         return
+    symbols = sorted(set(probe["symbol"]))
     covered = set(evidence.frame["symbol"].astype(str))
     missing = [s for s in symbols if s not in covered]
     if missing:
@@ -294,9 +309,6 @@ def require_symbol_coverage(
             f"{len(missing)} of {len(symbols)} symbols have no ST evidence "
             f"(e.g. {missing[:5]}) for {days[0].date()}..{days[-1].date()}"
         )
-    probe = pd.DataFrame(
-        [(s, d) for s in symbols for d in days], columns=["symbol", "trade_date"]
-    )
     attach_historical_st(probe, evidence)
 
 
@@ -308,4 +320,5 @@ __all__ = [
     "attach_historical_st",
     "load_historical_st_evidence",
     "require_symbol_coverage",
+    "rows_needed",
 ]

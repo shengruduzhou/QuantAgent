@@ -214,6 +214,8 @@ def evidence_check(today: date) -> dict:
     refused = manifest.get("refused")
     if refused:
         warn.append(f"EVIDENCE_REFUSED delistings {refused}")
+    for source in manifest.get("unread", {}):
+        warn.append(f"EVIDENCE_READ_FAILED delistings {'SSE' if source.endswith('sh_delist') else 'SZSE'}")
     # a refused refresh is newer than the table in force and says nothing about its age
     accepted = manifest.get("accepted_at") or (None if refused else manifest.get("generated"))
     judge("delistings", accepted and str(accepted)[:10])
@@ -221,14 +223,14 @@ def evidence_check(today: date) -> dict:
 
 
 def st_register_check(now=None) -> dict:
-    """Is the Shenzhen ST register being read, or is its backup (ENG_ST33) in use?
+    """Is the Shenzhen ST register being read, or is a backup (ENG_ST33, ENG_ST36) in use?
 
     A row at or before the last read must have been compared; later rows belong to the
     present interruption and must be the ones the table in force holds.
     """
     title, fail, warn, facts = "Shenzhen ST register", [], [], {}
     try:
-        from quantagent.data.ashare import st_sz_backup as rule
+        from quantagent.data.ashare import st_sz_backup as rule, st_two_lists
         from quantagent.data.ashare.calendar_notices import sessions_behind
         from quantagent.data.ashare.st_announcements import Calendar
 
@@ -242,29 +244,45 @@ def st_register_check(now=None) -> dict:
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
         read, late, present = manifest["szse_register_as_of"], pending, pending
         behind = sessions_behind(calendar, read, now)
-        enabled = record(REPO / "configs/st_sz_backup.json").get("enabled") is True
+
+        def switched_on(name: str, registration: str) -> bool:
+            record(REPO / "configs" / name)                       # an unreadable switch is told, not taken for off
+            return bool(rule.decision_in(REPO / "configs" / name, registration))
+        two_lists = switched_on("st_two_lists.json", st_two_lists.REGISTRATION)
+        enabled = not two_lists and switched_on("st_sz_backup.json", rule.REGISTRATION)
         if len(pending) or (behind and enabled):
-            newest = pd.read_parquet(max((PIT / "_st_announcements").glob("szse_register_*.parquet")),
-                                     columns=["retrieved_at"])["retrieved_at"].iloc[0]
+            # the rows in force follow the register of their table, which need not be the newest stored
+            newest = manifest["szse_register"] if manifest.get("sz_backup") else max(
+                (PIT / "_st_announcements").glob("szse_register_*.parquet"))
+            newest = pd.read_parquet(newest, columns=["retrieved_at"])["retrieved_at"].iloc[0]
             days = Calendar.from_dates(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])
             settled = rule.settled_session(newest, days)
         if len(pending):
             late, present = (pending[pending["trade_date"].le(settled)], pending[pending["trade_date"].gt(settled)])
-        facts = {"last_read": read, "limit": rule.MAX_SESSIONS,
+        facts = {"last_read": read, "limit": None if two_lists else rule.MAX_SESSIONS,
                  "backup_sessions": sorted(str(d.date()) for d in present["trade_date"].unique())
                  if len(present) else [], "uncompared_rows": len(late), "wrong_rows": len(wrong)}
         if behind:
-            warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
-            if enabled and not len(wrong):
+            # read on a morning without cninfo (ENG_ST36 §3.3): stored, but the table in force is older
+            alone = max((p.stem[-8:] for p in (PIT / "_st_announcements/szse_without_cninfo").glob(
+                "szse_register_*.parquet")), default="")
+            facts["read_without_cninfo"] = str(pd.Timestamp(alone).date()) if alone > read.replace("-", "") else None
+            warn.append(f"SZSE_REGISTER_ALONE {facts['read_without_cninfo']} table {read}"
+                        if facts["read_without_cninfo"] else f"SZSE_REGISTER_NOT_READ since {read}")
+            if enabled and not len(rule.wrong_rows(journal, rule.REGISTRATION)):
                 usable = days.sessions[days.sessions > settled][:rule.MAX_SESSIONS]
                 facts["backup_ends"] = str(min(usable[-1], rule.LAST_SESSION).date())
+        if two_lists and (behind or len(present)):
+            facts["backup_ends"] = str(st_two_lists.LAST_SESSION.date())
         if len(late):
             fail.append(f"ST_BACKUP_NOT_COMPARED {len(late)} rows up to {late['trade_date'].max().date()}, "
                         "which the last register read settles")
         used = manifest.get("sz_backup")
         if used and used["rows"] != len(present):
             fail.append(f"ST_BACKUP_JOURNAL holds {len(present)} of the {used['rows']} rows in force")
-        if used:
+        if used and used.get("registration") == "ENG_ST36":
+            warn.append(f"ST_TWO_LISTS_IN_USE {len(facts['backup_sessions'])} sessions")
+        elif used:
             warn.append(f"ST_BACKUP_IN_USE {len(facts['backup_sessions'])} of {rule.MAX_SESSIONS} sessions")
         elif len(present):
             fail.append(f"ST_BACKUP_NOT_IN_FORCE {len(present)} published rows, withdrawn and not yet compared")
@@ -274,8 +292,10 @@ def st_register_check(now=None) -> dict:
         held = rule.uncorrected(PANEL, wrong)
         fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
                  for r in held.head(5).itertuples()]
-        if len(wrong) and not len(held) and enabled:
-            warn.append(f"ST_BACKUP_ENDED {rule.REGISTRATION}: a new registration is needed")
+        on = "ENG_ST36" if two_lists else rule.REGISTRATION if enabled else None
+        ended = len(rule.wrong_rows(journal, on)) or (PIT / f"_st_sz_backup/ended_{on}.json").exists()
+        if on and ended and not len(held):
+            warn.append(f"ST_BACKUP_ENDED {on}: a new registration is needed")
     except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
         fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
     return check("st_register", title, fail, warn, **facts)

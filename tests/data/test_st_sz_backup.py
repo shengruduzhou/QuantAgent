@@ -315,14 +315,14 @@ class Market:
             / f"instruments_{china:%Y%m%dT%H%M%S}.parquet")
         self.crawl()
 
-    def capture(self, session: str, names=None) -> Path:
+    def capture(self, session: str, names=None, at=None) -> Path:
         """The evening price capture of ``session``, published as the collector does."""
         folder = self.eod._root() / "published" / session
         folder.mkdir(parents=True)
         shown = {**NAMES, **(names or {})}
         pd.DataFrame({"symbol": list(shown)}).to_parquet(folder / "daily_bars.parquet")
         pd.DataFrame({"symbol": list(shown), "security_name": list(shown.values()), "quality_status": "OK",
-                      "retrieved_at": f"{session}T08:40:00+00:00"}).to_parquet(folder / "security_evidence.parquet")
+                      "retrieved_at": at or f"{session}T08:40:00+00:00"}).to_parquet(folder / "security_evidence.parquet")
         (folder / "manifest.json").write_text(json.dumps(
             {"files": {name: {"sha256": self.eod._sha(folder / name)} for name in self.eod.FILES}}))
         return folder
@@ -838,7 +838,8 @@ def seen(market, monkeypatch, tmp_path):
     pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [_day("2026-12-23")],
                   "is_st": [False]}).to_parquet(panel)
     (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/st_sz_backup.json").write_text('{"enabled": true}')
+    (tmp_path / "configs/st_sz_backup.json").write_text(
+        '{"registration": "ENG_ST33", "enabled": true, "decision": "owner, test"}')
     for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
         monkeypatch.setattr(health, name, value)
 

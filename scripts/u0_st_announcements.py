@@ -777,14 +777,55 @@ def cmd_checks(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Registers read on a morning on which cninfo did not answer (ENG_ST36 §3.3). Kept apart: every
+#: reader of the crawl cache takes the newest register there for one read together with cninfo.
+SZSE_ALONE = "szse_without_cninfo"
+
+
+def _stored_today(folder: Path, now: dt.datetime) -> Path | None:
+    path = folder / f"szse_register_{now:%Y%m%d}.parquet"
+    return path if path.exists() else None
+
+
+def _store(frame, target: Path) -> None:
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    try:
+        frame.to_parquet(tmp, index=False)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def cmd_refresh_szse(args: argparse.Namespace) -> int:
     """Fetch the SZSE dated short-name register now (forward coverage).
 
     The certified ``pit/st_intervals.parquet`` (retrieved 2026-07-26) is never
-    overwritten; the fresh register is written next to the crawl cache.
+    overwritten; the fresh register is written next to the crawl cache, or with
+    ``--alone`` into a folder of its own. www.szse.cn is asked for it once a day: ``--alone``
+    asks for nothing that is stored already, and the ordinary read takes over what
+    ``--alone`` stored the same morning, unless rows were published since: only a register
+    read after that can be compared with them.
     """
     import pandas as pd
 
+    cst = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    cache, alone = Path(args.cache), Path(args.cache) / SZSE_ALONE
+    stored = _stored_today(alone, cst)
+    if getattr(args, "alone", False):
+        if stored := stored or _stored_today(cache, cst):
+            print(f"the Shenzhen register was read today: {stored}")
+            return 0
+        alone.mkdir(parents=True, exist_ok=True)
+    elif stored:
+        read = pd.to_datetime(pd.read_parquet(stored)["retrieved_at"].iloc[0]).tz_convert(cst.tzinfo)
+        journal = cache.parent / "_st_sz_backup/journal.parquet"
+        published_since = journal.exists() and journal.stat().st_mtime > read.timestamp()
+        # a read before the pre-open does not vouch for the session of that day, one after it does
+        if not published_since and ((read.hour, read.minute) < (9, 25)) == ((cst.hour, cst.minute) < (9, 25)):
+            for name in (stored.name.replace("szse_register_", "szse_name_history_"), stored.name):
+                _store(pd.read_parquet(alone / name), cache / name)
+            print(f"the Shenzhen register was read this morning: {stored}")
+            return 0
     sys.path.insert(0, str(REPO / "scripts"))
     import u0_pit_intervals as pit
 
@@ -799,9 +840,9 @@ def cmd_refresh_szse(args: argparse.Namespace) -> int:
     intervals["source_endpoint"] = provenance.get("endpoint", "")
     intervals["retrieved_at"] = now
     stamp = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    target = Path(args.cache) / f"szse_register_{stamp:%Y%m%d}.parquet"
-    intervals.to_parquet(target, index=False)
-    history.to_parquet(Path(args.cache) / f"szse_name_history_{stamp:%Y%m%d}.parquet", index=False)
+    target = (alone if getattr(args, "alone", False) else cache) / f"szse_register_{stamp:%Y%m%d}.parquet"
+    _store(history, target.with_name(f"szse_name_history_{stamp:%Y%m%d}.parquet"))
+    _store(intervals, target)                  # last: whoever finds it finds its history too
     print(json.dumps({"episodes": int(len(intervals)), "name_changes": int(len(history)),
                       "latest_change": str(history["change_date"].max().date()),
                       "written": str(target)}, ensure_ascii=False))
@@ -948,6 +989,7 @@ def main() -> int:
     ck.set_defaults(func=cmd_checks)
     rs = sub.add_parser("refresh-szse")
     rs.add_argument("--cache", required=True)
+    rs.add_argument("--alone", action="store_true", help="cninfo did not answer: only store the register, at most once a day")
     rs.set_defaults(func=cmd_refresh_szse)
     pb = sub.add_parser("publish")
     pb.add_argument("--cache", required=True)
