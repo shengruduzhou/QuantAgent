@@ -248,7 +248,8 @@ def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame
 
     No company-month is drawn and nothing is asked. The drawn groups (with or without a
     notice) stay as drawn; a second reading regroups them by the new table. It passes only
-    if both pass, and only if the old table gives the old result again.
+    if both pass, the old table gives the old result again, and the old draw itself passed:
+    a failed draw is not repaired by later rows.
     """
     held = {}
     with gzip.open(store, "rt", encoding="utf-8") as handle:
@@ -262,7 +263,7 @@ def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame
     regrouped = [dict(r, silent=(r["symbol"], r["month"]) not in have) for r in as_drawn]
     first, second = vc.verdict(as_drawn), vc.verdict(regrouped)
     reproduces = again == drawn
-    status = "PASS" if reproduces and first["status"] == second["status"] == "PASS" else "FAIL"
+    status = "PASS" if reproduces and result["status"] == first["status"] == second["status"] == "PASS" else "FAIL"
     return {"status": status, "reproduces_the_old_result": reproduces, "groups_as_drawn": first,
             "groups_by_the_new_table": second,
             "company_months_that_change_group": sum(a["silent"] != b["silent"] for a, b in zip(as_drawn, regrouped)),

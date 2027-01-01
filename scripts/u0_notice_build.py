@@ -227,7 +227,8 @@ def cmd_gap_list(args) -> None:
 def cmd_compare(args) -> None:
     code = code_state()
     old, new = args.root / args.old, args.root / args.tag
-    target = new / "carryover.json"
+    # before the old table's draw only the rows can be compared; that file leaves the name free
+    target = new / ("carryover.json" if (old / "vendor_check.json").exists() else "carryover_rows.json")
     if target.exists():
         raise SystemExit(f"refusing to overwrite {target}")
     manifests = [json.loads((folder / "notices.manifest.json").read_text()) for folder in (old, new)]

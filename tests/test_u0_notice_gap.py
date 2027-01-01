@@ -144,3 +144,20 @@ def test_the_drawn_reading_is_carried_over_and_checked(tmp_path):
     assert got["status"] == "FAIL"                       # it passes only if both readings pass
     other = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", new, new, built, scope)
     assert not other["reproduces_the_old_result"] and other["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("held_before, status", [(2, "PASS"), (1, "FAIL")])
+def test_a_failed_draw_is_not_repaired_by_later_rows(tmp_path, held_before, status):
+    from tests.test_u0_notice_classes import Session
+
+    master = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ"], "listing_date": pd.to_datetime(["1991-01-01"] * 2),
+                           "delisting_date": pd.to_datetime([None, None])})
+    rows = [("000001.SZ", "甲公司", "董事会决议公告", "2019-01-10", "notices"),
+            ("000001.SZ", "甲公司", "重大合同公告", "2019-01-15", "notices")]
+    old, new, scope = table_of_both(rows[:held_before]), table_of_both(rows), vc.Scope(SCOPE_PATH)
+    session = Session({"000001": [("2019-01-10", "董事会决议公告"), ("2019-01-15", "重大合同公告")]})
+    result = vc.run(old, master, {("sz", "201901")}, tmp_path, scope, session=session, sleep=lambda _: None)
+    assert result["status"] == status
+    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, {("sz", "201901")}, scope)
+    assert got["groups_as_drawn"]["status"] == got["groups_by_the_new_table"]["status"] == "PASS"
+    assert got["reproduces_the_old_result"] and got["status"] == status

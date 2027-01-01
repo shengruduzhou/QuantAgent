@@ -295,3 +295,24 @@ def test_the_cancel_mark_is_a_column_and_not_part_of_the_title(tmp_path):
     got = pd.read_parquet(tmp_path / "t.parquet")
     assert got["title"].tolist() == ["年度报告", "年度报告（更新后）"]
     assert got["marked_cancelled_later"].tolist() == [True, False] and got["stage"].tolist() == ["", ""]
+
+
+def test_the_title_sheets_keep_the_rules_answers_apart(tmp_path):
+    import argparse
+
+    build = builder()
+    (tmp_path / "v").mkdir()
+    n = 500
+    pd.DataFrame({"announcement_id": [str(i) for i in range(n)], "name": ["甲公司"] * n, "title": ["公告"] * n,
+                  "dated": pd.to_datetime([f"{2012 + i % 10}-03-01" for i in range(n)]), "kind": [""] * n,
+                  "classes": [RULES.names[i % len(RULES.names)] if i % 2 else "" for i in range(n)],
+                  "stage": [""] * n}).to_parquet(tmp_path / "v/notices.parquet")
+    args = argparse.Namespace(root=tmp_path, tag="v", classes=REPO / "configs/notice_classes.json")
+    build.cmd_titles(args)
+    sheet = pd.read_csv(tmp_path / "titles_v/titles.csv")
+    assert list(sheet.columns) == ["item", "year", "name", "title"] and sheet["item"].is_unique
+    assert sorted(p.name for p in (tmp_path / "titles_v").iterdir()) == ["classes.csv", "how_to_read.txt",
+                                                                        "titles.csv"]
+    assert len(pd.read_csv(tmp_path / "titles_v_key/answers.csv")) == len(sheet)
+    with pytest.raises(SystemExit, match="refusing"):
+        build.cmd_titles(args)
