@@ -106,9 +106,12 @@ def test_a_document_that_was_not_asked_for_is_not_recorded(monkeypatch, tmp_path
     assert st30.main() == st30.NOT_NOW_EXIT == 75 and len(site.asked) == 1 and "used up" in capsys.readouterr().err
     monkeypatch.setattr(st30.cninfo_door, "LIMITS", {"morning": 0, "other": 9})
     monkeypatch.setattr(st30.requests, "get", Site(302))
-    with pytest.raises(st30.cninfo_door.Redirected):
+    with pytest.raises(st30.cninfo_door.Redirected, match=rf"notice 1 at {st30.STATIC_URL}1.PDF: HTTP 302"):      # the log has to say which
         st30.main()
     assert len(list((tmp_path / "pdf_text").glob("*.json"))) == 1
+    for number in (1, 2):                                  # what OPERATIONS tells a person to write
+        (tmp_path / f"pdf_text/{number}.json").write_text(json.dumps({"announcementId": str(number), "error": "HTTP 302, looked at"}))
+    assert st30.main() == 0
 
 
 def _companies(monkeypatch, tmp_path, count=4):

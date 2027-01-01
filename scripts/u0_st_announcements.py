@@ -265,7 +265,9 @@ def cmd_pdf(args: argparse.Namespace) -> int:
             else:
                 record["text"] = _html_text(resp.content)
             fetched += 1
-        except (SiteRefused, cninfo_door.NotNow, cninfo_door.Redirected):      # says nothing about this document: no record, or it would never be asked again
+        except cninfo_door.Redirected as exc:          # stops the refresh, until a person has written a record if it is for good
+            raise cninfo_door.Redirected(f"notice {row.announcementId} at {url}: {exc}; if it stays so, see docs/OPERATIONS.md, `pdf_text/`") from exc
+        except (SiteRefused, cninfo_door.NotNow):      # says nothing about this document: no record, or it would never be asked again
             raise
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"

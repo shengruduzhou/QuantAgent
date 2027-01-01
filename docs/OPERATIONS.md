@@ -39,7 +39,7 @@
 三条命令（`PYTHONPATH=src AI_quant_venv/bin/python3 -m quantagent.data.ashare.cninfo_door …`，都不联网）：`status` 看标记、状态、当天次数和谁可以问；`close --reason "…"` 写下标记，此后只有晨链可问；`open` 在有人看过之后删去标记。这道门第一次上线的当天，若巨潮仍在拒绝，先 `close --reason "HTTP 555 since 2026-12-30"`，再用 `status` 确认 `other` 不可问、`morning` 可问，让晨链先去探。
 行情和打分停在最后一天，网站恢复后由下一次晨链补齐。手工至多一天问一次；不换地址、不换浏览器名称、不借别的工具去取。恢复之后的速度见 DATA.md“下载纪律”。
 每次刷新在 `runtime/data/u0/pit/_st_announcements/refresh.log` 里以 `end <时间>` 或 `stopped <时间> rc=<码>` 结尾：77 = 被拒绝，75 = 某个网站没有应答，143 = 到了时限。
-到最后取公司简称时才被拒绝的，照旧用旧名单发布。被拒绝的若只是一份公告（日志写明地址，网站其余照常），查过之后在 `pdf_text/` 为它写一条带 `error` 的记录，就不再问它。
+到最后取公司简称时才被拒绝的，照旧用旧名单发布。被拒绝或被转向（HTTP 302 等，以 75 结束，每半小时重试）的若只是一份公告（日志写明编号与地址，网站其余照常）：查过、确认一直如此之后，为它写 `pdf_text/<编号>.json`，内容 `{"announcementId": "<编号>", "url": "<地址>", "error": "<原因，查看人与日期>"}`，就不再问它。
 
 **没有 cron 行、须手工运行的**（待所有者决定；下一次是哪天、上一次是哪天，看工作站 `/runtime?view=sources` 的「要你做的」）：
 
