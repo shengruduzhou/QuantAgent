@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
 from services.quant_api.adapters.backtests import BacktestAdapter
-from services.quant_api.adapters.standing import NOT_CONDITIONS, WITHDRAWN
+from services.quant_api.adapters.standing import WITHDRAWN
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import project_relative
 from quantagent.data.manifest import hash_file
@@ -27,6 +28,8 @@ _WORSE = re.compile("with this correction the verdict would be (EFFECTIVE|CANNOT
 #: For which sizes and times of a run's own files the index has been built anew: a changed file stays unverified, and walking the
 #: whole of runtime again for every request would not help.
 _WALKED: dict[str, tuple] = {}
+#: The walk takes a while: whoever asks during it waits for it and is not told that the files cannot be read.
+_WALKING = threading.Lock()
 _PARTS = {"small": "chosen among the small third", "middle": "chosen among the middle third", "large": "chosen among the large third",
           "weights": "weights of the three thirds", "rest": "costs and all else"}
 
@@ -41,9 +44,10 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
     # yet know these files as they are, it is built anew. The figures are read from them only while their own checksums hold now.
     own = [name for name in ("verdict.json", "where_from.json") if (folder / name).is_file()]
     seen = tuple((name, (folder / name).stat().st_size, (folder / name).stat().st_mtime_ns) for name in [*own, "manifest.json"] if (folder / name).is_file())
-    if not {f"{relative}/{name}" for name in own} <= _verified(backtests) and _WALKED.get(str(folder)) != seen:
-        _WALKED[str(folder)] = seen
-        backtests.indexer.scan(force=True)
+    with _WALKING:
+        if not {f"{relative}/{name}" for name in own} <= _verified(backtests) and _WALKED.get(str(folder)) != seen:
+            backtests.indexer.scan(force=True)
+            _WALKED[str(folder)] = seen                          # only a walk that ended counts
     listed = backtests.list()
     rows = [row for row in listed
             if (row["preregistration"] or {}).get("experiment") == EXPERIMENT and row["preregistration"]["sourcePath"] == f"{relative}/verdict.json"]
@@ -60,26 +64,27 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
         gap = verdict["criteria"]["growth_10_above"].get("value")
         gap = None if gap is None else round(_number(gap), 4)
         earlier = verdict.get("earlier_verdicts")
-        if earlier is not None and not all(isinstance(one, str) for one in earlier):
-            raise TypeError("an earlier verdict that is no word")
+        if earlier is not None and not (isinstance(earlier, dict) and all(isinstance(one, str) for one in earlier.values())):
+            raise TypeError("an earlier verdict that is no word, or of no named study")
+        worst = verdict["criteria"]["worst_fall"]
+        worst = {"value": None if worst.get("value") is None else round(_number(worst["value"]), 4), "passed": worst.get("pass")}
         excess = _figures(judged["excess"], ("point", "low", "high"))
     except (KeyError, TypeError, ValueError):
         return unreadable
     gained = _where_from(backtests, folder, relative, verified, verdict)
     if gained and gained["state"] == "published":
-        gained["main"] = _main_source(excess, gained)
+        gained["main"], gained["against"] = _main_source(excess, gained)
     return {
         "state": "published",
         # the study's own difference of the two yearly growth rates, which the goal is judged on, and what the record of each book says
         "growthGap": gap,
         "model": _book(row), "comparison": _book(controls[0]) if len(controls) == 1 else _book(None),
-        "worstYear": next((item for item in judged["criteria"] if item["id"] == "worst_fall"), None),
+        "worstYear": worst,
         "limitsKept": verdict.get("limits_kept", "not recorded"),
-        # the words of the ledger, without the names of the studies
-        "earlier": None if earlier is None else {word: earlier.count(said) for word, said in _EARLIER.items() if said in earlier}
-        | ({"none": sum(said not in _EARLIER.values() for said in earlier)} if any(said not in _EARLIER.values() for said in earlier) else {}),
+        "earlier": None if earlier is None else _earlier(earlier),
         "lessNewestRound": newest, "verdict": judged["verdict"], "inconclusive": judged["inconclusive"], "excess": excess, "measure": judged["measure"], "least": LEAST,
-        "conditions": [item for item in judged["criteria"] if item["id"] not in NOT_CONDITIONS],
+        # all that the goal takes: the interval above zero, the growth of 10 and the fourteen of the governance rules
+        "conditions": judged["criteria"],
         "goal": next((item for item in judged["criteria"] if item["id"] == "growth_10_above"), None),
         "contributions": parts, "lessFirstRound": first, "whereFrom": gained,
         "priceSteps": _price_steps(folder, relative, verified, verdict),
@@ -88,8 +93,29 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
     }
 
 
-#: The words of the ledger for what a round came to, by the name the page knows them under.
-_EARLIER = {"goal": "GOAL REACHED IN DEVELOPMENT", "effective": "EFFECTIVE", "unknown": "CANNOT TELL", "closed": "CLOSED (this configuration)"}
+#: The tests before this one, by the key of the verdict entry: the name the page calls them.
+_STUDIES = {"ALPHA_C33": "因子研究第一轮", "ALPHA_C34": "因子研究第二轮", "ALPHA_C35 问题一": "上午成交的检验", "ALPHA_C35 问题二": "按上午重新训练"}
+
+
+def _earlier(said: dict[str, str]) -> list[dict[str, str]]:
+    """Each earlier test with the ledger's own word for what it came to; the page puts it in plain words, and shows one it does not know."""
+    found = []
+    for study, word in said.items():
+        if word.startswith("none: "):
+            word = "not run by the rule" if study == "ALPHA_C35 问题二" and _not_by_rule(said) else "no verdict"
+        found.append({"title": _STUDIES.get(study, study), "said": word})
+    return found
+
+
+def _not_by_rule(said: dict[str, str]) -> bool:
+    """Section 5 of ALPHA_C35: whether its second question runs follows from the last round and from its first question."""
+    base = next((said[name] for name in ("ALPHA_C34", "ALPHA_C33") if name in said and not said[name].startswith("none: ")), None)
+    one = said.get("ALPHA_C35 问题一")
+    if base == "GOAL REACHED IN DEVELOPMENT":
+        return True
+    if base in ("EFFECTIVE", "CANNOT TELL"):
+        return one == "THE MORNING IS WORSE"
+    return base == "CLOSED (this configuration)" and one in ("THE MORNING IS WORSE", "CANNOT TELL")
 
 
 def _book(row: dict[str, Any] | None) -> dict[str, float | None]:
@@ -102,16 +128,18 @@ def _book(row: dict[str, Any] | None) -> dict[str, float | None]:
     return {"growth": figure("annualReturn"), "fall": figure("maxDrawdown")}
 
 
-def _main_source(excess: dict[str, float], gained: dict[str, Any]) -> str | None:
+def _main_source(excess: dict[str, float], gained: dict[str, Any]) -> tuple[str | None, bool]:
     """The one of the five styles, or "rest" for what they leave, that the record supports as the main source of the gain: the gain itself
-    is above zero with its interval, the part is at least half of it, and the part's own interval (a style's slope, or what is left) does not
-    hold zero. None where no part meets that: then the page says so."""
+    is above zero with its interval, the part is more than half of it and no second part reaches half, and the part's own interval (a style's
+    slope, or what is left) does not hold zero. None where no part meets that. True with a style the book leaned against: it then gained
+    from the opposite side."""
     if excess["low"] <= 0:
-        return None
-    candidates = [(style["explains"], style["slopeLow"] > 0 or style["slopeHigh"] < 0, style["id"]) for style in gained["styles"]]
-    candidates.append((gained["left"]["point"], gained["left"]["low"] > 0, "rest"))
-    part, shown, name = max(candidates)
-    return name if shown and part >= excess["point"] / 2 else None
+        return None, False
+    candidates = [(style["explains"], style["slopeLow"] > 0 or style["slopeHigh"] < 0, style["id"], style["slopeHigh"] < 0) for style in gained["styles"]]
+    candidates.append((gained["left"]["point"], gained["left"]["low"] > 0, "rest", False))
+    half = excess["point"] / 2
+    (part, shown, name, against), (second, *_) = sorted(candidates, reverse=True)[:2]
+    return (name, against) if shown and part > half > second else (None, False)
 
 
 def _verified(backtests: BacktestAdapter) -> set[str]:

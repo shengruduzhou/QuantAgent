@@ -54,21 +54,21 @@ _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                              (("family", "同类试验"), ("library", "全部试验"))),
     # the rounds of the factor study: ALPHA_C33, section 7 of its registration
     "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
-    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "与对照相差 {0} 个百分点", (("value", ""),)),
+    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "比对照高 {0} 个百分点（扣除成本后；这个差没有算区间）", (("value", ""),)),
     "dsr": ("相对对照的 Sharpe，扣除“试得越多越容易碰上好成绩”之后，仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
     "losing_years": ("输给对照的年份不超过四成（2025 年只到 8 月）", "占 {0}%", (("value", ""),)),
     "other_days": ("换四种调仓日重做，多赚的中位数至少是主结果的六成", "是主结果的 {0}%", (("value", ""),)),
     "both_halves": ("2019 至 2021 年、2022 至 2025 年，两段都跑赢对照", "较弱的一段每年 {0} 个百分点", (("value", ""),)),
     "cost_decay": ("滑点从 0.08% 升到 0.15%，年化收益最多少四成", "少了原来的 {0}%", (("value", ""),)),
-    "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照（对照也按 0.15%）", "与对照相差 {0} 个百分点", (("value", ""),)),
+    "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照（对照也按 0.15%）", "比对照高 {0} 个百分点", (("value", ""),)),
     "turnover": ("每天的换手不超过净值的 35%", "换手 {0}%", (("value", ""),)),
-    "holding": ("1 ÷ 日换手（买卖合计）不少于 3 天", "得 {0} 天，实际持有约为两倍", (("value", ""),)),
+    "holding": ("1 ÷ 日换手（买卖合计）不少于 3 天", "平均约持有 {0} 个交易日（按登记的算法，1 ÷ 日换手，得 {1}，要求不少于 3）", (("value", ""),)),
     "median_fall": ("单个自然年之内的最大回撤，各年的中位数不超过 20%", "回撤 {0}%", (("value", ""),)),
     "worst_fall": ("单个自然年之内的最大回撤，最差的一年不超过 30%", "回撤 {0}%", (("value", ""),)),
     "industry": ("名单里没有一个行业超过三成", "最大的占 {0}%", (("value", ""),)),
     "name": ("名单里没有一只股票超过 10%", "最大的占 {0}%", (("value", ""),)),
     "names": ("名单不少于 10 只", "最少 {0} 只", (("value", ""),)),
-    "capacity": ("九成的信号日能容纳 3,000 万元以上（按名单里成交最少的一只的 20 日均成交额的 10% 估算）", "约 {0} 百万元", (("value", ""),)),
+    "capacity": ("九成的信号日能容纳 3,000 万元以上（按名单里成交最少的一只的 20 日均成交额的 10% 估算）", "约 {0} 万元", (("value", ""),)),
 }
 
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
@@ -261,6 +261,21 @@ def _figure(item: dict[str, Any], key: str) -> str | None:
     return f"{value:,}" if isinstance(value, int) else f"{value:.2f}"
 
 
+#: The same two quantities where the run is below its comparison: never "higher by −3".
+_BELOW = {"growth_10_above": "比对照低 {0} 个百分点（扣除成本后；这个差没有算区间）", "above_at_15_bps": "比对照低 {0} 个百分点"}
+
+
+def _worded(name: str, value: float) -> str | None:
+    """The figures whose sentence depends on them: below the comparison is "低", a holding is said in days, money in one unit."""
+    if name in _BELOW and value < 0:
+        return _BELOW[name].replace("{0}", f"{-value:.2f}")
+    if name == "holding":        # the registered figure counts bought and sold together, so a holding lasts about twice as long
+        return _CRITERIA[name][1].replace("{0}", str(round(2 * value))).replace("{1}", f"{value:.2f}")
+    if name == "capacity":       # the ledger's figure in millions of yuan
+        return f"约 {value / 100:.2f} 亿元" if value >= 100 else f"约 {value * 100:,.0f} 万元"
+    return None
+
+
 def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
     label, quantity, keys = _CRITERIA.get(name, (name, "估计", ()))
     measured = None
@@ -272,7 +287,10 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
             measured = f"{measured}，{interval}"
     else:
         found = [(_figure(item, key), series) for key, series in keys]
-        if "{0}" in quantity:
+        value = item.get("value")
+        if name in _CRITERIA and isinstance(value, (int, float)) and (worded := _worded(name, value)):
+            measured = worded
+        elif "{0}" in quantity:
             measured = quantity.replace("{0}", found[0][0]) if found[0][0] else None
         elif any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
             measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)

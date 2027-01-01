@@ -103,7 +103,7 @@ class ModelInputsAdapter:
         for group, files in needs.items():
             unread = any(found is None for found in files)
             mine = [now for (of, _), now in state.items() if of == group]
-            groups[group] = {"columns": None if unread else len(mine), "taking": None if unread else mine.count("in"), "unchecked": mine.count("unchecked"), "tables": tables[group]}
+            groups[group] = {"columns": None if unread else len(mine), "taking": None if unread else mine.count("in"), "unchecked": mine.count("unchecked"), "verifying": mine.count("verifying"), "tables": tables[group]}
         count = None
         if all(found is not None for files in needs.values() for found in files):
             every = list(state.values())
@@ -116,7 +116,7 @@ class ModelInputsAdapter:
         out = sum(on is False and bool(evidence) for on, evidence, _ in switches)
         # A table that has not passed and that no item is waiting for is not open any more.
         unused = int(out == len(_NOTICE_ITEMS) and notices.get("state") == "noticesFail")
-        progress = {"noticeOut": out, "unused": unused, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled - unused,
+        progress = {"verifying": states.count("verifying"), "noticeOut": out, "unused": unused, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled - unused,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
