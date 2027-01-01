@@ -2044,7 +2044,7 @@
  "登记了 {0} 次{1}": "{0}{1}",
  "登记于 {0}": "Recorded {0}",
  "登记在案的提前揭盲": "Early unblindings on record",
- "登记检验的结果现在没有发布、读不了或已作废，所以不显示任何名单。": "The result of the registered test is at present not published, cannot be read or has been withdrawn, so no list is shown.",
+ "登记检验的结果现在没有发布、读不了或已作废，所以不显示任何名单。": "The result of the registered test is at present not published, cannot be read or is void, so no list is shown.",
  "登记检验的结论": "Result of the registered test",
  "登记检验的结论（检验区间 {0} 至 {1}）": "Result of the registered test ({0} to {1})",
  "登记的可信等级是 {0}": "Registered trust class: {0}",
