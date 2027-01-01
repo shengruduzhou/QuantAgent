@@ -293,6 +293,14 @@ def may_be_taken_over(work: Path, name: str, raw: evening.Raw, day: pd.Timestamp
     return not wrong
 
 
+def pins_of(study: Path) -> dict[str, str]:
+    """sha256 by file of the first round that the study rests on. A rehearsal keeps them in its own folder; those of the real run are the registered file in configs. Either must be the one that the study was made from."""
+    path = own if (own := study / "pins.json").exists() else runner.PINS
+    if hash_file(path) != read_json(study / "made_from.json")["inputs"]["first round"]:
+        raise SystemExit(f"{path} is not the list of the first round's files that {study} was made from")
+    return read_json(path)["files"]
+
+
 def formulas(study: Path, year: int, first_round: Path | None) -> list[str]:
     """Those the first round accepted for the window of a test year: as the study wrote them beside its scores or, while that year is not done, from the file of the first round that it pinned."""
     name = f"sealed/found/{year}.json"
@@ -300,7 +308,7 @@ def formulas(study: Path, year: int, first_round: Path | None) -> list[str]:
         return read_json(study / name)["accepted by the first round"]
     if first_round is None:
         raise SystemExit(f"{study / name} is not there yet: name the first round with --first")
-    if hash_file(first_round / name) != read_json(study / "pins.json")["files"].get(name):
+    if hash_file(first_round / name) != pins_of(study).get(name):
         raise SystemExit(f"{first_round / name} is not the file that the study pinned")
     return [a["text"] for a in read_json(first_round / name)[model.MAIN]["accepted"]]
 
@@ -424,7 +432,7 @@ def published_values(folder: Path, symbols: pd.Index, when: pd.Timestamp) -> dic
 def same_study(args: argparse.Namespace) -> dict:
     """The study, its first round, its calibration and the registered code are those its scores were made from, by sha256; else nothing is fitted.
     A code file that has changed since must be named with --other-code; the manifest says so, and what the change does to the fit is what the comparison with the study's scores shows."""
-    made, pins, here = read_json(args.study / "made_from.json"), read_json(args.study / "pins.json")["files"], {}
+    made, pins, here = read_json(args.study / "made_from.json"), pins_of(args.study), {}
     changed = {name: hash_file(REPO / name) for name in runner.FITTED_BY if made["code"].get(name) != hash_file(REPO / name)}
     wrong = sorted(set(changed) ^ set(args.other_code))                  # one that is named and has not changed is a mistake too
     for step in ("store", "inputs", f"year_{args.year}", f"gru_{args.year}"):

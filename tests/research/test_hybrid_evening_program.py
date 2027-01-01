@@ -126,14 +126,65 @@ def study(small, tmp_path, monkeypatch):  # noqa: F811
         ("store", ["store/y60.npy", "store/exit60.npy"]), ("inputs", [f"inputs/{p.name}" for p in (study / "inputs").iterdir()]), ("year_2019", ["sealed/scores/2019.npz", "sealed/found/2019.json"]), ("gru_2019", ["sealed/gru/2019.npz"]))}
     for step, names in made.items():
         keep_json(study / f"done/{step}.json", {"made": names})
-    keep_json(study / "pins.json", {"files": {f"store/{p.name}": hash_file(p) for p in (first_round / "store").iterdir()}})
-    keep_json(study / "made_from.json", {"inputs": {"calibration": hash_file(calibration)}, "code": {name: hash_file(program.REPO / name) for name in program.runner.FITTED_BY}, "versions": {"numpy": "1"}})
+    keep_json(study / "pins.json", {"files": {f"store/{p.name}": hash_file(p) for p in (first_round / "store").iterdir()} | {f"sealed/found/{p.name}": hash_file(p) for p in (first_round / "sealed/found").glob("*.json")}})
+    keep_json(study / "made_from.json", {"inputs": {"calibration": hash_file(calibration), "first round": hash_file(study / "pins.json")}, "code": {name: hash_file(program.REPO / name) for name in program.runner.FITTED_BY}, "versions": {"numpy": "1"}})
     monkeypatch.setattr(program.runner.calibration, "read", lambda said, items: vars(program.runner.Study)["chosen"])
     return SimpleNamespace(study=study, first=first_round, calibration=calibration, tmp=tmp_path)
 
 
 def _keep(s, out, *more):
     program.main(["keep", *more, "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(out), "--device", "cpu"])
+
+
+def as_the_real_run(s, monkeypatch) -> None:
+    """The folder of the registered run differs from a rehearsal's: its list of the first round's files lies in configs and not in the folder, it has files that nobody here may open, and all of it is read-only."""
+    pins = s.study / "pins.json"
+    monkeypatch.setattr(program.runner, "PINS", s.tmp / "configs_first_round.json")
+    shutil.move(pins, program.runner.PINS)
+    (s.study / "twice.json").unlink(missing_ok=True)
+    for name in ("after.json", "verdict.json", "verdict_audit.md", "broker_logs_packed.sha256"):
+        (s.study / name).unlink(missing_ok=True)
+        (s.study / name).write_text("who reads this fails")
+    for folder in (s.study, s.first):
+        for path in folder.rglob("*"):
+            path.chmod(0o555 if path.is_dir() else 0o444)
+
+
+@pytest.fixture(params=["a rehearsal", "the real run"])
+def either_form(study, request, monkeypatch):
+    if request.param == "the real run":
+        as_the_real_run(study, monkeypatch)
+    yield study
+    for folder in (study.study, study.first):
+        for path in folder.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def test_a_model_is_kept_from_a_rehearsal_and_from_the_real_run(either_form):
+    """And the formulas of a year are found in both, also of one that is not done yet; nothing is written into the folders."""
+    s = either_form
+    before = {path: path.stat().st_mtime_ns for folder in (s.study, s.first) for path in folder.rglob("*")}
+    _keep(s, s.tmp / "kept")
+    said = program.read_json(s.tmp / "kept/manifest.json")
+    assert said["year"] == 2019 and str(s.first / "store/universe.npy") in said["files"] | program.same_study(SimpleNamespace(study=s.study, first=s.first, year=2019, calibration=s.calibration, other_code=[]))["files"]
+    assert before == {path: path.stat().st_mtime_ns for folder in (s.study, s.first) for path in folder.rglob("*")}
+    args = SimpleNamespace(model=None, study=s.study, year=2019, first=s.first)
+    done, other = program.wanted_by(args).texts, s.tmp / "not done"
+    other.mkdir()
+    for name in ("made_from.json", "pins.json"):
+        if (s.study / name).exists():
+            shutil.copyfile(s.study / name, other / name)
+    assert tuple(program.formulas(other, 2019, s.first)) == done
+
+
+def test_other_pins_than_those_of_the_study_are_refused(either_form):
+    s = either_form
+    path = s.study / "pins.json" if (s.study / "pins.json").exists() else program.runner.PINS
+    path.chmod(0o644)
+    path.write_text(path.read_text() + " ")
+    with pytest.raises(SystemExit, match="is not the list of the first round's files that"):
+        _keep(s, s.tmp / "kept")
+    assert not (s.tmp / "kept").exists()
 
 
 @pytest.fixture
@@ -291,6 +342,8 @@ def test_nothing_is_fitted_from_other_files_than_the_study_was(study, monkeypatc
     elif what == "store":
         pins = program.read_json(s.study / "pins.json")
         keep_json(s.study / "pins.json", {"files": pins["files"] | {"store/close.npy": "0"}})
+        made = program.read_json(s.study / "made_from.json")
+        keep_json(s.study / "made_from.json", made | {"inputs": made["inputs"] | {"first round": hash_file(s.study / "pins.json")}})
     else:
         with {"inputs": s.study / "inputs/states.npy", "scores": s.study / "sealed/scores/2019.npz", "calibration": s.calibration}[what].open("ab") as f:
             f.write(b"x")
