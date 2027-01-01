@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quantagent.factors.price_inputs import LIBRARIES_ON_THE_TRADED_SCALE, READS_AVERAGE_PRICE, READS_VOLUME
+from quantagent.factors.price_inputs import READS_VOLUME
 from scripts import build_full_universe_price_factors as build
 
 SCRIPT = Path("scripts/build_full_universe_price_factors.py")
@@ -152,21 +152,104 @@ def _cicc(library, frame):
     return {name: each.sort_values(["symbol", "trade_date"])["factor_value"].reset_index(drop=True) for name, each in rows.groupby("factor_name")}
 
 
-@pytest.mark.parametrize("library", sorted(LIBRARIES_ON_THE_TRADED_SCALE))
-def test_the_cicc_libraries_are_still_on_the_traded_scale_and_these_factors_show_it(panel, library, monkeypatch):
-    """The day such a library reads the adjusted columns, it leaves ``LIBRARIES_ON_THE_TRADED_SCALE``, and its readings are marked no more."""
+CICC = ("cicc_ashare80", "cicc_high_freq")
+
+
+def _changed(one, other):
+    assert set(one) == set(other)
+    return {name for name in one if not one[name].equals(other[name])}
+
+
+@pytest.mark.parametrize("library", CICC)
+@pytest.mark.parametrize("column,named", [("adjusted_vwap", build.READS_AVERAGE_PRICE), ("adjusted_volume", build.READS_VOLUME)])
+def test_exactly_the_named_cicc_factors_read_average_price_and_volume(panel, library, column, named):
     from quantagent.factors.registry import default_registry
 
-    def changed(one, other):
-        return {name for name in one if not one[name].equals(other[name])}
+    right = _cicc(library, panel)
+    assert set(right) == {name for name, meta in default_registry.metas().items() if meta.category == library}
+    assert _changed(right, _cicc(library, panel.drop(columns=column))) == set(named[library])
 
-    as_it_is = _cicc(library, panel)
-    assert set(as_it_is) == {name for name, meta in default_registry.metas().items() if meta.category == library}
-    assert not changed(as_it_is, _cicc(library, panel.drop(columns=["adjusted_vwap", "adjusted_volume"])))
-    monkeypatch.setattr(f"quantagent.factors.{library}.vwap_or_unknown", lambda frame: frame["adjusted_vwap"])
-    right_price = _cicc(library, panel)
-    assert changed(as_it_is, right_price) == set(READS_AVERAGE_PRICE[library])
-    assert changed(right_price, _cicc(library, panel.assign(volume=panel["adjusted_volume"]))) == set(READS_VOLUME[library])
+
+@pytest.mark.parametrize("library", CICC)
+@pytest.mark.parametrize("step", [2.0, 1.03], ids=["share_issue", "cash_dividend"])
+def test_an_ex_day_on_which_nothing_happened_to_the_real_price_moves_no_cicc_factor(panel, library, step):
+    """From the ex-day on the traded price is 1/step of the adjusted one and the same money buys ``step`` times the shares."""
+    quiet = panel.assign(adjustment_method="hfq", adjust_factor=1.0, volume=panel["adjusted_volume"])
+    factor = np.where(panel["trade_date"] >= panel["trade_date"].unique()[200], step, 1.0)
+    event = quiet.assign(adjust_factor=factor, volume=quiet["volume"] * factor)
+    assert _changed(_cicc(library, quiet), _cicc(library, event)) == set()
+
+
+@pytest.mark.parametrize("library", CICC)
+def test_on_traded_prices_the_cicc_libraries_read_amount_over_volume(panel, library):
+    traded = panel.drop(columns=["adjusted_vwap", "adjusted_volume"]).head(320).copy()
+    traded.loc[5, ["volume", "amount"]] = 0.0  # no trade: the close
+    traded.loc[9, "amount"] = np.nan  # no turnover published: unknown
+    traded.loc[11, "volume"] = np.nan  # no volume published: unknown, not "no trade"
+    average = traded["amount"] / traded["volume"].replace(0.0, np.nan)
+    average[5] = traded.loc[5, "close"]
+    name = {"cicc_ashare80": "cicc_mmt_vwap_gap", "cicc_high_freq": "cicc_last_30min_return"}[library]
+    got = _cicc(library, traded.assign(adjustment_method="none"))
+    pd.testing.assert_series_equal(got[name], traded["close"] / average - 1.0, check_names=False)
+    assert got[name][5] == 0.0 and np.isnan(got[name][9]) and np.isnan(got[name][11])
+    assert _changed(got, _cicc(library, traded.assign(adjusted_vwap=average, adjusted_volume=traded["volume"]))) == set()
+
+
+def test_the_volume_shares_of_up_down_high_and_low_days_have_values(panel):
+    from quantagent.factors.cicc_ashare80 import compute_cicc_ashare80_factors
+
+    one = panel.head(60).copy()  # one stock
+    one.loc[50, "close"] = one.loc[49, "close"]  # a day that went neither up nor down
+    ret = one["close"] / one["close"].shift(1) - 1.0
+    against_mean = ret - ret.rolling(20).mean()
+    cases = {  # name: (the days counted, the first row with a value)
+        "cicc_crowd_up_volume_ratio_20d": (ret > 0, 20), "cicc_crowd_down_volume_ratio_20d": (ret < 0, 20),
+        "cicc_trade_high_return_volume_20d": (against_mean > 0, 39), "cicc_trade_low_return_volume_20d": (against_mean < 0, 39),
+    }
+    got = compute_cicc_ashare80_factors(one, names=list(cases), wide=True)
+    volume = one["adjusted_volume"].to_numpy()
+    for name, (counted, first) in cases.items():
+        expected = [np.nan if i < first else volume[i - 19:i + 1][counted[i - 19:i + 1]].sum() / volume[i - 19:i + 1].sum() for i in range(60)]
+        np.testing.assert_allclose(got[name], expected, rtol=1e-12, err_msg=name)
+    # A volume that is not known leaves every window that holds it unknown, whether its day counts or not.
+    got = compute_cicc_ashare80_factors(one.assign(adjusted_volume=one["adjusted_volume"].where(one.index != 45)), names=list(cases), wide=True)
+    for name in cases:
+        assert got[name][45:].isna().all() and got[name][39:45].notna().all(), name
+
+
+def test_the_spread_of_up_and_down_days_needs_five_of_them_among_twenty_known_days(panel):
+    from quantagent.factors.cicc_ashare80 import compute_cicc_ashare80_factors
+
+    one = panel.head(90).copy()  # one stock
+    one.loc[30:54, "close"] = one.loc[29, "close"] * 0.99 ** np.arange(1, 26) * np.tile([1.0, 1.001], 13)[:25]  # no up day
+    one.loc[70, "close"] = np.nan  # its return and the next one are unknown
+    ret = one["close"] / one["close"].shift(1) - 1.0
+    names = ["cicc_vol_upside_std_20d", "cicc_vol_downside_std_20d"]
+    got = compute_cicc_ashare80_factors(one, names=names, wide=True)
+    for name, side in zip(names, (1, -1)):
+        expected = []
+        for i in range(90):
+            window = ret.to_numpy()[max(i - 19, 0):i + 1]
+            days = window[window * side > 0]
+            expected.append(np.std(days, ddof=1) if len(window) == 20 and not np.isnan(window).any() and len(days) >= 5 else np.nan)
+        np.testing.assert_allclose(got[name], expected, rtol=1e-9, err_msg=name)
+        assert got[name][70:90].isna().all() and got[name][20:30].notna().any(), name
+    assert got[names[0]][49:55].isna().all() and got[names[1]][49:55].notna().all()
+
+
+def test_minute_bars_of_adjusted_prices_are_refused(panel):
+    from quantagent.factors.cicc_high_freq import compute_cicc_high_freq_factors
+
+    days = panel.head(30).drop(columns=["adjusted_vwap", "adjusted_volume"])
+    bars = pd.concat([days.assign(datetime=days["trade_date"] + pd.Timedelta(minutes=m)) for m in range(4)], ignore_index=True)
+    first = bars["datetime"] == bars["datetime"].min()  # one bar of one day
+    compute_cicc_high_freq_factors(bars)
+    compute_cicc_high_freq_factors(bars.assign(adjustment_method="none", adjust_factor=np.where(first, 1.0, 3.0)))
+    for says in ({"adjustment_method": "hfq"}, {"adjustment_method": np.where(first, "none", "hfq")},
+                 {"adjust_factor": np.where(first, 1.0, 3.0)}, {"adjust_factor": np.where(first, 1.0, np.nan)},
+                 {"hfq_factor": np.where(first, np.nan, 1.0)}, {"adjustment_method": np.where(first, "none", None)}):
+        with pytest.raises(ValueError, match="minute bars of adjusted prices"):
+            compute_cicc_high_freq_factors(bars.assign(**says))
 
 
 def test_a_library_without_a_list_reads_neither():
@@ -272,11 +355,12 @@ def test_rows_in_another_order_stop_the_build(quick, panel, monkeypatch):
         build.write_family(panel, "gtja191", quick / "factors_gtja191.parquet")
 
 
-@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+@pytest.mark.parametrize("family", ["alpha101", "gtja191", *CICC])
 def test_an_adjusted_frame_without_the_adjusted_columns_is_refused(panel, family):
-    from quantagent.factors import alpha101, gtja191
+    from quantagent.factors import alpha101, cicc_ashare80, cicc_high_freq, gtja191
 
-    base, frame = {"alpha101": alpha101._base, "gtja191": gtja191._base}[family], panel.head(320)
+    base, frame = {"alpha101": alpha101._base, "gtja191": gtja191._base, "cicc_ashare80": cicc_ashare80.compute_cicc_ashare80_factors,
+                   "cicc_high_freq": cicc_high_freq.compute_cicc_high_freq_factors}[family], panel.head(320)
     for column in ("adjusted_vwap", "adjusted_volume"):
         less = frame.drop(columns=column)
         base(less)  # it does not say that its prices are adjusted
@@ -289,10 +373,14 @@ def test_an_adjusted_frame_without_the_adjusted_columns_is_refused(panel, family
     base(frame.assign(adjustment_method="hfq"))
 
 
-def test_the_average_price_of_a_day_without_trade_is_the_close(panel):
-    from quantagent.factors.alpha101 import _base
+@pytest.mark.parametrize("library", ["alpha101", "cicc_ashare80"])
+def test_the_average_price_of_a_day_without_trade_is_the_close(panel, library):
+    from quantagent.factors import alpha101, cicc_ashare80
 
-    halted = panel.head(320).assign(adjusted_volume=lambda f: f["adjusted_volume"].where(f.index != 5, 0.0),
-                                    adjusted_vwap=lambda f: f["adjusted_vwap"].where(f.index != 5))
+    _base = {"alpha101": alpha101._base, "cicc_ashare80": cicc_ashare80._base}[library]
+    # Row 5 did not trade; of row 7 the adjusted values are missing beside a traded volume, which is not "no trade".
+    halted = panel.head(320).assign(adjusted_volume=lambda f: f["adjusted_volume"].where(f.index != 5, 0.0).where(f.index != 7),
+                                    adjusted_vwap=lambda f: f["adjusted_vwap"].where(~f.index.isin([5, 7])))
     got = _base(halted)
-    assert got.loc[5, "vwap"] == got.loc[5, "close"] and got["vwap"].drop(5).equals(halted["adjusted_vwap"].drop(5))
+    assert got.loc[5, "vwap"] == got.loc[5, "close"] and np.isnan(got.loc[7, "vwap"])
+    assert got["vwap"].drop(5).equals(halted["adjusted_vwap"].drop(5))

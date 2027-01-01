@@ -151,7 +151,9 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 读均价的 36 个（alpha101 31、gtja191 5），读成交量的 75 个（alpha101 55、gtja191 20）；名单在 `src/quantagent/factors/price_inputs.py`，由测试逐个验证。
   r33 的 `price_factor_build_report.json` 漏了 alpha094，更正见同目录 `price_factor_build_report.note_20261226.json`。
 - 用过旧文件的结果：E1_ECON_C32（158 个特征中 36 个读均价）、因子实验室的 82 个读数（30 个读均价，另 32 个只读成交量）、两个因子族的第一次筛选（2026-08-20）。裁决不变，但只说明当时存下的特征；更正后的因子是新因子，每次读数算新的试验。
-- `vwap_or_unknown`（`cicc_ashare80` 的 alpha102–181 与 `cicc_high_freq`）在复权价格上仍有这个错误，两库读的成交量也没有调整：改正之前不得用它们在 r33 上计算因子（现在没有代码这样做）。
+- `cicc_ashare80`（alpha102–181）与 `cicc_high_freq` 原先有同样的错误，现在也经 `factors.vwap.on_one_scale` 读调整后的均价与成交量，复权价格而缺这两列时拒绝计算；读均价的 7 个、读成交量的 23 个在复权价格上是新因子，名单同在 `price_inputs.py`。
+- 另有 6 个因子已修复：上下行成交量占比与高低收益日成交量占比原先永远无值，上行与下行收益波动原先几乎总无值（后两者现要求 20 日全部已知且至少 5 个上行或下行日）；它们在任何面板上都是新因子，新建的数据集会多保留这些列。
+- `scripts/factor_full_judgment.py` 从 v7 面板只读开高低收、成交量与成交额，该面板价格已复权却没有标记：脚本不再用它补算缺失的 alpha（发现公式仍在其上计算）。
 
 ### 收盘快照 / EOD snapshot（ENG_EOD5）
 

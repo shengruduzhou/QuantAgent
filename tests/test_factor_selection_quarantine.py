@@ -135,3 +135,17 @@ def test_an_all_quarantined_dataset_is_refused(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         _judge(tmp_path, monkeypatch, frame[frame["trade_date"] >= HOLDOUT])
     assert "outside the quarantined windows" in capsys.readouterr().err
+
+
+def test_the_judgment_computes_no_missing_alpha_from_the_v7_panel(tmp_path, monkeypatch):
+    """That panel's prices are adjusted and its volume and amount are not, and no column of it says so."""
+    frame = _dataset(False)
+    frame.to_parquet(tmp_path / "dataset.parquet")
+    monkeypatch.setattr(factor_full_judgment, "PANEL", tmp_path / "dataset.parquet")
+    monkeypatch.setattr("sys.argv", ["x", "--dataset", str(tmp_path / "dataset.parquet"), "--output-dir", str(tmp_path / "out"),
+                                     "--start", "2024-01-01"])
+    assert factor_full_judgment.main() == 0
+    table = pd.read_csv(tmp_path / "out" / "factor_judgment_table.csv").set_index("factor")
+    missing = table[table["family"] == "alpha181_missing_from_dataset"]
+    assert len(missing) == 180 and set(missing["verdict"]) == {"not_computable"}
+    assert set(missing["error"]) == {factor_full_judgment.NOT_RECOMPUTED}

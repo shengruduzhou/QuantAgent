@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.factors.registry import FactorMeta, default_registry
-from quantagent.factors.vwap import vwap_or_unknown
+from quantagent.factors.vwap import _prices_are_adjusted, on_one_scale
 
 DAILY_SCHEMA = ("trade_date", "symbol", "open", "high", "low", "close", "volume", "amount")
 INTRADAY_SCHEMA = ("trade_date", "datetime", "symbol", "open", "high", "low", "close", "volume", "amount")
@@ -97,10 +97,10 @@ def closing_flow_ratio(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _compute_daily(data: pd.DataFrame, window: int) -> pd.DataFrame:
-    data = data.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+    data = on_one_scale(data.sort_values(["symbol", "trade_date"]).reset_index(drop=True), close_if_no_trade=True)
     prev_close = data.groupby("symbol", sort=False)["close"].shift(1)
     returns = data["close"] / prev_close - 1.0
-    vwap = vwap_or_unknown(data)
+    vwap = data["vwap"]
     volume_change = data.groupby("symbol", sort=False)["volume"].pct_change()
     amount_mean = data.groupby("symbol", sort=False)["amount"].rolling(window, min_periods=window).mean().reset_index(level=0, drop=True)
     volume_sum = data.groupby("symbol", sort=False)["volume"].rolling(window, min_periods=window).sum().reset_index(level=0, drop=True)
@@ -147,6 +147,12 @@ def _compute_intraday(data: pd.DataFrame, window: int) -> pd.DataFrame:
 
 
 def _daily_from_intraday(data: pd.DataFrame) -> pd.DataFrame:
+    # The days are added up from the traded volume and amount, so the bars themselves must not be of adjusted prices.
+    # A method or factor that only some bars carry says nothing about the others.
+    says = [c for c in ("adjustment_method", "adjust_factor", "hfq_factor") if c in data.columns]
+    if _prices_are_adjusted(data) or any(0 < data[c].count() < len(data) for c in says):
+        raise ValueError("minute bars of adjusted prices (or with their adjustment named on some bars only) are not supported: "
+                         "the days' volume and average price would be on the traded scale. Give bars of unadjusted prices")
     grouped = data.sort_values(["symbol", "trade_date", "datetime"]).groupby(["trade_date", "symbol"], sort=False)
     return grouped.agg(
         open=("open", "first"),
