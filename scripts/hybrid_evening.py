@@ -274,7 +274,7 @@ def cmd_keep(args: argparse.Namespace) -> None:
         raise SystemExit("; ".join(chosen.problems))
     texts = formulas(args.study, args.year, args.first)
     with aside(args.out) as work:
-        kept, fitted, about = evening.fit(store, columns, library, args.year, texts, chosen.small, chosen.small_blocks, chosen.gru_blocks, args.device)
+        kept, fitted, about = evening.fit(store, columns, library, args.year, texts, chosen.small, chosen.small_blocks, chosen.gru_blocks, args.device, model.nets.GruSettings())
         kept.save(work)
         del kept
         gc.collect()
