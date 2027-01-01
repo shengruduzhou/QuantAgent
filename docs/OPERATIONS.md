@@ -266,23 +266,10 @@ $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的
 
 ### 公告索引（人工运行，联网）
 
-内容与闸门见 DATA.md“公告索引”。`export QUANTAGENT_HOME=<主目录>/runtime CUDA_VISIBLE_DEVICES=`，各命令前加 `nice -n 15`。
+**现在不运行**：表 `v2` 没有通过最后两项检验，不用于研究；巨潮也拒绝本机（DATA.md“下载纪律”）。命令、闸门与以后再用的条件见 DATA.md“公告索引”。以后若再用：
 
-```bash
-PY=AI_quant_venv/bin/python3
-$PY scripts/u0_notice_index.py fetch --allow-network --start 2012-01-01 --end 2026-12-25 --per-second 2   # 约一天半，可续跑；日志 u0/notice_index/fetch.log
-$PY scripts/u0_notice_build.py build --tag v1                        # 全量；缺窗口时拒绝，试建加 --partial
-$PY scripts/u0_notice_index.py fetch --allow-network --tab relation --start 2012-01-01 --end 2026-12-25   # 第二页签（深市与北交所的投资者关系记录），约一小时内，建表之前
-$PY scripts/u0_notice_build.py vendor-check --tag v1 --allow-network  # 东方财富对照，每秒至多 1 次，约 10 分钟；重抽时加 --exclude-tag <用过窗口的版本>
-$PY scripts/u0_notice_build.py titles --tag v1                        # 600 条标题给盲读者，答案另放
-$PY scripts/u0_notice_build.py codes --tag v1                         # 类别码的标题统计（配合 categories）
-```
-
-- 下载结束后：有差额（`short` 非 0）的窗口再跑一次 `fetch … --retry-short`（不在任何公司名单里的代码只能靠后一轮补到）；旧应答移到 `raw/superseded/`。
-- 进程异常退出（应答格式意外）不留 `HOST_REFUSED.json`：看日志，不要以为它还在运行。
-- 同站的所有下载合计不超过每秒 4 次；平日 05:45–08:00（东京）不发请求。
-- **`HOST_REFUSED.json`** 出现（403、429 或连续 5 次失败）：停，查明原因，不自行重试。
-- 下载进行中不改 `u0_notice_index.py`：重启必须跑同一份代码。
+- 对巨潮一律每秒至多 1 次（程序不接受更大的数）、每天只取少量，平日 05:45–08:00（东京）不发请求；下载进行中不改 `u0_notice_index.py`，重启必须跑同一份代码。
+- 第一个非正常答复即停，留下 `HOST_REFUSED.json` 或 `REFUSED.marker`：人工查明原因、删掉之前不再请求。进程异常退出（应答格式意外）不留标记：看日志，不要以为它还在运行。
 
 ## 2. 任务控制 / Job control（JobRunner）
 

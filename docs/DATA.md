@@ -459,7 +459,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
     全市场 `turn_20` 有 98,815 格（1.1%）因此偏差超过 5%；同日排名与按生效日计算的相关系数不低于 0.997。
   - 六次有疑问的因子变动（上述三次与 600733.SH 2018-09-27、600691.SH 2015-07-09、002015.SZ 2016-01-11）：没有一个打分股票日的 5、10、20、60 日标签窗包含这些日子，此前 60 个交易日也没有一个打分日。只有 600691.SH 当时在股票池内（2015-04-14 → 07-08，60 日），早于打分起点 2016-01-04。
   其余极端值查到面板行、股本、分红或停牌，是真实的：长期停牌后首日（000520.SZ +738%、000670.SZ、000995.SZ、000792.SZ）、新股连续涨停、一字板上几百股的成交、特别股息。原因逐项写在 `gates.json` 的 P4。
-- **158 个量价库因子的截断日证明** `u0/library_cut_days_v1/`（ALPHA_C37 对照 ③；**尚未运行**）：`scripts/u0_library_cuts.py day --day <日> --work <文件夹>`（一日一个进程），再 `collect`；四个截断日各用当日 22:00 已知的行，
+- **158 个量价库因子的截断日证明** `u0/library_cut_days_v1/`（ALPHA_C37 对照 ③；2026-12-27 **全部相同**：152,316,108 格，提交 cb6cda66，`proof.json` sha256 `4404ed01…`）：`scripts/u0_library_cuts.py day --day <日> --work <文件夹>`（一日一个进程），再 `collect`；四个截断日各用当日 22:00 已知的行，
   从原始日线起由原来的程序重建（15 个基础特征在 `scoring_panel.parquet`，其余在两个因子文件），与 r33 逐位比较。只说明程序不看未来，不说明 r33 的行从未被修订。
   股息只取 `ca_basis = corporate_action`（有分红记录且与复权因子相符）；`factor_value_equivalent` 只是因子台阶的价值，不算股息。
 - **公司特征表** `company_items_v1/r8/company_events.parquet`（`factors/company_items.py`，59 项加 `days_since_report`）：只用五个首报数（收入、归母净利润、经营现金流、总资产、归母净资产）、股本、
@@ -568,7 +568,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - **TickFlow 授权边界**：可用 `klines.get`（日线，单票）、`instruments.get`、`exchanges.list`、`exchanges.get_instruments`、`universes.list`、`quotes.get_by_symbols`；
   UNAUTHORIZED：`klines.batch`、`klines.intraday`、`intraday_batch`、`klines.ex_factors`、`depth.get`、`financials.*`。限速 **10 请求/分钟**。
 - **Level-2**（逐笔委托 / 逐笔成交 / 十档）没有合法可用通路，不做任何“已支持”的声明。
-- **`www.cninfo.com.cn`** 自 2026-12-30 起对本机的所有路径返回 HTTP 555（大概因批量下载）：解除前不发请求；解除后每秒至多 1 次，每天只取少量。
+- **`www.cninfo.com.cn`** 自 2026-12-30 起拒绝本机（HTTP 555）：见上面的“下载纪律”。
 - **`www.szse.cn`** 在约 100 次请求（2 次/秒）后拒绝本机：现限 2.5 秒/次，遇拒绝即停、次日续读。腾讯用 HTTP **501** 表示限流，不是 429。
 
 ### 单位与复权口径
