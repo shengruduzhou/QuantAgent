@@ -650,6 +650,7 @@ MONITORED = ("V1", "V2", "V4", "V5")                       # ENG_ST31 §7
 
 def _seed_coverage(evidence_path: Path, as_of) -> dict:
     """Would the fresh-window catch-up accept the table? (reported, not gated)"""
+    import catchup_panel_chunked as cu
     import pandas as pd
 
     from quantagent.data.providers.st_pit import (
@@ -666,13 +667,16 @@ def _seed_coverage(evidence_path: Path, as_of) -> dict:
     pmax = panel["trade_date"].max()
     seed = sorted(panel.loc[panel["trade_date"] == pmax, "symbol"].astype(str).unique())
     evidence = load_historical_st_evidence(evidence_path)
+    gone = None                                  # from a dated delisting on no state is needed
+    if cu.MASTER.exists():
+        gone = cu.dated_delistings(pd.read_parquet(cu.MASTER), cu.load_delisting_evidence(cu.DELISTINGS))
     start = pmax + pd.Timedelta(days=1)
     report = {"panel_max": str(pmax.date()), "seed_symbols": len(seed),
               "window": [str(start.date()), str(pd.Timestamp(as_of).date())]}
     uncovered = []
     for symbol in seed:
         try:
-            require_symbol_coverage(evidence, [symbol], start, as_of)
+            require_symbol_coverage(evidence, [symbol], start, as_of, gone)
         except HistoricalSTCoverageError:
             uncovered.append(symbol)
     report["uncovered"] = len(uncovered)

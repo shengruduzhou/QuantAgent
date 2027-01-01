@@ -125,6 +125,8 @@ def test_staging_lock_is_exclusive(tmp_path):
 # --- main()-level wiring (review condition, Cycle 32) -----------------------
 
 SYMS = ["000001.SZ", "000002.SZ", "600000.SH"]
+REAL_ST = {name: getattr(catchup, name) for name in
+           ("_load_required_st_evidence", "_require_st_coverage", "attach_historical_st")}
 
 
 def _seed_panel(path: Path, syms=None) -> None:
@@ -385,3 +387,46 @@ def test_half_a_market_without_dated_st_evidence_is_refused(monkeypatch, tmp_pat
     evidence_for(BIG[:28])                                   # 93.3%: the two stay visible as gaps
     assert catchup.main() == 0
     assert (pd.read_parquet(panel)["trade_date"] == pd.Timestamp("2026-11-24")).sum() == 28
+
+
+@pytest.mark.parametrize(("table", "delisting", "outcome"), [
+    ("two lists", "2026-08-10", "taken"),          # no row from the delisting on, and none is asked for
+    ("two lists", None, "stops"),                  # nobody knows that it left: as before
+    ("two lists", "2026-08-11", "stops"),          # it still traded on a day without a row
+    ("registers", "2026-08-10", "taken"),          # the registers' table goes on giving it rows
+    ("registers", None, "taken")])
+def test_no_state_is_demanded_from_a_dated_delisting_on(monkeypatch, tmp_path, table, delisting, outcome):
+    """ENG_ST36 F1: 600000.SH left on Monday 08-10; the window is 08-06 to 08-14 and holds the weekend."""
+    syms = [f"0000{i:02d}.SZ" for i in range(20)] + ["600000.SH"]
+
+    class Left(_VendorKlines):
+        def get(self, sym, **asked):
+            bars = super().get(sym, **asked)
+            return bars[bars["trade_date"] < "2026-08-10"] if sym == "600000.SH" else bars
+    sessions = list(pd.bdate_range("2026-08-06", "2026-08-14"))
+    vendor = _Vendor(sessions)
+    vendor.klines = Left(sessions)
+    panel = _wire(monkeypatch, tmp_path, vendor, syms)
+    for name, real in REAL_ST.items():
+        monkeypatch.setattr(catchup, name, real)
+    evidence = pd.DataFrame({"symbol": syms, "start_date": pd.Timestamp("2026-07-27"), "end_date": pd.Timestamp("2026-08-14"),
+                             "is_st": False, "available_at": "2026-07-27T00:00:00+08:00"})
+    if table == "two lists":
+        evidence.loc[evidence["symbol"].eq("600000.SH"), "end_date"] = pd.Timestamp("2026-08-09")
+    evidence.astype({"start_date": "datetime64[ns]", "end_date": "datetime64[ns]"}).to_parquet(tmp_path / "st.parquet")
+    if delisting:
+        gone = tmp_path / "delistings.parquet"
+        pd.DataFrame({"symbol": ["600000.SH"], "effective_start": [delisting]}).to_parquet(gone)
+        monkeypatch.setattr(catchup, "DELISTINGS", [gone])
+    monkeypatch.setattr(sys, "argv", ["catchup", "--end", "2026-08-14", "--historical-st-path", str(tmp_path / "st.parquet")])
+    before = panel.read_bytes()
+    if outcome == "stops":
+        with pytest.raises(SystemExit, match="does not cover the catch-up window"):
+            catchup.main()
+        assert panel.read_bytes() == before
+        return
+    assert catchup.main() == 0
+    out = pd.read_parquet(panel)
+    own = out[out["symbol"].eq("600000.SH") & out["trade_date"].gt("2026-08-05")]
+    assert sorted(own["trade_date"].dt.strftime("%m-%d")) == ["08-06", "08-07"] and not own["is_st"].astype(bool).any()
+    assert out["trade_date"].max() == pd.Timestamp("2026-08-14")

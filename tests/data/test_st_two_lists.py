@@ -507,6 +507,67 @@ def test_a_register_that_did_not_answer_is_asked_by_the_next_attempt_and_leaves_
     assert exchange.asked == 2 and not list(exchange.alone.iterdir())
 
 
+# --- what the catch-up asks for ------------------------------------------------------
+
+def _catch_up(market, monkeypatch, tmp_path, delisted=None):
+    """The catch-up's own inputs: a cohort of three of the six stocks, one of which may have left."""
+    cu = importlib.import_module("catchup_panel_chunked")
+    panel, gone = tmp_path / "panel.parquet", tmp_path / "delistings.parquet"
+    pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "600001.SH", "000009.SZ"],
+                  "trade_date": pd.Timestamp("2026-05-18")}).to_parquet(panel)
+    if delisted:
+        pd.DataFrame({"symbol": ["600001.SH"], "effective_start": [delisted]}).to_parquet(gone)
+    for name, value in {"PANEL": panel, "MASTER": market.pit.parent / "security_master.parquet", "DELISTINGS": [gone]}.items():
+        monkeypatch.setattr(cu, name, value)
+    return cu
+
+
+def _days_around_a_delisting(market) -> None:
+    """600001.SH leaves on Monday 12-28: from then on neither vendor names it."""
+    days = ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29"]
+    for day, morning in zip(days, [*days[1:], "2026-12-30"]):
+        gone = {"600001.SH": None} if day >= "2026-12-28" else {}
+        market.capture(day, {"600001.SH": ""} if gone else {})
+        market.morning(morning, gone, as_of=day)
+
+
+@pytest.mark.parametrize(("delisted", "missing"), [
+    ("2026-12-28", {}), (None, {"2026-12-28": ["600001.SH"], "2026-12-29": ["600001.SH"]}),
+    ("2026-12-29", {"2026-12-28": ["600001.SH"]})])
+def test_publish_names_the_stocks_for_which_the_catch_up_will_stop(market, monkeypatch, tmp_path, delisted, missing):
+    cu = _catch_up(market, monkeypatch, tmp_path, delisted)
+    _days_around_a_delisting(market)
+    prices = market.st31.U0.parent / "v7/silver/market_panel/market_panel.parquet"
+    prices.parent.mkdir(parents=True)
+    pd.DataFrame({"symbol": ["000001.SZ", "600001.SH"], "trade_date": pd.Timestamp("2026-12-25")}).to_parquet(prices)
+    assert market.publish() == 0 and market.status()["needed_without_a_state"] == missing
+    assert market.status()["seed_coverage"]["catchup_would_accept"] is (not missing)
+    evidence = cu._load_required_st_evidence(str(market.cmd.EVIDENCE))
+    master, left = pd.read_parquet(cu.MASTER), cu.load_delisting_evidence(cu.DELISTINGS)
+
+    def asks(first, last) -> bool:
+        """Does the catch-up, run for this window, get every state it asks for?"""
+        seed = cu.seed_universe(pd.read_parquet(cu.PANEL), master, left, first, last)[0]
+        try:
+            cu._require_st_coverage(evidence, [s for s in seed if s != "000009.SZ"], first, last, cu.dated_delistings(master, left))
+        except SystemExit:
+            return False
+        return True
+    # a Monday's own window, which holds the weekend, and one that waited since 12-22
+    assert asks("2026-12-26", "2026-12-28") is asks("2026-12-22", "2026-12-28") is ("2026-12-28" not in missing)
+    assert asks("2026-12-22", "2026-12-29") is (not missing)
+
+
+def test_the_replay_asks_for_the_stocks_of_the_windows_that_the_catch_up_forms(market, monkeypatch, tmp_path):
+    cu, seen = _catch_up(market, monkeypatch, tmp_path, "2026-12-28"), []
+    real = cu.seed_universe
+    monkeypatch.setattr(cu, "seed_universe", lambda *a, **k: seen.append(tuple(str(d.date()) for d in a[3:5])) or real(*a, **k))
+    days = CAL.sessions[(CAL.sessions >= "2026-12-25") & (CAL.sessions <= "2026-12-29")]
+    got = market.names._demanded(days, CAL, set(NAMES))
+    assert seen == [("2026-12-25", "2026-12-25"), ("2026-12-26", "2026-12-28"), ("2026-12-29", "2026-12-29")]
+    assert ["600001.SH" in got[d] for d in days] == [True, False, False] and len(got[days[0]]) == 3
+
+
 # --- the replay --------------------------------------------------------------------
 
 def _truth(*states, symbol="1.SZ") -> pd.DataFrame:

@@ -180,6 +180,50 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
 
 
+def test_an_exchange_that_did_not_answer_keeps_its_delistings_and_their_age(tmp_path, monkeypatch, health) -> None:
+    """www.szse.cn reset the connection three mornings in a row, and Shanghai's new delistings were lost with it."""
+    import argparse
+    import types
+
+    import scripts.u0_pit_intervals as pit
+
+    served = {"sh": ["600001"], "sz": ["000003"]}
+
+    def register(codes):
+        if codes is None:
+            raise ConnectionError("reset")
+        return pd.DataFrame({"公司代码": codes, "暂停上市日期": "2020-01-02", "终止上市日期": "2020-01-02"})
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(
+        stock_info_sh_delist=lambda symbol: register(served["sh"]), stock_info_sz_delist=lambda symbol: register(served["sz"])))
+    out = health.PIT / "delisting_fresh"
+    table = out / "delisting_intervals.parquet"
+
+    def run(day, **answers):
+        served.update(answers)
+        monkeypatch.setattr(pit, "_now", lambda: f"2026-12-{day}T00:00:00+00:00")
+        code = pit.cmd_delistings(argparse.Namespace(out_dir=str(out)))
+        return code, json.loads((out / "delisting_manifest.json").read_text()) if table.exists() else None
+    sh, sz = "akshare.stock_info_sh_delist", "akshare.stock_info_sz_delist"
+    assert run("01", sz=None) == (pit.EXIT_SUSPENSION_NOTHING_FETCHED, None)      # half a table is not a first table
+    assert run("02", sz=["000003"])[0] == 0
+    whole = pd.read_parquet(table)
+    code, manifest = run("20", sh=["600001", "600002"], sz=None)
+    assert code == pit.EXIT_SUSPENSION_PARTIAL and manifest["unread"] == {sz: "ConnectionError"}
+    now = pd.read_parquet(table)
+    assert list(now.columns) == list(whole.columns) and set(now["symbol"]) == {"600001.SH", "600002.SH", "000003.SZ"}
+    assert now.set_index("symbol")["retrieved_at"]["000003.SZ"] == "2026-12-02T00:00:00+00:00"
+    assert manifest["last_read"] == {sh: "2026-12-20T00:00:00+00:00", sz: "2026-12-02T00:00:00+00:00"}
+    assert manifest["accepted_at"] == "2026-12-02T00:00:00+00:00"                 # the table is as old as its older half
+    said = health.evidence_check(TODAY)
+    assert "EVIDENCE_READ_FAILED delistings SZSE" in json.dumps(said) and said["evidence"]["as_of"]["delistings"] == "2026-12-02"
+    code, manifest = run("21", sh=["600001"])                                     # a loss is refused all the same
+    assert code == pit.EXIT_CALENDAR_CONFLICT and "600002.SH" in manifest["refused"]
+    assert manifest["accepted_at"] == "2026-12-02T00:00:00+00:00" and pd.read_parquet(table).equals(now)
+    before = (out / "delisting_manifest.json").read_bytes()
+    assert run("22", sh=None, sz=None)[0] == pit.EXIT_SUSPENSION_NOTHING_FETCHED
+    assert (out / "delisting_manifest.json").read_bytes() == before
+
+
 def test_a_known_delisting_may_not_vanish_or_move() -> None:
     import scripts.u0_pit_intervals as pit
 

@@ -31,7 +31,7 @@ refresh_evidence() {
   timeout 1800 $PY scripts/u0_pit_intervals.py "$@" --allow-network >> "$EVIDENCE_LOG" 2>&1
   local rc=$?
   echo "evidence refresh $1 rc=$rc"
-  [ $rc -eq 0 ] || echo "evidence refresh $1 FAILED (see $EVIDENCE_LOG) -- previous files stay in force"
+  [ $rc -eq 0 ] || echo "evidence refresh $1 FAILED (see $EVIDENCE_LOG) -- what was not read stays as it was"
 }
 EVIDENCE_LOG=runtime/paper/fresh_blind/evidence_refresh.log
 echo "=== $(date -Is) ===" >> "$EVIDENCE_LOG"

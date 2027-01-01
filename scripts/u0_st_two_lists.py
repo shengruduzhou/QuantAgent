@@ -31,6 +31,8 @@ import u0_st_forward as st31  # noqa: E402
 import u0_st_sz_backup as daily  # noqa: E402
 from quantagent.data.ashare import st_sz_backup as backup  # noqa: E402
 from quantagent.data.ashare import st_two_lists as rule  # noqa: E402
+from quantagent.data.ashare.st_announcements import STATE_UNKNOWN  # noqa: E402
+from quantagent.data.providers.st_pit import rows_needed  # noqa: E402
 
 CONFIG = REPO / "configs/st_two_lists.json"
 PREREG = REPO / "docs/research/preregistrations/ENG_ST36_preregistration.md"
@@ -161,6 +163,7 @@ def _publish(facts: dict) -> None:
         raise daily.Refused("no session after the last complete read has both of its name lists")
     if gone := daily.not_reproduced(gap.pending, out):
         raise daily.Refused(*gone)
+    facts["needed_without_a_state"] = _still_missing(gap, out)
     daily.put_in_force(facts, gap, out)
 
 
@@ -177,14 +180,34 @@ def _truth(read: dict, calendar, sessions) -> pd.DataFrame:
     return pd.concat([shenzhen, others[shenzhen.columns]], ignore_index=True)
 
 
-def _demanded(sessions) -> dict[pd.Timestamp, set[str]]:
-    """Per session, the stocks the catch-up would need a state for, by its own list."""
+def _demanded(sessions, calendar, dated: set[str]) -> dict[pd.Timestamp, set[str]]:
+    """Per session, the stocks whose state the catch-up asks for on that day, by its own functions.
+
+    Its window for a session begins on the day after the one before, so a Monday's holds the
+    weekend. A longer one, after days of waiting, asks for the same stocks on each of its days.
+    ``dated``: the stocks with any dated evidence; others it leaves out by name.
+    """
     import catchup_panel_chunked as cu
 
     panel = pd.read_parquet(cu.PANEL, columns=backup.KEYS, filters=[("trade_date", "<", cu.COHORT_START)])
     master, gone = pd.read_parquet(cu.MASTER), cu.load_delisting_evidence(cu.DELISTINGS)
-    dated = set(pd.read_parquet(daily.EVIDENCE, columns=["symbol"])["symbol"])      # others it leaves out by name
-    return {s: dated & set(cu.seed_universe(panel, master, gone, s, s)[0]) for s in sessions}
+    left, out = cu.dated_delistings(master, gone), {}
+    for session in sessions:
+        start = calendar.sessions[calendar.sessions < session][-1] + pd.Timedelta(days=1)
+        seed = dated & set(cu.seed_universe(panel, master, gone, start, session)[0])
+        out[session] = set(rows_needed(sorted(seed), [session], left)["symbol"])
+    return out
+
+
+def _still_missing(gap, out: pd.DataFrame) -> dict[str, list[str]] | str:
+    """Per waiting session, the stocks without a row for which the catch-up will stop."""
+    import catchup_panel_chunked as cu
+
+    if not cu.PANEL.exists():
+        return "no price table"
+    have = out[out["state"].ne(STATE_UNKNOWN)].groupby("trade_date")["symbol"].agg(set)
+    needed = _demanded(gap.sessions, gap.calendar, set(gap.table["symbol"]))
+    return {str(s.date()): short for s in gap.sessions if (short := sorted(needed[s] - have.get(s, set())))}
 
 
 def _halted(sessions) -> dict[pd.Timestamp, set[str]]:
@@ -210,7 +233,8 @@ def cmd_replay(_args) -> int:
     before = calendar.sessions[calendar.sessions < sessions[0]][-1:]
     both, morning, seen = read_lists(sessions, calendar)
     truth = _truth(read, calendar, before.append(sessions))
-    needed, resting = _demanded(sessions), _halted(sessions)
+    dated = set(pd.read_parquet(daily.EVIDENCE, columns=["symbol"])["symbol"])
+    needed, resting = _demanded(sessions, calendar, dated), _halted(sessions)
     parts = {"both_lists": rule.score(truth, both, needed, resting),
              "morning_list": rule.score(truth, morning, needed, resting)}
     for part in parts.values():

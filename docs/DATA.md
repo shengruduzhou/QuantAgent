@@ -564,7 +564,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 |---|---|---|
 | 日线 | TickFlow，腾讯 | TickFlow 含 `amount`；腾讯 `fqkline` **不提供成交额** |
 | 证券主表 | TickFlow `exchanges.get_instruments` | 含 name（带 ST/*ST 前缀）、listing_date、股本、涨跌停价 |
-| 退市名单 | 上交所 / 深交所（akshare） | 北交所没有带日期的来源 |
+| 退市名单 | 上交所 / 深交所（akshare） | 北交所没有带日期的来源。一家没有回答时，它的行保持上一次的，另一家照常更新；`last_read` 写明各自的日期，`accepted_at` 取较早的一个 |
 | 停复牌登记 | 深交所报表 1798、上交所 `GW_PL_JYTS_TFPXX` | 每只证券的**全部**历史停牌；东财 `stock_tfp_em` 只有最新一条 |
 | 复权因子；分红送转 | 新浪 `hfq.js`；新浪 F10 | 含退市股 |
 | 沪深 300 收盘价 | 新浪日 K（约四年） | 盲测打分唯一要用数值的指数输入：`runtime/data/v7/raw/index/csi300_daily.parquet` |

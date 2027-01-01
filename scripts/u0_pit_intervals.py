@@ -680,12 +680,18 @@ def cmd_delistings(args: argparse.Namespace) -> int:
 
     The delisting date is the day the security leaves the board, not its last
     trading day: none of the 361 dated U0 names traded on it.
+
+    If one exchange does not answer, its rows of the table in force stay, each with its own
+    ``retrieved_at``; the manifest says which exchange was read when, and the age of the
+    table (``accepted_at``) remains that of the older one.
     """
     import akshare as ak
 
     out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT / "delisting_fresh"
     out_dir.mkdir(parents=True, exist_ok=True)
-    now, frames = _now(), []
+    target = out_dir / "delisting_intervals.parquet"
+    in_force = pd.read_parquet(target) if target.exists() else None
+    now, frames, unread = _now(), [], {}
     for name, call, column in (
             ("stock_info_sh_delist", lambda: ak.stock_info_sh_delist(symbol="全部"), "暂停上市日期"),
             ("stock_info_sz_delist", lambda: ak.stock_info_sz_delist(symbol="终止上市公司"),
@@ -694,12 +700,16 @@ def cmd_delistings(args: argparse.Namespace) -> int:
             raw = call()
             code = next(c for c in raw.columns if "代码" in c)
             dates = pd.to_datetime(raw[column], errors="coerce")
-        except Exception as exc:  # noqa: BLE001 - one missing register makes the union unusable
+        except Exception as exc:  # noqa: BLE001 - put on record below
             print(f"{name} failed: {type(exc).__name__}: {str(exc)[:200]}")
-            return EXIT_SUSPENSION_NOTHING_FETCHED
+            unread[f"akshare.{name}"] = type(exc).__name__
+            continue
         frame = pd.DataFrame({"code": raw[code].astype(str).str.zfill(6), "effective_start": dates})
         frame["source"] = f"akshare.{name}"
         frames.append(frame.dropna(subset=["effective_start"]))
+    kept = pd.DataFrame() if in_force is None else in_force[in_force["source"].isin(unread)]
+    if not frames or set(unread) - set(kept.get("source", ())):      # a table that lacks an exchange is none
+        return EXIT_SUSPENSION_NOTHING_FETCHED
     table = pd.concat(frames, ignore_index=True)
     symbols = []
     for value in table["code"]:
@@ -713,20 +723,25 @@ def cmd_delistings(args: argparse.Namespace) -> int:
     table["effective_end"], table["status"] = None, "delisted"
     table["available_at"], table["retrieved_at"] = table["effective_start"], now
     table["quality_status"] = "OK"
-    target, problem, accepted_at = out_dir / "delisting_intervals.parquet", None, now
+    if len(kept):
+        table = pd.concat([table, kept[table.columns]], ignore_index=True)
+
+    def read_at(rows: pd.DataFrame) -> dict[str, str]:
+        return {str(k): str(v) for k, v in rows.groupby("source")["retrieved_at"].max().items()}
+    problem, last_read = None, read_at(table)
     accepted: list[dict] = []
-    if target.exists():
-        current = pd.read_parquet(target)
-        refused, accepted = _acknowledge(args, delisting_changes(current, table))
+    if in_force is not None:
+        refused, accepted = _acknowledge(args, delisting_changes(in_force, table))
         if refused:
             accepted, problem = [], (f"{len(refused)} known delistings contradicted: "
                                      + "; ".join(map(_describe_change, refused)))
-            accepted_at = str(current["retrieved_at"].max())
+            last_read = read_at(in_force)
     if problem is None:
         _atomic_parquet(table.sort_values(["effective_start", "symbol"]).reset_index(drop=True), target)
     payload = {"dataset": "delisting_intervals", "rows": int(len(table)),
                "last": str(table["effective_start"].max()), "refused": problem,
-               "accepted_at": accepted_at,      # read behind the table in force
+               "accepted_at": min(last_read.values()),      # the older read behind the table in force
+               "last_read": last_read, "unread": unread,
                "sources": sorted(table["source"].unique()), "generated": now,
                "acknowledged": _previous_acknowledgements(out_dir / "delisting_manifest.json") + accepted}
     _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out_dir / "delisting_manifest.json")
@@ -737,7 +752,7 @@ def cmd_delistings(args: argparse.Namespace) -> int:
     if problem:
         print(f"delisting refresh incomplete: {problem}", file=sys.stderr)
         return EXIT_CALENDAR_CONFLICT
-    return 0
+    return EXIT_SUSPENSION_PARTIAL if unread else 0
 
 
 # ---------------------------------------------------------------------------

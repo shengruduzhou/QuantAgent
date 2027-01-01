@@ -308,6 +308,7 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("EVIDENCE_STALE delistings as of 2026-12-01", "退市登记只更新到 2026-12-01"),
     ("EVIDENCE_READ_FAILED halts SZSE 2026-04: ConnectionError: SZSE page 1: HTTPConnectionPool(host='x')",
      "深市停复牌登记 2026-04 读取失败（ConnectionError）"),
+    ("EVIDENCE_READ_FAILED delistings SZSE", "深市退市登记这次没有读到，仍用上一次的；另一家已更新"),
     ("EVIDENCE_READ_FAILED halts SZSE 2026-07: TimeoutError: the read operation timed out", "深市停复牌登记 2026-07 那一段读取超时"),
     ("EVIDENCE_READ_FAILED halts SSE 2026-07: ConnectTimeout: SSE page 1", "沪市停复牌登记 2026-07 那一段读取超时"),
     ("EVIDENCE_READ_FAILED halts SSE refused: the read lacks 3 known halts: 600000.SH@2026-06-01",

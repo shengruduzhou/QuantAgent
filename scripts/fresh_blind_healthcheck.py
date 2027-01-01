@@ -214,6 +214,8 @@ def evidence_check(today: date) -> dict:
     refused = manifest.get("refused")
     if refused:
         warn.append(f"EVIDENCE_REFUSED delistings {refused}")
+    for source in manifest.get("unread", {}):
+        warn.append(f"EVIDENCE_READ_FAILED delistings {'SSE' if source.endswith('sh_delist') else 'SZSE'}")
     # a refused refresh is newer than the table in force and says nothing about its age
     accepted = manifest.get("accepted_at") or (None if refused else manifest.get("generated"))
     judge("delistings", accepted and str(accepted)[:10])

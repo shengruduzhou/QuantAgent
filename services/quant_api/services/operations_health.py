@@ -173,6 +173,7 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"EVIDENCE_READ_FAILED halts (\w+) refused: the read lacks (\d+) known halts", "{0}停复牌登记的新结果少了 {1} 条已知停牌，没有采用"),
     (r"EVIDENCE_READ_FAILED halts (\w+) ([\d-]+): \w*[Tt]ime(?:d)?[Oo]ut\w*", "{0}停复牌登记 {1} 那一段读取超时"),
     (r"EVIDENCE_READ_FAILED halts (\w+) ([\d-]+): (\w+)", "{0}停复牌登记 {1} 读取失败（{2}）"),
+    (r"EVIDENCE_READ_FAILED delistings (\w+)", "{0}退市登记这次没有读到，仍用上一次的；另一家已更新"),
     (r"EVIDENCE_REFUSED delistings", "退市登记的新结果没有采用"),
     (r"EVIDENCE_NEVER_READ (\w+)", "{0}从未完整读取"),
     (r"EVIDENCE_STALE (\w+) as of (\S+)", "{0}只更新到 {1}"),

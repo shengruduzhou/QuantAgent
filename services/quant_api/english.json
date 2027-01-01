@@ -171,6 +171,7 @@
  "{0}的标签没有结束日期，无法证明它们没用到盲测期的价格。运行会在建完数据集之后中止。": "Labels for {0} have no end date, so it cannot be proven that they did not use prices from the blinded test period. The run will abort after the dataset is built.",
  "{0}结论对成本很敏感。": "{0} The conclusion is very sensitive to costs.",
  "{0}还不能下单：它们的日行情还没有通过验收": "{0} cannot be ordered yet: their daily prices have not been accepted",
+ "{0}退市登记这次没有读到，仍用上一次的；另一家已更新": "The {0} delisting list was not read this time, so the previous one stays in use; the other exchange's is up to date",
  "{0}（{1}）": "{0} ({1})",
  "{0}，现在用的是备用来源": "{0}; the backup source is used",
  "{0}，而且 {1} 项检查失败：{2}": "{0}; in addition, {1} {1:check|checks} failed: {2}",
