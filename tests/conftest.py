@@ -24,6 +24,7 @@ in when deliberately exercising a live provider.
 from __future__ import annotations
 
 import os
+import threading
 
 import pytest
 
@@ -106,11 +107,12 @@ def _a_cninfo_door_of_its_own(monkeypatch, tmp_path_factory):
     """
     from quantagent.data.ashare import cninfo_door
 
-    made: list = []
+    made, one_at_a_time = [], threading.Lock()
 
     def folder():
-        if not made:
-            made.append(tmp_path_factory.mktemp("cninfo_door"))
+        with one_at_a_time:
+            if not made:
+                made.append(tmp_path_factory.mktemp("cninfo_door"))
         return made[0]
 
     monkeypatch.setattr(cninfo_door, "folder", folder)
