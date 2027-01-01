@@ -970,6 +970,9 @@ def test_whether_a_fall_counts_by_itself_is_decided_in_one_place(second, monkeyp
     for at in ("22:00:00", "22:31:00"):
         one = second(_fallen(), at, "2024-10-15")[1]["tables"]["margin"]
     assert one["settled"] and seen and all(x["published"] for x in one["sessions"].values())
+    monkeypatch.setattr(flow_tables, "fall_is_real", lambda run: True)                  # whatever the answer: never without one exchange
+    runs, stood = {LAST: _runs((100, 0), (100, 0))}, {_before(LAST): {"SH": 100, "SZ": 100}}
+    assert set(flow_tables.lacks("margin", {"margin": runs}, pd.Timestamp(LAST), pd.Timestamp(NEXT), DAYS, stood=stood)) == {"SZ"}
 
 
 def test_what_lies_further_back_than_an_evening_reads_is_named_until_it_is_stored(script, tonight, tmp_path, monkeypatch):
@@ -1161,7 +1164,7 @@ def test_without_one_stored_session_nothing_is_judged(check, tonight, tmp_path):
         code, said, *_ = check(at=f"{NEXT} {at}")
     assert code == 4 and all("no earlier session is stored or judged" in one["why not"] for one in said["sessions"].values()) and "sessions more" in said["why not"]
     one = _evening(tonight, _all_rows(NEXT), NEXT)[1]["tables"]["margin"]
-    assert not one["complete"] and not one["settled"] and "no earlier session is stored or judged" in one["why not"] and not any(x["published"] for x in one["sessions"].values())
+    assert not one["complete"] and not one["settled"] and "no earlier session is stored or judged" in one["why not"] and "fetch" not in one["why not"] and not any(x["published"] for x in one["sessions"].values())
 
 
 def test_a_check_is_held_against_answers_that_were_judged(check, tonight):
