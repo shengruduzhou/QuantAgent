@@ -869,6 +869,45 @@ def test_after_an_outage_the_days_that_nobody_read_need_two_readings(second):
     assert code == 0 and said["tables"]["unusual"]["sessions"]["2024-10-14"]["published"] and said["tables"]["margin"]["sessions"]["2024-10-11"]["published"]
 
 
+@pytest.mark.parametrize(("lone", "until"), [("2024-10-17", "2024-10-18"), ("2024-10-17", "2024-10-21"), ("2024-10-16", "2024-10-18")])
+def test_no_session_drops_out_after_an_outage_and_an_evening_with_one_reading(second, tmp_path, lone, until):
+    """The evening of the 11th was whole; then nobody asked, then there was one reading only."""
+    assert not second(day=lone)[1]["tables"]["margin"]["complete"]
+    one = second(day=until)[1]["tables"]["margin"]
+    assert not one["complete"] and "a second reading" in one["why not"]
+    code, said, _ = second(day=until, at="22:31:00")
+    one, days = said["tables"]["margin"], [f"{d.date()}" for d in DAYS if "2024-10-10" <= f"{d.date()}" < until]
+    assert code == 0 and sorted(path.split("_margin_")[1][:10] for path in one["files"]) == days
+    assert all(one["sessions"][d]["published"] and one["sessions"][d]["readings"][-1]["readings"] >= 2 for d in days)
+
+
+def test_no_session_drops_out_when_the_first_evening_of_all_was_called_once(tonight):
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    code, said, _ = _evening(tonight, _all_rows(NEXT), NEXT)
+    assert code == 0 and [path.split("_margin_")[1][:10] for path in said["tables"]["margin"]["files"]] == ["2024-10-09", "2024-10-10", LAST]
+
+
+def test_a_session_that_was_refused_is_asked_for_until_it_is_handed_on(second):
+    """Too many rows gone on one evening: the next ones ask again, and the first whole one hands it on."""
+    lose = _drop("margin", MANY[:1], day=_before(LAST))
+    for at in ("22:00:00", "22:31:00"):
+        assert not second(lambda rows: [lose(rows), _drop("margin", [*MANY[1:3], *MANY[160:162]], day=_before(LAST))(rows)], at)[1]["tables"]["margin"]["complete"]
+    for at in ("22:00:00", "22:31:00"):
+        one = second(day="2024-10-15", at=at)[1]["tables"]["margin"]
+    assert one["settled"] and [path.split("_margin_")[1][:10] for path in one["files"]] == [_before(LAST), LAST, NEXT]
+
+
+def test_what_lies_further_back_than_an_evening_reads_is_named_until_it_is_stored(script, tonight, tmp_path, monkeypatch):
+    monkeypatch.setattr(script, "JUDGED", 3)
+    _evening(tonight, _all_rows())                                                      # handed on up to the 10th
+    day = "2024-10-18"
+    one = _evening(tonight, _all_rows(day), day)[1]["tables"]["margin"]
+    assert not one["complete"] and f"3 sessions since {LAST} lie further back than an evening reads, to 2024-10-15" in one["why not"]
+    for d in (LAST, "2024-10-14", "2024-10-15"):
+        script.store(script.answer_path(tmp_path / "raw", "margin", (d, d)), _evening_rows("margin", d, MANY), "margin")
+    assert tonight(_all_rows(day), f"{day} 23:02:00", day)[1]["tables"]["margin"]["settled"]
+
+
 def test_an_evening_that_was_not_whole_is_not_what_the_next_is_held_against(second):
     second(_drop("unusual", TWENTY[:5]))                                              # five lost: nothing of it is used
     one = second(_drop("unusual", TWENTY[:5]), day="2024-10-15")[1]["tables"]["unusual"]

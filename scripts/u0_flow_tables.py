@@ -307,7 +307,8 @@ class Evening:
         #: rows of the sessions of margin that may measure others: the newest three under ``raw``, those judged before, those of the check
         older = [(f"{d.date()}", path) for d in reversed(sessions[(sessions >= first_day(sessions, day)) & (sessions < day)])
                  if (path := answer_path(raw, "margin", (f"{d.date()}",) * 2)).exists()][:3]
-        self.stood = {d: rows_of_session(path, d) for d, path in older}
+        self.stored = {d: rows_of_session(path, d) for d, path in older}
+        self.stood = dict(self.stored)
         for path in status:
             said = read_down(path)
             if path == status[0]:
@@ -320,10 +321,12 @@ class Evening:
         self.check = max((check for check in checks if check["complete"]), key=lambda check: pd.Timestamp(check["began"]), default=None)
         #: its files go on until an evening with a whole reading has handed them on
         self.new_check = self.check is not None and self.held.get("margin", {}).get("checked whole") != self.check["began"]
+        #: sessions of margin that lie further back than an evening reads, and that it therefore can only name
+        self.out_of_reach: list[str] = []
+        self.margin_days = self._margin_days(raw)
         for d, one in (self.check["sessions"].items() if self.new_check else ()):
             self._add("margin", d, one["rows"], pd.Timestamp(self.check["began"]), pd.Timestamp(self.check["ended"]))
             self.stood[d] = one["rows"]
-        self.margin_days = self._margin_days()
         self.tonight = {name: self._tonight(name) for name in TABLES}
         for name, found in self.tonight.items():
             for one in found:
@@ -336,10 +339,16 @@ class Evening:
     def _add(self, name: str, d: str, rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp) -> None:
         add_reading(self.readings[name].setdefault(d, []), rows, began, ended, evening_over(pd.Timestamp(d), self.sessions))
 
-    def _margin_days(self) -> list[pd.Timestamp]:
-        """The session before, whose numbers the evening takes, and the one before that; after an outage all since the newest that is stored or judged."""
-        first = min([self.sessions[self.here - 2], *map(pd.Timestamp, sorted(self.stood)[-1:])])
-        return [d for d in self.sessions[(self.sessions >= first) & (self.sessions < self.day)] if f"{d.date()}" not in TABLES["margin"].gaps]
+    def _margin_days(self, raw: Path) -> list[pd.Timestamp]:
+        """The session before, whose numbers the evening takes, and the one before that; and all since the newest that was handed on, in the
+        files of a whole evening or of a whole check. A session that an evening read without being whole was not handed on. Before the
+        first whole evening: all since the newest that is stored, or since the first that an evening read."""
+        handed = [days_of(path)[0] for path in self.held.get("margin", {}).get("files", [])] + (list(self.check["sessions"]) if self.check else [])
+        since = [max(handed)] if handed else [*sorted(self.stored)[-1:], *sorted(d for d, runs in self.readings["margin"].items() if runs)[:1]]
+        days = self.sessions[(self.sessions >= min([self.sessions[self.here - 2], *map(pd.Timestamp, since)])) & (self.sessions < self.day)]
+        days = [d for d in days if f"{d.date()}" not in TABLES["margin"].gaps]
+        self.out_of_reach = [f"{d.date()}" for d in days if d < self.judged[0] and f"{d.date()}" not in handed and not answer_path(raw, "margin", (f"{d.date()}",) * 2).exists()]
+        return [d for d in days if d >= self.judged[0]]
 
     def _tonight(self, name: str) -> list[Reading]:
         found = [written(path, name) for path in self.out.glob(f"*/{self.day.date()}_{name}_*.json.gz")]
@@ -390,6 +399,8 @@ class Evening:
                 kept |= {d: one["file"] for d, one in self.check["sessions"].items()}
                 files = [path for d, path in kept.items() if d in self.check["sessions"] and pd.Timestamp(d) not in self.margin_days]
             why += [f"{d.date()}: {'; '.join(dict.fromkeys(few.values()))}" for d in self.margin_days if (few := self.lacks(name, d)) and f"{d.date()}" in self.readings[name]]
+            if self.out_of_reach:
+                why.append(f"{len(self.out_of_reach)} sessions since {self.out_of_reach[0]} lie further back than an evening reads, to {self.out_of_reach[-1]}: they are missing until fetch has stored them")
             for d in self.margin_days:
                 mine, old = [one for one in found if one.window[0] == f"{d.date()}"], kept.get(f"{d.date()}")
                 if mine:
