@@ -375,6 +375,17 @@ def test_a_second_distribution_is_not_the_first_one_dated_otherwise(world):
     assert panel_of(on, CHAIN).loc[days[7]:, "adjust_factor"].tolist() == pytest.approx([10 / 9.1] * 2) and not panel_of(on, CHAIN).loc[days[8], "buy_excluded"]
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_an_ex_day_of_the_study_in_the_errata_settles_a_changed_page(world, known):
+    """The study's own steps stay what they are; that the vendor has one more of them is no change once the errata name the day."""
+    put_errata(world.data, *([(CHAIN, "2025-05-20", "step missing", 1.1, 1.0)] if known else []))
+    later_page = VENDOR_FACTORS.assign(hfq_factor=VENDOR_FACTORS["hfq_factor"] * np.where(VENDOR_FACTORS["symbol"].eq(CHAIN) & VENDOR_FACTORS["effective_date"].eq(FIRST), 1.1, 1.0))
+    put(world.later / "vendor/adjust_factors.parquet", pd.concat([later_page, factor_rows((CHAIN, "2025-05-20", 1.1))], ignore_index=True))
+    _, first, _ = evening(world, FIRST, start(world))
+    assert (CHAIN in ex_days(first).index) != known and bool(rows(first, "panel").loc[CHAIN, "buy_excluded"]) != known
+    assert factors_of(first, CHAIN) == ({FIRST: pytest.approx(10 / 9.5)} if known else {})
+
+
 def test_an_ex_day_during_a_halt_is_met_once(world):
     """The exchange goes on giving the lowered price while the stock does not trade: that is no second distribution, neither on the next evening nor on the day it trades again."""
     states = EVENINGS[FIRST]
@@ -492,14 +503,16 @@ def test_nothing_stands_in_while_the_dividend_table_was_not_read(world):
     assert ex_days(world.out / "x")["treated"].to_dict() == {HALT: "unresolved", CHAIN: "unresolved"} and "is not complete" in ex_days(world.out / "x").loc[CHAIN, "reason"]
 
 
-@pytest.mark.parametrize("read, up_to, behind", [("2025-06-04T21:08:00+00:00", "2025-06-05T17:13:00+08:00", False), ("2025-06-04T15:59:00+00:00", "2025-06-04T23:59:00+08:00", True)])
-def test_the_register_of_delistings_is_read_on_the_morning_of_the_day(world, read, up_to, behind):
-    """Who left on the day before has to be known: a register of an earlier day does not answer for tonight."""
-    base = start(world)
-    put(world.later / "delistings.parquet", pd.read_parquet(world.later / "delistings.parquet").assign(retrieved_at=read))
-    code, first, said = evening(world, FIRST, base)
-    assert json.loads((first / "more.json").read_text())["master"]["fetched up to"] == up_to
-    assert ("master: fetched only up to 2025-06-04 23:59:00" in (said["the evening's program refuses"] or "")) == behind
+def test_the_register_of_delistings_is_read_on_the_day_of_the_evening(world):
+    """Who left on the day before has to be known. Without that the evening is refused before anybody is asked, and the command that helps is named."""
+    base, register = start(world), pd.read_parquet(world.later / "delistings.parquet")
+    put(world.later / "delistings.parquet", register.assign(retrieved_at="2025-06-04T15:59:59+00:00"))                       # a second before midnight in China
+    with pytest.raises(Refused, match="last read at 2025-06-04T23:59:59.*not on 2025-06-05; read it first: scripts/u0_pit_intervals.py delistings --allow-network$"):
+        evening(world, FIRST, base)
+    put(world.later / "delistings.parquet", register.assign(retrieved_at="2025-06-04T21:08:00+00:00"))                       # the morning of the fifth
+    _, first, said = evening(world, FIRST, base)
+    assert said["the evening's program refuses"] is None and json.loads((first / "more.json").read_text())["master"]["fetched up to"] == "2025-06-05T17:13:00+08:00"
+    assert said["tables"]["master"]["delistings_read"] == "2025-06-05T05:08:00+08:00"
 
 
 def test_an_evening_made_days_later_is_marked(world):

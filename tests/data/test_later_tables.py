@@ -559,6 +559,18 @@ def test_a_step_that_the_vendor_has_is_not_taken_from_the_errata():
     assert unread.factors["source"].tolist() == ["factor_errata.csv"] and unread.ex_days["treated"].tolist() == ["known since", "unresolved"]
 
 
+def test_a_replaced_step_of_the_same_size_takes_the_origin_of_the_errata():
+    """Otherwise the row would say for good that the vendor is its source, and the stock would be asked for on every evening."""
+    own = factors(("b", D("2020-01-01"), 3.0), ("b", EX, 3.3))
+    made = tonight(before_tonight(own), factors(("b", D("2020-01-01"), 1.0), ("b", EX, 1.1)), given=made_up(("b", EX, 1.1), source="factor_errata.csv").assign(over=True), **CALM)
+    assert made.factors[["effective_date", "source"]].values.tolist() == [[EX, "factor_errata.csv"]] and made.since == {"b": EX}
+
+
+def test_two_steps_beside_an_ex_day_are_both_named():
+    made = waiting((LAST, 1.1), (NEXT, 1.21))
+    assert f"{LAST.date()} and {NEXT.date()}" in made.ex_days["reason"].iloc[0]
+
+
 def test_an_errata_step_on_the_last_session_counts_once():
     own = factors(("b", D("2020-01-01"), 3.0), ("b", PREVIOUS, 3.6)).assign(source=["x", "factor_errata.csv"])
     made = tonight(before_tonight(own), factors(("b", D("2020-01-01"), 1.0), ("b", TO, 20 / 19.5)), given=made_up(("b", PREVIOUS, 1.2), source="factor_errata.csv"))

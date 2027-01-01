@@ -988,6 +988,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
     if on["the evening's program refuses"]:
         raise Refused(f"{args.on} does not reach its own day: {on['the evening' + chr(39) + 's program refuses']}")
     src = Sources.newest(raw.data, **{k: getattr(args, k) for k in ("shares", "industry", "reports", "lists", "delistings", "present", "flow_answers")}, forward=args.on)
+    # a stock is written off on the session after its delisting: what the register said on the morning of the day is enough
+    if (register := begun(pd.read_parquet(src.delistings, columns=["retrieved_at"])["retrieved_at"])) < day:
+        raise Refused(f"the register of delistings was last read at {in_china(register)}, not on {day.date()}; read it first: scripts/u0_pit_intervals.py delistings --allow-network")
     if vendor is None:
         if not args.allow_network and not args.vendor:
             raise Refused("an evening asks its vendors: --allow-network, or --vendor with stored answers")
@@ -1022,9 +1025,8 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                 reading = made["readings"][name]
                 folder.add(name, rows_of_it, raw.more[name].up_to if reading.why else asked_at, folder.without_rows(name, files[name], stale), **folder.read(name, reading))
             add_ex_days(folder, made["ex_days"], asked_at, made["published"])
-            register = begun(pd.read_parquet(folder.source(src.delistings), columns=["retrieved_at"])["retrieved_at"])
-            # a stock is written off on the session after its delisting: what the register said on the morning of the day is enough
-            folder.add("master", rows, captured if register >= day else register, [], delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            folder.source(src.delistings)
+            folder.add("master", rows, captured, [], delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
@@ -1190,6 +1192,7 @@ def answers_of_earlier_evenings(folder: Folder, store: Path, evenings: Sequence[
     for path in (p for d in reversed(evenings) for p in sorted(store.glob(f"*/{d.date()}_status_*.json"), reverse=True)):
         one = json.loads(path.read_text(encoding="utf-8"))["tables"].get("margin") or {}
         if left and not not_said(one, None) and one["complete"]:
+            folder.source(path)
             rows = answers_in(folder, "margin", store, one["files"])
             good = {d for d in left if one["sessions"].get(str(d.date()), {}).get("published")}
             parts.append(rows[rows["trade_date"].isin(good)])
