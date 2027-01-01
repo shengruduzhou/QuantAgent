@@ -2,8 +2,9 @@ import { CheckCircle, CircleNotch, Clock, MinusCircle, ShieldCheck, XCircle } fr
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
+import { useRegister } from "../../api/register";
 import { describeReason } from "../../api/paperAccount";
-import type { ApiResponse, CouncilRoster } from "../../api/types";
+import type { ApiResponse, CouncilRoster, ModelInputs } from "../../api/types";
 import { commandName, isActive, jobLine, jobStatus } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobs } from "../../hooks/useJobs";
@@ -11,6 +12,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { gap, t } from "../../i18n";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
+import { MODEL, programLine, tablesLine, testedLine, untilVerified } from "../factors/modelState";
 import { BY_HAND, accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
@@ -148,6 +150,25 @@ export function Machine(): JSX.Element {
           {(load.gpus ?? []).map((gpu) => <Meter key={gpu.index} label={t("显存")} share={gpu.memoryTotalMiB ? gpu.memoryUsedMiB / gpu.memoryTotalMiB : null} text={`${formatNumber(gpu.memoryUsedMiB / 1024, 1)} / ${formatNumber(gpu.memoryTotalMiB / 1024, 0)} GiB`} />)}
           <Meter label={t("磁盘")} share={load.diskFreeBytes != null && load.diskTotalBytes ? 1 - load.diskFreeBytes / load.diskTotalBytes : null} text={load.diskFreeBytes == null ? t("未知") : t("剩 {0}", formatBytes(load.diskFreeBytes))} />
         </ul>
+      )}
+    </Panel>
+  );
+}
+
+/** The model that is being built from the published literature: how far it is, in three lines. */
+export function HybridModel(): JSX.Element {
+  const inputs = useApi<ModelInputs>(["model-inputs"], "/factors/model-inputs", undefined, untilVerified);
+  const register = useRegister();
+  const progress = inputs.data?.data?.progress;
+  const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;
+  return (
+    <Panel id="model" title={t("混合模型")} link={["/factors?view=model", t("模型的输入")]}>
+      {!progress ? <Waiting pending={inputs.isPending} error={inputs.error} what={t("混合模型")} /> : (
+        <>
+          <p className="ops-body">{tablesLine(progress)}</p>
+          <p className="ops-body">{programLine(progress)}</p>
+          <p className="ops-body">{register.isPending ? t("读研究登记中") : testedLine(status)}</p>
+        </>
       )}
     </Panel>
   );

@@ -4,7 +4,7 @@ import type { GlobalSearchResult, ResultStanding } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { StandingChip } from "../research/standing";
 import { reveal } from "../workbench/reveal";
-import { vnextModules } from "../workspace/modules";
+import { vnextModules, vnextViews } from "../workspace/modules";
 import { t } from "../../i18n";
 import { useDialog } from "./useDialog";
 
@@ -64,7 +64,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
       { label: t("打开个股"), items: stockPath ? [{ id: "stock-direct", label: named?.label ?? stockPath.split("=")[1], detail: named?.detail ?? t("个股图表"), path: stockPath }] : [] },
       {
         label: t("页面"),
-        items: vnextModules
+        items: [...vnextModules, ...(needle ? vnextViews : [])]
           .filter((module) => !needle || `${module.label} ${module.caption} ${module.keywords}`.toLowerCase().includes(needle))
           .map((module) => ({ id: `module-${module.id}`, label: module.label, detail: module.caption, path: module.path })),
       },

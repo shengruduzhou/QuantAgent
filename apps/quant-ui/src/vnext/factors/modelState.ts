@@ -1,0 +1,21 @@
+import type { QuestionStatus } from "../../api/register";
+import type { ApiResponse, ModelInputs } from "../../api/types";
+import { t } from "../../i18n";
+
+/** While the server still reads large files, ask again shortly. */
+export const untilVerified = {
+  refetchInterval: (last: ApiResponse<ModelInputs> | undefined): number | false =>
+    (Object.values(last?.data?.groups ?? {}).some((group) => group.tables.some(({ state }) => state === "verifying")) ? 5_000 : false),
+};
+export const MODEL = "ALPHA_C37";
+/** As long as the register says one of these, no return has been looked at. */
+export const BEFORE_A_RESULT = new Set<QuestionStatus>(["preparing", "registered", "running"]);
+/** The line of the register that is about the model, marked. */
+export const MODEL_QUESTION = `/runs?question=${MODEL}#${MODEL}`;
+
+export const tablesLine = ({ ready, open }: ModelInputs["progress"]): string => t("数据表 {0} 张：{1} 张通过了自己的检查，{2} 张还没有", ready + open, ready, open);
+export const programLine = ({ program, settings }: ModelInputs["progress"]): string =>
+  (!program ? t("模型程序还不在这份代码里") : settings ? t("模型程序和设置都在这份代码里") : t("模型程序在这份代码里，设置还没定下来"));
+/** An unread register says nothing either way. */
+export const testedLine = (status: QuestionStatus | undefined): string =>
+  (status === undefined ? t("读不到是否检验过") : status === "blocked" ? t("检验没有跑成") : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过") : t("检验结论见研究问题"));

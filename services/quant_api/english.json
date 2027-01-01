@@ -1692,5 +1692,14 @@
  "龙虎榜：后来退市的股票没有少": "Dragon-tiger list: no fewer stocks that were delisted later",
  "龙虎榜：成交额和研究面板对得上": "Dragon-tiger list: turnover agrees with the research panel",
  "（{0} 之后是盲测期，不能用）": " (the period after {0} is the blinded test and cannot be used)",
- "，95% 区间 {:+.2f} 到 {:+.2f}": ", 95% interval {:+.2f} to {:+.2f}"
+ "，95% 区间 {:+.2f} 到 {:+.2f}": ", 95% interval {:+.2f} to {:+.2f}",
+ "甲": "A",
+ "乙": "B",
+ "丙": "C",
+ "丁": "D",
+ "戊": "E",
+ "己": "F",
+ "前馈网络": "Feed-forward network",
+ "这个文件的内容不合格式，整张不用": "The contents of this file are not in the expected form; none of it is used",
+ "读不到这个文件": "This file cannot be read"
 }

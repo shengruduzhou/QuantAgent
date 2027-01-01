@@ -9,6 +9,7 @@ import { chinaTime, formatNumber } from "../utils/format";
 import { DiscoveryLauncher } from "../vnext/factors/DiscoveryLauncher";
 import { DiscoveryResult } from "../vnext/factors/DiscoveryResult";
 import { FactorDetail } from "../vnext/factors/FactorDetail";
+import { ModelInputsView } from "../vnext/factors/ModelInputs";
 import { LastJob } from "../vnext/operations/JobReport";
 import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { WithdrawnToggle, countByStanding } from "../vnext/research/standing";
@@ -118,7 +119,26 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
   );
 }
 
+const VIEWS = [{ id: "factors", label: t("单因子读数") }, { id: "model", label: t("模型的输入") }] as const;
+
+/** Two views of one page: each factor on its own, and what goes into the model that joins them. */
 export function FactorCenterPage(): JSX.Element {
+  const [search, setSearch] = useSearchParams();
+  const view = search.get("view") === "model" ? "model" : "factors";
+  const tabs = <SegmentedTabs label={t("因子视图")} items={[...VIEWS]} active={view} onChange={(next) => setSearch(next === "model" ? { view: next } : {})} />;
+  if (view === "model") {
+    return (
+      <div className="page institutional-workbench">
+        <WorkbenchHeader title={t("因子实验室")} description={t("混合模型读哪些指标、各自怎么定义、数据表到了哪一步。")} />
+        {tabs}
+        <ModelInputsView />
+      </div>
+    );
+  }
+  return <FactorReadings tabs={tabs} />;
+}
+
+function FactorReadings({ tabs }: { tabs: JSX.Element }): JSX.Element {
   const library = useApi<FactorLibrary>(["factors"], "/factors");
   const jobs = useJobs();
   const job = jobs.data?.data.find((item) => item.type === "factor-discovery");
@@ -135,6 +155,7 @@ export function FactorCenterPage(): JSX.Element {
         description={t("每个因子单独的预测力。都是没扣成本的统计读数，不代表能赚钱。")}
         actions={<WithdrawnToggle count={countByStanding(discoveries.data?.data ?? []).withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
+      {tabs}
       <LastJob key={job?.id} job={job} />
       {library.error ? <StateView state="error" title={t("读不到因子")} detail={library.error.message} />
         : library.data ? <Library library={library.data.data} />

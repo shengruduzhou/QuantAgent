@@ -854,3 +854,70 @@ export interface CouncilReview {
   };
   overrides: CouncilOverride[];
 }
+
+/** A list an input of the hybrid model comes from: the two published catalogues (the second in two parts) or our own. */
+export type InputList = "HQZ" | "LWZ" | "GHZ" | "own";
+export interface InputItem {
+  id: string;
+  list: InputList;
+  /** The number of the item in its list; empty for our own columns. */
+  number: string;
+  /** A to F; empty for an item that is not taken in. */
+  group: string;
+  verdict: "in" | "same" | "out";
+  columns: string[];
+  titleZh: string;
+  titleEn: string;
+  /** What it measures, or why it is not used. Empty where nobody has written it. */
+  textZh: string;
+  textEn: string;
+  /** Word for word from the item-by-item table, in English, as are `change` and `reason`. */
+  formula: string;
+  change: string;
+  reason: string;
+  /** Names that the factor lab explains one by one. */
+  factors: string[];
+  /** Words a reader may search for, in both languages, and the other items of the same kind. */
+  words: string;
+  related: string[];
+  /** The Chinese name in the catalogue, where it lists more quantities than the column is. */
+  fileName: string;
+  fileNameEn: string;
+  /** Where a column that goes in by design stands today; null for one that does not go in. */
+  now: InputNow | null;
+  /** Columns of this item that their coverage takes out. */
+  gone: string[];
+  /** What a column that is a mean is a mean of, in the words of the code. */
+  daily: string;
+}
+export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
+export type InputNow = "in" | "coverage" | "waiting" | "out" | "unknown";
+export interface InputTable {
+  id: string;
+  path: string;
+  state: TableState;
+  /** The last day the table holds, as its manifest says. */
+  through: string | null;
+  /** Columns that its gates take out, and years of reports they leave out. */
+  dropped: string[];
+  leftOutYears: string[];
+  columns: number | null;
+  least: number | null;
+  failedChecks: string[];
+  newer: "" | "building" | "failed";
+  proofDays: number | null;
+  proofFactors: number | null;
+  passedItems: number | null;
+}
+export interface ModelInputs {
+  count: (Record<InputNow | "designed", number>) | null;
+  items: InputItem[];
+  /** By group, A to F. `columns` is null where a table that names them is missing. */
+  groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
+  /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
+  progress: { ready: number; open: number; program: boolean; settings: boolean };
+  /** Words for things that are in neither list, and what to answer. */
+  absent: Array<{ words: string; zh: string; en: string }>;
+  blindFrom: string | null;
+  sources: { catalogue: string; own: string; library: string };
+}
