@@ -285,11 +285,14 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   const excess = { point: 2.26, low: -6.9, high: 10.63 };
   serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
   const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+2.26回测未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
+  await waitFor(() => expect(tile).toHaveTextContent(/\+2\.26价量因子选股，回测：未通过，无法判定。95% 区间 −6\.90 至 \+10\.63。$/)); // short: the panel below says the rest
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
   const region = screen.getByRole("region", { name: "研究结论" });
-  expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10");
+  // The figure is the registered measure: the goal has no mark on it, and is said to be judged otherwise.
+  expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63");
+  expect(within(region).getByRole("figure")).not.toHaveTextContent("目标");
+  expect(region).toHaveTextContent("目标里“每年多 10 个百分点”这一项，按两个年化收益之差判断，不看这个数。");
   expect(region).not.toHaveTextContent("这次的对照");
 });
 
@@ -313,7 +316,7 @@ test("what limits a passed test stands beside its number, and a running one says
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "running", expected: "2099-12-27" }, { ...second, status: "passed", result: "通过。", excess: { point: 4.52, low: 1.73, high: 7.31 }, limits: ["2021 年以来只有 2.2。", "没有过多重检验。"] }] } });
   const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52公开财报选股，回测：通过。95% 区间 +1.73 至 +7.31。有限制：2021 年以来只有 2.2。"));
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
   expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中。预计 2099-12-27 有结论。不用你做什么，结果出来后会写在这里。检验程序在工作台以外运行，这里看不到进度。");
@@ -348,13 +351,15 @@ test("the newest measured test speaks for the state of research, and passing it 
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
   const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
-  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52回测通过。95% 区间 \+1\.73 至 \+7\.31$/));
+  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52公开财报选股，回测：通过。95% 区间 \+1\.73 至 \+7\.31。$/));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(region).toHaveTextContent("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。");
   expect(region).not.toHaveTextContent("没有策略通过预先登记的检验");
   // It was measured against another comparison than the goal, so the goal does not stand beside it.
   expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
+  expect(region).not.toHaveTextContent("的目标按两个年化收益之差判断");
+  expect(tile).not.toHaveTextContent("目标");
   expect(region).toHaveTextContent("这次的对照：同一批可选股票的等权组合。目标的对照：可交易股票的等权组合。所以两个数字不能直接相比。");
 });
 
@@ -362,4 +367,23 @@ test("only failures of the last week count as this morning's work", () => {
   const now = Date.parse("2026-12-22T12:00:00Z");
   const job = (finishedAt: string, status = "failed"): JobSummary => ({ id: finishedAt, status, createdAt: finishedAt, finishedAt } as JobSummary);
   expect(recentFailures([job("2026-12-21T00:00:00Z"), job("2026-07-31T00:00:00Z"), job("2026-12-21T01:00:00Z", "rejected")], now).map((item) => item.id)).toEqual(["2026-12-21T00:00:00Z"]);
+});
+
+const HYBRID_RUN = {
+  state: "published", verdict: "EFFECTIVE", inconclusive: false, excess: { point: 7, low: 2, high: 12 }, conditions: [{ id: "growth_10_above", label: "增长多 10", passed: false, measured: "差" }],
+  priceSteps: { state: "checked", correction: -3, worse: "CANNOT TELL" }, model: { growth: 0.18, fall: 0.4 }, start: "2019-01-03", end: "2025-08-28", backtestId: "hybrid-run",
+};
+const STEPS = "按股价调整更正算，结论会变差，不能单独引用。";
+
+test("the tile says whose figure it is with the years of its backtest, and a verdict not to be quoted alone says so there", async () => {
+  const [first] = REGISTER.questions!;
+  serve({
+    "/register": { ...REGISTER, questions: [{ ...first, id: "ALPHA_C37", title: "混合模型", status: "effective", result: "有效。", backtestId: "hybrid-run", excess: { point: 7, low: 2, high: 12 } }] },
+    "/backtests": [{ id: "hybrid-run", startDate: "2019-01-03", endDate: "2025-08-28" }],
+    "/factors/model-result": HYBRID_RUN,
+  });
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent("混合模型，2019–2025 年回测："));
+  await waitFor(() => expect(tile).toHaveTextContent(STEPS));
+  await waitFor(() => expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent(STEPS));
 });

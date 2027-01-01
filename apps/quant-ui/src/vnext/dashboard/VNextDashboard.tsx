@@ -5,6 +5,7 @@ import { useOperationsHealth, type OperationsHealthView } from "../../hooks/useO
 import { locale, t } from "../../i18n";
 import { CouncilCard, HybridModel, Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
 import { DatasetFreshness, Deadlines } from "./DataTimeliness";
+import { HybridLine } from "./HybridLine";
 import { KpiRow } from "./KpiRow";
 import { useLayout, type Column } from "./layout";
 import { MarketToday } from "./MarketToday";
@@ -66,6 +67,7 @@ export function VNextDashboard(): JSX.Element {
         </section>
       ) : null}
       <PipelineHealthPanel view={operations} show={show} />
+      <HybridLine />
       <KpiRow operations={operations} show={show} />
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (

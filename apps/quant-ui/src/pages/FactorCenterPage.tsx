@@ -119,7 +119,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
   );
 }
 
-const VIEWS = [{ id: "factors", label: t("单因子读数") }, { id: "model", label: t("模型的输入") }] as const;
+const VIEWS = [{ id: "factors", label: t("单因子读数") }, { id: "model", label: t("混合模型") }] as const;
 
 /** Two views of one page: each factor on its own, and what goes into the model that joins them. */
 export function FactorCenterPage(): JSX.Element {

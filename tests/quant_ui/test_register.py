@@ -33,7 +33,7 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     for draft in drafts:  # a file that is registered cannot stay among the questions in preparation
         assert re.search(r"^状态：\*\*草案，未登记", (ROOT / draft).read_text(encoding="utf-8"), re.MULTILINE), draft
     for row in real["questions"]:
-        assert set(row) - {"excess", "comparison", "source", "expected", "limits"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert set(row) - {"excess", "comparison", "source", "expected", "limits", "name", "title"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
@@ -41,6 +41,7 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
         if "expected" in row:  # a verdict that is there is no longer expected
             assert date.fromisoformat(row["expected"]) and row["status"] in {"registered", "running", "effective"}, row["id"]
         assert row.get("limits") != [] and not any(limit.endswith("。") for limit in row.get("limits", [])), row["id"]  # the first one also ends a sentence of the start page
+        assert "excess" not in row or row.get("name"), row["id"]  # a figure says whose it is
         if "excess" in row:  # the chart shows the numbers that the sentence states
             low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
             said = row["result"].replace("−", "-")
@@ -135,3 +136,16 @@ def test_a_question_leads_to_the_newest_backtest_that_answered_it(quant_ui_setti
               {"id": "other", "preregistration": None}]  # newest first, as the adapter lists them
     questions = RegisterService(quant_ui_settings, SimpleNamespace(list=lambda: judged)).view()["questions"]
     assert {row["id"]: row["backtestId"] for row in questions} == {"E1": "new", "E2": None}
+
+
+def test_the_studies_a_page_names_have_their_names(real) -> None:
+    names = {row["id"]: row["name"] for row in real["questions"] if "name" in row}
+    assert {"E1_ECON_C32", "FUND_C33", "ALPHA_C33", "ALPHA_C34", "ALPHA_C35", "ALPHA_C37"} <= set(names) and len(set(names.values())) == len(names)
+
+
+def test_the_short_name_goes_out_as_the_title_which_is_translated(quant_ui_settings: ApiSettings) -> None:
+    path = quant_ui_settings.project_root / REGISTER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"questions": [{"id": "A", "name": "混合模型"}, {"id": "B"}]}), encoding="utf-8")
+    rows = RegisterService(quant_ui_settings, NO_BACKTESTS).view()["questions"]
+    assert [row["title"] for row in rows] == ["混合模型", None]

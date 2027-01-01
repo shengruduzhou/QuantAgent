@@ -4,12 +4,14 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { downloadJson } from "../api/client";
 import { goalFor, useRegister } from "../api/register";
+import { countLine, doNotQuoteAlone } from "../vnext/factors/judged";
+import { MODEL, useModelResult } from "../vnext/factors/modelState";
 import type { ApiResponse, BacktestSummary, EquityPoint } from "../api/types";
 import { EquityChart } from "../components/EquityChart";
 import { StateView } from "../components/StateView";
 import { untilIndexed, useApi } from "../hooks/useApi";
 import { formatNumber, formatPercent } from "../utils/format";
-import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval";
+import { GoalInterval, goalSentence, points as signed } from "../vnext/dashboard/GoalInterval";
 import { StateIcon } from "../vnext/operations/StateIcon";
 import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
@@ -80,8 +82,13 @@ const MISSED_FIRST = Object.keys(RULE);
 /** The answer comes first: the verdict, how far the strategy came from its control, and which registered rules it missed. */
 function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
   const register = useRegister().data?.data;
+  const hybrid = useModelResult().data?.data;
   if (run.standing === "withdrawn") return null; // the notice above says all there is to conclude
-  const goal = goalFor(register, register?.questions?.find(({ id }) => id === run.preregistration?.experiment));
+  const asked = register?.questions?.find(({ id }) => id === run.preregistration?.experiment);
+  // Where the figure is the registered measure, the goal is judged on something else and the page says so; where it is the
+  // difference of the yearly growth itself, there is nothing to say.
+  const goal = run.preregistration?.measure ? goalFor(register, asked) : null;
+  const warning = run.preregistration?.experiment === MODEL && hybrid?.state === "published" ? doNotQuoteAlone(hybrid) : null;
   const { label, tone } = judgement(run);
   const { excess, inconclusive, criteria = [] } = run.preregistration ?? {};
   return (
@@ -93,8 +100,10 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
           {excess ? <p>{t("比等权对照每年 {0} 个百分点，95% 区间 {1} 到 {2}。", signed(excess.point), signed(excess.low), signed(excess.high))}</p> : null}
           <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : sentences(run.standingReasons)}</p>
         </>}
+        {criteria.some(({ id }) => id === "growth_10_above") ? <p><strong>{countLine(criteria)}</strong></p> : null}
+        {warning ? <p><strong>{warning}</strong></p> : null}
       </div>
-      {excess ? <GoalInterval excess={excess} goal={goal} /> : null}
+      {excess ? <div><GoalInterval excess={excess} />{goal === null ? null : <p className="atlas-note">{goalSentence(goal)}</p>}</div> : null}
       {criteria.length ? (
         <ul className="rule-chips" aria-label={t("预先登记的标准")}>
           {[...criteria].sort((left, right) => MISSED_FIRST.indexOf(ruleState(left.passed)) - MISSED_FIRST.indexOf(ruleState(right.passed))).map((rule) => {
@@ -143,7 +152,9 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
   const withdrawn = run.standing === "withdrawn";
   const { excess, measure } = run.preregistration ?? {};
   const plain = plainDifference(run, control);
-  const against = control ? t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) : undefined;
+  // A round of the factor study is judged on two things: its interval on this figure, its goal of 10 on the yearly growth.
+  const two = run.preregistration?.criteria?.some(({ id }) => id === "growth_10_above");
+  const against = control ? (two ? t("对照 {0}。区间条件看上面的“每年多”，10 点目标看两个年化收益之差", formatPercent(control.annualReturn)) : t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn))) : undefined;
   const orders = run.tradeCount === null ? "" : t("{0} 笔交易", formatNumber(run.tradeCount, 0));
   return (
     <>
