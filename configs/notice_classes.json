@@ -1,0 +1,89 @@
+{
+ "about": "Our own classes of a notice, read from its title alone, the same rules for every year. Titles are NFKC-folded and blanks removed before matching. Words are regular expressions. A class matches when one of its conditions holds: every word of 'all', at least one of 'any' (if given) and none of 'none', after the words of 'remove' have been taken out. Several classes per notice are possible. A class is only given to documents of the kinds it lists ('notice' if it lists none), so that an intermediary's opinion about a buyback is not a buyback. No class was drawn or tuned with any price or return.",
+ "kinds": [
+  {"kind": "english", "zh": "英文版", "en": "English version", "any": ["英文版|英文稿|英文本", "^[^\\u4e00-\\u9fff]+$"]},
+  {"kind": "meeting_papers", "zh": "会议资料", "en": "papers of a meeting", "any": ["(会议|大会)(资料|材料|文件)(\\([^)]*\\))*$"]},
+  {"kind": "rules", "zh": "公司章程与制度", "en": "articles and internal rules", "any": ["(制度|章程|议事规则|细则|管理办法|工作规程|工作条例|办法)(修正案|修订案|修订稿|修订对照表)?(\\([^)]*\\))*等?$"], "none": ["公告"]},
+  {"kind": "periodic_report", "zh": "定期报告", "en": "periodic report", "any": ["(年度报告|季度报告|中期报告|年报|半年报)(全文|正文|摘要)?(\\([^)]*\\))*$"], "none": ["关于|公告|说明|意见|的函|工作|述职|社会责任|内部控制|募集资金|独立董事|董事会|监事会|受托|持续督导|管理|鉴证|审计|问询"]},
+  {"kind": "board_opinion", "zh": "独立董事、监事会等意见", "en": "opinion or report of independent directors or a board committee", "any": ["(独立董事|独立意见|事前认可|监事会|委员会).*(意见|声明|述职报告|专项说明|合理性说明|同意函)(书)?(\\([^)]*\\))*$", "(独立意见|事前认可意见|述职报告)(\\([^)]*\\))*$", "(独立董事|监事会).*说明(\\([^)]*\\))*$", "(独立董事|委员会).*履职.{0,8}报告(\\([^)]*\\))*$"], "none": ["提名人声明|候选人声明"]},
+  {"kind": "intermediary", "zh": "中介机构文件", "en": "document of a sponsor, law firm, accountant, appraiser or rating agency", "any": ["(法律意见|核查意见|保荐书|保荐总结|鉴证报告|审计报告|审核报告|评估报告|估值报告|财务顾问|持续督导|现场检查报告|验资报告|受托管理事务|评级报告|专项意见|核查报告|见证意见)", "^.{0,45}(律师事务所|会计师事务所|证券股份有限公司|证券有限责任公司|证券有限公司|评估有限公司|评估有限责任公司|评级有限公司|评级有限责任公司)(\\([^)]*\\))?(关于|对.{0,8}(交易所|上交所|深交所|证监会).{0,4}关于)"], "none": ["公告(\\([^)]*\\))*$"]}
+ ],
+ "default_kind": {"kind": "notice", "zh": "公司公告", "en": "notice of the company itself"},
+ "stages": [
+  {"stage": "ended", "zh": "终止、取消或撤销", "en": "ended, cancelled or withdrawn", "any": "终止|取消|撤回|撤销|中止"},
+  {"stage": "result", "zh": "结果或实施完毕", "en": "result or carried out", "any": "结果|完成|完毕|届满|期满|实施公告"},
+  {"stage": "progress", "zh": "进展", "en": "progress", "any": "进展"}
+ ],
+ "reading_rule": {"zh": "类别指公司（或股东）自己公告的事项。中介机构文件、独立董事和监事会及委员会的意见、制度、定期报告全文、英文版一律不归类，即使讲的是同一件事（用 kind 区分）；只有更正类适用于任何文件；股东大会类也含会议资料。可多选；标题没有写明的事不归类。", "en": "A class is the matter of a notice the company (or a shareholder) itself publishes. Papers of intermediaries, opinions of independent directors, supervisors or committees, rules, full periodic reports and English versions get no class even when they are about the same matter (kind tells them apart); only correction applies to any document; shareholder_meeting also covers meeting papers. Several classes are possible; nothing the title does not say."},
+ "about_subsidiary": "子公司|孙公司|下属公司",
+ "classes": {
+  "reduction_plan": {"zh": "股东或董监高计划减持股份（标题写明计划、拟、预披露）", "en": "a plan to reduce holdings (the title says plan, intends or pre-disclosure)", "when": [
+    {"remove": ["员工持股计划|股权激励计划|激励计划"], "all": ["减持"], "any": ["计划|预披露|拟减持|减持意向|减持预案"], "none": ["完成|结果|进展|完毕|届满|期满|终止|结束|实施情况|过半|达到|不减持|承诺|取消|未实施|未减持|减持比例"]}]},
+  "reduction_done": {"zh": "减持实施、进展、结束或终止；只写“减持股份的提示性公告”也算本类", "en": "a reduction carried out, under way or ended; a bare notice of a reduction counts here", "when": [
+    {"all": ["减持"], "any": ["完成|结果|进展|完毕|届满|期满|终止|结束|实施情况|过半|达到|减持比例"], "none": ["不减持|承诺不"]},
+    {"remove": ["员工持股计划|股权激励计划|激励计划"], "all": ["减持"], "none": ["计划|预披露|拟|意向|预案|不减持|承诺|价格"]}]},
+  "holding_increase": {"zh": "增持股份（计划或实施）", "en": "an increase of holdings, planned or carried out", "when": [
+    {"all": ["增持"], "none": ["不增持"]}]},
+  "buyback_plan": {"zh": "回购股份的方案", "en": "a plan to buy back shares", "when": [
+    {"all": ["回购"], "any": ["方案|预案|报告书|回购.{0,8}计划|提议|集中(竞价)?(交易)?方式回购"], "none": ["注销|限制性|激励对象|进展|结果|完成|完毕|实施情况|首次回购|终止|届满|期满|质押|购回|回售|债券|逆回购|售后回|减资|债权人|前十名|前10名|比例"]}]},
+  "buyback_progress": {"zh": "回购股份的实施情况", "en": "progress or end of a share buyback", "when": [
+    {"all": ["回购"], "any": ["进展|首次回购|首次.{0,6}回购|结果|实施完[成毕]|回购.{0,12}完成|比例达|终止|届满|期满|实施情况|已回购"], "none": ["限制性|激励对象|质押|购回|回售|债券|逆回购|售后回"]}]},
+  "equity_incentive": {"zh": "股权激励（限制性股票、期权等）", "en": "equity incentive with restricted shares or options", "when": [
+    {"any": ["股权激励|限制性股票|股票期权|股票增值权|激励计划|激励对象"], "none": ["期权套期|外汇期权|场外期权|员工持股计划(?!.*(激励|期权|限制性))"]}]},
+  "employee_share_plan": {"zh": "员工持股计划", "en": "employee share ownership plan", "when": [{"all": ["员工持股"]}]},
+  "exchange_inquiry": {"zh": "交易所问询函或关注函（收到、延期或回复）", "en": "an inquiry or concern letter of the exchange: receipt, delay or reply", "when": [
+    {"any": ["问询函|关注函|监管工作函|监管问询|监管工作的函|事后审核意见函|意见函的回复"], "none": ["审核问询|反馈意见|发审|发行注册|审核中心|异常波动"]},
+    {"all": ["交易所", "问询函|关注函|监管工作函"], "none": ["审核问询|反馈意见|发审|发行注册|审核中心"]}]},
+  "investigation_penalty": {"zh": "立案调查、处罚、监管措施或警示", "en": "investigation, penalty, regulatory measure or warning", "when": [
+    {"any": ["立案|调查通知书|行政处罚|处罚决定|处罚事先告知|事先告知书|警示函|监管措施|监管函|通报批评|公开谴责|纪律处分|市场禁入|留置|被调查|接受调查"], "none": ["最近(五|5|三|3)年|未受|未被|不存在|无处罚"]}]},
+  "litigation_arbitration": {"zh": "诉讼或仲裁", "en": "lawsuit or arbitration", "when": [
+    {"any": ["诉讼|仲裁|起诉|判决书|应诉|裁决书|民事裁定"], "none": ["重整|清算|诉讼时效"]}]},
+  "guarantee": {"zh": "担保", "en": "guarantee", "when": [
+    {"remove": ["担保公司|担保有限公司|担保股份有限公司|融资担保"], "all": ["担保"], "none": ["担保受托|担保评级"]}]},
+  "pledge": {"zh": "股份或资产质押（含质押延期购回）", "en": "pledge of shares or assets, including a postponed repurchase", "when": [
+    {"remove": ["解除.{0,8}?质押|质押(股份|股权)?(的)?解除|解押|解质押|质押(式)?(回购)?(交易)?(部分)?(提前)?购回"], "all": ["质押"], "none": ["质押贷款额度"]}]},
+  "pledge_release": {"zh": "解除质押或购回（延期购回不算）", "en": "release of a pledge or repurchase of pledged shares (a postponement is not one)", "when": [
+    {"remove": ["延期(购回|回购)"], "any": ["解除.{0,8}质押|质押.{0,4}解除|解押|解质押|质押.{0,10}(部分|提前)购回|质押(式回购交易)?购回|提前购回"]}]},
+  "lockup_expiry": {"zh": "限售股解禁上市流通（定增股份解禁只算本类）", "en": "expiry of a lock-up (of placement shares too: that is only this class)", "when": [
+    {"any": ["限售.{0,20}上市流通|解除限售|限售股(份)?(解禁|上市)|解禁|股份上市流通|流通上市"], "none": ["取消|回购注销(?!.*上市流通)"]}]},
+  "private_placement": {"zh": "非公开发行或向特定对象发行股票这一事项（解禁、募投项目结项和募集资金存放使用不算）", "en": "the placement itself (not lock-up expiry, closing of funded projects or custody and use of idle proceeds)", "when": [
+    {"any": ["非公开发行|向特定对象发行|定向增发|定向发行股票|定增"], "none": ["公司债|债券|优先股|超短期|融资券|票据|可转换|可转债|解除限售|上市流通|限售股|结项|节余|专户|监管协议|募集资金.{0,6}置换|置换(预先|自筹)|闲置"]}]},
+  "rights_issue": {"zh": "配股", "en": "rights issue", "when": [
+    {"all": ["配股"], "none": ["网下|战略配|可转"]}]},
+  "convertible_bond": {"zh": "可转换公司债券", "en": "convertible bond", "when": [
+    {"remove": ["转增股本|公积金转股|公积金转增|送转股|高送转"], "any": ["可转换公司债券|可转换债券|可转债|转债|转股"]}]},
+  "restructuring_acquisition": {"zh": "重大资产重组、收购、吸收合并、出售资产或股权", "en": "major restructuring, acquisition, merger, or sale of assets or of a company's equity", "when": [
+    {"remove": ["豁免.{0,12}要约收购(义务)?|要约收购义务", "(控股股东|实际控制人|股东)(拟)?(所持)?(股权|股份)(协议)?(转让|出让)"], "any": ["出售.{0,30}(资产|股权)|(转让|出让|受让).{0,30}股权|重大资产重组|资产重组|发行股份.{0,20}购买|重大资产(购买|出售|置换)|收购|并购(?!重组委|重组审核|基金|贷款)|吸收合并|资产置换|要约收购"], "none": ["合并报表|合并范围|合并财务|股份合并|收购储备|土地收储|债权人"]}]},
+  "halt": {"zh": "停牌及停牌延续（含延期复牌）", "en": "trading halt and its continuation, including a postponed resumption", "when": [
+    {"all": ["停牌"], "none": ["复牌|债券|转债|可能被"]},
+    {"any": ["延期复牌|暂不复牌|继续停牌"], "none": ["债券|转债"]}]},
+  "resumption": {"zh": "股票恢复交易（延期复牌不算）", "en": "resumption of trading (a postponed resumption is not one)", "when": [
+    {"remove": ["延期复牌|暂不复牌"], "all": ["复牌"], "none": ["债券|转债|停复牌"]}]},
+  "abnormal_price_movement": {"zh": "股票交易异常波动", "en": "unusual price movement of the share", "when": [
+    {"any": ["异常波动|股票交易异常|价格异动|股价异动|交易异动"]}]},
+  "contract_won": {"zh": "中标、经营性重大合同或特许经营协议（意向书、投资协议、资产管理合同不算）", "en": "tender won, business contract or concession (not intentions, investment or asset management agreements)", "when": [
+    {"any": ["中标|重大合同|(经营|销售|采购|供货|承包|工程|施工|建设|服务|订货)合同|(签订|签署|收到).{0,30}(合同|订单)|重大订单|特许经营(权)?(项目)?协议"], "none": ["理财|信托|基金合同|担保合同|借款合同|贷款合同|保荐|承销|聘任|纠纷|诉讼|仲裁|租赁合同|认购合同|认购协议|股份转让|股权转让|激励|劳动合同|租赁|资产管理(合同|计划|协议)|资管|托管|融资(合同|协议)|意向|投资(合作)?(合同|协议)"]}]},
+  "government_subsidy": {"zh": "政府补助（税收返还与退税不算）", "en": "government subsidy (tax refunds are not counted)", "when": [
+    {"any": ["政府补助|政府补贴|财政补贴|财政补助|财政奖励|财政扶持|扶持资金|收到.{0,10}(补助|补贴|奖励资金)"]}]},
+  "asset_impairment": {"zh": "资产减值或核销", "en": "asset impairment or write-off", "when": [
+    {"any": ["资产减值|减值准备|商誉减值|信用减值|资产核销|核销.{0,6}(资产|账款|款项)"]}]},
+  "auditor_change": {"zh": "变更会计师事务所", "en": "change of auditor", "when": [
+    {"any": ["(变更|改聘|更换|改由).{0,12}(会计师事务所|审计机构)|(会计师事务所|审计机构).{0,6}(变更|更换)"], "none": ["续聘|更名|名称变更|签字|项目合伙人|项目质量"]}]},
+  "resignation": {"zh": "董事、监事或高管辞职（标题须写明辞职、离任或卸任）", "en": "resignation of a director, supervisor or executive (the title must say so)", "when": [
+    {"any": ["辞职|辞去|离任|卸任|辞任"], "all": ["董事|监事|高管|高级管理人员|总经理|总裁|经理|董事会秘书|董秘|总监|董事长|行长"], "none": ["证券事务代表|保荐代表人|离任审计"]}]},
+  "dividend": {"zh": "分红、利润分配或权益分派", "en": "dividend or profit distribution", "when": [
+    {"any": ["分红派息|权益分派|利润分配|派息|分红|派发现金红利"], "none": ["理财|基金|回报规划|分红政策|分红制度|债券|优先股"]}]},
+  "profit_preview": {"zh": "业绩预告及其修正", "en": "earnings preview or its revision", "when": [
+    {"any": ["业绩预告|业绩预增|业绩预减|业绩预亏|业绩预盈|业绩扭亏|业绩预警|业绩修正|业绩预降|业绩预升"], "none": ["业绩说明会|业绩快报|业绩预告.{0,4}说明会"]}]},
+  "flash_report": {"zh": "业绩快报（经营数据公告不算）", "en": "earnings flash results (operating data are not)", "when": [{"all": ["业绩快报"]}]},
+  "correction": {"zh": "对既有公告或报告的更正、补充、修订或修正", "en": "correction, supplement, revision or amendment of an earlier notice or report", "kinds": ["notice", "periodic_report", "meeting_papers", "intermediary", "board_opinion"], "when": [
+    {"any": ["更正|补充公告|补充披露|补充说明|补充通知|补充修订|修正(公告|稿|案)|\\(修正\\)|业绩(预告|快报).{0,4}修正|修订版|更正版|更新后|取消后|\\(修订\\)|\\(补充\\)|修订稿"]}]},
+  "delisting_risk": {"zh": "退市风险、风险警示、暂停、恢复或终止上市（含撤销与主动退市）", "en": "delisting risk, risk warning, suspension, resumption or end of listing, its removal or a voluntary delisting", "when": [
+    {"any": ["退市风险|暂停上市|终止上市|恢复上市|主动退市|撤回.{0,20}交易所.{0,6}交易|退市整理|强制退市|风险警示|特别处理"], "none": ["债券|转债|票据|优先股"]}]},
+  "related_party": {"zh": "关联交易及关联方资金占用（只提到关联股东不算）", "en": "related-party transactions and funds held by related parties (merely naming a related shareholder is not one)", "when": [{"remove": ["关联方股东", "(及其|和其|与其)?关联方(配股|增持|减持)"], "any": ["关联交易|关联方"]}]},
+  "investor_meeting_record": {"zh": "投资者调研或说明会记录", "en": "record of a meeting with investors", "when": [
+    {"any": ["投资者关系活动记录|调研活动|调研记录|接待记录|(说明会|交流会).{0,4}(记录|纪要)|投资者调研"], "none": ["制度|管理办法"]}]},
+  "shareholder_meeting": {"zh": "股东大会（通知、议案、决议、资料）", "en": "shareholders' meeting: notice, proposals, resolutions, papers", "kinds": ["notice", "meeting_papers"], "when": [
+    {"any": ["股东大会|股东会(?!议)"], "none": ["控股股东会"]}]}
+ }
+}

@@ -1,0 +1,12 @@
+{
+ "about": "Which items of the second vendor's list the comparison judges. In scope: notices of the company itself and papers it files on the official site's two tabs. Decided by the vendor's own category of an item, never by whether it was found. Any category not listed here is in scope. Written after the first trial (400 company-months, 1,374 items, not drawn again).",
+ "out_of_scope_categories": [
+  {"prefix": "010", "exchanges": ["SH", "SZ", "BJ"], "name": "监管公告 (010001 深交所, 010002 上交所)", "reason": "letters and decisions an exchange issues; the company did not publish them"},
+  {"prefix": "050003", "exchanges": ["SH"], "name": "调研活动", "reason": "a Shanghai company files its records of investor meetings on neither tab of the official site (probe: 50 companies and one delisted one, none since 2012)"}
+ ],
+ "out_of_scope_headings": {
+  "reason": "Hong Kong filings; the vendor has no category for them (they sit under 001 股票 or 001002008 其他 with mainland notices), so these standard headings of the Hong Kong exchange stand in",
+  "words": ["股份发行人的证券变动月报表", "翌日披露报表", "[於于]其他市场发布", "海外监管公告", "H股公告"]
+ },
+ "not_listed": "news: no news category appeared among the 1,374 items"
+}
