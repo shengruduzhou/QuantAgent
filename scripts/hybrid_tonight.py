@@ -82,7 +82,8 @@ BEGINS, CAPTURE_FROM, FLOWS_FROM, ENDS, MORNING = 15.5 * HOUR, 16 * HOUR + 20 * 
 MINUTES_FINAL = 15 * HOUR + 35 * MINUTE          # an answer given earlier does not hold the whole session
 APART = 30 * MINUTE                              # between the end of the first reading of the flow tables and the folder of the day, which reads them again
 ANOTHER_TRY = 45 * MINUTE                        # when the flow tables name no hour
-INPUTS_TAKE = 35 * MINUTE                        # at least; what nobody has measured tonight is taken to last half its limit
+INPUTS_TAKE = 35 * MINUTE                        # at least
+EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
@@ -180,6 +181,13 @@ class Clock:
 
     def now(self) -> pd.Timestamp:
         return china(self.file.read_text().strip() if self.file else pd.Timestamp.now(tz="Asia/Shanghai"))
+
+    def steady(self) -> float:
+        """Seconds that only grow, and stand still while the computer sleeps: for limits. For the tests the file beside the clock's says how many minutes of its time the computer has slept."""
+        if not self.file:
+            return time.monotonic()
+        slept = self.file.with_name(f"{self.file.name}.asleep")
+        return self.now().timestamp() - 60 * (float(slept.read_text()) if slept.exists() else 0)
 
     def sleep(self, much: pd.Timedelta, stop: Callable[[], bool]) -> None:
         if self.file:
@@ -427,7 +435,7 @@ class Evening:
         if count:
             put(self.place / "runs.json", json.dumps({**self.runs(), count: self.runs().get(count, 0) + 1}))
         self.say("collecting", step, why)
-        began, argv = self.clock.now(), [sys.executable, "-u", str(script), *map(str, args)]      # unbuffered: the last line is the last thing it said
+        began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, args)]      # unbuffered: the last line is the last thing it said
         with log.open("ab") as out:
             out.write(f"== {told(began)} {' '.join(argv[2:])}\n".encode())
             out.flush()
@@ -437,7 +445,7 @@ class Evening:
             try:
                 while (code := keeper.poll()) is None:
                     self.check_end(goes_on)
-                    if self.clock.now() - began > what.limit:
+                    if self.clock.steady() - since_then > what.limit.total_seconds():
                         minutes = int(what.limit / MINUTE)
                         raise Stop(pair(f"这一步超过了 {minutes} 分钟，已经结束它。", f"This step took longer than {minutes} minutes and was ended."), step=step)
                     self.still_there()
@@ -447,9 +455,32 @@ class Evening:
                 self.refused_by(step, lines := printed(log, since))
         if code not in good:
             raise Failed(code, without_paths(lines[-1])[:300] if lines else "", step, of_a_program(read(answer)["against"]) if answer and answer.is_file() else ())
+        if code != 5 and not (step == "inputs" and code):                     # refused ones are ended long before they are done
+            self.took(step, self.clock.steady() - since_then)
         if label:
             put(self.place / "steps" / f"{label}.json", json.dumps({"step": step, "code": code, "began": told(began), "ended": told(self.clock.now())}))
         return code
+
+    def times(self) -> dict[str, dict[str, float]]:
+        """For each step the longest time, in seconds, that it has taken on each evening."""
+        path = self.args.work / "times.json"
+        return read(path) if path.is_file() else {}
+
+    def took(self, step: str, seconds: float) -> None:
+        times, day = self.times(), str(self.day.date())
+        mine = times.setdefault(step, {})
+        mine[day] = round(max(seconds, mine.get(day, 0)), 1)
+        put(self.args.work / "times.json", json.dumps(times, indent=1))
+
+    def need(self, *steps: str) -> pd.Timedelta:
+        """How long these steps take: the longest time of the last evenings that have one, or of tonight; half the limit when nobody has measured it."""
+        out, times, today = 0 * MINUTE, self.times(), str(self.day.date())
+        for step in steps:
+            mine = times.get(step, {})
+            known = [mine[day] for day in sorted(day for day in mine if day < today)[-EVENINGS_MEASURED:]] + [mine[day] for day in mine if day == today]
+            takes = pd.Timedelta(seconds=max(known)) if known else STEPS[step].limit / 2
+            out += max(takes, INPUTS_TAKE) if step == "inputs" else takes
+        return out
 
     def runs(self) -> dict[str, int]:
         """How often a step was begun this evening, over all starts of this command."""
@@ -558,15 +589,6 @@ class Evening:
 
     def has_minutes(self, day: pd.Timestamp) -> bool:
         return len(shares := self.minute_shares(day)) == 2 and min(shares.values()) >= rules.MINUTES_OF
-
-    def need(self, *steps: str) -> pd.Timedelta:
-        """How long these steps take: as long as the last time tonight, or half their limit when nobody has measured it."""
-        out, done = 0 * MINUTE, [read(path) for path in (self.place / "steps").glob("*.json")]
-        for step in steps:
-            last = max((one for one in done if one["step"] == step and not (step == "inputs" and one["code"])), key=lambda one: one["ended"], default=None)
-            takes = STEPS[step].limit / 2 if last is None else china(last["ended"]) - china(last["began"])
-            out += max(takes, INPUTS_TAKE) if step == "inputs" else takes
-        return out
 
     def minutes(self) -> None:
         """What is missing afterwards is for rule 3 to judge; here it is only said."""

@@ -1,6 +1,7 @@
 """scripts/hybrid_tonight.py with the stand-ins of hybrid_tonight_world.py: a program that fails or hangs, and a command that is stopped, killed and started again."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import threading
@@ -43,6 +44,19 @@ def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     assert english(world.status) == f"This step took longer than {limit} minutes and was ended."
     took = pd.Timestamp((world.at / "clock").read_text()) - pd.Timestamp(last["at"])
     assert pd.Timedelta(minutes=limit) < took <= pd.Timedelta(minutes=limit + 10)
+
+
+def test_a_computer_that_slept_during_a_step(world):
+    """Three hours go by on the wall, one minute for the program, and its limit counts that one."""
+    world.plan(register=[{"asleep": 180}])
+    assert world.run() == 0 and world.steps == QUIET and world.at_hour("flows") == ["01-07 22:00"]
+    assert json.loads((world.work / "times.json").read_text())["register"] == {LIST_DAY: 60.0}
+
+
+def test_a_computer_that_slept_until_the_evening_was_over(world):
+    """The evening ends by the clock on the wall."""
+    world.plan(inputs=[{"asleep": 660}])
+    assert world.run() == 75 and world.steps == QUIET[:6] and world.status["state"] == "no list"
 
 
 # -- stopped, killed, started again --------------------------------------------------------------------------------------

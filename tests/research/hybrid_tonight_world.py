@@ -31,6 +31,7 @@ SECRET = "not-for-anybodys-eyes-4711"
 HEARTBEAT = tonight.HEARTBEAT
 
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
+#: "asleep": so many minutes pass while the computer sleeps;
 #: a step may also print "lines"; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
@@ -84,6 +85,9 @@ for _ in range(do.get("crawl", 0)):
         time.sleep(0.005)
     else:
         sys.exit("nobody has said for five minutes that somebody is at work")
+if "asleep" in do:
+    write(world / "clock.asleep", str(do["asleep"]))
+    pass_(do["asleep"])
 pass_(do.get("minutes", {"capture": 1, "minutes": 95, "register": 1, "flows": 5, "day": 8, "inputs": 28, "ask": 1, "list": 2, "late": 3}[step]))
 code = do.get("code", 0)
 closed = plan.get("no rows until")

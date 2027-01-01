@@ -123,6 +123,13 @@ def test_who_refused_one_command_is_not_asked_by_another(world):
     assert world.run() == 75 and world.at_hour("day") == ["01-08 07:30"] and world.status["state"] == "no list"                 # too late for what nobody has measured, but the next evening can go on from it
 
 
+def test_a_refusal_in_the_evening_need_not_cost_the_list(world):
+    """The same, when earlier evenings say that a whole try fits in between 07:30 and 09:15."""
+    world.write(world.work / "times.json", {"day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}, "list": {"2026-12-31": 300}, "again": {"2026-12-31": 300}})
+    world.plan(flows=[{"code": 4, "lines": ["margin 2027-01-06: stopped after 1 failures in a row, the last one: HTTP 403"]}])
+    assert world.run() == 0 and world.at_hour("day") == ["01-08 07:30"] and world.status["state"] == "listed"
+
+
 @pytest.mark.parametrize("step, line", [("register", "stock_info_sz_delist failed: HTTPError: 403 Client Error: Forbidden for url"), ("capture", "  - 60 codes from sh600000: HTTP 501")])
 def test_a_refused_step_is_not_repeated_the_same_evening(world, step, line):
     world.plan(**{step: [{"code": {"register": 3, "capture": 4}[step], "lines": [line]}, {}]})

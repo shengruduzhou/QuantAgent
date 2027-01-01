@@ -139,6 +139,27 @@ def test_a_try_without_time_for_the_question_and_the_list_is_not_begun(world):
     assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
 
 
+def test_how_long_a_step_is_taken_to_last(world):
+    """The longest of the last five evenings that have a time, or tonight's when that is longer; half the limit only where nobody has ever measured it; the inputs 35 minutes at least."""
+    evening = tonight.Evening(pd.Timestamp(LIST_DAY), world.sessions, tonight.argparse.Namespace(data=world.data, book=world.book, work=world.work, rehearse=False, model=None), tonight.Clock(world.at / "clock"), 0)
+    minutes = lambda *steps: evening.need(*steps) / tonight.MINUTE
+    assert minutes("day") == 45 and minutes("day", "inputs", "ask") == 45 + 45 + 10
+    world.write(world.work / "times.json", {"day": {"2026-12-28": 4800, "2026-12-29": 60, "2026-12-30": 600, "2026-12-31": 1200, "2027-01-05": 60, BEFORE: 60, "2027-01-08": 5000}, "inputs": {BEFORE: 600}})
+    assert minutes("day") == 20 and minutes("inputs") == 35
+    evening.took("day", 1100)
+    assert minutes("day") == 20
+    evening.took("day", 1500)
+    evening.took("day", 1300)
+    assert minutes("day") == 25
+
+
+def test_the_times_of_an_evening_are_kept(world):
+    world.plan(inputs=[{"code": 4, "minutes": 80}, {}], ask=[{"minutes": 2}])
+    assert world.run() == 0
+    kept = {step: one[LIST_DAY] / 60 for step, one in json.loads((world.work / "times.json").read_text()).items()}
+    assert kept == {"capture": 1, "minutes": 95, "register": 1, "flows": 5, "day": 8, "inputs": 28, "ask": 2, "list": 2, "again": 2}              # inputs that were refused were ended early and say nothing
+
+
 def test_an_hour_that_is_named_too_late_is_not_waited_for(world):
     world.plan(no_rows_until="2027-01-08T09:00:00+08:00")
     assert world.run() == 0 and world.status["state"] == "no list" and world.steps == QUIET[:7]
