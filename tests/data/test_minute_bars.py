@@ -558,3 +558,12 @@ def test_daily_rows_named_twice_are_refused_and_a_day_that_they_lack_is_missing(
     daily[daily["trade_date"] < "2024-03-08"].to_parquet(tmp_path / "short.parquet")
     assert run("days", *RANGE, "--out", tmp_path / "a", daily=("short.parquet",)) == 4
     assert json.loads((tmp_path / "a/intraday_manifest.json").read_text())["extra"]["range"]["missing"] == ["2024-03-08"]
+
+
+def test_a_stock_that_one_source_lacks_moves_the_market_of_the_others_and_fails_the_cover(week, tmp_path) -> None:
+    run, bars, _ = week
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+    assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json") == 4
+    said = _report(tmp_path / "said.json")
+    assert said["statistics that fail"] == ["comovement"] and said["comovement over the stocks of both"]["within"] == 1
+    assert said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and said["covered"]["other"]["2024-03-04"] == {"SH": 0.5, "SZ": 1.0}

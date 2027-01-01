@@ -529,3 +529,24 @@ def test_an_evening_of_a_day_without_trading_is_refused(tonight):
     with pytest.raises(SystemExit) as refused:
         tonight(_all_rows(), day="2024-10-12")
     assert refused.value.code == 2
+
+
+def test_an_answer_that_is_there_is_never_written_over(script, tmp_path):
+    script.store(tmp_path / "a.json.gz", [], "holders")
+    held = (tmp_path / "a.json.gz").read_bytes()
+    with pytest.raises(FileExistsError):
+        script.store(tmp_path / "a.json.gz", [_notice("2024-09-30")], "holders")
+    assert (tmp_path / "a.json.gz").read_bytes() == held and len(list(tmp_path.iterdir())) == 2          # and the calendar
+
+
+def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
+    asked = []
+
+    class Refusing:
+        def get_json(self, url, params=None):
+            asked.append(params)
+            return FetchOutcome(ok=False, endpoint=url, retry_class="RATE_LIMITED", error="HTTP 429")
+    monkeypatch.setattr(script, "HttpClient", lambda **how: Refusing())
+    assert script.evening(list(TABLES), EVENING, pd.Timestamp(LAST), tmp_path / "out") == 4 and len(asked) == 1
+    said = json.loads(next((tmp_path / "out").rglob("*_status_*.json")).read_text())
+    assert not any(one["published"] for one in said["tables"].values())
