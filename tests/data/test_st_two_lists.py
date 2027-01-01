@@ -104,8 +104,8 @@ def test_only_stocks_of_the_last_complete_read_are_carried():
 
 # --- the commands ----------------------------------------------------------------
 
-LEDGER = ("- **D-F11 两份当日名单（ENG_ST36）**", "     D-F5（…）、D-F6（用过后备时：去掉后备日）、\n     D-F10、D-F11。",
-          "  11. **第二结果**：D-F3、D-F6、D-F11 照上面")
+LEDGER = ("- **D-F11 两份当日名单（ENG_ST36；2027-01-02 决定）**：D-F6 逐条适用。", "  2. 第二结果：D-F3、D-F5（…）、D-F6（…）、D-F7、\n     D-F10、D-F11。",
+          "  11. **第二结果**：D-F3、D-F5、D-F6、D-F7、D-F11 照上面")
 
 
 class TwoLists(Market):
@@ -245,24 +245,46 @@ def test_it_is_refused_when_switched_off_untested_or_without_a_session(market):
     _refused(market, "already covers every session")
 
 
-def test_the_shipped_switch_is_off():
-    config = json.loads((Path(__file__).resolve().parents[2] / "configs/st_two_lists.json").read_text())
-    assert config == {"registration": "ENG_ST36", "enabled": False, "decision": ""}
+def test_the_shipped_switch_is_off_or_on_with_everything_that_the_job_asks_for():
+    names = importlib.import_module("u0_st_two_lists")
+    config = json.loads(names.CONFIG.read_text())
+    assert set(config) == {"registration", "enabled", "decision"} and config["registration"] == "ENG_ST36"
+    assert config["enabled"] in (True, False)
+    if config["enabled"]:
+        assert config["decision"].strip() and names.ledger_problems() == []
 
 
-@pytest.mark.parametrize("without", [0, 1, 2])
-def test_nothing_is_used_before_the_blinded_test_knows_what_to_do_with_it(market, without):
+@pytest.mark.parametrize(("without", "said"), [
+    (0, "it has no entry of its own"), (1, "1 of the 2 points that name the second results name it"),
+    (2, "1 of the 2 points that name the second results name it")])
+def test_nothing_is_used_before_the_blinded_test_knows_what_to_do_with_it(market, without, said):
     _two_days(market)
     market.ledger(*(line.replace("D-F11", "D-F12") if i == without else line for i, line in enumerate(LEDGER)))
-    _refused(market, "D-F11 is not in EXPERIMENT_LEDGER.md: "
-                     + ("its own entry", "the list of second results", "point 11")[without])
+    _refused(market, f"D-F11 in EXPERIMENT_LEDGER.md: {said}")
+    market.ledger(*(line for i, line in enumerate(LEDGER) if i != without))
+    _refused(market, "D-F11 in EXPERIMENT_LEDGER.md: ")
+    market.ledger(LEDGER[0].replace("2027-01-02", "项目所有者〈日期〉"), *LEDGER[1:])
+    _refused(market, "its entry still says 〈日期〉")
 
 
-def test_the_ledger_has_the_two_lists_that_must_name_the_rule():
-    """Their wording is what the check looks for; the entry itself is written when the owner decides."""
-    names = importlib.import_module("u0_st_two_lists")
-    text = names.LEDGER.read_text(encoding="utf-8")
-    assert text.count("D-F6（用过后备时") == 1 and text.count("11. **第二结果**") == 1
+@pytest.mark.parametrize("lines", [
+    ("- D-F11（ENG_ST36，改写过的标题）：……",
+     "  3. 各条的第二结果（D-F3、\n     D-F5、\n     D-F6、\n     D-F7、\n     D-F10、\n     D-F11）各算一次。", "  12. 第二结果见上：D-F5、D-F6、D-F7、D-F11。"),
+    (*LEDGER, "  - 首读一次建好 D-F3、D-F5、D-F6、D-F7 的持仓", "  4. D-F5 与 D-F6 的顺序")])
+def test_rewording_wrapping_or_renumbering_the_ledger_does_not_stop_the_prices(market, lines):
+    _two_days(market)
+    market.ledger(*lines)
+    assert market.publish() == 0
+
+
+def test_the_check_finds_the_two_points_of_the_ledger_as_it_is_written_today(market):
+    real = (Path(__file__).resolve().parents[2] / "docs/research/ledgers/EXPERIMENT_LEDGER.md").read_text(encoding="utf-8")
+    without = real.replace("D-F11", "D-F99")
+    market.ledger(without, LEDGER[0])
+    assert market.names.ledger_problems() == [
+        "D-F11 in EXPERIMENT_LEDGER.md: 0 of the 2 points that name the second results name it"]
+    market.ledger(without.replace("D-F7", "D-F7、D-F11"), LEDGER[0])
+    assert market.names.ledger_problems() == []
 
 
 def test_the_last_session_of_the_rule_is_the_31st_of_march(market, monkeypatch):

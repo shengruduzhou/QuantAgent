@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -159,12 +160,26 @@ def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
 
 
 def ledger_problems() -> list[str]:
-    """§6: what the blinded test does with these sessions is registered before the first one is used."""
-    lines = LEDGER.read_text(encoding="utf-8").splitlines()
-    places = {"its own entry": "D-F11 两份当日名单（ENG_ST36", "the list of second results": "D-F6（用过后备时", "point 11": "11. **第二结果**"}
-    after = {name: next((i for i, line in enumerate(lines) if text in line), None) for name, text in places.items()}
-    missing = [name for name, i in after.items() if i is None or "D-F11" not in " ".join(lines[i:i + 3])]
-    return [f"D-F11 is not in EXPERIMENT_LEDGER.md: {', '.join(missing)}"] if missing else []
+    """§6: what the blinded test does with these sessions is registered before the first one is used.
+
+    Looked for by code, not by wording: an entry that begins with D-F11, and D-F11 in every
+    numbered point that names the second results (those with D-F5, D-F6 and D-F7; there are two).
+    """
+    own, points, text = [], [], LEDGER.read_text(encoding="utf-8")
+    for item in re.split(r"\n(?=\s*(?:[-*]|\d+\.)\s|\s*(?:\n|#|$))", "\n" + text):
+        codes = set(re.findall(r"D-F\d+", item))
+        if re.match(r"\W*D-F11(?!\d)", item):
+            own.append(item)
+        elif re.match(r"\s*\d+\.\s", item) and {"D-F5", "D-F6", "D-F7"} <= codes:
+            points.append("D-F11" in codes)
+    problems = []
+    if not own:
+        problems.append("it has no entry of its own")
+    elif any("〈日期〉" in item for item in own):
+        problems.append("its entry still says 〈日期〉 for the day of the owner's decision")
+    if len(points) < 2 or not all(points):
+        problems.append(f"{sum(points)} of the {max(2, len(points))} points that name the second results name it")
+    return [f"D-F11 in EXPERIMENT_LEDGER.md: {'; '.join(problems)}"] if problems else []
 
 
 def _publish(facts: dict) -> None:
