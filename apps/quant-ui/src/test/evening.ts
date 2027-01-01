@@ -10,11 +10,11 @@ export const pair = (zh: string, en: string): { zh: string; en: string } => ({ z
 export const NO_ADVICE = pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
   "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners.");
 
-const STATUS: EveningList["status"] = { state: "listed", day: "2027-01-12", step: null, why: [], nextTry: null, nextListDay: "2027-01-19", at: "2027-01-12T23:00:00+08:00" };
+const STATUS: EveningList["status"] = { state: "listed", day: "2027-01-12", listDay: true, step: null, why: [], nextTry: null, nextListDay: "2027-01-19", at: "2027-01-12T23:00:00+08:00" };
 
 export function evening(over: Partial<EveningList> = {}, status: Partial<EveningList["status"]> = {}): EveningList {
   return {
-    state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], newest: { day: "2027-01-12", verdict: "list" }, nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
+    state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], newest: { day: "2027-01-12", verdict: "list", holds: true }, calendar: "ok", nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
     list: {
       day: "2027-01-12", before: "2027-01-05", lastTraining: "2025-08-22", scored: 3000, rows: [0, 1, 2, 3].map((at) => stock(at)),
       said: [NO_ADVICE, pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],

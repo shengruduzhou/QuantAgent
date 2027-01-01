@@ -342,7 +342,7 @@ def test_a_list_made_after_the_status_was_written_makes_it_stale(home: ApiSettin
     assert view(home, "2027-01-12T23:00")["status"]["state"] == "stale"
 
 
-@pytest.mark.parametrize("changes", [{"at": "2027-01-12T22:05:00"}, {"next try": "2027-01-13T07:00:00"}, {"why": "a" * 70000}, None], ids=["time", "next try", "huge", "deep"])
+@pytest.mark.parametrize("changes", [{"at": "2027-01-12T22:05:00"}, {"next try": "2027-01-13T07:00:00"}, {"padding": "a" * 70000}, None], ids=["time", "next try", "huge", "deep"])
 def test_a_status_without_zones_or_too_large_or_deep_is_torn(home: ApiSettings, changes: dict | None) -> None:
     path = books.status(home.runtime_root, "waiting", "2027-01-12")
     if changes is None:

@@ -516,6 +516,8 @@
 .vnext-shell .model-sign { display: inline-block; margin-right: var(--vnx-space-3); }
 
 /* What opens under a row of a list: it wraps with the pane and is not a figure of the row. */
+/* On a card the block stands where a name would: it is not one. */
+.vnext-shell .data-table > ul > li > .evening-parts { color: var(--vnx-text); font-weight: 400; }
 .vnext-shell .evening-parts { display: flex; flex-direction: column; gap: var(--vnx-space-2); max-width: 72ch; padding: var(--vnx-space-2) 0; white-space: normal; text-align: left; font-weight: 400; }
 .vnext-shell .evening-parts p, .vnext-shell .evening-meanings, .vnext-shell .evening-meanings dd { margin: 0; line-height: 1.6; }
 .vnext-shell .evening-meanings { display: flex; flex-direction: column; gap: var(--vnx-space-1); font-size: var(--vnx-text-small); }

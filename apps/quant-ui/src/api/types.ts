@@ -1000,11 +1000,13 @@ export interface ListedStock {
 export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "missing" | "torn" | "stale";
 
 export interface EveningList {
-  state: "none" | "listed" | "unreadable";
-  broken: "ledger" | "files" | null;
+  /** noResult: the registered test has no published result to show a list under, so the server sends nothing of any evening. */
+  state: "none" | "listed" | "unreadable" | "noResult";
+  broken: "ledger" | "hash" | "files" | null;
   /** The days that have a list, the newest first. */
   days: string[];
-  newest: { day: string; verdict: "list" | "kept" } | null;
+  /** holds: the files of that evening are those its record names. */
+  newest: { day: string; verdict: "list" | "kept"; holds: boolean } | null;
   list: null | {
     day: string;
     before: string | null;
@@ -1015,8 +1017,9 @@ export interface EveningList {
     scored: number | null;
     rows: ListedStock[];
   };
-  status: { state: EveningState; day: string | null; step: Sentence | null; why: Sentence[]; nextTry: string | null; nextListDay: string | null; at: string | null };
+  status: { state: EveningState; day: string | null; listDay: boolean; step: Sentence | null; why: Sentence[]; nextTry: string | null; nextListDay: string | null; at: string | null };
   nextListDay: string | null;
+  calendar: "ok" | "ends" | "unreadable";
   sourcePath: string;
 }
 

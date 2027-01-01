@@ -1,7 +1,7 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import type { Contribution, EveningList, Learner, ListedStock } from "../../api/types";
+import type { Contribution, EveningList, Learner, ListedStock, ModelResult } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { formatNumber } from "../../utils/format";
@@ -29,6 +29,7 @@ const GROUP_NAMES: Record<string, string> = {
   company: t("公司财报"), published: t("公开研究里的价量与风险指标"), intraday: t("日内成交"), flows: t("资金、持有人、公告"), own: t("自己的因子"),
   market: t("市场状态"), flags: t("哪些数缺了"), path: t("最近 60 天的价量走势"), same: t("对所有股票都一样的部分"),
 };
+const partsId = (symbol: string): string => `evening-parts-${symbol}`;
 const SIZES = { small: t("小"), middle: t("中"), large: t("大") };
 
 /** Its place among the scored stocks of that evening, as a share from the top. */
@@ -36,14 +37,23 @@ export const topShare = (rank: number): number => Math.max(1, Math.ceil(Math.rou
 const top = (rank: number): string => t("前 {0}%", String(topShare(rank)));
 const industryOf = (row: ListedStock): string => row.industry ?? t("没有记录");
 
-/** The verdict of the one registered test, from where the page of the model has it; nothing typed a second time. */
+/** Rule 4 of section 12 gives one sentence for each of the four verdicts; "cannot tell" and "closed" are published alike but for inconclusive. */
+const topSentence = ({ verdict, inconclusive }: Extract<ModelResult, { state: "published" }>): string | null =>
+  verdict === "PASS" ? t("开发期达到，尚未独立证实。")
+    : verdict === "EFFECTIVE" ? t("开发期大于零，未过的闸门如下，不是独立证实。")
+      : verdict !== "FAIL" ? null
+        : inconclusive ? t("不能说它跑赢，也不能说没有。") : t("没有跑赢的证据，只供看模型怎样排序。");
+
+/** The verdict of the one registered test, from where the page of the model has it; nothing typed a second time. The figures are the
+ * test's, whichever model made a list. */
 function Verdict(): JSX.Element {
   const answer = useModelResult();
   const result = answer.data?.data;
-  const unmet = result?.state === "published" ? result.conditions.filter(({ passed }) => passed !== true) : [];
+  const unmet = result?.state === "published" && result.verdict === "EFFECTIVE" ? result.conditions.filter(({ passed }) => passed !== true) : [];
+  const span = result?.state === "published" && result.start && result.end ? t("登记检验的结论（检验区间 {0} 至 {1}）", result.start, result.end) : t("登记检验的结论");
   return (
     <section className="atlas-surface" data-rail="warning" aria-labelledby="evening-verdict-title">
-      <header className="atlas-surface-header"><h2 id="evening-verdict-title">{t("这份名单出自的模型，检验结论")}</h2></header>
+      <header className="atlas-surface-header"><h2 id="evening-verdict-title">{span}</h2></header>
       <div className="atlas-surface-body">
         {answer.error ? <p><strong>{t("读不到检验结论。")}</strong></p>
           : answer.data === undefined ? <p>{t("正在读取。")}</p>
@@ -53,7 +63,7 @@ function Verdict(): JSX.Element {
                   <>
                     <p><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}
                       {t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}）。", moreOrLess(result.excess.point), points(result.excess.low), points(result.excess.high))}</p>
-                    {result.verdict === "EFFECTIVE" ? <p><strong>{t("开发期大于零，未过的闸门如下，不是独立证实。")}</strong></p> : null}
+                    <p><strong>{topSentence(result)}</strong></p>
                     {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
                     {doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
                   </>
@@ -112,7 +122,7 @@ function Contributions({ day, row }: { day: string; row: ListedStock }): JSX.Ele
     return hit ? `${hit.contribution > 0 ? "+" : ""}${formatNumber(hit.contribution, 4)}` : "—";
   };
   return (
-    <div className="evening-parts">
+    <div className="evening-parts" id={partsId(row.symbol)}>
       <p><strong>{t("{0} 的分数从哪里来（各组输入对每种方法的贡献）", row.name ?? row.symbol)}</strong></p>
       <DataTable
         label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id}
@@ -172,8 +182,9 @@ function Stocks({ list }: { list: Listed }): JSX.Element {
                   <>
                     <Link className="ops-link" to={`/stock-replay?symbol=${row.symbol}`}>{row.name ?? row.symbol}</Link>
                     <small>{row.symbol}</small>
-                    <button type="button" className="atlas-action" aria-expanded={open === row.symbol} aria-label={t("{0} 的分数构成", row.name ?? row.symbol)}
-                      onClick={() => setOpen(open === row.symbol ? null : row.symbol)}>{open === row.symbol ? t("收起") : t("分数构成")}</button>
+                    <button type="button" className="atlas-action" aria-expanded={open === row.symbol} aria-controls={open === row.symbol ? partsId(row.symbol) : undefined}
+                      aria-label={open === row.symbol ? t("收起分数构成：{0}", row.name ?? row.symbol) : t("分数构成：{0}", row.name ?? row.symbol)}
+                      onClick={() => setOpen(open === row.symbol ? null : row.symbol)}>{open === row.symbol ? t("收起分数构成") : t("分数构成")}</button>
                   </>
                 ),
               },
@@ -205,7 +216,7 @@ export function EveningListView(): JSX.Element {
   const latest = (): void => setSearch({ view: "list" });
   return (
     <div className="atlas-stack">
-      <Verdict />
+      {data?.state === "noResult" ? null : <Verdict />}
       {answer.error ? (
         <>
           <StateView state="error" title={day ? t("读不到 {0} 的名单", day) : t("读不到晚间名单")} detail={answer.error.message} />
@@ -213,9 +224,9 @@ export function EveningListView(): JSX.Element {
         </>
       ) : !data ? <StateView state="loading" /> : (
         <>
-          {data.days.length > 1 ? (
+          {data.days.length > 1 || day && data.broken ? (
             <Field label={t("看哪一天的名单")}>{(control) => (
-              <select {...control} value={data.list?.day ?? ""} onChange={(event) => setSearch(event.target.value === data.days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
+              <select {...control} value={day ?? data.list?.day ?? data.days[0]} onChange={(event) => setSearch(event.target.value === data.days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
                 {data.days.map((one) => <option key={one} value={one}>{one}</option>)}
               </select>
             )}</Field>
