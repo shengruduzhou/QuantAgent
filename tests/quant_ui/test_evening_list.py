@@ -247,9 +247,12 @@ def column(name: str, value, row: int = 0):
     {"change": column("rank_ridge", -0.51)},
     {"change": column("symbol", books.symbol(1))},
     {"change": column("score", float("nan"))},
-    {"change": column("industry", "SW2021:银行")},
-    {"change": column("industry", "480301")},
-], ids=["another day", "another verdict", "row count", "rank above", "rank below", "a stock twice", "not finite", "industry with its system", "industry of another code"])
+    {"change": column("industry", "银行")},
+    {"change": column("industry", "801780")},
+    {"change": column("industry", "SW2014:银行")},
+    {"change": column("industry", "SW2021:化工")},
+    {"change": column("industry", None)},
+], ids=["another day", "another verdict", "row count", "rank above", "rank below", "a stock twice", "not finite", "industry without its system", "a code", "another system", "no name of that system", "no text"])
 def test_a_file_that_is_not_as_it_should_be_gives_no_row_and_says_what_is_wrong(home: ApiSettings, hook: dict) -> None:
     books.evening(home.runtime_root, "2027-01-05", **hook)
     unchanged(view(home, "2027-01-06T12:00"))

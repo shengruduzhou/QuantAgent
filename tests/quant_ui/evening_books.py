@@ -45,7 +45,7 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
             "symbol": [symbol(i) for i in at], "score": [0.4 - 0.05 * i for i in at], "place": [i + 1 for i in at],
             "rank_ridge": [0.49 - 0.1 * i for i in at], "rank_trees": [0.3] * names, "rank_small": [-0.2] * names, "rank_gru": [0.5] + [0.0] * (names - 1),
             "on_the_last_list": [before is not None and i % 2 == 0 for i in at],
-            "industry": ["801780" if i % 3 else "801080" for i in at], "size_third": [("small", "middle", "large")[i % 3] for i in at],
+            "industry": ["SW2021:银行" if i % 3 else "SW2021:电子" for i in at], "size_third": [("small", "middle", "large")[i % 3] for i in at],
             # a column the page must never pass on
             "close_price": [12.34] * names,
         })

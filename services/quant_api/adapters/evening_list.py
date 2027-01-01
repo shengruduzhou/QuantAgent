@@ -44,14 +44,13 @@ SIZES = ("small", "middle", "large")
 #: The groups of inputs as the contributions name them, and the ids the page words.
 GROUPS = {"甲": "company", "乙": "published", "丙": "intraday", "丁": "flows", "戊": "own", "己": "market", "标志": "flags",
           "the price path of sixty days": "path", "the same for every stock": "same"}
-#: The Shenwan level-1 industries by the six digits of their index, as the list writes them.
-INDUSTRIES = {
-    "801010": "农林牧渔", "801030": "基础化工", "801040": "钢铁", "801050": "有色金属", "801080": "电子", "801110": "家用电器", "801120": "食品饮料",
-    "801130": "纺织服饰", "801140": "轻工制造", "801150": "医药生物", "801160": "公用事业", "801170": "交通运输", "801180": "房地产", "801200": "商贸零售",
-    "801210": "社会服务", "801230": "综合", "801710": "建筑材料", "801720": "建筑装饰", "801730": "电力设备", "801740": "国防军工", "801750": "计算机",
-    "801760": "传媒", "801770": "通信", "801780": "银行", "801790": "非银金融", "801880": "汽车", "801890": "机械设备", "801950": "煤炭",
-    "801960": "石油石化", "801970": "环保", "801980": "美容护理",
-}
+#: The Shenwan level-1 industries of the classification of 2021. The list writes one with its system in front, and an empty text for none.
+SYSTEM = "SW2021:"
+INDUSTRIES = (
+    "农林牧渔", "基础化工", "钢铁", "有色金属", "电子", "家用电器", "食品饮料", "纺织服饰", "轻工制造", "医药生物", "公用事业", "交通运输", "房地产", "商贸零售",
+    "社会服务", "综合", "建筑材料", "建筑装饰", "电力设备", "国防军工", "计算机", "传媒", "通信", "银行", "非银金融", "汽车", "机械设备", "煤炭", "石油石化", "环保",
+    "美容护理",
+)
 #: Nothing known of what the scheduled command is doing.
 NO_STATUS = {"state": "missing", "day": None, "listDay": False, "step": None, "why": [], "nextTry": None, "nextListDay": None, "at": None}
 
@@ -171,12 +170,12 @@ class EveningListAdapter:
             if any(not -0.5 <= rank <= 0.5 for rank in ranks.values()):
                 raise Unreadable("a rank outside -0.5 to 0.5")
             symbol, industry, size = str(one["symbol"]), one["industry"], one["size_third"]
-            empty = industry is None or industry == "" or (isinstance(industry, float) and math.isnan(industry))
-            if not (empty or (isinstance(industry, str) and industry in INDUSTRIES)):
-                raise Unreadable(f"an industry that is no code of the classification: {industry!r}")
+            name = industry.removeprefix(SYSTEM) if isinstance(industry, str) and industry.startswith(SYSTEM) else None
+            if not (industry == "" or name in INDUSTRIES):
+                raise Unreadable(f"an industry that is none of the classification: {industry!r}")
             rows.append({
                 "symbol": symbol, "name": self._securities.name(symbol),
-                "industry": None if empty else INDUSTRIES[industry], "sizeThird": size if size in SIZES else None,
+                "industry": name, "sizeThird": size if size in SIZES else None,
                 "place": int(_number(one["place"])), "score": _number(one["score"]), "ranks": ranks,
                 "isNew": not bool(one["on_the_last_list"]),
             })
