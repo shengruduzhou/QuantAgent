@@ -398,7 +398,7 @@ def base_flows(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> 
 
 def base_minutes(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> None:
     raw, end, parts, held, lost = folder.raw, folder.raw.end, [], [], []
-    daily = [raw.path("panel"), *(Path(f["path"]) for f in folder.more["panel"]["files"])]
+    daily = [Path(f["path"]) for f in folder.more["panel"]["files"]]
     with folder.timed("intraday"):
         begin = raw.sessions[raw.sessions > end][0]
         for n, (source, place, last) in enumerate(src.minutes):
@@ -796,9 +796,11 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, named: dict, day:
     with folder.timed("intraday"):
         place = args.minutes or raw.data / "u0/minute_1m/live"
         work = folder.at / "_minutes"
-        daily = [p for p in (raw.path("bars"), *raw.rest("bars"), folder.at / "bars.parquet")]
+        five = raw.sessions[raw.sessions <= day][-5:]
+        daily = folder.at / "_daily.parquet"
+        pd.concat([*(session_rows(raw, "bars", d)[BARS] for d in five[:-1]), pd.read_parquet(folder.at / "bars.parquet", columns=BARS)], ignore_index=True).to_parquet(daily, index=False)
         captures = sorted(p for p in place.iterdir() if p.is_dir())[-3:]
-        present(src, "u0_minute_bars.py", "days", "--source", "capture", *(x for c in captures for x in ("--raw", c)), "--data", raw.data, *(x for d in daily for x in ("--daily", d)), "--evening", day.date(), "--out", work, *reason(raw, day), allowed=(0, 4))
+        present(src, "u0_minute_bars.py", "days", "--source", "capture", *(x for c in captures for x in ("--raw", c)), "--data", raw.data, "--daily", daily, "--evening", day.date(), "--out", work, "--workers", args.workers, *reason(raw, day), allowed=(0, 4))
         said = json.loads((work / "intraday_manifest.json").read_text())["extra"]["evening"]
         rows = pd.read_parquet(work / "intraday.parquet")
         keys = list(TABLES["intraday"].keys)
@@ -807,6 +809,7 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, named: dict, day:
         before = pd.Timestamp(named["intraday"]["fetched up to"])
         reached = before if str(day.date()) in said["missing"] or before < raw.sessions[raw.sessions < pd.Timestamp(said["sessions"][0])][-1] else day
         folder.add("intraday", fresh, reached, files["intraday"], **{"evening": said, "in the table already": had})
+        daily.unlink()
         shutil.rmtree(work)
 
 
