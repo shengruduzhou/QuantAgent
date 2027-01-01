@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -121,7 +123,7 @@ def test_a_status_that_is_torn_is_said_to_be_so(home: ApiSettings, text: str) ->
     ("stopped", "2027-01-12", "2027-01-13T12:00", "stopped"),
 ])
 def test_a_status_older_than_what_has_happened_since_is_not_believed(home: ApiSettings, said: str, day: str, now: str, shown: str) -> None:
-    books.status(home.runtime_root, said, day)
+    books.status(home.runtime_root, said, day, at=f"{now}:00+08:00")              # written just now
     assert view(home, now)["status"]["state"] == shown
 
 
@@ -129,7 +131,7 @@ def test_a_status_older_than_the_newest_list_is_stale_and_an_evening_going_on_is
     books.status(home.runtime_root, "waiting", "2027-01-06")
     books.evening(home.runtime_root, "2027-01-12")
     assert view(home)["status"]["state"] == "stale"
-    books.status(home.runtime_root, "refused for now", "2027-01-19", next_try="2027-01-20T07:00:00+08:00", why=[MARK])
+    books.status(home.runtime_root, "refused for now", "2027-01-19", next_try="2027-01-20T07:00:00+08:00", why=[MARK], at="2027-01-20T00:58:00+08:00")
     found = view(home, "2027-01-20T01:00")
     assert (found["nextListDay"], found["status"]["nextTry"], found["status"]["why"]) == ("2027-01-19", "2027-01-20T07:00:00+08:00", [MARK])
 
@@ -138,7 +140,7 @@ def test_contributions_are_of_one_listed_stock_and_of_files_that_hold(home: ApiS
     folder = books.evening(home.runtime_root, "2027-01-05")
     one = adapter(home)
     rows = one.contributions("2027-01-05", books.symbol(1))
-    assert len(rows) == 3 * 7 + 1 and {row["learner"] for row in rows} == set(books.LEARNERS) and set(rows[0]) == {"learner", "groupId", "contribution"}
+    assert len(rows) == 3 * 7 + 2 and {row["learner"] for row in rows} == set(books.LEARNERS) and set(rows[0]) == {"learner", "groupId", "contribution"}
     for day, name in (("2027-01-05", books.symbol(99)), ("2027-01-12", books.symbol(1))):
         with pytest.raises(KeyError):
             one.contributions(day, name)
@@ -332,10 +334,10 @@ def test_a_calendar_that_cannot_be_read_is_not_one_that_ends(home: ApiSettings) 
 
 
 def test_the_status_says_whether_its_day_is_a_list_day(home: ApiSettings) -> None:
-    books.status(home.runtime_root, "collecting", "2027-01-08")
+    books.status(home.runtime_root, "collecting", "2027-01-08", at="2027-01-08T22:58:00+08:00")
     found = view(home, "2027-01-08T23:00")
     assert (found["status"]["listDay"], found["nextListDay"]) == (False, "2027-01-12")
-    books.status(home.runtime_root, "collecting", "2027-01-12")
+    books.status(home.runtime_root, "collecting", "2027-01-12", at="2027-01-12T22:58:00+08:00")
     assert view(home, "2027-01-12T23:00")["status"]["listDay"] is True
 
 
@@ -345,7 +347,7 @@ def test_a_list_made_after_the_status_was_written_makes_it_stale(home: ApiSettin
     assert view(home, "2027-01-12T23:00")["status"]["state"] == "stale"
 
 
-@pytest.mark.parametrize("changes", [{"at": "2027-01-12T22:05:00"}, {"next try": "2027-01-13T07:00:00"}, {"padding": "a" * 70000}, None], ids=["time", "next try", "huge", "deep"])
+@pytest.mark.parametrize("changes", [{"at": "2027-01-12T22:05:00"}, {"next try": "2027-01-13T07:00:00"}, {"padding": "a" * (4 * 1024 * 1024)}, None], ids=["time", "next try", "huge", "deep"])
 def test_a_status_without_zones_or_too_large_or_deep_is_torn(home: ApiSettings, changes: dict | None) -> None:
     path = books.status(home.runtime_root, "waiting", "2027-01-12")
     if changes is None:
@@ -359,3 +361,87 @@ def test_unreadable_is_not_answered_as_ready(home: ApiSettings, monkeypatch: pyt
     monkeypatch.setattr("services.quant_api.services.container.published_result", lambda _backtests: PUBLISHED)
     (books.evening(home.runtime_root, "2027-01-05") / "list.json").write_text("{}")
     assert TestClient(create_app(home)).get("/api/factors/evening-list").json()["status"] == "partial"
+
+
+@pytest.mark.parametrize("said, at_time, shown", [
+    ("collecting", "2027-01-12T22:46:00+08:00", "collecting"),
+    ("collecting", "2027-01-12T22:44:00+08:00", "halted"),      # the command says every five minutes that it is at work
+    ("refused for now", "2027-01-12T22:00:00+08:00", "halted"),
+    ("no list", "2027-01-12T18:00:00+08:00", "noList"),         # it has ended: nothing is awaited of it
+    ("stopped", "2027-01-12T18:00:00+08:00", "stopped"),
+])
+def test_a_command_that_has_not_said_anything_for_a_quarter_of_an_hour_is_not_at_work(home: ApiSettings, said: str, at_time: str, shown: str) -> None:
+    books.status(home.runtime_root, said, "2027-01-12", at=at_time)
+    found = view(home, "2027-01-12T23:00")["status"]
+    assert (found["state"], found["at"], found["listDay"]) == (shown, at_time, True)
+
+
+def test_a_refusal_that_names_thousands_of_stocks_is_read(home: ApiSettings) -> None:
+    long = books.pair("、".join(f"{n:06d}.SH" for n in range(3100)), "x")
+    books.status(home.runtime_root, "no list", "2027-01-12", why=[long])
+    assert view(home, "2027-01-12T23:00")["status"]["why"] == [long]
+
+
+def test_a_void_evening_gives_no_stock_and_the_last_list_that_is_not_void(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
+    why = books.pair("两遍不同。", "Two computations differ.")
+    books.void(home.runtime_root, "2027-01-12", why)
+    for day in (None, "2027-01-12"):
+        found = view(home, day=day)
+        assert (found["state"], found["days"], found["void"], found["voided"]) == ("listed", ["2027-01-05"], ["2027-01-12"], {"day": "2027-01-12", "why": why})
+        assert found["list"]["day"] == "2027-01-05" and found["newest"]["verdict"] == "void" and found["nextListDay"] == "2027-01-19"
+    assert view(home, day="2027-01-05")["voided"] is None
+    one = adapter(home)
+    assert one.contributions("2027-01-05", books.symbol(1))
+    with pytest.raises(KeyError):
+        one.contributions("2027-01-12", books.symbol(1))
+
+
+def test_a_void_first_list_leaves_no_row_at_all(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.void(home.runtime_root, "2027-01-05")
+    found = view(home, "2027-01-06T12:00")
+    assert (found["state"], found["list"], found["days"], found["voided"]["day"]) == ("none", None, [], "2027-01-05")
+
+
+@pytest.mark.parametrize("damage", ["no list before", "a list after", "no reason"])
+def test_a_void_line_that_does_not_fit_is_broken_records(home: ApiSettings, damage: str) -> None:
+    from quantagent.research.trial_ledger import TrialLedger
+
+    if damage != "no list before":
+        books.evening(home.runtime_root, "2027-01-05")
+    if damage == "no reason":
+        TrialLedger(home.runtime_root / "paper/hybrid_evening/ledger.jsonl").record_trial(
+            "hybrid_evening_lists", "hybrid_evening_lists:2027-01-05", "test", "c0ffee", "config", {"signal": "2027-01-05"}, {}, "VOID", trials=0)
+    else:
+        books.void(home.runtime_root, "2027-01-05")
+    if damage == "a list after":
+        TrialLedger(home.runtime_root / "paper/hybrid_evening/ledger.jsonl").record_trial(
+            "hybrid_evening_lists", "hybrid_evening_lists:2027-01-05", "test", "c0ffee", "config", {"signal": "2027-01-05"}, {"sha256": {}}, "LIST", trials=0)
+    assert view(home, "2027-01-06T12:00")["broken"] == "ledger"
+
+
+def test_contributions_of_an_evening_that_is_not_finished_are_refused(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", unfinished=True)
+    with pytest.raises(KeyError):
+        adapter(home).contributions("2027-01-05", books.symbol(1))
+
+
+def test_a_size_that_is_none_of_the_thirds_is_passed_on_as_not_known(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", change=lambda table: table.assign(size_third=["huge", None, "", "small", "middle", "large"]))
+    assert [row["sizeThird"] for row in view(home, "2027-01-06T12:00")["list"]["rows"]] == [None, None, None, "small", "middle", "large"]
+
+
+def test_the_names_of_learners_and_groups_are_those_of_the_program() -> None:
+    """Skipped while the evening's program is not in this checkout."""
+    program = pytest.importorskip("quantagent.research.hybrid_evening")
+    from quantagent.research import hybrid_model
+    from services.quant_api.adapters import evening_list
+
+    assert set(evening_list.GROUPS) == {*program.GROUPS, program.PATH, program.SAME}
+    assert evening_list.LEARNERS == hybrid_model.LEARNERS
+    page = (Path(__file__).parents[2] / "apps/quant-ui/src/vnext/factors/EveningList.tsx").read_text(encoding="utf-8")
+    names = re.search(r"const GROUP_NAMES[^{]*\{(.*?)\n\};", page, re.S).group(1)
+    assert set(re.findall(r"(\w+): t\(", names)) == set(evening_list.GROUPS.values())
+    assert re.findall(r'\{ id: "(\w+)"', page.split("const LEARNERS")[1].split("];")[0]) == list(hybrid_model.LEARNERS)

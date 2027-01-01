@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -28,10 +28,15 @@ from services.quant_api.config import ApiSettings
 FOLDER = Path("paper/hybrid_evening")
 FAMILY = "hybrid_evening_lists"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
+#: A later line of an evening with a list: the second computation gave other bits, so the evening is void ("不同即作废"). Its metrics
+#: hold ``why``, a sentence in two languages.
+VOID = "VOID"
 #: The published words for the four verdicts of rule 4 (reached, effective, and "cannot tell" or closed, which are told apart by "inconclusive").
 SHOWN = ("PASS", "EFFECTIVE", "FAIL")
-#: ``status.json`` is a few lines; anything longer is not it.
-STATUS_BYTES = 64 * 1024
+#: ``status.json`` is a few sentences, but a refusal may name thousands of stocks; anything longer is not it.
+STATUS_BYTES = 4 * 1024 * 1024
+#: The command renews ``at`` every four to five minutes while it works or waits; after this it is not at work any more.
+HEARTBEAT = timedelta(minutes=15)
 #: Lists are made on every fifth session counted from this one, the study's first signal day.
 FIRST_SIGNAL_DAY, EVERY = date(2019, 1, 8), 5
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -126,18 +131,25 @@ class EveningListAdapter:
         try:
             lists = self._folder / "lists"
             folders = {path.name for path in lists.iterdir() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.name)} if lists.exists() else set()
-            found = []
+            found: dict[str, dict[str, Any]] = {}
             for row in TrialLedger(self._folder / "ledger.jsonl").read(FAMILY):
                 day, verdict = _day(row["window"]["signal"]), row["verdict"]
+                if day in found and found[day]["void"]:
+                    raise Broken(f"an entry after the evening of {day} was made void")
+                if verdict == VOID:
+                    if day not in found or found[day]["verdict"] != MADE:
+                        raise Broken(f"an evening made void that has no list: {day}")
+                    found[day]["void"] = _pair(row["metrics"]["why"])
+                    continue
                 if verdict not in (MADE, KEPT) or not isinstance(row["metrics"]["sha256"], dict):
                     raise Broken(f"an entry the page does not know: {verdict}")
                 unfinished = not (lists / day).is_dir() and (lists / f".{day}.unfinished").is_dir()
-                found.append({"day": day, "verdict": verdict, "sha256": row["metrics"]["sha256"], "unfinished": unfinished})
+                found[day] = {"day": day, "verdict": verdict, "sha256": row["metrics"]["sha256"], "unfinished": unfinished, "void": None}
         except Exception as exc:  # whatever is wrong with the record, no evening is believed
             raise Broken(f"the ledger: {exc}") from exc
-        if without := folders - {entry["day"] for entry in found}:
+        if without := folders - set(found):
             raise Broken(f"an evening without its line in the ledger: {sorted(without)[0]}")
-        return found
+        return list(found.values())
 
     def _evening(self, entry: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
         """The folder of an evening whose files are, now, exactly those the ledger names, and what its list.json says."""
@@ -243,14 +255,15 @@ class EveningListAdapter:
         unfinished = status["state"] in ("collecting", "refused") and self._over(day, sessions, now)
         if passed or unfinished or (newest is not None and newest > status["day"]):
             return {**NO_STATUS, "state": "stale", "day": status["day"], "at": status["at"]}
-        return {**status, "listDay": day in days}
+        halted = status["state"] in ("collecting", "refused") and now - datetime.fromisoformat(status["at"]) > HEARTBEAT
+        return {**status, "state": "halted" if halted else status["state"], "listDay": day in days}
 
     # -- what the page asks for ------------------------------------------------------------------------------
 
     def view(self, day: str | None = None, now: datetime | None = None) -> dict[str, Any]:
         """The list of a day, or the newest one, with what became of the evenings since."""
         now = now or datetime.now(CHINA)
-        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None,
+        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None, "void": [], "voided": None,
                                   "status": dict(NO_STATUS), "nextListDay": None, "calendar": "ok", "sourcePath": f"runtime/{FOLDER.as_posix()}"}
         if not self._may_show():
             return answer | {"state": "noResult"}
@@ -263,19 +276,27 @@ class EveningListAdapter:
         except Broken as exc:
             return answer | {"state": "unreadable", "broken": exc.kind, "wrong": str(exc)}
         entries = [entry for entry in entries if not entry["unfinished"]]
-        listed = {entry["day"]: entry for entry in entries if entry["verdict"] == MADE}
-        answer["days"] = sorted(listed, reverse=True)
-        if day is not None and day not in listed:
+        listed = {entry["day"]: entry for entry in entries if entry["verdict"] == MADE and not entry["void"]}
+        void = {entry["day"]: entry["void"] for entry in entries if entry["void"]}
+        answer["days"], answer["void"] = sorted(listed, reverse=True), sorted(void, reverse=True)
+        if day is not None and day not in listed and day not in void:
             raise KeyError(day)
         newest = entries[-1] if entries else None
         if newest:
-            answer["newest"] = {"day": newest["day"], "verdict": "list" if newest["verdict"] == MADE else "kept", "holds": True}
+            answer["newest"] = {"day": newest["day"], "verdict": "void" if newest["void"] else "list" if newest["verdict"] == MADE else "kept", "holds": True}
             if newest["verdict"] == KEPT:
                 try:
                     self._evening(newest)
                 except Unreadable as exc:
                     answer["newest"]["holds"], answer["wrong"] = False, str(exc)
-        if shown := day or (answer["days"][0] if listed else None):
+        # of a void evening not one stock: what is shown in its place is the last list before it that is not void
+        gone = day if day in void else newest["day"] if day is None and newest and newest["void"] else None
+        if gone:
+            answer["voided"] = {"day": gone, "why": void[gone]}
+            shown = next((one for one in answer["days"] if one < gone), None)
+        else:
+            shown = day or (answer["days"][0] if listed else None)
+        if shown:
             try:
                 answer |= {"state": "listed", "list": self._list(listed[shown])}
             except Unreadable as exc:
@@ -293,7 +314,7 @@ class EveningListAdapter:
         """What the groups of inputs gave each learner for one stock of the list of that day."""
         if not self._may_show():
             raise NoResult("no published result that a list may be shown under")
-        entry = next((one for one in self._entries() if one["day"] == day and one["verdict"] == MADE and not one["unfinished"]), None)
+        entry = next((one for one in self._entries() if one["day"] == day and one["verdict"] == MADE and not one["unfinished"] and not one["void"]), None)
         if entry is None:
             raise KeyError(day)
         if symbol not in {row["symbol"] for row in self._list(entry)["rows"]}:

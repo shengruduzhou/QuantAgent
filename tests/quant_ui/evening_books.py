@@ -19,7 +19,7 @@ def pair(zh: str, en: str) -> dict:
 
 
 SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade."),
-        pair("模型只学到 2025-08-22，离今晚 330 个交易日。", "The model learned up to 2025-08-22, 330 sessions before tonight.")]
+        pair("模型只学到 2025-08-22，离这份名单的晚上 330 个交易日。", "The model learned up to 2025-08-22, 330 sessions before the evening of this list.")]
 
 
 def calendar(runtime: Path) -> None:
@@ -54,6 +54,7 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
         table[["symbol", "score"]].to_parquet(folder / "scores.parquet", index=False)
         parts = pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}
                       for i in at for learner in LEARNERS[:3] for group in GROUPS]
+                     + [{"symbol": symbol(i), "learner": "trees", "group": "the same for every stock", "contribution": 0.003} for i in at]
                      + [{"symbol": symbol(i), "learner": "gru", "group": "the price path of sixty days", "contribution": -0.002} for i in at])
         (change_parts(parts) if change_parts else parts).to_parquet(folder / "contributions.parquet", index=False)
     said = {
@@ -64,6 +65,13 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
     TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
                                                     {"sha256": {p.name: hash_file(p) for p in sorted(folder.glob("*"))}}, verdict, trials=0)
     return folder
+
+
+def void(runtime: Path, day: str, why: dict | None = None) -> None:
+    """The line by which the program makes an evening with a list void: its second computation gave other bits. The form is here alone."""
+    TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl").record_trial(
+        "hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
+        {"why": why or pair("第二遍算出的分数与第一遍不同。", "The second computation gave other scores than the first.")}, "VOID", trials=0)
 
 
 def status(runtime: Path, state: str, day: str, *, at: str | None = None, why=(), step=None, next_try: str | None = None, next_day: str | None = None) -> Path:
