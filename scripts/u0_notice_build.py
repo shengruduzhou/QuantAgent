@@ -150,7 +150,8 @@ def cmd_build(args) -> None:
                 "names_sha256": ni.file_sha256(args.names) if args.names.exists() else None,
                 "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())}, "relation_tab": relation,
                 "warnings": ["index of notices only, no documents",
-                             "time_known is false for 00:00, 06:00-07:00 and 23:59:59 stamps"]}
+                             "time_known is false for first-minute (00:00:00-00:00:59), 06:00-07:00 and "
+                             "23:59:59 stamps"]}
     (out / "notices.manifest.json").write_text(json.dumps(manifest, indent=1))
     print(json.dumps({"rows": rows, "windows": len(records), "missing": len(missing), "verdict": verdict,
                       "status": status, "sha256": manifest["content_sha256"]}, indent=1))

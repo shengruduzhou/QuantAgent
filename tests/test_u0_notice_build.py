@@ -72,6 +72,14 @@ def test_table_columns_and_times(built):
     assert dict(stats["uploaded_before_session"]) == {"judged": 1, "below": 1}
 
 
+def test_every_stamp_of_the_first_minute_is_no_time_of_day():
+    day = "2013-05-06 "
+    unknown = ["00:00:00", "00:00:01", "00:00:33", "00:00:59", "06:00:00", "06:59:59", "23:59:59"]
+    known = ["00:01:00", "00:38:30", "05:59:59", "07:00:00", "23:59:58"]
+    got = ni.time_known(pd.Series(pd.to_datetime([day + t for t in unknown + known])))
+    assert list(got) == [False] * len(unknown) + [True] * len(known)
+
+
 def test_an_org_that_leads_to_two_companies_is_not_guessed():
     master = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ"], "code": ["000001", "000002"],
                            "bse_legacy_code": [None, "830000.BJ"]})

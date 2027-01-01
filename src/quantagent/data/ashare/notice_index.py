@@ -1,12 +1,18 @@
 """The table of all company notices on cninfo, built from the raw windows, and its gates.
 
 Times. ``published_at`` is the site's stamp in Beijing time. Its day is the day the
-site's own date filter and the document's folder use. A stamp of 00:00:00 carries no
-time of day; the morning stamps 06:00-07:00 are batch stamps whose documents were
-uploaded before (by the order of the notice numbers); 23:59:59 is a filler. Those three
-are ``time_known = False`` and ``available_at`` is the end of the dated day. The rule is
-fixed here, not measured from the data being built, so a longer download changes no
-earlier row.
+site's own date filter and the document's folder use. A stamp in the first minute of the
+day (00:00:00 to 00:00:59) carries no time of day: besides 00:00:00, Shanghai filled
+111,861 notices of 2012-2018 with 00:00:01, 00:00:02, 00:00:32 and the like. The morning
+stamps 06:00-07:00 are batch stamps whose documents were uploaded before (by the order of
+the notice numbers); 23:59:59 is a filler. Those three are ``time_known = False`` and
+``available_at`` is the end of the dated day. The rule is fixed here, not measured from
+the data being built, so a longer download changes no earlier row.
+
+Stamps from 00:01 to 06:00 stay times: 17 in the 7.2 million notices (looked at
+2027-01-01 on the table built as v1), no second shared by more than five, and the 15 that
+can be judged have a notice number below the first of their own day's session, so a
+reader of that time gets nothing that was not yet on the site.
 
 Every row comes from one raw answer and three fixed reference tables (security master,
 the site's company list, the filing index for company ids), so the table of a window
@@ -145,7 +151,7 @@ def clean_title(title) -> str:
 
 def time_known(published: pd.Series) -> pd.Series:
     seconds = (published - published.dt.normalize()).dt.total_seconds()
-    filler = seconds.eq(0) | seconds.eq(86399) | ((seconds >= 6 * 3600) & (seconds < 7 * 3600))
+    filler = (seconds < 60) | seconds.eq(86399) | ((seconds >= 6 * 3600) & (seconds < 7 * 3600))
     return ~filler
 
 
