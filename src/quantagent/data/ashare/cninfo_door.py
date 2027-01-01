@@ -12,7 +12,8 @@ goes through ``ask``:
 * a refusal also leaves ``fundamentals/_raw/HOST_REFUSED.json``. While that file is there the door stays closed for
   everything but the morning chain, whatever the day: a person looks at it and removes it.
 
-    python -m quantagent.data.ashare.cninfo_door status
+    python -m quantagent.data.ashare.cninfo_door status | open
+    python -m quantagent.data.ashare.cninfo_door close --reason "HTTP 555 since 2026-12-30"
     python -m quantagent.data.ashare.cninfo_door allow --requests 9000 --reason "the annual reports of April"
 
 ``allow`` raises today's limit for the others and writes the reason down; it does not open the door after a refusal.
@@ -135,7 +136,7 @@ def _closed(state: dict, who: str, now: float) -> NotNow | None:
                           "is over; ask again after that", refused=False)
     if who == "other" and (known := refusal(marker())):
         return NotNow(f"cninfo refused this machine at {known.get('at')} ({known.get('reason')}); only the morning chain asks it until "
-                      f"{marker()} has been looked at and removed by hand", refused=True)
+                      f"{marker()} has been looked at and removed by hand: python -m quantagent.data.ashare.cninfo_door open", refused=True)
     counted = state["days"].get(day, {"morning": 0, "other": 0})
     limit = _limit(state, who, now)
     if counted[who] >= limit:
@@ -244,16 +245,39 @@ def allow(number: int, reason: str) -> None:
         _today(state, now)["allowed"].setdefault("reasons", []).append(f"{_when(now)} {number}: {reason.strip()}")
 
 
+def close(reason: str) -> None:
+    """Leave the marker by hand: only the morning chain asks until somebody runs ``open``."""
+    if not reason.strip():
+        raise SystemExit("closing needs a reason")
+    if refusal(marker()):
+        print("it was closed already; the older marker stays", file=sys.stderr)
+        return
+    marker().parent.mkdir(parents=True, exist_ok=True)
+    record_refusal(marker(), reason.strip())
+
+
+def reopen() -> None:
+    """Remove the marker; it is printed, and nothing is asked. A refusal of today stays in the state until tomorrow."""
+    print(f"marker removed: {refusal(marker())}" if marker().exists() else "there was no marker", file=sys.stderr)
+    marker().unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="the marker, the state, today's counts and who may ask; asks nothing")
+    sub.add_parser("close", help="by hand: only the morning chain may ask").add_argument("--reason", required=True)
+    sub.add_parser("open", help="a person has looked: remove the marker; asks nothing")
     more = sub.add_parser("allow")
     more.add_argument("--requests", type=int, required=True, help="how many the others may send today in all")
     more.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
     if args.command == "allow":
         allow(args.requests, args.reason)
+    elif args.command == "close":
+        close(args.reason)
+    elif args.command == "open":
+        reopen()
     with _state() as state:
         now = time.time()
         print(json.dumps({"state": str(folder() / "cninfo_door.json"), "begun_anew": state.get("begun_anew"), "refused": state["refused"],

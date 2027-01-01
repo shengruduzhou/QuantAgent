@@ -341,6 +341,32 @@ def test_a_refusal_that_cannot_be_written_down_is_a_refusal_all_the_same(clock, 
     assert "could not be written down" in capsys.readouterr().err
 
 
+def test_closing_and_opening_by_hand(clock, as_morning, capsys):
+    """For the day on which the site is known to refuse and the door has not seen it: the chain is to ask first."""
+    def who() -> list[bool]:
+        shown = json.loads(capsys.readouterr().out)
+        return [shown["may_ask"][name] == "yes" for name in ("morning", "other")] + [shown["marker"]["says"] is not None]
+
+    with pytest.raises(SystemExit):
+        door.main(["close"])
+    with pytest.raises(SystemExit, match="reason"):
+        door.main(["close", "--reason", " "])
+    capsys.readouterr()
+    door.main(["close", "--reason", "HTTP 555 since 2026-12-30"])
+    assert who() == [True, False, True]
+    door.main(["close", "--reason", "something else"])
+    assert who() == [True, False, True] and json.loads(door.marker().read_text())["reason"] == "HTTP 555 since 2026-12-30"
+    with pytest.raises(door.NotNow, match="HTTP 555 since 2026-12-30.*cninfo_door open"):
+        door.ask(Site(200))
+    door.main(["open"])
+    assert who() == [True, True, False]
+    assert state()["days"] == {}                          # none of it has asked anything
+    with pytest.raises(door.Refused):
+        door.ask(Site(555))
+    door.main(["open"])
+    assert who() == [False, False, False]                 # refused today: opening does not change that
+
+
 def test_a_record_that_is_there_is_not_written_over(clock):
     door.marker().parent.mkdir(parents=True)
     door.marker().write_text('{"at": "x", "reason": "five failures"}')
