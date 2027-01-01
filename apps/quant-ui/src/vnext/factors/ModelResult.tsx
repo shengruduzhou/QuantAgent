@@ -10,8 +10,9 @@ import { sentences, StandingChip } from "../research/standing";
 import { NOTHING_TO_DO, QUESTION } from "../runs/ResearchQuestions";
 import { DataTable } from "../workbench/DataTable";
 import { Command, Path } from "../workbench/parts";
+import { countLine, moreOrLess, reached } from "./judged";
 import { BEFORE_A_RESULT, MODEL, useModelResult } from "./modelState";
-import { t, tx } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 
 type Published = Extract<Result, { state: "published" }>;
 
@@ -33,9 +34,27 @@ const NEXT: Partial<Record<ResearchQuestion["status"], string>> = {
   running: t("检验正在运行，结论出来后写在这里。"),
 };
 
-const WORSE: Record<string, string> = { EFFECTIVE: t("有效"), "CANNOT TELL": t("无法判定"), "CLOSED (this configuration)": t("关闭（仅本配置）") };
+/** The words of the study's ledger for what a test came to. One the page does not know is shown as it stands and marked. */
+const CAME_TO: Record<string, string> = {
+  "GOAL REACHED IN DEVELOPMENT": t("达到目标"), EFFECTIVE: t("有效"), "CANNOT TELL": t("无法判定"), "CLOSED (this configuration)": t("关闭（仅本配置）"),
+  "THE MORNING IS BETTER": t("上午成交更好"), "THE MORNING IS WORSE": t("上午更差"), "NOT RUN": t("没有运行"), BLOCKED: t("中途停下，没有结论"),
+  "not run by the rule": t("按事先的规则没有做"), "no verdict": t("没有裁决"),
+};
+const cameTo = (word: string): string => CAME_TO[word] ?? t("{0}（本页不认识这个词）", word);
+
+/** Sections 1 and 7 of the registration: what follows from each verdict. Nothing here is for the reader to do. */
+function nextStep(result: Published): string {
+  const rules = result.conditions.filter(({ id }) => !["lower_end_95_above_0", "growth_10_above"].includes(id));
+  const step = result.verdict === "PASS" || (result.verdict === "EFFECTIVE" && rules.length > 0 && rules.every(({ passed }) => passed === true))
+    ? t("下一步：把模型冻结（以后不再改动），再用 2013 到 2018 年独立检验一次，只做这一次。不动用资金。")
+    : result.verdict === "EFFECTIVE" ? t("下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。")
+      : result.inconclusive ? t("下一步：不冻结（不定为候选）、不交易；方向保持开放，研究按事先排好的顺序继续。")
+        : t("下一步：不冻结、不交易；同样的配置不再重跑。");
+  return `${step}${gap}${t("你现在不用做什么。")}`;
+}
 
 const signed = (value: number): string => points(Math.round(value * 100) / 100);
+const size = (value: number): string => signed(Math.abs(value)).replace("+", "");
 const between = ({ low, high }: Pick<Interval, "low" | "high">): string => t("{0} 到 {1}", signed(low), signed(high));
 const holdsZero = ({ low, high }: Interval): boolean => low <= 0 && high >= 0;
 
@@ -67,12 +86,12 @@ function Intervals({ label, rows, names }: { label: string; rows: Interval[]; na
 const measuredSaid = (passed: boolean | null, measured: string | null): string =>
   t("{0}（{1}）", passed === null ? t("无法判定") : passed ? t("达到") : t("没有达到"), measured ?? t("没有记录"));
 
-/** All fourteen, the missed ones first; folded only where every one holds. */
+/** Every condition of the goal, the missed ones first; folded only where every one holds. */
 function Conditions({ conditions }: { conditions: Published["conditions"] }): JSX.Element {
   const ordered = [...conditions].sort((a, b) => Number(a.passed === true) - Number(b.passed === true));
   return (
     <details open={conditions.some(({ passed }) => passed !== true)}>
-      <summary>{t("另外 {0} 项条件逐项", conditions.length)}</summary>
+      <summary>{t("{0} 项条件逐项", conditions.length)}</summary>
       <ul className="reason-list">{ordered.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{passed === true ? measuredSaid(passed, measured) : <strong>{measuredSaid(passed, measured)}</strong>}</li>)}</ul>
     </details>
   );
@@ -80,49 +99,54 @@ function Conditions({ conditions }: { conditions: Published["conditions"] }): JS
 
 const share = (value: number | null): string => (value === null ? t("没有记录") : formatPercent(value));
 
+/** The difference of the two yearly growth rates, which the goal is judged on: after costs, and with no interval computed for it. */
+const growthSaid = (value: number | null): string => (value === null ? t("两者相差多少：没有记录。")
+  : value < 0 ? t("扣除成本后比对照低 {0} 个百分点（这个差没有算区间）。", size(value))
+    : t("扣除成本后比对照高 {0} 个百分点（这个差没有算区间）。", size(value)));
+
 /** The owner's question first: reached or not, and the figures it turns on, all from the published record. */
 function Headline({ result, goal }: { result: Published; goal: number | null }): JSX.Element {
-  const held = result.conditions.filter(({ passed }) => passed === true).length;
-  const grown = result.goal?.passed ?? null;
-  const all = held === result.conditions.length && result.excess.low > 0;
+  const met = reached(result.conditions);
   const { model, comparison, worstYear, excess } = result;
   return (
     <>
       <p className="model-verdict">
-        <strong>{grown === null ? t("目标：记录里判不出来。") : !grown ? t("目标：没有达到。") : all ? t("目标：达到。") : t("目标：没有达到。年增长之差够了，但其他条件没有全部达到。")}</strong>
-        {" "}{t("另外 {0} 项条件达到 {1} 项。", result.conditions.length, held)}
+        <strong>{met === null ? t("目标：记录里判不出来。") : met ? t("目标：达到。") : t("目标：没有达到。")}</strong>
+        {" "}{countLine(result.conditions)}
       </p>
       <dl className="model-headline">
         <dt>{t("每年增长")}</dt>
         <dd>
           {t("模型 {0}，可交易股票的等权组合 {1}。", share(model.growth), share(comparison.growth))}{" "}
-          <strong>{result.growthGap === null ? t("两者相差多少：没有记录。") : t("相差 {0} 个百分点。", signed(result.growthGap))}</strong>{" "}
-          {goal === null ? t("目标要求相差多少，研究登记里读不到。") : t("目标要求 {0} 个百分点。", points(goal))}
+          <strong>{growthSaid(result.growthGap)}</strong>{" "}
+          {goal === null ? t("目标要求相差多少，研究登记里读不到。") : t("目标要求高出 {0} 个百分点。", String(goal))}
         </dd>
         <dt>{t("扣除成本后每年净超额（登记的算法）")}</dt>
         <dd>{t("每年 {0} 个百分点，95% 区间 {1}。", signed(excess.point), between(excess))}</dd>
         <dt>{t("整段时间里从高点到低点的最大跌幅")}</dt>
         <dd>{t("模型 {0}，等权组合 {1}。", share(model.fall), share(comparison.fall))}</dd>
         <dt>{t("单个自然年之内最差的跌幅")}</dt>
-        <dd>{worstYear ? <>{measuredSaid(worstYear.passed, worstYear.measured)}{t("：")}{worstYear.label}</> : t("没有记录")}</dd>
+        <dd>{worstYear.value === null ? t("算不出来") : t("{0}，上限 30%，{1}", formatPercent(worstYear.value / 100), worstYear.passed === null ? t("无法判定") : worstYear.passed ? t("达到") : t("没有达到"))}</dd>
         <dt>{t("检验区间")}</dt>
         <dd>{result.start && result.end ? t("{0} 至 {1}", result.start, result.end) : t("没有记录")}</dd>
       </dl>
+      <p><strong>{nextStep(result)}</strong></p>
     </>
   );
 }
 
 /** What the registration has said with every verdict, each from the record: nothing is typed that a record could contradict. */
 function Caveats({ result }: { result: Published }): JSX.Element {
-  const words: Record<string, string> = { goal: t("达到目标"), effective: t("有效"), unknown: t("无法判定"), closed: t("关闭（仅本配置）"), none: t("没有结论") };
-  const earlier = Object.entries(result.earlier ?? {}).map(([word, times]) => t("{0} {1} 次", words[word] ?? word, times));
+  const effective = result.verdict === "EFFECTIVE" || (result.earlier ?? []).some(({ said }) => said === "EFFECTIVE");
   return (
     <ul className="reason-list">
       {result.trustClass === "searched_validation" ? <li>{t("这不是独立的证实：检验用的这些年份，以前的研究已经用过。")}</li> : null}
-      <li>{result.earlier === null ? t("此前几次检验的结论：记录里没有这一项。") : t("此前 {0} 次检验的结论：{1}。", Object.values(result.earlier).reduce((sum, times) => sum + times, 0), earlier.join(t("；")))}</li>
+      <li>{result.earlier === null ? t("此前几次检验的结论：记录里没有这一项。")
+        : t("此前各次检验的结论：{0}。", result.earlier.map(({ title, said }) => t("{0}：{1}", title, cameTo(said))).join(t("；")))}</li>
+      {effective ? <li>{t("“有效”指整条区间在 0 以上，但没有达到全部条件。")}</li> : null}
       <li>{result.limitsKept === true ? t("登记里写的机器限制（内存、显卡、时间）：守住了。") : result.limitsKept === false ? t("登记里写的机器限制（内存、显卡、时间）：没有守住。")
         : result.limitsKept === null ? t("登记里写的机器限制（内存、显卡、时间）：有没有守住，不知道。") : t("登记里写的机器限制（内存、显卡、时间）：记录里没有这一项。")}</li>
-      {result.lessNewestRound ? <li>{t("比之前最新一轮的模型每年多 {0} 个百分点（95% 区间 {1}）。这个数不决定任何事。", signed(result.lessNewestRound.point), between(result.lessNewestRound))}</li> : null}
+      {result.lessNewestRound ? <li>{t("比之前最新一轮的模型每年{0}（95% 区间 {1}）。这个数不决定任何事。", moreOrLess(result.lessNewestRound.point), between(result.lessNewestRound))}</li> : null}
     </ul>
   );
 }
@@ -135,7 +159,7 @@ function WhereFrom({ found }: { found: Published["whereFrom"] }): JSX.Element {
   const names: Record<string, string> = { ...STYLES, rest: t("五种风格解释不了的部分"), total: t("合计") };
   return (
     <>
-      <p><strong>{found.main === null ? t("按记录，看不出哪一部分是主要来源。") : found.main === "rest" ? t("多出来的收益，大部分是五种常见风格解释不了的。") : t("多出来的收益，大部分来自这一种风格：{0}。", STYLES[found.main] ?? found.main)}</strong>{" "}{t("这一节只是描述，不决定任何结论，也不能当作证明。")}</p>
+      <p><strong>{found.main === null ? t("按记录，看不出哪一部分是主要来源。") : found.main === "rest" ? t("多出来的收益，大部分是五种常见风格解释不了的。") : found.against ? t("多出来的收益，大部分来自与“{0}”相反的一侧。", STYLES[found.main] ?? found.main) : t("多出来的收益，大部分来自这一种风格：{0}。", STYLES[found.main] ?? found.main)}</strong>{" "}{t("这一节只是描述，不决定任何结论，也不能当作证明。")}</p>
       <DataTable
         label={t("多出来的收益按风格拆开")} rows={rows} rowKey={({ id }) => id} cards={false}
         columns={[{ header: t("风格"), cell: ({ id }) => names[id] ?? id }, { header: t("百分点 / 年"), numeric: true, cell: ({ explains }) => signed(explains) }]}
@@ -155,7 +179,7 @@ function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element 
   if (found.state === "unreadable") return <p><strong>{t("股价调整更正的记录读不了或被改过，上面的结论不能单独引用。")}</strong></p>;
   if (found.correction === null) return <p><strong>{t("股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。")}</strong></p>;
   return found.worse ? (
-    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", signed(found.correction), WORSE[found.worse])}</strong></p>
+    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", signed(found.correction), cameTo(found.worse))}</strong></p>
   ) : <p>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", signed(found.correction))}</p>;
 }
 
@@ -175,13 +199,14 @@ function Judged({ result, question, goal }: { result: Published; question: Resea
       <h3>{t("比可交易股票的等权组合，每年多多少")}</h3>
       <p>{t("目标按两个年化增长率之差判断。下面用的是登记的算法（{0}），数值不一样，所以条上不画目标。", result.measure ?? t("没有记录"))}</p>
       <GoalInterval excess={excess} least={result.least} />
-      <p className="atlas-note">{t("{0} 是事先写下的界线：每年多赚不到 {0} 个百分点，就不值得去做。", String(result.least))}</p>
+      <p className="atlas-note">{t("{0} 是事先写下的界线：只有整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。", String(result.least))}
+        {result.inconclusive ? <>{" "}{t("这里区间跨过了 0，也没有整条落在 {0} 以下，所以无法判定。", String(result.least))}</> : null}</p>
       <Conditions conditions={result.conditions} />
       <p><Link className="ops-link" to={`/backtests?run=${result.backtestId}`}>{tx("在回测页看完整记录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link></p>
       <h3>{t("每一部分多带来了多少")}</h3>
       <p>{t("主模型减去去掉这一部分的模型。这五个数只是描述：不改变结论，也不能相加；区间里包含零的，看不出它有没有帮助。")}</p>
       <Intervals label={t("每一部分多带来了多少")} rows={contributions} names={WITHOUT} />
-      {lessFirstRound ? <p>{t("比第一轮的模型每年多 {0} 个百分点（95% 区间 {1}）。这个数也不决定任何事。", signed(lessFirstRound.point), between(lessFirstRound))}</p> : null}
+      {lessFirstRound ? <p>{t("比第一轮的模型每年{0}（95% 区间 {1}）。这个数也不决定任何事。", moreOrLess(lessFirstRound.point), between(lessFirstRound))}</p> : null}
       <h3>{t("收益从哪里来")}</h3>
       <WhereFrom found={result.whereFrom} />
       <details><summary>{t("这些数字读自哪个文件")}</summary><small><Path>{result.sourcePath}</Path></small></details>
@@ -209,7 +234,7 @@ export function ModelResultSection(): JSX.Element {
                   : BEFORE_A_RESULT.has(status) ? (
                     <>
                       <p><strong>{t("还没有用任何收益检验过它。本页没有、也不会编出任何业绩数字。")}</strong></p>
-                      <p>{NEXT[status]}{status === "running" ? <>{" "}{NOTHING_TO_DO}{" "}{t("本页看不到程序是不是中途停了。")}</> : null}</p>
+                      <p>{NEXT[status]}{status === "running" ? <>{question?.expected ? <>{" "}{t("预计 {0} 出结论。", question.expected)}</> : null}{" "}{NOTHING_TO_DO}{" "}{t("本页看不到程序是不是中途停了。")}</> : null}</p>
                       <p>{t("事先的估计（检验前写下）：每年比等权组合多赚 0 到 6 个百分点，大约 3 个，低于你的目标（10 个百分点）；最可能的结论是“无法判定”。")}</p>
                     </>
                   ) : status === "blocked" ? (

@@ -23,6 +23,8 @@ function open(models: ModelDetail[], search = "", backtests: BacktestSummary[] =
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input));
     const id = /\/models\/(.+)$/.exec(pathname)?.[1];
+    if (pathname.endsWith("/register")) return new Response(JSON.stringify({ status: "ready", data: { questions: [{ id: "ALPHA_C37", status: "running", expected: "2027-01-02" }] }, issues: [] }), { headers: { "Content-Type": "application/json" } });
+    if (pathname.endsWith("/factors/model-result")) return new Response(JSON.stringify({ status: "ready", data: null, issues: [] }), { headers: { "Content-Type": "application/json" } });
     const data = id ? models.find((item) => item.id === id) : pathname.endsWith("/backtests") ? backtests
       : pathname.endsWith("/strategies/runs") ? runs.map((runId) => ({ runId })) : models;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
@@ -93,4 +95,10 @@ test("withdrawn models are listed only on request and never become the subject",
   const table = screen.getByRole("table", { name: "模型列表" });
   expect(within(table).getByText("v88_rl_overlay")).toBeInTheDocument();
   expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("Ridge 回归");
+});
+
+test("the hybrid is said here in the words of the start page, with when its verdict is due", async () => {
+  open([model()]);
+  expect(await screen.findByText("检验正在运行，预计 2027-01-02 出结论。")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "看输入与结果" })).toHaveAttribute("href", "/factors?view=model");
 });

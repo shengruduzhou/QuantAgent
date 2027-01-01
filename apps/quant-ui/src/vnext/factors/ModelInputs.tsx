@@ -126,14 +126,15 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
     !count.unchecked ? "" : published ? t("{0} 列（日内成交和资金两组）本轮用没用，定参结果读不到，这里说不了", count.unchecked) : t("{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进", count.unchecked),
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
-    count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
     count.out ? t("{0} 列本轮不用", count.out) : "",
     count.unknown ? t("{0} 列还不能说参加（没有检查能确认它的数据文件，或读不到记录）", count.unknown) : "",
   ].filter(Boolean);
   return (
     <>
       <p><strong>{t("设计里最多 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", count.designed, listed, count.designed - listed)}</strong></p>
-      <p><strong>{!published ? t("按现在的文件，{0} 列参加。", count.in) : count.unchecked ? t("本轮至少用了 {0} 列。", count.in) : t("本轮用了 {0} 列。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
+      {/* while files are still being checked a count would be too low: none is given */}
+      {count.verifying ? <p><strong>{t("有多少列参加：核对中。有数据文件还在核对指纹，核对完再给数。")}</strong></p>
+        : <p><strong>{!published ? t("按现在的文件，{0} 列参加。", count.in) : count.unchecked ? t("本轮用了多少列：定参结果读不全，这里说不了。") : t("本轮用了 {0} 列。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>}
       <p>{t("另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
     </>
   );
@@ -190,7 +191,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
           {TABLES[id]}
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
-          {columns !== null ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
+          {columns !== null && state !== "verifying" ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
           {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", listed(dropped.map(named)))
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
@@ -230,7 +231,8 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
         columns={[
           { header: t("组"), cell: (group) => `${group} ${GROUPS[group].name}` },
           { header: t("列数"), numeric: true, fact: true, cell: (group) => {
-            const { columns = null, taking = null, unchecked = 0 } = groups[group] ?? {};
+            const { columns = null, taking = null, unchecked = 0, verifying = 0 } = groups[group] ?? {};
+            if (verifying) return <>{counted(columns)}<small>{t("核对中")}</small></>;
             return <>{counted(columns)}{taking !== null && taking !== columns && (taking > 0 || !unchecked) ? <small>{published ? t("本轮用了 {0}", taking) : t("现在 {0}", taking)}</small> : null}{unchecked ? <small>{published ? t("{0} 列本轮用没用读不到", unchecked) : t("{0} 列覆盖还没核对", unchecked)}</small> : null}</>;
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
@@ -307,6 +309,7 @@ function Meaning({ item, known }: { item: InputItem; known: Map<string, InputIte
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {
   const published = usePublished();
+  const checking = items.some(({ now }) => now === "verifying");
   const [needle, setNeedle] = useState("");
   const [verdict, setVerdict] = useState<"all" | "in" | "not">("all");
   const [list, setList] = useState<ListFilter | "all">("all");
@@ -328,11 +331,11 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
         <SegmentedTabs label={t("按组筛选")} active={group} onChange={onGroup}
           items={(["all", ...LETTERS] as const).map((id) => ({ id, label: id === "all" ? t("全部组") : `${id} ${GROUPS[id].name}`, count: found.filter((item) => inGroup(item, id) && stands(item, verdict)).length }))} />
         <SegmentedTabs label={t("按进不进模型筛选")} active={verdict} onChange={setVerdict}
-          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不在内")]] as const).map(([id, label]) => ({ id, label, count: found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
+          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不在内")]] as const).map(([id, label]) => ({ id, label, count: checking && id !== "all" ? undefined : found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
         <SegmentedTabs label={t("按目录筛选")} active={list} onChange={setList}
           items={([["all", t("全部目录")], ["first", LISTS.HQZ.label], ["second", LISTS.LWZ.label], ["own", LISTS.own.label]] as const).map(([id, label]) => ({ id, label }))} />
-        <p role="status" aria-label={t("筛选结果")}>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count(goesIn), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}
-          {count(held) ? <>{" "}{t("另有 {0} 项设计里有、现在不在内。", count(held))}</> : null}</p>
+        <p role="status" aria-label={t("筛选结果")}>{checking ? t("显示 {0} 项。进不进模型的项数和列数：核对中。", shown.length) : <>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count(goesIn), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}
+          {count(held) ? <>{" "}{t("另有 {0} 项设计里有、现在不在内。", count(held))}</> : null}</>}</p>
       </div>
       {elsewhere ? <div className="atlas-surface-body"><p>{language === "en" ? elsewhere.en : elsewhere.zh}</p></div> : null}
       {shown.length ? (

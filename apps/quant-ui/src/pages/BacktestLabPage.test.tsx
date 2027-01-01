@@ -199,7 +199,7 @@ test("when every run is withdrawn, the page has no result to show", async () => 
 });
 
 test("the verdict leads: its words, the interval against 0 and the goal, and the rules it missed", async () => {
-  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, criteria: [
+  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, measure: "每日对数收益之差的平均，乘以 252", criteria: [
     { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "跑赢的年份 4" }, { id: "dsr", label: "DSR 不低于 0.95", passed: null, measured: null }, ...strategy.preregistration!.criteria] } }]);
   const verdict = await screen.findByRole("region", { name: "结论" });
   await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63"));
@@ -259,4 +259,12 @@ test("an unreadable catalogue is an error, not an empty one", async () => {
   open(null);
   expect(await screen.findByText("读不到回测")).toBeInTheDocument();
   expect(screen.queryByText("还没有回测")).toBeNull();
+});
+
+test("a run judged on the yearly difference itself is not said to leave the goal to something else; sixteen conditions are counted", async () => {
+  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, measure: null, criteria: [
+    { id: "growth_10_above", label: "增长多 10", passed: false, measured: "差" }, { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "4" }] } }]);
+  const verdict = await screen.findByRole("region", { name: "结论" });
+  expect(verdict).toHaveTextContent("达到目标要满足 2 项条件：达到 1 项，没有达到 1 项。");
+  expect(verdict).not.toHaveTextContent("不看这个数");
 });

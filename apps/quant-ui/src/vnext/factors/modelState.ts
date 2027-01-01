@@ -14,8 +14,10 @@ export const BEFORE_A_RESULT = new Set<QuestionStatus>(["preparing", "registered
 /** The line of the register that is about the model, marked. */
 export const MODEL_QUESTION = `/runs?question=${MODEL}#${MODEL}`;
 
-export const tablesLine = ({ ready, sampled, open, unused }: ModelInputs["progress"]): string => {
+export const tablesLine = ({ ready, sampled, open, unused, verifying }: ModelInputs["progress"]): string => {
   const total = ready + sampled + open + unused;
+  // A table whose files are still being checked is not one that has not passed.
+  if (verifying) return t("数据表 {0} 张：文件指纹核对中", total);
   const parts = [
     t("{0} 张通过了自己的检查", ready),
     sampled ? t("{0} 张只抽查过是否用到未来", sampled) : "",

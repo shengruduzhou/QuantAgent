@@ -942,9 +942,9 @@ export type ModelResult =
     growthGap: number | null;
     model: { growth: number | null; fall: number | null };
     comparison: { growth: number | null; fall: number | null };
-    worstYear: { label: string; passed: boolean | null; measured: string | null } | null;
+    worstYear: { value: number | null; passed: boolean | null };
     limitsKept: boolean | null | "not recorded";
-    earlier: Partial<Record<"goal" | "effective" | "unknown" | "closed" | "none", number>> | null;
+    earlier: Array<{ title: string; said: string }> | null;
     lessNewestRound: Interval | null;
     goal: { label: string; passed: boolean | null; measured: string | null } | null;
     /** The main model less the model without a part; the order is fixed. */
@@ -954,6 +954,8 @@ export type ModelResult =
     whereFrom: null | { state: "unreadable"; sourcePath: string } | {
       state: "published"; sourcePath: string; left: Interval; explained: number;
       main: string | null;
+      /** The book leaned against that style: it gained from the opposite side. */
+      against: boolean;
       styles: Array<{ id: string; explains: number; slopeLow: number; slopeHigh: number }>; size: Interval[]; shares: { small: number; middle: number; large: number };
     };
     standing: ResultStanding;
@@ -969,9 +971,9 @@ export interface ModelInputs {
   count: (Record<InputNow | "designed", number>) | null;
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
-  groups: Record<string, { columns: number | null; taking: number | null; unchecked?: number; tables: InputTable[] }>;
+  groups: Record<string, { columns: number | null; taking: number | null; unchecked?: number; verifying?: number; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
-  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
+  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean; verifying?: number };
   /** Words for things that are in neither list, and what to answer. */
   absent: Array<{ words: string; zh: string; en: string }>;
   blindFrom: string | null;
