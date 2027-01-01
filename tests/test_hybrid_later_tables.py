@@ -87,6 +87,11 @@ def put(path: Path, frame: pd.DataFrame) -> Path:
     return path
 
 
+def lists_read(world) -> dict:
+    """The list of the errata and the file that says when it was read, with their sha256: a manifest names both."""
+    return {str(p): hash_file(p) for p in (world.data / "u0/second_source" / name for name in ("factor_errata.csv", "manifest.json"))}
+
+
 def put_errata(data: Path, *found) -> None:
     """Ex-days that the vendor's pages lack: (stock, day, problem, step, cash)."""
     folder = data / "u0/second_source"
@@ -188,6 +193,7 @@ def test_evenings_follow_each_other(world):
     assert panel.loc[QUIET, "st_status"] == "TRUE" and panel.loc[OPEN, "serving_provider"] == "tencent_eod_snapshot" and panel.loc[OPEN, "available_at"] == FIRST + pd.Timedelta("17:13:00")
     assert rows(first, "bars").index.tolist() == [OPEN, CHAIN, QUIET] and sorted(rows(first, "adjust_factors").index) == [HALT, CHAIN]
     assert rows(first, "shares").index.tolist() == [OPEN] and said["tables"]["shares"]["asked"] == 1
+    assert {p: said["sources"].get(p) for p in lists_read(world)} == lists_read(world)
     assert rows(first, "industry").loc[OPEN, "start_date"] == FIRST and rows(first, "reports").index.tolist() == [QUIET]
 
     _, second, said = evening(world, SECOND, first)
@@ -402,13 +408,20 @@ def test_an_evening_with_an_unread_page_does_not_count(world):
         evening(world, SECOND, world.out / "x")
 
 
+def test_every_stock_whose_page_was_not_read_is_named(world):
+    names = [OPEN, HALT, CHAIN, QUIET]
+    nobody = SimpleNamespace(pages=lambda kind, symbols: (pd.DataFrame(), dict.fromkeys(symbols, "not read: HTTP 502")))
+    reading, _ = program.whole_pages(nobody, "adjust_factors", names, VENDOR_FACTORS, "effective_date", FIRST)
+    assert reading.why == f"4 pages were not read, {sorted(names)}"
+
+
 def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world, monkeypatch):
     def fails(self, symbols):
         raise program.DatacenterError("page 1: TRANSIENT timeout")
 
     monkeypatch.setattr(program.Stored, "shares", fails)
     code, first, said = evening(world, FIRST, start(world))
-    assert code == 4 and said["not read completely"] == {"shares": "not read: page 1: TRANSIENT timeout"} and said["the evening's program refuses"] is None
+    assert code == 4 and said["not read completely"] == {"shares": f"{OPEN} not read: page 1: TRANSIENT timeout"} and said["the evening's program refuses"] is None
     assert list(said["tables"]["shares"]["still different"]) == [OPEN] and not (first / "shares.parquet").exists()
 
 
@@ -831,6 +844,7 @@ def test_the_errata_of_a_base_stand_in_its_files(world, monkeypatch):
     assert all(folder.said[name]["from_the_errata"] == [f"{OPEN} 2025-06-06"] for name in ("panel", "adjust_factors", "dividends"))
     assert rows(folder.at, "adjust_factors").loc[OPEN, "hfq_factor"] == pytest.approx(10 / 9.6) and rows(folder.at, "dividends").loc[OPEN, "cash_dividend_per_share"] == 0.4
     assert pd.read_parquet(folder.at / "panel.parquet").query("symbol == @OPEN and trade_date == @SECOND")["ca_cash_per_share"].tolist() == [0.4]
+    assert {p: folder.sources.get(p) for p in lists_read(world)} == lists_read(world)
 
 
 def test_a_correction_with_another_close_is_refused():

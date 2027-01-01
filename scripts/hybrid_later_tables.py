@@ -286,6 +286,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         certified, mended = with_corrections(certified, corrected)
         rows = pd.concat([x for x in (certified, panel[(panel["trade_date"] > end) & (panel["trade_date"] <= to)]) if len(x)], ignore_index=True)
         rows, chain, paid, added = with_errata(raw, rows, chain, paid, bars, to)
+        errata_files(folder)
         folder.add("panel", rows, end_of(min(last, to)), from_the_errata=added, certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
                    holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()})
     with folder.timed("bars"):
@@ -342,6 +343,12 @@ def errata(data: Path, after: pd.Timestamp, to: pd.Timestamp) -> pd.DataFrame:
     told = pd.to_datetime(rows["notice"].astype(str).str.extract(r"/(\d{4}-\d{2}-\d{2})/")[0]).astype("datetime64[ns]").fillna(rows["ex_date"])
     return pd.DataFrame({"symbol": rows["symbol"], "ex_date": rows["ex_date"], "step": rows["step_notice"], "cash": rows["our_cash"].fillna(0.0), "new": rows["our_new_shares"].fillna(0.0), "told": told, "notice": rows["notice"],
                          "read": json.loads(path.with_name("manifest.json").read_text())["retrieved_at"] if len(rows) else ""})
+
+
+def errata_files(folder: Folder) -> None:
+    """The manifest names the list and where it says when it was read, with their sha256, also on an evening for which the list has nothing."""
+    for name in (later.ERRATA, "manifest.json"):
+        folder.source(folder.raw.data / "u0/second_source" / name)
 
 
 def errata_factors(wrong: pd.DataFrame) -> pd.DataFrame:
@@ -655,7 +662,7 @@ class Network(Vendor):
         ask, parts, none = getattr(self.sina, kind), [], {}
         for symbol in symbols:
             answer = ask(symbol)
-            self.count("finance.sina.com.cn" if kind == "adjust_factors" else "money.finance.sina.com.cn")
+            self.count("finance.sina.com.cn" if kind == "adjust_factors" else "vip.stock.finance.sina.com.cn")
             declared = (answer.metadata or {}).get("total_declared")
             if answer.rows and isinstance(declared, int) and declared > answer.rows:
                 none[symbol] = f"not read: {answer.rows} of the {declared} rows that the page declares"
@@ -752,7 +759,7 @@ def whole_pages(vendor: Vendor, kind: str, symbols: Sequence[str], stored: pd.Da
 
     reading = later.read_twice(first if len(first) else stored.iloc[:0], again, known, ["symbol", when], when, day)
     unread = {s: why for s, why in none.items() if why.startswith("not read")}
-    return replace(reading, why="; ".join(x for x in (f"{len(unread)} pages were not read, {sorted(unread)[:3]}" if unread else "", reading.why) if x)), none
+    return replace(reading, why="; ".join(x for x in (f"{len(unread)} pages were not read, {sorted(unread)}" if unread else "", reading.why) if x)), none
 
 
 def some_shares(vendor: Vendor, symbols: Sequence[str], stored: pd.DataFrame, day: pd.Timestamp) -> later.Reading:
@@ -764,7 +771,7 @@ def some_shares(vendor: Vendor, symbols: Sequence[str], stored: pd.DataFrame, da
     try:
         return later.read_twice(ask(symbols), lambda gone: ask(symbols), stored[stored["symbol"].isin(symbols)], TABLES["shares"].keys, "effective_date", day)
     except DatacenterError as no:
-        return later.Reading(stored.iloc[:0], f"not read: {no}")
+        return later.Reading(stored.iloc[:0], f"{', '.join(symbols)} not read: {no}")
 
 
 def public(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
@@ -948,6 +955,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             before = replace(before, master=master, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             bars, sources = with_second_source(bars, evidence, master, vendor, day)
             asked_at = vendor.now(day)
+            errata_files(folder)
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions, errata(raw.data, raw.end, day), asked_at,
                            lambda first, names: pd.concat([x for p in raw.rest("panel") if len(x := pd.read_parquet(p, filters=[("symbol", "in", names), ("trade_date", ">=", first)]))]))
             folder.add("panel", together(made["panel"], made["again"]), captured, folder.without_rows("panel", files["panel"], made["again"][later.KEYS]), **made["said"])
