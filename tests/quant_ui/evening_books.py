@@ -40,7 +40,7 @@ def symbol(at: int) -> str:
     return f"{600000 + at:06d}.SH"
 
 
-def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=()) -> Path:
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None) -> Path:
     """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
     book = runtime / "paper/hybrid_evening"
     folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
@@ -55,6 +55,7 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
             # a column the page must never pass on
             "close_price": [12.34] * names,
         })
+        table = change(table) if change else table
         table.to_parquet(folder / "list.parquet", index=False)
         table[["symbol", "score"]].to_parquet(folder / "scores.parquet", index=False)
         pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}

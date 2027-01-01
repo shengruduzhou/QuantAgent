@@ -115,7 +115,7 @@ function Contributions({ day, row }: { day: string; row: ListedStock }): JSX.Ele
     <div className="evening-parts">
       <p><strong>{t("{0} 的分数从哪里来（各组输入对每种方法的贡献）", row.name ?? row.symbol)}</strong></p>
       <DataTable
-        label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id} cards={false}
+        label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id}
         columns={[
           { header: t("输入的组"), cell: (id) => GROUP_NAMES[id] ?? id },
           ...LEARNERS.map(({ id: learner, name }) => ({ header: name, numeric: true, cell: (id: string) => value(id, learner) })),

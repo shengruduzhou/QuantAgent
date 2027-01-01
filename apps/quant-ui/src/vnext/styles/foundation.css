@@ -172,8 +172,9 @@
 /* A Chinese label breaks at its punctuation, not inside a word, and into lines of one length. */
 .vnext-shell .data-table :is(thead th, dt) { word-break: keep-all; overflow-wrap: break-word; text-wrap: balance; }
 /* The name needs room to be read; short of it, the minor columns give way. */
-.vnext-shell .data-table tbody th { color: var(--vnx-text); font-weight: 600; }
-.vnext-shell .data-table tbody th:not(.short) { min-width: min(18em, 45cqi); }
+/* Of its own rows only: a table opened under a row has heads of its own. */
+.vnext-shell .data-table > table > tbody > tr > th { color: var(--vnx-text); font-weight: 600; }
+.vnext-shell .data-table > table > tbody > tr > th:not(.short) { min-width: min(18em, 45cqi); }
 .vnext-shell .data-table :is(th, td).num { text-align: right; }
 .vnext-shell .data-table :is(td.num, .short) { white-space: nowrap; }
 
