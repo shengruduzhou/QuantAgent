@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -51,14 +52,24 @@ def digest(names: Sequence[str]) -> str:
 
 # -- which days may be read ------------------------------------------------------------------------------
 
+def _a_day(x: object) -> pd.Timestamp | None:
+    """A calendar day written as 2026-12-31, and nothing else."""
+    try:
+        return pd.Timestamp(x) if isinstance(x, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", x) else None
+    except ValueError:
+        return None
+
+
 def may_read(day: pd.Timestamp, said: Mapping) -> None:
-    """``said``: configs/hybrid_evening.json. Days up to the end of the study are free; a later one needs the owner's decision, who made it and when, and lies within ``up_to``."""
+    """``said``: configs/hybrid_evening.json. Days up to the end of the study are free. A later one needs the owner's decision: the word "yes", a name in ``decided_by``, the days ``decided_on`` and ``up_to``
+    written as 2026-12-31; and it lies within ``up_to``. Anything else is no decision."""
     if day <= pd.Timestamp(LAST_DAY):
         return
-    if not (said.get("decision") and said.get("decided_by") and said.get("decided_on") and said.get("up_to")):
+    who, until = said.get("decided_by"), _a_day(said.get("up_to"))
+    if not (said.get("decision") == "yes" and isinstance(who, str) and who.strip() and _a_day(said.get("decided_on")) is not None and until is not None):
         raise Refused(f"{day.date()} lies after {LAST_DAY}: the owner has not decided that the hybrid may be given such a day")
-    if day > pd.Timestamp(said["up_to"]):
-        raise Refused(f"{day.date()} lies after {said['up_to']}, the last day of the owner's decision")
+    if day > until:
+        raise Refused(f"{day.date()} lies after {until.date()}, the last day of the owner's decision")
 
 
 # -- the raw tables of an evening ------------------------------------------------------------------------

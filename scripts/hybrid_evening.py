@@ -355,6 +355,7 @@ def cmd_keep(args: argparse.Namespace) -> None:
 
 def cmd_score(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
+    evening.may_read(pd.Timestamp(said["day"]), read_json(DECISION))
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     if not (args.model / MANIFEST).is_file():

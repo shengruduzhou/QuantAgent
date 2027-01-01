@@ -302,6 +302,15 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
     assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
 
 
+def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, monkeypatch):
+    s = evening_of
+    s.build()
+    _say(s, day="2026-05-19")
+    monkeypatch.setattr(program.evening.Kept, "load", lambda *a: pytest.fail("the model was opened"))
+    with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
+        program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
+
+
 @pytest.mark.parametrize("what", ["nothing", "day", "values", "code", "code that is gone", "no code", "raw files"])
 def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evening_of, monkeypatch, what):
     s, ran = evening_of, []

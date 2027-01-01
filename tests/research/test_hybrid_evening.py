@@ -186,6 +186,9 @@ def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
     for lacks in ("decision", "decided_by", "decided_on", "up_to"):
         with pytest.raises(evening.Refused):
             evening.may_read(pd.Timestamp("2026-01-05"), AGREED | {lacks: None})
+    for other in ({"decision": "no"}, {"decision": "Yes, but ask me first"}, {"decision": True}, {"decided_by": " "}, {"decided_by": 1}, {"decided_on": "soon"}, {"decided_on": "2030-02-31"}, {"up_to": "2030"}, {"up_to": 20301231}, {"up_to": "2030-12-31T09:00"}):
+        with pytest.raises(evening.Refused, match="has not decided"):
+            evening.may_read(pd.Timestamp("2026-01-05"), AGREED | other)
     evening.may_read(pd.Timestamp("2026-01-05"), AGREED)
     with pytest.raises(evening.Refused, match="last day of the owner's decision"):
         evening.may_read(pd.Timestamp("2031-01-02"), AGREED)
