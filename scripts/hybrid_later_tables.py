@@ -545,6 +545,13 @@ def industry_table(history: pd.DataFrame, read: str, workbooks: Path, symbols: p
     return table.assign(source="swsresearch", source_endpoint=industry_sw.BASE_URL + industry_sw.FILES["history"], retrieved_at=read, quality_status=RETRY_OK)[industry_sw.COLUMNS]
 
 
+def public(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
+    """Every row of a table that was there on the evening of ``day``. Some tables keep their times as text."""
+    may_read(day, raw.decision)
+    whole = pd.read_parquet(raw.path(name))
+    return pd.concat([x for x in (whole[later.moments(whole[TABLES[name].when]) <= raw.until(day)], *raw.later(name, day)) if len(x)], ignore_index=True)
+
+
 def session_rows(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
     """The rows of one session from the registered file or from those that go on with it."""
     may_read(day, raw.decision)
@@ -552,9 +559,14 @@ def session_rows(raw: Raw, name: str, day: pd.Timestamp) -> pd.DataFrame:
     return pd.read_parquet(raw.path(name), filters=at) if day <= raw.end else pd.concat([x for p in raw.rest(name) if len(x := pd.read_parquet(p, filters=at))], ignore_index=True)
 
 
+def as_bars(rows: pl.LazyFrame | pl.DataFrame) -> pl.LazyFrame:
+    """Daily bars with one set of types, whichever file they come from."""
+    return rows.lazy().select(pl.col("symbol").cast(pl.String), pl.col("trade_date").cast(pl.Datetime("ns")), *(pl.col(c).cast(pl.Float64) for c in BARS[2:8]), *(pl.col(c).cast(pl.String) for c in BARS[8:]))
+
+
 def history(raw: Raw, until: pd.Timestamp) -> pl.LazyFrame:
     parts = [pl.scan_parquet(raw.path("bars")).filter(pl.col("trade_date") <= min(raw.end, until)), *(pl.scan_parquet(p).filter(pl.col("trade_date") <= until) for p in (raw.rest("bars") if until > raw.end else []))]
-    return pl.concat([p.select(pl.col("symbol").cast(pl.String), pl.col("trade_date").cast(pl.Datetime("ns")), *(pl.col(c).cast(pl.Float64) for c in BARS[2:8]), *(pl.col(c).cast(pl.String) for c in BARS[8:])) for p in parts])
+    return pl.concat([as_bars(p) for p in parts])
 
 
 def evening_panel(before: later.Before, bars: pl.LazyFrame, evidence: pd.DataFrame, steps: pd.DataFrame, records: pd.DataFrame, known: pd.Series, day: pd.Timestamp,
@@ -563,7 +575,8 @@ def evening_panel(before: later.Before, bars: pl.LazyFrame, evidence: pd.DataFra
     stocks, learned_late = later.leaving_days(before.master, before.rows, before.session, day)
     rows = gold.fill_measured_turnover(extend.rows_since(bars, stocks, day, day), pd.DataFrame({"symbol": pd.Series(dtype=object), "trade_date": pd.Series(dtype="datetime64[ns]"), "amount": pd.Series(dtype=float), "source": pd.Series(dtype=object)}))
     states = later.states_of_tonight(evidence, day)
-    gaps = classify_session_gaps(find_session_gaps(rows, sessions[sessions <= day], start=day), suspension_intervals=states["halts"], snapshot_dates=[day])
+    # also the sessions before it: an ex-day during a halt was credited on its own day, not again on the first day of trading
+    gaps = classify_session_gaps(find_session_gaps(rows, sessions[sessions <= day]), suspension_intervals=states["halts"], snapshot_dates=[day])
     gaps = gaps[~(gaps["trade_date"] > gaps["symbol"].map(stocks.set_index("symbol")["delisting_date"]))]
     factors = pd.concat([x for x in (before.factors, steps) if len(x)], ignore_index=True)
     inputs = gold.Inputs(panel=rows, master=stocks, start=str(day.date()), end=str(day.date()), factors=factors, corporate_actions=records, session_gaps=gaps, suspension=states["halts"],
@@ -595,7 +608,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     dividends = pd.concat([x for x in (window, announced) if len(x)], ignore_index=True) if len(window) or len(announced) else before.dividends.iloc[:0]
     valued = dividends[dividends[DIVIDENDS].fillna(0.0).gt(0).any(axis=1)]
     night = bars.assign(serving_provider=later.PROVIDER, available_at=later.moments(bars["available_at"]).dt.strftime("%Y-%m-%d %H:%M:%S"))
-    both = pl.concat([past, pl.from_pandas(night[BARS]).select(pl.col("symbol").cast(pl.String), pl.col("trade_date").cast(pl.Datetime("ns")), *(pl.col(c).cast(pl.Float64) for c in BARS[2:8]), *(pl.col(c).cast(pl.String) for c in BARS[8:]))])
+    both = pl.concat([past, as_bars(pl.from_pandas(night[BARS]))])
     panel, checks = evening_panel(before, both, evidence, steps, valued, known, day, sessions)
     disagree = [x for x in checks["differences"] if " previous_close: " in x]
     return {"panel": panel, "steps": steps, "dividends": dividends, "bars": night, "said": {
@@ -665,7 +678,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             folder.sources |= origin
             bars, evidence = later.night_bars(bars, evidence, day)
             master, rows = evening_master(raw, src, evidence, day, previous)
-            before = later.Before(previous, session_rows(raw, "panel", previous), master, raw.known("adjust_factors", previous), raw.known("dividends", previous), on.get("open", {}))
+            before = later.Before(previous, session_rows(raw, "panel", previous), master, public(raw, "adjust_factors", previous), public(raw, "dividends", previous), on.get("open", {}))
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions)
@@ -680,9 +693,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             folder.add("measured_turnover", None, day if whole and asked_before >= previous else asked_before, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
             answered = on["tables"].get("shares", {}).get("still different", {})
-            table = raw.known("shares", previous)
+            table = public(raw, "shares", previous)
             names, found = later.share_questions(table, evidence, day, answered)
-            new, had = later.without(later.after(vendor.shares(names), "available_at", raw.end, day), pd.concat([pd.read_parquet(p, columns=list(TABLES["shares"].keys)) for p in [raw.path("shares"), *raw.rest("shares")]]), TABLES["shares"].keys)
+            new, had = later.without(later.after(vendor.shares(names), "available_at", raw.end, day), table, TABLES["shares"].keys)
             still = later.share_questions(pd.concat([table, new], ignore_index=True), evidence, day, {})[1]
             folder.add("shares", new, day, files["shares"], **{"different from the capture": len(found), "asked": len(names), "in the table already": had, "still different": still})
         with folder.timed("industry"):
@@ -721,7 +734,8 @@ def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Times
     rows, unsure = later.master_after(whole, listed, delisting_days(src.delistings), raw.end, day, first)
     if bad := unsure["listed before the end and not in the registered file"]:
         raise Refused(f"stocks of the capture that no table knows, listed long ago: {bad[:5]}")
-    return later.known_stocks(pd.concat([whole, rows], ignore_index=True), day), rows
+    stocks = later.known_stocks(pd.concat([whole, rows], ignore_index=True), day)
+    return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, named: dict, day: pd.Timestamp, workers: int) -> None:
@@ -788,7 +802,7 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, named: dict, day:
         said = json.loads((work / "intraday_manifest.json").read_text())["extra"]["evening"]
         rows = pd.read_parquet(work / "intraday.parquet")
         keys = list(TABLES["intraday"].keys)
-        there = pd.concat([pd.read_parquet(p, columns=keys) for p in [raw.path("intraday"), *raw.rest("intraday")]])
+        there = public(raw, "intraday", day)[keys]
         fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys)
         before = pd.Timestamp(named["intraday"]["fetched up to"])
         reached = before if str(day.date()) in said["missing"] or before < raw.sessions[raw.sessions < pd.Timestamp(said["sessions"][0])][-1] else day
@@ -811,7 +825,7 @@ def cmd_against(args) -> int:
         if not raw.more[name].files and "reason" in on["tables"].get(name, {}):
             report[name] = {"not compared": on["tables"][name]["reason"]}
             continue
-        registered = pd.read_parquet(raw.path(name))
+        registered = pd.read_parquet(raw.path(name), filters=[("trade_date", ">", raw.end)] if table.when == "trade_date" else None)
         at = later.moments(registered[table.when])
         inside = (at > raw.end + (later.LATEST if table.when == "available_at" else pd.Timedelta(0))) & (at <= day + later.LATEST)
         if name == "master":
@@ -860,9 +874,9 @@ def cmd_proof(args) -> int:
     rows, before = (pd.read_parquet(raw.path("panel"), filters=[("trade_date", "==", d)]) for d in (day, previous))
     names = pd.read_parquet(raw.path("master"), columns=["symbol", "name"]).drop_duplicates("symbol").set_index("symbol")["name"]
     bars, evidence = capture_of(rows, before, day, names)
-    shares = raw.known("shares", day)
+    shares = public(raw, "shares", day)
     for ours, theirs in (("total_shares", "total_shares"), ("float_shares", "listed_a_shares")):
-        evidence[ours] = share_capital.shares_asof(shares, pd.DatetimeIndex([day + later.LATEST]), pd.Index(evidence["symbol"]), theirs)[0]
+        evidence[ours] = evidence["symbol"].map(later.shares_on(shares, day, theirs)).astype(float)
     (place / "capture").mkdir()
     bars.to_parquet(place / "capture/daily_bars.parquet", index=False)
     evidence.to_parquet(place / "capture/security_evidence.parquet", index=False)
@@ -893,7 +907,7 @@ def cmd_evenings(args) -> int:
     factors = forward.continue_factors(*(pd.read_parquet(used[n]) for n in ("certified_factors", "adjust_factors")), join)[0]
     dividends = pd.concat([pd.read_parquet(used["certified_corporate_actions"]).query("ex_date <= @join"), pd.read_parquet(used["corporate_actions"]).query("ex_date > @join")], ignore_index=True)
     stocks = extend.stocks_since(last, days[-1], pd.read_parquet(newer["instruments"]))
-    bars = pl.scan_parquet(used["bars"]).select(pl.col("symbol").cast(pl.String), pl.col("trade_date").cast(pl.Datetime("ns")), *(pl.col(c).cast(pl.Float64) for c in BARS[2:8]), *(pl.col(c).cast(pl.String) for c in BARS[8:])).filter(pl.col("trade_date") <= last)
+    bars = as_bars(pl.scan_parquet(used["bars"])).filter(pl.col("trade_date") <= last)
     rows, still_open, report = mine[mine["trade_date"].eq(last)], {}, {}
     vendor = Stored(newer["adjust_factors"].parent, Path(), Path())
     for day in days:
@@ -917,7 +931,7 @@ def cmd_evenings(args) -> int:
         rows, still_open = made["panel"], dict.fromkeys(made["open"], str(day.date())) | still_open
         factors = pd.concat([x for x in (factors, made["steps"]) if len(x)], ignore_index=True)
         dividends = pd.concat([dividends[dividends["ex_date"] <= previous], made["dividends"]], ignore_index=True)
-        bars = pl.concat([bars, pl.from_pandas(made["bars"][BARS]).select(pl.col("symbol").cast(pl.String), pl.col("trade_date").cast(pl.Datetime("ns")), *(pl.col(c).cast(pl.Float64) for c in BARS[2:8]), *(pl.col(c).cast(pl.String) for c in BARS[8:]))])
+        bars = pl.concat([bars, as_bars(pl.from_pandas(made["bars"][BARS]))])
     text = json.dumps(report, indent=1, ensure_ascii=False, default=str)
     if args.report:
         args.report.write_text(text, encoding="utf-8")

@@ -13,7 +13,7 @@ import pandas as pd
 import pyarrow as pa
 
 from quantagent.data.ashare import forward_execution as forward
-from quantagent.data.ashare.share_capital import shares_asof
+from quantagent.data.ashare.http import RETRY_OK
 from quantagent.data.ashare.symbols import identify
 from quantagent.market_rules.ashare import half_up_cents
 
@@ -185,7 +185,7 @@ def references(before: pd.DataFrame, evidence: pd.DataFrame) -> pd.DataFrame:
 def to_ask(pair: pd.DataFrame, records: pd.DataFrame, still_open: Mapping[str, str], previous: pd.Timestamp, day: pd.Timestamp) -> dict[str, list[str]]:
     """The stocks whose pages are read tonight, by the reason. ``records``: distributions that were announced before: a small one may not move the previous close by a fen."""
     announced = records.loc[records["ex_date"].gt(previous) & records["ex_date"].le(day), "symbol"]
-    return {"the previous close moved": sorted(pair.loc[pair["moved"], "symbol"]), "announced for today": sorted(set(announced)), "open since an earlier day": sorted(still_open)}
+    return {"the previous close moved": sorted(pair.loc[pair["moved"], "symbol"]), "first session": sorted(pair.loc[pair["close"].isna(), "symbol"]), "announced for today": sorted(set(announced)), "open since an earlier day": sorted(still_open)}
 
 
 def steps_of_tonight(before: Before, pages: pd.DataFrame, pair: pd.DataFrame, asked: Sequence[str], day: pd.Timestamp) -> tuple[pd.DataFrame, pd.Series, dict]:
@@ -234,14 +234,20 @@ def leaving_days(stocks: pd.DataFrame, before: pd.DataFrame, previous: pd.Timest
     return stocks.assign(delisting_date=dates)[keep & ~written_off].reset_index(drop=True), sorted(stocks.loc[late, "symbol"])
 
 
+def shares_on(table: pd.DataFrame, day: pd.Timestamp, column: str) -> pd.Series:
+    """``share_capital.shares_asof`` for one evening: of the records public by then the one with the latest effective day."""
+    known = table[table["quality_status"].eq(RETRY_OK) & (table[column] > 0) & (table["available_at"] <= day + LATEST)]
+    return known.sort_values(["effective_date", "available_at", "notice_date"], kind="mergesort").groupby("symbol")[column].last().astype(float)
+
+
 def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, answered: Mapping[str, Sequence[float]]) -> tuple[list[str], dict[str, list[float]]]:
     """(stocks to ask for, every difference as [total of the capture, listed of the capture, total of the table, listed of the table]).
 
     ``answered``: differences of the evening before that the source did not remove; while the capture says the same, it is not asked again.
     """
-    names, when = pd.Index(evidence["symbol"]), pd.DatetimeIndex([day + LATEST])
+    names = pd.Index(evidence["symbol"])
     frame = pd.DataFrame({"total": evidence["total_shares"].to_numpy(float), "listed": evidence["float_shares"].to_numpy(float),
-                          **{f"{c} here": shares_asof(table, when, names, column)[0] for c, column in (("total", "total_shares"), ("listed", "listed_a_shares"))}}, index=names)
+                          **{f"{c} here": shares_on(table, day, column).reindex(names).to_numpy() for c, column in (("total", "total_shares"), ("listed", "listed_a_shares"))}}, index=names)
     other = np.zeros(len(frame), dtype=bool)
     for c in ("total", "listed"):
         other |= (frame[c].notna() & ~((frame[c] - frame[f"{c} here"]).abs() <= SHARES_ROUNDED)).to_numpy()
@@ -250,4 +256,4 @@ def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timesta
 
 
 __all__ = ["Before", "KEYS", "LATEST", "PROVIDER", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "references", "share_questions", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+           "night_bars", "references", "share_questions", "shares_on", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
