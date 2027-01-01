@@ -1,10 +1,10 @@
 import type { InputItem, InputTable, ModelInputs, TableState } from "../api/types";
 
-const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], ...more });
+const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], columns: null, least: null, failedChecks: [], newer: false, passedItems: null, ...more });
 
 const item = (change: Partial<InputItem> & { id: string }): InputItem => ({
   list: "HQZ", number: "B.1.1.1", group: "B", verdict: "in", columns: [], titleZh: "", titleEn: "", textZh: "", textEn: "",
-  formula: "", change: "", reason: "", factors: [], words: "", related: [], fileName: "", fileNameEn: "", daily: "", ...change,
+  formula: "", change: "", reason: "", factors: [], words: "", related: [], fileName: "", fileNameEn: "", daily: "", now: (change.verdict ?? "in") === "in" ? "in" : null, gone: [], ...change,
 });
 
 export const INPUTS: ModelInputs = {
@@ -18,13 +18,14 @@ export const INPUTS: ModelInputs = {
     item({ id: "own:Alpha101", list: "own", number: "", group: "E", columns: ["alpha001", "alpha002"], titleZh: "Alpha101", titleEn: "Alpha101", factors: ["alpha001", "alpha002"] }),
   ],
   groups: {
-    A: { columns: 59, tables: [table("company", "runtime/data/u0/fundamentals/company_items_v1", "awaitingGates", { through: "2025-08-29" })] },
-    B: { columns: 3, tables: [table("published", "runtime/data/u0/published_items_v1", "absent")] },
-    C: { columns: null, tables: [table("intraday", "runtime/data/u0/minute_1m/v1", "otherVersion")] },
-    D: { columns: 30, tables: [table("holders", "runtime/data/u0/fundamentals/holders_v5", "unchecked"), table("notices", "runtime/data/u0/notice_index", "building")] },
-    E: { columns: 2, tables: [table("library", "runtime/data/gold/full_universe_r33", "built")] },
-    F: { columns: 6, tables: [table("panel", "runtime/data/gold/full_universe_r33", "checked", { dropped: ["turn_20"], leftOutYears: ["2010"] })] },
+    A: { columns: 59, taking: 52, tables: [table("company", "runtime/data/u0/fundamentals/company_items_v1", "awaitingGates", { through: "2025-08-29" })] },
+    B: { columns: 3, taking: 3, tables: [table("published", "runtime/data/u0/published_items_v1", "absent")] },
+    C: { columns: null, taking: null, tables: [table("intraday", "runtime/data/u0/minute_1m/v1", "otherVersion")] },
+    D: { columns: 30, taking: 25, tables: [table("holders", "runtime/data/u0/fundamentals/holders_v5", "unchecked"), table("notices", "runtime/data/u0/notice_index", "building")] },
+    E: { columns: 2, taking: 2, tables: [table("library", "runtime/data/gold/full_universe_r33", "built")] },
+    F: { columns: 6, taking: 6, tables: [table("panel", "runtime/data/gold/full_universe_r33", "checked", { dropped: ["turn_20"], leftOutYears: ["2010"] })] },
   },
+  count: null,
   progress: { ready: 2, open: 5, program: false, settings: false },
   absent: [{ words: "北向 northbound", zh: "北向资金模型不读。", en: "Not read." }],
   blindFrom: "2025-09-01",

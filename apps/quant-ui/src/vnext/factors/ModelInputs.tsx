@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useRegister } from "../../api/register";
-import type { InputItem, InputList, InputTable, ModelInputs, TableState } from "../../api/types";
+import type { InputItem, InputList, InputNow, InputTable, ModelInputs, TableState } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { formatNumber } from "../../utils/format";
+import { formatNumber, formatPercent } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { QUESTION } from "../runs/ResearchQuestions";
@@ -22,7 +22,7 @@ const GROUPS: Record<Group, { name: string; from: string; learners: string; note
   A: { name: t("公司财报"), from: t("公司定期报告公告的原文，只用当时第一次公布的数。"), learners: t("岭回归、LightGBM、前馈网络"), note: t("另有几列记下哪些数缺了，和一列“最新报告有多旧”，不在逐项表里。") },
   B: { name: t("公开研究里的价量与风险指标"), from: t("整理好的日行情、股本、行业分类和分红记录。"), learners: t("岭回归、LightGBM、前馈网络") },
   C: { name: t("日内成交"), from: t("一分钟行情算出的每日统计量，取近 5 日和近 20 日的平均。"), learners: t("岭回归、LightGBM、前馈网络") },
-  D: { name: t("资金、持有人、公告"), from: t("融资融券、大宗交易、龙虎榜、大股东增减持、股东户数、公告和新闻联播文字稿。"), learners: t("岭回归、LightGBM、前馈网络"), note: t("另有几列记下哪些数缺了。新闻联播那一列只在它的数据检查通过时用。") },
+  D: { name: t("资金、持有人、公告"), from: t("融资融券、大宗交易、龙虎榜、大股东增减持、股东户数、公告和新闻联播文字稿。"), learners: t("岭回归、LightGBM、前馈网络"), note: t("另有几列记下哪些数缺了。") },
   E: { name: t("自己的因子"), from: t("第一轮的量价库：一些基础指标，加上两套公开公式 Alpha101 和国泰君安 191，用现在的日行情重算。"), learners: t("岭回归、LightGBM、前馈网络"), note: t("另加第一轮自动搜索接受的公式，每个测试年至多 20 个；本页不列出。") },
   F: { name: t("市场状态"), from: t("全市场的涨跌、分化、涨跌停占比和成交额。每个量取近 20 日平均，只看它在过去 750 个交易日里处于低、中、高哪一档。由日行情现算。"), learners: t("LightGBM、前馈网络（线性模型用不上）") },
 };
@@ -60,6 +60,13 @@ const LISTS: Record<InputList, { label: string; source: string; links: Array<[st
   GHZ: { label: t("第二份目录"), source: t("Green、Hand、Zhang 目录里上面那篇没有收的项；公式取自公开程序"), links: [[t("名称表（arXiv 2509.04812）"), "https://arxiv.org/pdf/2509.04812"], [t("公开程序"), "https://feng-cityuhk.github.io/EquityCharacteristicsSAS"]] },
   own: { label: t("我们自己的"), source: t("本项目定义"), links: [] },
 };
+/** The checks of the table of notices, in words. */
+const NOTICE_CHECKS: Record<string, string> = {
+  "1_windows": t("时间段是否下全"), "2_known_notices": t("已知公告找不找得到"), "2b_company_months": t("公司按月有没有公告"), "2c_vendor": t("和第二个来源对照"),
+  "3_delisted": t("退市公司是否齐全"), "4_listing": t("上市日期对照"), "5_times": t("公告时间是否可信"), "6_duplicates": t("重复记录"), "7_cut": t("截断重算"),
+  "8_code_names": t("股票代码都有名称"), "9_relation_tab": t("投资者关系栏目"),
+};
+
 /** The letters that the audited formulas are written in. A line is shown where its sign occurs. */
 const SIGNS: Array<[RegExp, string, string]> = [
   [/\bNI(_|\b)/, "NI", t("归母净利润")],
@@ -78,13 +85,24 @@ const SIGNS: Array<[RegExp, string, string]> = [
 ];
 const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label: t("并入另一项"), tone: "neutral" }, out: { label: t("不进模型"), tone: "neutral" } } as const;
 
+/** An item that goes in by design but not today says which of these holds it back. */
+const NOW: Record<InputNow, { label: string; tone: Tone }> = {
+  in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
+  out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("读不到它用不用"), tone: "warning" },
+};
+const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
+/** Taken by the model today, as far as the files say. */
+const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && (now === "in" || now === "unknown");
+const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in" && now !== "unknown";
+const NEWS_STOPPED = t("读法三次没有照事先写好的规则做，按规则停止，这一列不再用。");
+
 type ListFilter = "first" | "second" | "own";
 const listOf = ({ list }: InputItem): ListFilter => (list === "HQZ" ? "first" : list === "own" ? "own" : "second");
 
 const title = (item: InputItem): string => (language === "en" ? item.titleEn : item.titleZh);
 const text = (item: InputItem): string => (language === "en" ? item.textEn : item.textZh);
 const counted = (value: number | null): string => (value === null ? t("未知") : formatNumber(value, 0));
-const columnsOf = (items: InputItem[]): number => new Set(items.filter(({ verdict }) => verdict === "in").flatMap(({ columns }) => columns)).size;
+const columnsOf = (items: InputItem[]): number => new Set(items.filter(goesIn).flatMap(({ columns, gone }) => columns.filter((column) => !gone.includes(column)))).size;
 const haystack = (item: InputItem): string => [item.titleZh, item.titleEn, item.textZh, item.textEn, item.words, item.fileName, item.number, ...item.columns, ...item.factors].join(" ").toLowerCase();
 /** A short Latin word is a word of its own: "PE" is not to be found inside "open". */
 const matches = (sought: string): ((words: string) => boolean) => {
@@ -93,15 +111,23 @@ const matches = (sought: string): ((words: string) => boolean) => {
   return (words) => alone.test(words);
 };
 
-/** The one-minute answer: how many columns the design takes in, and from where. Left out while a table that names columns is missing. */
+/** The one-minute answer: what the design takes in and what of it takes part today. Left out while a file that names columns is missing. */
 function Total({ data }: { data: ModelInputs }): JSX.Element | null {
-  if (LETTERS.some((group) => data.groups[group]?.columns == null)) return null;
-  const listed = columnsOf(data.items.filter(({ list }) => list !== "own"));
-  const all = columnsOf(data.items);
+  const { count, items } = data;
+  if (!count) return null;
+  const listed = new Set(items.filter(({ list, verdict }) => verdict === "in" && list !== "own").flatMap(({ columns }) => columns)).size;
+  const apart = [
+    count.coverage ? t("{0} 列因为有数的股票日太少退出", count.coverage) : "",
+    count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
+    count.out ? t("{0} 列不再使用", count.out) : "",
+    count.unknown ? t("{0} 列读不到它用不用", count.unknown) : "",
+  ].filter(Boolean);
   return (
     <>
-      <p><strong>{t("按设计，进模型的是 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。这是数据核对之前的数。", all, listed, all - listed)}</strong></p>
-      <p>{t("某一列从 2016 年起只要有一年覆盖不到 60%，就退出；新闻联播那一列只在它的数据核对通过时进。另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
+      <p><strong>{t("设计里最多 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", count.designed, listed, count.designed - listed)}</strong></p>
+      <p><strong>{t("按现在的文件，{0} 列参加。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
+      {count.unchecked.length ? <p>{t("{0} 组还没有通过核对的数据表，覆盖太少的列还没有从上面扣除。", count.unchecked.join(t("、")))}</p> : null}
+      <p>{t("另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
     </>
   );
 }
@@ -113,7 +139,6 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
     <section className="atlas-surface" aria-labelledby="model-title">
       <header className="atlas-surface-header">
         <h2 id="model-title">{t("混合多因子模型的输入")}</h2>
-        <small>{tx("研究登记编号 {0}", <code>{MODEL}</code>)}</small>
       </header>
       <div className="atlas-surface-body">
         {data ? (
@@ -141,13 +166,18 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
 function Tables({ tables, named }: { tables: InputTable[]; named: (column: string) => string }): JSX.Element {
   return (
     <>
-      {tables.map(({ id, path, state, through, dropped, leftOutYears }) => (
+      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems }) => (
         <div key={id} className="model-table">
           <span className="atlas-chip" data-tone={STATES[state].tone}><StateIcon tone={STATES[state].tone} />{STATES[state].label}</span>{" "}
           {TABLES[id]}
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
-          {dropped.length ? <small>{t("覆盖太少、不进模型的列：{0}", dropped.map(named).join(t("、")))}</small> : null}
+          {columns !== null ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
+          {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", dropped.map(named).join(t("、")))
+            : t("有数的股票日不到 {0}、退出的列：{1}", formatPercent(least, 0), dropped.map(named).join(t("、")))}</small> : null}
+          {failedChecks.length ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
+          {newer ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
+          {passedItems !== null ? <small>{t("三个股东户数指标里，{0} 个通过了它们自己的核对。", passedItems)}</small> : null}
           {leftOutYears.length ? <small>{t("没通过核对、不用的财报年份：{0}", leftOutYears.join(t("、")))}</small> : null}
           <details><summary aria-label={t("{0}：{1}", TABLES[id] ?? id, t("文件位置"))}>{t("文件位置")}</summary><small><Path>{path}</Path></small></details>
         </div>
@@ -173,7 +203,10 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
         label={t("六组信息")} rows={LETTERS} rowKey={(group) => group} selected={chosen} onSelect={(group) => onSelect(group as Group)} opens="model-items"
         columns={[
           { header: t("组"), cell: (group) => `${group} ${GROUPS[group].name}` },
-          { header: t("列数"), numeric: true, fact: true, cell: (group) => counted(groups[group]?.columns ?? null) },
+          { header: t("列数"), numeric: true, fact: true, cell: (group) => {
+            const { columns = null, taking = null } = groups[group] ?? {};
+            return <>{counted(columns)}{taking !== null && taking !== columns ? <small>{t("现在 {0}", taking)}</small> : null}</>;
+          } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
           { header: t("数据表"), cell: (group) => <Tables tables={groups[group]?.tables ?? []} named={named} /> },
@@ -243,7 +276,7 @@ function Detail({ item, known }: { item: InputItem; known: Map<string, InputItem
 }
 
 function Meaning({ item, known }: { item: InputItem; known: Map<string, InputItem> }): JSX.Element {
-  return <>{text(item) || (item.reason ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}<Detail item={item} known={known} /></>;
+  return <>{text(item) || (item.reason ? <span lang="en">{item.reason}</span> : t("还没有说明。"))}{item.now === "out" && item.id === "own:industry_attention" ? <small>{NEWS_STOPPED}</small> : null}<Detail item={item} known={known} /></>;
 }
 
 function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: ModelInputs["absent"]; group: Group | "all"; onGroup: (group: Group | "all") => void }): JSX.Element {
@@ -256,7 +289,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
   const elsewhere = sought ? absent.find(({ words }) => hit(words.toLowerCase())) : undefined;
   const found = items.filter((item) => (!sought || hit(haystack(item))) && (list === "all" || listOf(item) === list));
   const inGroup = (item: InputItem, of: Group | "all"): boolean => of === "all" || item.group === of;
-  const stands = (item: InputItem, of: typeof verdict): boolean => of === "all" || (item.verdict === "in") === (of === "in");
+  const stands = (item: InputItem, of: typeof verdict): boolean => of === "all" || goesIn(item) === (of === "in");
   const shown = found.filter((item) => inGroup(item, group) && stands(item, verdict));
   const count = (test: (item: InputItem) => boolean): number => shown.filter(test).length;
   return (
@@ -268,10 +301,11 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
         <SegmentedTabs label={t("按组筛选")} active={group} onChange={onGroup}
           items={(["all", ...LETTERS] as const).map((id) => ({ id, label: id === "all" ? t("全部组") : `${id} ${GROUPS[id].name}`, count: found.filter((item) => inGroup(item, id) && stands(item, verdict)).length }))} />
         <SegmentedTabs label={t("按进不进模型筛选")} active={verdict} onChange={setVerdict}
-          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不单独用")]] as const).map(([id, label]) => ({ id, label, count: found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
+          items={([["all", t("进和不进")], ["in", t("进模型")], ["not", t("不在内")]] as const).map(([id, label]) => ({ id, label, count: found.filter((item) => inGroup(item, group) && stands(item, id)).length }))} />
         <SegmentedTabs label={t("按目录筛选")} active={list} onChange={setList}
           items={([["all", t("全部目录")], ["first", LISTS.HQZ.label], ["second", LISTS.LWZ.label], ["own", LISTS.own.label]] as const).map(([id, label]) => ({ id, label }))} />
-        <p role="status" aria-label={t("筛选结果")}>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count((item) => item.verdict === "in"), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}</p>
+        <p role="status" aria-label={t("筛选结果")}>{t("显示 {0} 项：进模型 {1} 项（{2} 列），并入另一项 {3} 项，不进模型 {4} 项。", shown.length, count(goesIn), columnsOf(shown), count((item) => item.verdict === "same"), count((item) => item.verdict === "out"))}
+          {count(held) ? <>{" "}{t("另有 {0} 项设计里有、现在不在内。", count(held))}</> : null}</p>
       </div>
       {elsewhere ? <div className="atlas-surface-body"><p>{language === "en" ? elsewhere.en : elsewhere.zh}</p></div> : null}
       {shown.length ? (
@@ -281,7 +315,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
             { header: t("指标"), cell: (item) => <>{title(item)}{item.factors.length ? <><small>{t("这一套里用了 {0} 个，各算一列", item.factors.length)}</small><small><Link className="ops-link" to="/factors">{t("在单因子读数里看")}</Link></small></> : item.columns.length ? <small><Path>{item.columns.join(" ")}</Path></small> : null}</> },
             { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} known={known} /> },
             { header: t("出处"), cell: (item) => <>{LISTS[item.list].label}{item.number ? <small>{item.number}</small> : null}</> },
-            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={VERDICTS[item.verdict].tone}>{VERDICTS[item.verdict].label}</span>{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
+            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item).tone}>{verdictOf(item).label}</span>{item.now === "in" && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
           ]}
         />
       ) : <div className="atlas-surface-body"><p className="atlas-note">{t("没有匹配的项。")}</p></div>}

@@ -75,7 +75,7 @@ test("filters narrow the list and the count follows them", async () => {
   expect(named(await items())).toHaveLength(7);
   const count = (): string => screen.getByRole("status", { name: "筛选结果" }).textContent ?? "";
   expect(count()).toBe("显示 7 项：进模型 3 项（5 列），并入另一项 2 项，不进模型 2 项。");
-  press("按进不进模型筛选", /不单独用/);
+  press("按进不进模型筛选", /不在内/);
   expect(count()).toBe("显示 4 项：进模型 0 项（0 列），并入另一项 2 项，不进模型 2 项。");
   expect((await items()).textContent).toContain("和第一份目录 B.1.1.1 是同一列。");
   press("按进不进模型筛选", /进和不进/);
@@ -108,9 +108,53 @@ test("a file that cannot be read is named and nothing is made up for it", async 
   expect(screen.queryByRole("table", { name: "逐项清单" })).toBeNull();
 });
 
-test("the total of the columns is said once every group is counted", async () => {
-  open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, C: { columns: 0, tables: [] } } } });
-  expect(await screen.findByText("按设计，进模型的是 5 列：3 列来自两份公开目录，2 列是我们自己的。这是数据核对之前的数。")).toBeTruthy();
+test("the total says what the design takes in and what takes part today, and why not the rest", async () => {
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, out: 1, unknown: 0, unchecked: [] } } });
+  expect(await screen.findByText("设计里最多 12 列：3 列来自两份公开目录，9 列是我们自己的。")).toBeTruthy();
+  expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票日太少退出；2 列在等数据核对；1 列不再使用。");
+});
+
+test("an item that goes in by design but not today says why, and is not counted as in", async () => {
+  const [size, turnover, ...rest] = INPUTS.items;
+  const out = { ...rest[rest.length - 1], id: "own:industry_attention", titleZh: "新闻关注", columns: ["industry_attention"], factors: [], now: "out" as const };
+  open({ inputs: { ...INPUTS, items: [{ ...size, now: "coverage", gone: ["size"] }, { ...turnover, gone: ["turn_20"] }, ...rest, out] } });
+  const table = await items();
+  const row = (words: string): string => within(table).getAllByRole("row").find((one) => one.textContent!.startsWith(words))?.textContent ?? "";
+  expect(row("公司市值")).toContain("覆盖不足，不进");
+  expect(row("换手率均值turn_20")).toContain("其中 1 列覆盖不足，不进");
+  expect(row("新闻关注")).toContain("读法三次没有照事先写好的规则做");
+  expect(screen.getByRole("status", { name: "筛选结果" }).textContent).toContain("进模型 2 项（3 列）");
+  expect(screen.getByRole("status", { name: "筛选结果" }).textContent).toContain("另有 2 项设计里有、现在不在内。");
+  press("按进不进模型筛选", /进模型/);
+  expect(named(await items())).toHaveLength(2);
+});
+
+test("the tables say how many of their measures take part and what the notices wait for, in words", async () => {
+  const [company] = INPUTS.groups.A!.tables;
+  const notices = INPUTS.groups.D!.tables[1];
+  open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups,
+    A: { columns: 59, taking: 52, tables: [{ ...company, state: "checked", columns: 60, least: 0.6, dropped: ["sue", "turn_20"] }] },
+    D: { columns: 30, taking: 25, tables: [{ ...notices, state: "blocked", failedChecks: ["3_delisted", "99_new"], newer: true }, { ...INPUTS.groups.D!.tables[0], passedItems: 3 }] },
+  } } });
+  const groups = await screen.findByRole("table", { name: "六组信息" });
+  const company_ = within(groups).getByRole("row", { name: /公司财报/ }).textContent;
+  expect(company_).toContain("现在 52");
+  expect(company_).toContain("表里 60 个指标，58 个参加");
+  expect(company_).toContain("有数的股票日不到 60%、退出的列：sue、换手率均值");
+  const flows = within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
+  expect(flows).toContain("没通过或还没做的核对：退市公司是否齐全、另一项核对");
+  expect(flows).toContain("更新的一版正在建");
+  expect(flows).toContain("3 个通过了它们自己的核对");
+  expect(flows).not.toContain("99_new");
+});
+
+test("no id of a study stands in the text of the page", async () => {
+  open();
+  await items();
+  await screen.findByText("准备中");
+  const shown = document.body.cloneNode(true) as HTMLElement;
+  shown.querySelectorAll("details, output").forEach((fold) => fold.remove());
+  expect(shown.textContent).not.toMatch(/ALPHA_|FUND_/);
 });
 
 test("a search word finds what is not named so, and says when the model reads nothing of it", async () => {

@@ -883,10 +883,15 @@ export interface InputItem {
   /** The Chinese name in the catalogue, where it lists more quantities than the column is. */
   fileName: string;
   fileNameEn: string;
+  /** Where a column that goes in by design stands today; null for one that does not go in. */
+  now: InputNow | null;
+  /** Columns of this item that their coverage takes out. */
+  gone: string[];
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }
 export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
+export type InputNow = "in" | "coverage" | "waiting" | "out" | "unknown";
 export interface InputTable {
   id: string;
   path: string;
@@ -896,11 +901,17 @@ export interface InputTable {
   /** Columns that its gates take out, and years of reports they leave out. */
   dropped: string[];
   leftOutYears: string[];
+  columns: number | null;
+  least: number | null;
+  failedChecks: string[];
+  newer: boolean;
+  passedItems: number | null;
 }
 export interface ModelInputs {
+  count: (Record<InputNow | "designed", number> & { unchecked: string[] }) | null;
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
-  groups: Record<string, { columns: number | null; tables: InputTable[] }>;
+  groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
   progress: { ready: number; open: number; program: boolean; settings: boolean };
   /** Words for things that are in neither list, and what to answer. */

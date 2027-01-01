@@ -56,6 +56,12 @@ BASE_FORMULAS = {
     "intraday_range": "(high - low) / close",
 }
 _FLOWS = ("margin", "block_trades", "unusual", "institutions", "holders")
+#: Which items of the third list take part and why, as the builders of the model's program record it.
+TAKES_PART = Path("configs/alpha_c37_takes_part.json")
+#: The items that only take part once their own checks have passed, by what they are read from.
+_HOLDER_ITEMS = ("holders_number_change", "value_per_holder", "report_earlier")
+_NOTICE_ITEMS = ("reduction_running", "company_buying", "inquiry", "investigation")
+_NEWS_ITEMS = ("industry_attention",)
 
 
 class ModelInputsAdapter:
@@ -75,19 +81,26 @@ class ModelInputsAdapter:
         items += _own(own or [], notes)
         items += _library_items(library or {}, notes)
         _describe(items, notes, self._daily())
-        columns: dict[str, set[str]] = {}
-        for item in items:
-            if item["verdict"] == "in":
-                columns.setdefault(item["group"], set()).update(item["columns"])
         # A group is counted only when every file that names columns of it was read.
         needs = {"A": [catalogue], "B": [catalogue], "C": [own], "D": [catalogue, own], "E": [library], "F": [own]}
-        groups = {group: {"columns": None if any(found is None for found in files) else len(columns.get(group, ())), "tables": self._tables(group)}
-                  for group, files in needs.items()}
+        tables = {group: self._tables(group) for group in needs}
+        state = self._now(items, tables)
+        groups = {}
+        for group, files in needs.items():
+            unread = any(found is None for found in files)
+            mine = [now for (of, _), now in state.items() if of == group]
+            groups[group] = {"columns": None if unread else len(mine), "taking": None if unread else mine.count("in"), "tables": tables[group]}
+        count = None
+        if all(found is not None for files in needs.values() for found in files):
+            every = list(state.values())
+            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "out", "unknown")},
+                     # Groups whose table has no passed checks: what their coverage takes out is not yet known.
+                     "unchecked": [group for group in ("A", "B") if any(table["state"] != "checked" for table in tables[group])]}
         states = [table["state"] for group in groups.values() for table in group["tables"]]
         ready = sum(state in ("checked", "noticesPass") for state in states)
         progress = {"ready": ready, "open": len(states) - ready,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
-        return {"items": items, "groups": groups, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
+        return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
 
     # --------------------------------------------------------------- files
@@ -138,6 +151,39 @@ class ModelInputsAdapter:
             return None
         return found if len(found) == len(_LIBRARY_LISTS) else None
 
+    # ------------------------------------------------------- what takes part
+
+    def _now(self, items: list[dict[str, Any]], tables: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], str]:
+        """Marks every item of the design with where it stands today; the same per column, as (group, column)."""
+        u0 = self.settings.runtime_root / "data/u0"
+        recorded = _json(self.settings.project_root / TAKES_PART).get("items")
+        recorded = recorded if isinstance(recorded, dict) else {}
+        on = {name: one.get("on") for name, one in recorded.items() if isinstance(one, dict)}
+        holders = _holder_items(u0 / "alpha_c37/holder_items_gates.json", u0 / "fundamentals/holders_v5/holders.parquet")
+        notices = next((table for table in tables["D"] if table["id"] == "notices"), {})
+        gone = {column for found in tables.values() for table in found for column in table["dropped"]}
+        columns: dict[tuple[str, str], str] = {}
+        for item in items:
+            if item["verdict"] != "in":
+                continue
+            name = item["id"].removeprefix("own:")
+            if name in _HOLDER_ITEMS:
+                now = {True: "in", False: "out", None: "waiting"}[holders.get(name)]
+            elif name in _NOTICE_ITEMS:
+                now = "in" if notices.get("state") == "noticesPass" and on.get(name) is True else "waiting"
+            elif name in _NEWS_ITEMS:
+                now = {True: "in", False: "out"}.get(on.get(name), "unknown")
+            else:
+                now = "in"
+            item["gone"] = [column for column in item["columns"] if column in gone]
+            item["now"] = "coverage" if now == "in" and item["columns"] and len(item["gone"]) == len(item["columns"]) else now
+            for column in item["columns"]:
+                columns[item["group"], column] = "coverage" if now == "in" and column in gone else now
+        for table in tables["D"]:
+            if table["id"] == "holders":
+                table["passedItems"] = sum(holders.get(name) is True for name in _HOLDER_ITEMS)
+        return columns
+
     # --------------------------------------------------------- data tables
 
     def _tables(self, group: str) -> list[dict[str, Any]]:
@@ -147,18 +193,22 @@ class ModelInputsAdapter:
         def table(name: str, folder: Path, state: str, manifests: tuple[str, ...] = (), **more: Any) -> dict[str, Any]:
             ends = [_end(folder / manifest) for manifest in manifests]
             through = min(ends) if ends and all(ends) and state != "absent" else None
-            return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [], **more}
+            return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [],
+                    "columns": None, "least": None, "failedChecks": [], "newer": False, "passedItems": None, **more}
 
         if group == "A":
             # Every build has its own folder r<N>; what lies beside them is superseded.
-            folder = _newest(u0 / "fundamentals/company_items_v1", "r")
-            if folder is None:
+            chosen = _chosen(_numbered(u0 / "fundamentals/company_items_v1", "r"), _company)
+            if chosen is None:
                 return [table("company", u0 / "fundamentals/company_items_v1", "absent")]
-            state, more = _company(folder)
+            folder, state, more = chosen
             return [table("company", folder, state, ("company_events.manifest.json",), **more)]
         if group == "B":
-            folder = u0 / "published_items_v1"
-            state, more = _published(folder)
+            chosen = _chosen(_numbered(u0, "published_items_v"), _published)
+            if chosen is None:
+                begun = any(u0.glob(".published_items_v*.unfinished"))
+                return [table("published", u0 / "published_items_v1", "building" if begun else "absent")]
+            folder, state, more = chosen
             return [table("published", folder, state, (_published_manifest(folder),), **more)]
         if group == "C":
             folder = u0 / "minute_1m/v1"
@@ -185,10 +235,30 @@ def _json(path: Path) -> dict:
     return said if isinstance(said, dict) else {}
 
 
-def _newest(folder: Path, letter: str) -> Path | None:
-    """The folder ``<letter><N>`` with the largest N. Trials and other names do not count."""
-    found = [(int(path.name[1:]), path) for path in folder.glob(f"{letter}[0-9]*") if path.is_dir() and path.name[1:].isdigit()]
-    return max(found)[1] if found else None
+def _numbered(folder: Path, prefix: str) -> list[Path]:
+    """The folders ``<prefix><N>``, the largest N first. Trials and other names do not count."""
+    found = [(int(path.name[len(prefix):]), path) for path in folder.glob(f"{prefix}*") if path.is_dir() and path.name[len(prefix):].isdigit()]
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | None:
+    """The newest build whose own checks passed; while there is none, the newest build and how far it is."""
+    first = None
+    for folder in folders:
+        state, more = judge(folder)
+        if state == "checked":
+            return folder, state, more
+        first = first or (folder, state, more)
+    return first
+
+
+def _holder_items(evidence: Path, table: Path) -> dict[str, bool]:
+    """Which measures of the shareholder numbers passed their checks on the very table that is there."""
+    said = _json(evidence)
+    about, items = said.get("table"), said.get("items")
+    if not isinstance(about, dict) or not isinstance(items, dict) or about.get("sha256") != _digest(table):
+        return {}
+    return {name: one["passed"] for name, one in items.items() if isinstance(one, dict) and isinstance(one.get("passed"), bool)}
 
 
 def _hash(manifest: Any) -> str | None:
@@ -252,6 +322,10 @@ def _verdict(folder: Path, table: str) -> tuple[str, dict[str, Any]] | None:
     gates = [gate for gate in (named.values() if isinstance(named, dict) else []) if isinstance(gate, dict)]
     lists = {key: sorted({str(one) for gate in gates if isinstance(gate.get(source), (list, dict)) for one in gate[source]})
              for key, source in (("dropped", "drop_out"), ("leftOutYears", "left_out"))}
+    for gate in gates:
+        if isinstance(gate.get("by_year"), dict) and isinstance(gate.get("drop_out"), (list, dict)):
+            least = gate.get("least", gate.get("least_coverage_of_each_year"))
+            lists["columns"], lists["least"] = len(gate["by_year"]), least if isinstance(least, float) else None
     passed = said.get("passed") is True and bool(gates) and all(gate.get("passed") is True for gate in gates)
     return "checked" if passed else "failed", lists
 
@@ -303,21 +377,31 @@ def _published(folder: Path) -> tuple[str, dict[str, Any]]:
     return ("failed" if of_this_table and _a_check_failed(checks) else "awaitingGates"), {}
 
 
-def _notice_table(table, folder: Path) -> dict[str, Any]:
-    """The builder writes notice_index/<tag>/ and its verdict to verdict.json. Folders trial_* are trials; the real ones are v<N>."""
-    build = _newest(folder, "v")
-    if build is None:
-        return table("notices", folder, "building" if folder.is_dir() else "absent")
-    said = _json(build / "verdict.json")
-    state = {"PASS": "noticesPass", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(said.get("verdict"))
+def _notice_said(build: Path) -> tuple[str, list[str]] | None:
+    """The verdict on one build and the checks that did not pass; None while nothing has been said about it.
+    verdict.json is the builder's last word. Before it there is gates.json, which can refuse a table and never pass it."""
+    final = _json(build / "verdict.json")
+    said = final or _json(build / "gates.json")
+    state = {"PASS": "noticesPass" if final else "awaitingGates", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(said.get("verdict"))
     if state is None:
-        state = "awaitingGates"
-    elif state == "noticesPass":
+        return ("awaitingGates", []) if final else None
+    status = said.get("status")
+    return state, sorted(name for name, one in (status.items() if isinstance(status, dict) else []) if one != "PASS")
+
+
+def _notice_table(table, folder: Path) -> dict[str, Any]:
+    """The builder writes notice_index/<tag>/. Folders trial_* are trials; the real ones are v<N>."""
+    builds = _numbered(folder, "v")
+    if not builds:
+        return table("notices", folder, "building" if folder.is_dir() else "absent")
+    build, said = next(((build, said) for build in builds if (said := _notice_said(build))), (builds[0], ("awaitingGates", [])))
+    state, failed = said
+    if state == "noticesPass":
         recorded = _json(build / "notices.manifest.json").get("content_sha256")
         whole = (build / "notices.parquet").is_file() and recorded == _digest(build / "notices.parquet")
-        gates = said.get("gates_sha256")
+        gates = _json(build / "verdict.json").get("gates_sha256")
         state = state if whole and (gates is None or gates == _digest(build / "gates.json")) else "otherVersion"
-    return table("notices", build, state)
+    return table("notices", build, state, failedChecks=failed, newer=build != builds[0])
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:
@@ -400,7 +484,7 @@ _NO_WORDS = ["", "", "", ""]
 def _item(ident: str, origin: str, number: str, group: str, verdict: str, columns: list[str], title: tuple[str, str], text: tuple[str, str], **more: Any) -> dict[str, Any]:
     return {"id": ident, "list": origin, "number": number, "group": group, "verdict": verdict, "columns": columns,
             "titleZh": title[0], "titleEn": title[1], "textZh": text[0], "textEn": text[1],
-            "formula": "", "change": "", "reason": "", "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
+            "formula": "", "change": "", "reason": "", "now": None, "gone": [], "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
 
 
 def _listed(row: dict[str, str], notes: dict) -> dict[str, Any]:

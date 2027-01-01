@@ -13,7 +13,7 @@ import pandas as pd
 
 from scripts.build_u0_full_universe_gold import FEATURE_COLUMNS, build_features
 
-from services.quant_api.adapters.model_inputs import BASE_FORMULAS, BLIND, CATALOGUE, LIBRARY, MINUTE_BARS, NOTES, OWN_COLUMNS, PROGRAM, ModelInputsAdapter
+from services.quant_api.adapters.model_inputs import BASE_FORMULAS, CATALOGUE, LIBRARY, MINUTE_BARS, NOTES, OWN_COLUMNS, TAKES_PART, ModelInputsAdapter
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from tests.quant_ui.test_api import request
@@ -36,7 +36,7 @@ def _states(data: dict) -> dict[str, str]:
 
 
 COMPANY, MINUTE = "data/u0/fundamentals/company_items_v1", "data/u0/minute_1m/v1"
-HOLDERS, FLOWS, PUBLISHED = "data/u0/fundamentals/holders_v5", "data/u0/flows/v1", "data/u0/published_items_v1"
+HOLDERS, FLOWS, PUBLISHED = "data/u0/fundamentals/holders_v5", "data/u0/flows/v1", "data/u0/published_items_v2"
 
 
 def _sha(data: bytes) -> str:
@@ -113,6 +113,8 @@ def test_the_company_table_is_the_newest_build_and_done_only_by_its_own_gates(em
     _company(settings, "r2")
     _gates(settings, f"{COMPANY}/r2", "company_events.parquet")
     sha = _company(settings, "r10", {"C1": {"passed": True}}, b"ten")
+    assert _tables(settings)["company"]["path"].endswith("r2"), "a newer build without passed gates does not count yet"
+    (settings.runtime_root / COMPANY / "r2/gates.json").unlink()
     company = _tables(settings)["company"]
     assert (company["state"], company["through"]) == ("awaitingGates", "2025-08-29") and company["path"].endswith("r10")
 
@@ -294,3 +296,77 @@ def test_the_formulas_of_the_fifteen_plain_measures_are_what_the_code_computes()
     for name, formula in BASE_FORMULAS.items():
         source = re.sub(r"(close|open)\(t-(\d+)\)", r"lag(\1, \2)", formula).replace("(t)", "")
         np.testing.assert_allclose(eval(source, {"__builtins__": {}}, names), built[name], rtol=1e-12, err_msg=name)  # noqa: S307
+
+
+def test_the_build_that_counts_is_the_newest_one_whose_checks_passed(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _company(settings, "r7")
+    _gates(settings, f"{COMPANY}/r7", "company_events.parquet",
+           coverage={"passed": True, "least": 0.6, "by_year": {"sue": {}, "bp": {}}, "drop_out": {"sue": {"2016": 0.2}}})
+    _company(settings, "r8", data=b"eight")
+    company = _tables(settings)["company"]
+    assert company["path"].endswith("r7") and (company["columns"], company["least"], company["dropped"]) == (2, 0.6, ["sue"])
+    for version, passed in (("published_items_v1", True), ("published_items_v2", True), ("published_items_v3", None)):
+        folder = settings.runtime_root / "data/u0" / version
+        folder.mkdir(parents=True)
+        (folder / "size.npy").write_bytes(b"array")
+        name = "manifest.json" if passed else "manifest.unchecked.json"
+        (folder / name).write_text(json.dumps({"quality_status": "passed", "extra": {"file_sha256": {"size.npy": "a"}}}))
+        if passed:
+            _gates(settings, f"data/u0/{version}", name)
+    assert _tables(settings)["published"]["path"].endswith("published_items_v2")
+
+
+def test_before_the_last_word_the_gates_of_the_notices_can_refuse_and_never_pass(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    folder = settings.runtime_root / "data/u0/notice_index/v1"
+    folder.mkdir(parents=True)
+
+    def say(verdict: str) -> dict:
+        (folder / "gates.json").write_text(json.dumps({"verdict": verdict, "status": {"1_windows": "PASS", "3_delisted": "FAIL", "2c_vendor": "NOT_RUN"}, "gates": {}}))
+        return _tables(settings)["notices"]
+
+    notices = say("BLOCKED")
+    assert (notices["state"], notices["failedChecks"], notices["newer"]) == ("blocked", ["2c_vendor", "3_delisted"], False)
+    assert say("PASS")["state"] == "awaitingGates"
+    say("BLOCKED")
+    (folder.with_name("v2")).mkdir()
+    newer = _tables(settings)["notices"]
+    assert (newer["state"], newer["newer"]) == ("blocked", True) and newer["path"].endswith("v1")
+
+
+def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+
+    def view() -> tuple[dict, dict]:
+        data = ModelInputsAdapter(settings).view()[0]
+        return data, {item["id"]: item for item in data["items"]}
+
+    data, items = view()
+    count = data["count"]
+    assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "waiting", "out", "unknown"))
+    assert (count["waiting"], count["out"], count["unknown"], count["coverage"], count["unchecked"]) == (7, 0, 1, 0, ["A", "B"])
+    assert items["own:value_per_holder"]["now"] == "waiting" and items["own:industry_attention"]["now"] == "unknown"
+
+    holders = settings.runtime_root / HOLDERS
+    holders.mkdir(parents=True)
+    (holders / "holders.parquet").write_bytes(b"holders")
+    evidence = settings.runtime_root / "data/u0/alpha_c37/holder_items_gates.json"
+    evidence.parent.mkdir(parents=True)
+    said = {"items": {"holders_number_change": {"passed": True}, "value_per_holder": {"passed": False}}, "table": {"sha256": _sha(b"holders")}}
+    evidence.write_text(json.dumps(said))
+    takes = settings.project_root / TAKES_PART
+    takes.write_text(json.dumps({"items": {"industry_attention": {"on": False}, "inquiry": {"on": True}}}))
+    data, items = view()
+    assert [items[f"own:{name}"]["now"] for name in ("holders_number_change", "value_per_holder", "report_earlier")] == ["in", "out", "waiting"]
+    assert items["own:industry_attention"]["now"] == "out" and items["own:inquiry"]["now"] == "waiting", "a switch is no passed check"
+    evidence.write_text(json.dumps(said | {"table": {"sha256": "of another table"}}))
+    assert view()[1]["own:holders_number_change"]["now"] == "waiting"
+
+    _company(settings, "r1")
+    _gates(settings, f"{COMPANY}/r1", "company_events.parquet", coverage={"passed": True, "by_year": {"sue": {}}, "drop_out": ["sue"]})
+    data, items = view()
+    assert items["HQZ:B.2.1.5"]["now"] == "coverage" and items["HQZ:B.2.1.5"]["gone"] == ["sue"]
+    assert data["count"]["coverage"] == 1 and data["groups"]["A"]["taking"] == data["groups"]["A"]["columns"] - 1
+    assert data["count"]["unchecked"] == ["B"]
