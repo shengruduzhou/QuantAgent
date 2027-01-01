@@ -626,15 +626,17 @@ def test_a_cut_daily_table_does_not_make_a_comparison_hold(week, tmp_path, cut) 
 
 
 @pytest.mark.parametrize("side", ["one", "other"])
-def test_a_hole_in_either_source_fails_the_cover_alone(week, tmp_path, side) -> None:
+def test_a_hole_in_either_source_fails_the_cover_alone(week, tmp_path, monkeypatch, side) -> None:
     run, bars, _ = week
+    monkeypatch.setattr(M, "MIN_WITHIN", 0.0)                                         # every statistic passes: only the cover is left
+    monkeypatch.setattr(M, "MIN_RANK", -1.0)
     _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines(name, pd.concat(bars[name].values()), hide=[pd.Timestamp("2024-03-05 10:30")] if name == "600000.SH" else [])
                                                           for name in STOCKS[:2]])
     folders = ("second", "raw") if side == "one" else ("raw", "second")
     sources = [("second" if folder == "second" else "collection") for folder in folders]
     assert run("sources", *RANGE, "--against", sources[1], "--against-raw", tmp_path / folders[1], "--report", tmp_path / "said.json", source=sources[0], raw=folders[:1]) == 4
     said = _report(tmp_path / "said.json")
-    assert said["passed"] is False and {name: one["passed"] for name, one in said["covered"].items()} == {"one": side != "one", "other": side != "other"}
+    assert said["passed"] is False and not said["statistics that fail"] and {name: one["passed"] for name, one in said["covered"].items()} == {"one": side != "one", "other": side != "other"}
 
 
 def test_the_verdict_waits_for_the_causes(script, week, tmp_path) -> None:
@@ -717,3 +719,12 @@ def test_a_stock_that_one_source_lacks_moves_the_market_of_the_others_and_fails_
     said = _report(tmp_path / "said.json")
     assert said["statistics that fail"] == ["comovement"] and said["comovement over the stocks of both"]["within"] == 1
     assert said["covered"]["one"]["passed"] and not said["covered"]["other"]["passed"] and said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 0.5, "SZ": 1.0}
+
+
+def test_the_movement_with_the_market_can_fail_a_comparison_alone(script, week, tmp_path, monkeypatch) -> None:
+    run, bars, _ = week
+    monkeypatch.setattr(script, "MIN_COVERED", 0.5)                                   # the cover is not the matter here
+    _write_second(tmp_path / "second/SH/202403.parquet", [_second_lines("600000.SH", pd.concat(bars["600000.SH"].values()))])
+    assert run("sources", *RANGE, "--against", "second", "--against-raw", tmp_path / "second", "--report", tmp_path / "said.json") == 4
+    said = _report(tmp_path / "said.json")
+    assert all(one["passed"] for one in said["covered"].values()) and said["statistics that fail"] == ["comovement"] and not said["numbers hold"]
