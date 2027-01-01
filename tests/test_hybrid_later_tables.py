@@ -808,7 +808,7 @@ def test_an_ex_day_from_the_errata_goes_into_the_steps_the_dividends_and_the_pan
     """Rule (9): from its day on and under its own name, in all three tables alike; not one up to the end of the study, none twice, and no other stock moves."""
     monkeypatch.setattr(program, "END", END)
     folder, src = folder_of(world)
-    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4), (HALT, str(END.date()), "step missing", 1.1, 1.0), (QUIET, str(FIRST.date()), "step too large", 1.1, 1.0), (CHAIN, str(THIRD.date()), "step missing", 1.1, 1.0))
+    put_errata(world.data, (OPEN, str(SECOND.date()), "step missing", 10 / 9.6, 0.4), (HALT, str(END.date()), "step missing", 1.1, 1.0), (CHAIN, str(THIRD.date()), "step missing", 1.1, 1.0))
     old = panel_rows([FIRST, SECOND, THIRD], 1.25)
     unknown = old["symbol"].eq(OPEN) & old["trade_date"].eq(SECOND)
     old = old.assign(limit_up_status=old["limit_up_status"].mask(unknown, "UNKNOWN"), is_limit_up=unknown)                                  # as the study's panel has a day whose reference price nobody knew
@@ -831,6 +831,24 @@ def test_an_ex_day_from_the_errata_goes_into_the_steps_the_dividends_and_the_pan
     assert again[3] == [] and len(again[1]) == len(steps) and len(again[0]) == len(rows_now)
     for name, frame in (("panel", rows_now), ("adjust_factors", steps), ("dividends", paid)):
         folder.add(name, frame, SECOND)                                                                                               # the types are those of the registered files
+
+
+def test_a_step_that_the_vendor_has_wrong_is_replaced_by_that_of_the_errata(world, monkeypatch):
+    """Third supplement, (3): what was settled is used from then on, in the steps and in every panel row behind it."""
+    monkeypatch.setattr(program, "END", END)
+    folder, _ = folder_of(world)
+    put_errata(world.data, (OPEN, str(SECOND.date()), "step too large", 10 / 9.6, 0.4))
+    old = panel_rows([FIRST, SECOND, THIRD], 1.25)
+    old = old.assign(adjust_factor=old["adjust_factor"].where(old["symbol"].ne(OPEN) | old["trade_date"].eq(FIRST), 1.25 * 1.2))
+    chain = pd.concat([factor_rows((OPEN, "1900-01-01", 1.25), (OPEN, str(SECOND.date()), 1.25 * 1.2), (OPEN, "2025-06-09", 1.25 * 1.2 * 2)), VENDOR_FACTORS[VENDOR_FACTORS["symbol"].ne(OPEN)]], ignore_index=True)
+    bars = pl.from_pandas(panel_rows(SESSIONS[SESSIONS <= THIRD]).assign(available_at="2025-06-10 16:30:00")[program.BARS]).lazy()
+    rows_now, steps, _, added = program.with_errata(folder.raw, old, chain, VENDOR_DIVIDENDS, bars, SECOND)
+    own = steps[steps["symbol"].eq(OPEN)].sort_values("effective_date")
+    assert added == [f"{OPEN} 2025-06-06"] and own["hfq_factor"].tolist() == pytest.approx([1.25, 1.25 * 10 / 9.6, 2.5 * 10 / 9.6]) and own["source"].iloc[1] == "factor_errata.csv" and len(steps) == len(chain)
+    assert rows_now[rows_now["symbol"].eq(OPEN)].sort_values("trade_date")["adjust_factor"].tolist() == pytest.approx([1.25, 1.25 * 10 / 9.6, 1.25 * 10 / 9.6])
+    wrong = program.errata(world.data, END, SECOND)
+    assert len(program.not_used_yet(wrong, chain)) == 1 and not len(program.not_used_yet(wrong, steps))
+    assert program.errata_days(world.data)[["symbol", "ex_date"]].values.tolist() == [[OPEN, SECOND]]
 
 
 def test_the_errata_of_a_base_stand_in_its_files(world, monkeypatch):

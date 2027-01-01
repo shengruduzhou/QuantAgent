@@ -246,8 +246,9 @@ def made_up(*rows, source: str) -> pd.DataFrame:
     return factors(*rows).rename(columns={"hfq_factor": "step"}).assign(source=source)
 
 
-def tonight(before: later.Before, page: pd.DataFrame, asked=("b",), unread=None, given=None, terms=(("b", "2025-06-06", 0.5, 0.0),), incomplete: str = "", closes=None) -> later.Steps:
-    return later.steps_of_tonight(before, page, unread or {}, given if given is not None else made_up(source="x"), later.references(*(closes or prices())), list(asked), paid(*terms), incomplete, TO, NIGHTS, "captured", "read")
+def tonight(before: later.Before, page: pd.DataFrame, asked=("b",), unread=None, given=None, terms=(("b", "2025-06-06", 0.5, 0.0),), incomplete: str = "", settled=(), closes=None) -> later.Steps:
+    return later.steps_of_tonight(before, page, unread or {}, given if given is not None else made_up(source="x"), later.references(*(closes or prices())), list(asked), paid(*terms), incomplete, TO, NIGHTS, "captured", "read",
+                                  pd.DataFrame(list(settled), columns=["symbol", "ex_date"]).astype({"ex_date": "datetime64[ns]"}))
 
 
 #: every ex-day of 2017 to 2025 on which our vendor's step is not that of the exchange: (stock, ex-day, last close, reference price of the exchange, cash and new shares per share in our dividend table)
@@ -351,7 +352,7 @@ def test_a_page_without_the_step_has_the_price_of_the_exchange_stand_in(page):
 
 
 @pytest.mark.parametrize("page, unread, why", [
-    (factors(("b", D("2020-01-01"), 3.0), ("b", D("2025-05-01"), 3.3)), {}, "differ in the ex-days before the join"), (factors(("b", TO, 3.3)), {}, "no level at the join"),
+    (factors(("b", D("2020-01-01"), 3.0), ("b", D("2025-05-01"), 3.3)), {}, "the page is not what was stored: 2025-05-01 is new"), (factors(("b", TO, 3.3)), {}, "no level at the join"),
     (factors(("b", D("2020-01-01"), -3.0)), {}, "no positive number"), (factors(), {"b": "not read: HTTP 502"}, "not read: HTTP 502")])
 def test_a_page_that_cannot_follow_our_steps_gives_neither_a_step_nor_a_stand_in(page, unread, why):
     made = tonight(before_tonight(), page, unread=unread)
@@ -410,6 +411,7 @@ def test_a_step_on_the_session_beside_the_ex_day_is_the_same_event(day):
 
 
 @pytest.mark.parametrize("pages, terms, settles", [
+    (((NIGHTS[NIGHTS > EX][1], 1.1),), (), False), (((NIGHTS[NIGHTS < EX][-2], 1.1),), (), False),                            # two sessions away
     (((NEXT, 1.0449),), (), False), (((NEXT, 1.0451),), (), True),                                                          # 5 per cent of the stand-in
     (((NEXT, 1.1),), (("b", NEXT, 0.0, 0.0),), False),                                                                      # the dividend table has an ex-day of its own there
     (((LAST, 1.1), (NEXT, 1.21)), (), False)])                                                                              # both sessions beside it
@@ -448,6 +450,7 @@ def test_a_step_of_tonight_without_a_move_of_the_price_waits():
 
 
 MOVED_HERE = factors(("b", D("2020-01-01"), 3.0), ("b", EX, 3.24)).assign(source="x", quality_status=["OK", f"VENDOR_DATE {NEXT.date()}"])
+STORED = factors(("b", D("2020-01-01"), 3.0), ("b", D("2024-06-03"), 3.3), ("b", EX, 3.63))
 
 
 def page_of(*steps) -> pd.DataFrame:
@@ -458,10 +461,43 @@ def page_of(*steps) -> pd.DataFrame:
     return factors(*rows)
 
 
-def test_a_step_that_was_put_on_the_ex_day_is_still_the_pages():
-    for day in (EX, NEXT):                                                                                                  # as the vendor has it, and after it corrected the date
+@pytest.mark.parametrize("page, what", [
+    (page_of(("2024-06-03", 1.1)), "2025-06-03 is gone"), (page_of(("2024-06-03", 1.1), ("2024-09-02", 1.05), ("2025-06-03", 1.1)), "2024-09-02 is new"),
+    (page_of(("2024-06-03", 1.1012), ("2025-06-03", 1.1)), "2024-06-03 has another size"), (page_of(("2024-06-03", 1.1), ("2025-06-03", 1.1 * 1.0012)), "2025-06-03 has another size")])
+def test_a_page_that_changed_in_the_past_leaves_the_stock_unresolved_until_the_errata_say_why(page, what):
+    """Third supplement, (3): also when the vendor has the step of tonight. What is stored stays, every evening."""
+    full = pd.concat([page, factors(("b", TO, page["hfq_factor"].iloc[-1] * 20 / 19.5))], ignore_index=True)
+    made = tonight(before_tonight(STORED), full)
+    assert made.factors.empty and not made.since and made.known["b"] == PREVIOUS and made.ex_days[["ex_date", "treated", "reason"]].values.tolist() == [[TO, "unresolved", f"the page is not what was stored: {what}"]]
+    quiet = tonight(before_tonight(STORED), page, **CALM)
+    assert quiet.ex_days["treated"].tolist() == ["unresolved"] and quiet.known["b"] == PREVIOUS                            # also on an evening without an ex-day
+    day = NIGHTS[NIGHTS < TO][-8]
+    mark = quiet.ex_days.assign(ex_date=day, first_seen=day)
+    assert tonight(before_tonight(STORED, mark), page, **CALM).ex_days[["ex_date", "treated"]].values.tolist() == [[day, "unresolved"]]                 # no fifth session ends it
+    settled = tonight(before_tonight(STORED, mark), page, settled=[("b", what[:10])], **CALM)
+    assert settled.ex_days["treated"].tolist() == ["known since"] and settled.known["b"] == TO
+    again = tonight(before_tonight(STORED, mark), page_of(("2024-06-03", 1.1), ("2025-06-03", 1.1)), **CALM)
+    assert again.ex_days["treated"].tolist() == ["known since"] and again.factors.empty                                    # the page is again what it was
+
+
+def test_what_is_no_change_of_the_past():
+    near = tonight(before_tonight(STORED), page_of(("2024-06-03", 1.1009), ("2025-06-03", 1.1), (TO, 20 / 19.5)))
+    assert not len(near.ex_days) and near.factors["hfq_factor"].tolist() == pytest.approx([3.63 * 20 / 19.5])               # less than one in a thousand
+    for day in (EX, NEXT):                                                                                                  # a date that was moved to the ex-day, and the vendor that corrects it
         moved = tonight(before_tonight(MOVED_HERE), page_of((day, 1.08), (TO, 20 / 19.5)))
         assert not len(moved.ex_days) and moved.factors["hfq_factor"].tolist() == pytest.approx([3.24 * 20 / 19.5])
+    filled = waiting((EX, 1.08), treated="no change after the fifth session", steps=factors(("b", D("2020-01-01"), 3.0)))
+    assert filled.ex_days["treated"].tolist() == ["known since"] and filled.factors["hfq_factor"].tolist() == pytest.approx([3.24])                  # an ex-day for which the vendor was still asked
+
+
+def test_an_errata_step_takes_the_place_of_one_that_the_vendor_has_wrong():
+    given = made_up(("b", EX, 1.05), source="factor_errata.csv").assign(over=True)
+    page = page_of(("2024-06-03", 1.1), ("2025-06-03", 1.2), (TO, 20 / 19.5))
+    made = tonight(before_tonight(STORED), page, given=given, settled=[("b", EX)])
+    assert made.factors["source"].tolist() == ["factor_errata.csv", "x"] and made.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 1.05, 3.3 * 1.05 * 20 / 19.5]) and made.since == {"b": EX} and made.known["b"] == TO
+    stored = pd.concat([STORED.iloc[:2], made.factors.iloc[:1]], ignore_index=True)
+    after = tonight(before_tonight(stored), page, given=given, settled=[("b", EX)])
+    assert after.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 1.05 * 20 / 19.5]) and not after.since and not len(after.ex_days)
 
 
 def test_a_step_that_the_vendor_has_is_not_taken_from_the_errata():
