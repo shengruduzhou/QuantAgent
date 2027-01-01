@@ -904,6 +904,11 @@ def test_a_later_session_that_somebody_stored_does_not_move_the_beginning(script
     assert _asked(vendor, "margin") == [f"(DATE='2024-10-{d}')" for d in ("09", "10", "11", "14", "15")]
 
 
+def test_the_first_evening_of_all_asks_since_the_newest_that_is_stored(tonight):
+    _, _, vendor = tonight(_all_rows("2024-10-16"), "2024-10-16 22:00:00", "2024-10-16")
+    assert _asked(vendor, "margin") == [f"(DATE='2024-10-{d}')" for d in ("09", "10", "11", "14", "15")]
+
+
 def test_what_a_check_hands_on_is_not_asked_for_again(check, tonight):
     _evening(tonight, _all_rows())                                                      # up to the 10th, and the check to the 11th
     assert check()[0] == 0
@@ -971,7 +976,9 @@ def test_what_lies_further_back_than_an_evening_reads_is_named_until_it_is_store
     monkeypatch.setattr(script, "JUDGED", 3)
     _evening(tonight, _all_rows())                                                      # handed on up to the 10th
     day = "2024-10-18"
-    one = _evening(tonight, _all_rows(day), day)[1]["tables"]["margin"]
+    _, said, vendor = _evening(tonight, _all_rows(day), day)
+    one = said["tables"]["margin"]
+    assert _asked(vendor, "margin") == ["(DATE='2024-10-16')", "(DATE='2024-10-17')"]
     assert not one["complete"] and f"3 sessions since {LAST} lie further back than an evening reads, to 2024-10-15" in one["why not"]
     for d in (LAST, "2024-10-14", "2024-10-15"):
         script.store(script.answer_path(tmp_path / "raw", "margin", (d, d)), _evening_rows("margin", d, MANY), "margin")
