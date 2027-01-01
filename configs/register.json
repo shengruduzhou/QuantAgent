@@ -385,6 +385,15 @@
       "registration": "docs/research/preregistrations/ALPHA_C37_preregistration.md"
     },
     {
+      "id": "ALPHA_F37",
+      "kind": "edge",
+      "question": "混合模型固定下来以后，在没有人见过的日子里还能不能跑赢？",
+      "status": "preparing",
+      "result": "这是一本只记录、不交易的纸面账的设计，写在混合模型的裁决之前；撰写和审阅的两名独立统计审计（都是语言模型）都不知道结果。只有裁决是“有效”或“达到目标”时才启用，否则原样归档。启用后每 5 个交易日记一份 250 只的名单，大约一年、两年、三年后各裁决一次。真实优势在每年 5 个百分点以内时，它有七到九成的机会以“无法判定”结束。还没有出过名单，也没有计算任何收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/ALPHA_F37_preregistration.md"
+    },
+    {
       "id": "ALPHA_C38",
       "kind": "edge",
       "question": "从近 60 天的日线与小时线里，让神经网络自己学一个短期选股信号，再与混合模型各占一半，选股能多赚多少？",
