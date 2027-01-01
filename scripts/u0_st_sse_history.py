@@ -26,7 +26,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts"))
 
 import u0_second_source as base  # noqa: E402
-from quantagent.data.ashare import second_source as ss  # noqa: E402
+from quantagent.data.ashare import cninfo_door, second_source as ss  # noqa: E402
 
 STUDY, FOLDER = "ENG_ST35", "st35"
 SEED, SPELLS, CALM = 36, 60, 20
@@ -217,7 +217,6 @@ def cmd_build(args: argparse.Namespace) -> int:
 ABOUT = "风险警示|特别处理|退市|终止上市|暂停上市|恢复上市|停牌|复牌|简称|更名|摘帽|撤销|ST"
 
 
-CNINFO_GAP = 0.5        # seconds before each request: at most two a second
 
 
 def _quiet_hours(now: pd.Timestamp | None = None) -> None:
@@ -230,6 +229,8 @@ def _may_ask(args: argparse.Namespace) -> None:
     if not args.allow_network:
         raise SystemExit("nothing is kept for this, and cninfo is asked only with --allow-network")
     _quiet_hours()
+    if closed := cninfo_door.why_not():
+        raise SystemExit(closed)
 
 
 def cmd_notices(args: argparse.Namespace) -> int:
@@ -246,8 +247,7 @@ def cmd_notices(args: argparse.Namespace) -> int:
         rows, page, total = [], 1, None
         while total is None or len(rows) < total:
             answer = st30._post({"pageNum": str(page), "pageSize": str(st30.PAGE_SIZE), "column": "szse", "tabName": "fulltext",
-                                 "stock": f"{args.symbol[:6]},{orgs[args.symbol[:6]]}", "seDate": f"{args.first}~{args.last}"},
-                                CNINFO_GAP)
+                                 "stock": f"{args.symbol[:6]},{orgs[args.symbol[:6]]}", "seDate": f"{args.first}~{args.last}"}, 1.0)
             if answer.get("totalAnnouncement") is None:                   # not "0 notices": nothing may be kept
                 raise SystemExit("cninfo answered without totalAnnouncement; run again")
             total, got = int(answer["totalAnnouncement"]), answer.get("announcements") or []
@@ -280,9 +280,7 @@ def cmd_notice(args: argparse.Namespace) -> int:
     cache = args.root / FOLDER / "reader/cache" / (args.url.replace("/", "_") + ".txt")
     if not cache.exists():
         _may_ask(args)
-        time.sleep(CNINFO_GAP)
-        answer = requests.get(st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
-        answer.raise_for_status()
+        answer = st30.ask(requests.get, st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
         if answer.content[:4] == b"%PDF":
             import pypdf
             text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(answer.content)).pages[:6])

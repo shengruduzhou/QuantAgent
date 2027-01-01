@@ -429,6 +429,13 @@ def test_another_document_of_the_day_is_not_the_report_that_is_gone(cninfo, caps
     cninfo.read()
 
 
+def test_the_list_is_told_when_cninfo_may_not_be_asked(store, monkeypatch):
+    monkeypatch.setattr(app, "missing_inputs", lambda signal: ["statements"])
+    monkeypatch.setattr(app.cninfo_door, "LIMITS", {"morning": 0, "other": 0})
+    stops, _ = app.blockers(SIGNAL, app.sessions(), pd.Timestamp("2025-08-01 09:00", tz="Asia/Shanghai"))
+    assert any("today's 0 requests to cninfo are used up" in stop for stop in stops)
+
+
 def test_an_incomplete_window_of_an_earlier_try_is_asked_again(cninfo):
     raw = app.statement_root(NEXT) / "_raw/announcements"
     raw.mkdir(parents=True)

@@ -524,7 +524,10 @@ class Client:
 
     def post(self, url, data, headers=None):
         self.asked.append(url)
-        ok, status, text = self.outcomes.pop(0)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        ok, status, text = outcome
         return FetchOutcome(ok, url, "OK" if ok else "ENTITLEMENT", status, text=text,
                             retrieved_at=after_close("2026-12-30", self.hours + len(self.asked) - 1))
 
@@ -540,6 +543,19 @@ def test_reading_stops_at_a_refusal_and_leaves_the_marker(programs) -> None:
     with pytest.raises(halts.NotRead):
         mine.fetch(client, store, ["2026-12-30"], gate=lambda: None, sleep=lambda s: None)
     assert len(client.asked) == 2 and [r["day"] for r in store.records()] == ["2026-12-28"]
+
+
+def test_the_doors_refusal_leaves_the_marker_and_a_closed_door_does_not(programs) -> None:
+    _, mine, u0 = programs
+    store, marker = halts.Store(u0 / "pit/halts_cninfo"), u0 / "fundamentals/_raw/HOST_REFUSED.json"
+    client = Client(mine.cninfo_door.NotNow("today's 2500 requests to cninfo are used up", refused=False))
+    with pytest.raises(SystemExit, match="nothing may be sent now.*used up"):
+        mine.fetch(client, store, DAYS[:2], gate=lambda: None, sleep=lambda s: None)
+    assert len(client.asked) == 1 and not marker.exists()
+    client = Client(mine.cninfo_door.Refused(555))
+    with pytest.raises(halts.NotRead, match="HTTP 555"):
+        mine.fetch(client, store, DAYS[:2], gate=lambda: None, sleep=lambda s: None)
+    assert len(client.asked) == 1 and marker.exists()
 
 
 def good(day: str) -> tuple:

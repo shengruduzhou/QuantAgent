@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import socket
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from scripts import fund_forward_check as check
 
@@ -160,6 +162,19 @@ def test_a_filing_is_kept_only_with_the_content_we_read(desk, monkeypatch):
     assert asked == [other]                                                      # what is there is not asked for again
     with pytest.raises(SystemExit):
         check.main(["folders"])
+
+
+def test_the_first_refusal_ends_the_fetching(desk, monkeypatch, capsys):
+    """After a 555 it asked for every other filing too, five times each."""
+    check.main(["draw", "--date", "20261226"])
+    site, refuses = [], requests.Response()
+    refuses.status_code, refuses.raw = 555, io.BytesIO(b"")
+    monkeypatch.setattr(requests.Session, "request", lambda self, *a, **k: site.append(1) or refuses)
+    monkeypatch.setattr("quantagent.data.ashare.http.time.sleep", lambda seconds: None)
+    monkeypatch.setattr(app, "network_free", lambda: None)
+    with pytest.raises(SystemExit):
+        check.main(["fetch", "--allow-network"])
+    assert len(site) == 1 and "HTTP 555" in capsys.readouterr().out
 
 
 class SimpleOutcome:

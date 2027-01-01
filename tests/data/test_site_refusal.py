@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import u0_st_announcements as st30  # noqa: E402
 import u0_st_forward as st31  # noqa: E402
 
+from services.quant_api.services import operations_health  # noqa: E402
 from tests.data.test_fresh_health_record import _supervise  # noqa: E402
 
 
@@ -168,7 +169,36 @@ def test_the_morning_chain_does_not_ask_a_refusing_site_again(tmp_path):
 
 
 def test_the_stand_in_answers_like_the_real_client():
-    answer = Site(200)("http://x")
-    assert st30.answered(answer) is answer and answer.json()["announcements"] == []
+    answer = st30.ask(Site(200), "http://x")
+    assert isinstance(answer, requests.Response) and answer.json()["announcements"] == []
     with pytest.raises(requests.HTTPError):
-        st30.answered(Site(404)("http://x"))
+        st30.ask(Site(404), "http://x")
+
+
+def test_a_second_run_of_the_day_ends_with_the_same_code_and_asks_nothing(monkeypatch, tmp_path, capsys):
+    site = Site(555)
+    monkeypatch.setattr(st30.requests, "post", site)
+    monkeypatch.setattr(sys, "argv", ["x", "crawl", "--cache", str(tmp_path), "--start", "2026-12-01", "--end", "2026-12-31"])
+    monkeypatch.setenv("CNINFO_CALLER", "morning")
+    assert [st30.main(), st30.main()] == [77, 77] and len(site.asked) == 1
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 2 and all(operations_health._REFUSAL.search(line) for line in said)      # the workstation counts both
+
+
+def test_the_limit_of_the_day_is_no_refusal(monkeypatch, tmp_path, capsys):
+    """77 would tell the workstation that the site refused; 75 is "not now"."""
+    site = Site(200)
+    monkeypatch.setattr(st30.requests, "post", site)
+    monkeypatch.setattr(st30.cninfo_door, "LIMITS", {"morning": 2, "other": 0})
+    monkeypatch.setattr(sys, "argv", ["x", "crawl", "--cache", str(tmp_path), "--start", "2026-12-01", "--end", "2026-12-31"])
+    monkeypatch.setenv("CNINFO_CALLER", "morning")
+    assert st30.main() == 75 and len(site.asked) == 2
+    said = capsys.readouterr().err
+    assert "2 requests to cninfo are used up" in said and not operations_health._REFUSAL.search(said)
+
+
+def test_the_morning_refresh_says_that_it_is_the_morning_chain(tmp_path):
+    command, env = _refresh(tmp_path, 'echo "$2 as $CNINFO_CALLER"\n')
+    done = subprocess.run(command, env=env, timeout=60, check=True, capture_output=True, text=True)
+    asks = [line for line in done.stdout.splitlines() if line.split(" ")[0] in ("crawl", "keyword-crawl", "pdf", "company-names")]
+    assert asks == [f"{step} as morning" for step in ("crawl", "keyword-crawl", "pdf", "company-names")]

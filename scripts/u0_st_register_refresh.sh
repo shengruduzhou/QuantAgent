@@ -16,6 +16,8 @@
 # help. Exit 77: cninfo refuses this machine (HTTP 403, 429, 555), and was asked once;
 # asking again today would only make that last longer, and the supervisor does not.
 # A failed build or publish will not go away by itself.
+# Every request passes quantagent.data.ashare.cninfo_door, where this chain has a count of
+# its own and goes before every other program of this machine.
 # Whatever ends this script short of a kill -9, the log says so and with which code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -23,6 +25,7 @@ PY=${PY:-AI_quant_venv/bin/python3}
 C=runtime/data/u0/pit/_st_announcements
 END=$(TZ=Asia/Shanghai date +%F)
 echo "=== ST register refresh start $(date -Is) end=$END ==="
+export CNINFO_CALLER=morning
 finished=0
 trap 'rc=$?; [ $finished = 1 ] || echo "=== ST register refresh stopped $(date -Is) rc=$rc ==="' EXIT
 trap 'exit 143' TERM               # how `timeout` ends an attempt; without it the line above shows a wrong code

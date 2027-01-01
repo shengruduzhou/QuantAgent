@@ -44,11 +44,11 @@ sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
 import u0_eod_snapshot  # noqa: E402
 import u0_fundamentals  # noqa: E402
 import u0_fundamentals_build as fundamentals_build  # noqa: E402
-from quantagent.data.ashare import disclosures, industry_sw, share_capital  # noqa: E402
+from quantagent.data.ashare import cninfo_door, disclosures, industry_sw, share_capital  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES  # noqa: E402
 from quantagent.data.ashare.fetch_window import DEFAULT_STOP_AT, JST, paused_reason, refusal  # noqa: E402
 from quantagent.data.ashare.fundamental_sources import CNINFO_CATEGORIES, CninfoDisclosureSource  # noqa: E402
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL, RETRY_OK, RETRY_PERMANENT, HttpClient, utc_now  # noqa: E402
+from quantagent.data.ashare.http import RETRY_OK, RETRY_PERMANENT, HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research import fund_c33 as rules  # noqa: E402
 from quantagent.research import fund_forward as forward  # noqa: E402
@@ -442,7 +442,7 @@ def fetch_statements(signal: pd.Timestamp, root: Path, listing: pd.DataFrame, wo
         needed = needed.assign(announcementId=needed["announcementId"].astype(str))
         others: list = []
         if len(needed):
-            args = Download(root=root, version=folder.relative_to(root), threads=4, workers=workers, per_second=2.0)
+            args = Download(root=root, version=folder.relative_to(root), threads=1, workers=workers)
             jobs = list(zip(needed["announcementId"], needed["document_url"], needed["report_type"]))
             network_free()
             fundamentals_build.guarded_fetch(args, jobs, root / "_raw/filings.sqlite")
@@ -479,7 +479,6 @@ def cmd_inputs(args) -> None:
         raise Refused(full)
     folder, root = input_folder(signal), statement_root(signal)
     wanted = {*args.only, *(["listing"] if {"industry", "statements"} & set(args.only) else [])}       # both map codes with it
-    HOST_MIN_INTERVAL.update({"static.cninfo.com.cn": 0.5, "www.cninfo.com.cn": 0.5})       # other jobs use cninfo too
     with alone():
         failed = []
         for name, where, build in (
@@ -808,6 +807,8 @@ def blockers(signal: pd.Timestamp, calendar: pd.DatetimeIndex, moment: pd.Timest
         stops.append(f"cninfo refused us at {marker['at']} ({marker['reason']}): {root / '_raw/HOST_REFUSED.json'} has to be looked at and removed by hand")
     if full := crowded():
         stops.append(full)
+    if "statements" in missing_inputs(signal) and (closed := cninfo_door.why_not()):
+        stops.append(closed)
     if missing := missing_inputs(signal):
         steps.append(f"inputs: {', '.join(missing)} (statements will start from {base.relative_to(U0)})")
         if reason := paused_reason(datetime.now(JST), stop_at=pause_from()):

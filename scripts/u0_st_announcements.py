@@ -13,8 +13,8 @@ the session from which the warning applies. This script
   build     folds the events into dated episodes (see
             ``quantagent.data.ashare.st_announcements``);
 
-Every response is cached under ``--cache`` and the crawl is resumable. It is
-polite by construction: one request at a time with a sleep between requests.
+Every response is cached under ``--cache`` and the crawl is resumable. One request
+at a time, through ``quantagent.data.ashare.cninfo_door``.
 
 Method and acceptance thresholds are pre-registered in
 ``docs/research/preregistrations/ENG_ST30_preregistration.md``.
@@ -32,6 +32,10 @@ from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from quantagent.data.ashare import cninfo_door  # noqa: E402
+
 QUERY_URL = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
 STATIC_URL = "http://static.cninfo.com.cn/"
 CATEGORY = "category_tbclts_szsh"
@@ -41,20 +45,25 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 PAGE_SIZE = 30            # cninfo ignores larger values
-#: Answers that mean "not this machine" (555 is cninfo's own, 2026-12-30). Asking again makes that last
-#: longer: nothing is retried, the program ends with REFUSED_EXIT, and the next day's run asks again.
-REFUSALS = (403, 429, 555)
-REFUSED_EXIT = 77
+#: After a refusal (555 is cninfo's own, 2026-12-30) asking again makes it last longer: nothing is retried, the
+#: program ends with REFUSED_EXIT, and the next day's run asks again. NOT_NOW_EXIT: the day's limit is reached.
+REFUSED_EXIT, NOT_NOW_EXIT = 77, 75
 
 
 class SiteRefused(RuntimeError):
-    """The site answered that it does not serve this machine."""
+    """The site answered that it does not serve this machine, now or earlier today."""
 
 
-def answered(resp):
-    """The response of a request that cninfo served; SiteRefused or HTTPError otherwise."""
-    if resp.status_code in REFUSALS:
-        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {resp.status_code} for {resp.url}")
+def ask(send, url: str, **how):
+    """The response of one request that cninfo served; SiteRefused, ``cninfo_door.NotNow`` or HTTPError otherwise."""
+    try:
+        resp = cninfo_door.ask(send, url, **how)
+    except cninfo_door.Refused as exc:
+        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {exc.status} for {url}") from exc
+    except cninfo_door.NotNow as exc:
+        if exc.refused:
+            raise SiteRefused(str(exc)) from exc
+        raise
     resp.raise_for_status()
     return resp
 
@@ -73,8 +82,8 @@ def _post(payload: dict, sleep: float, retries: int = 4) -> dict:
     for attempt in range(retries):
         time.sleep(sleep * (1 + 2 * attempt))
         try:
-            return answered(requests.post(QUERY_URL, data=payload, headers=HEADERS, timeout=40)).json()
-        except SiteRefused:
+            return ask(requests.post, QUERY_URL, data=payload, headers=HEADERS, timeout=40).json()
+        except (SiteRefused, cninfo_door.NotNow):
             raise
         except Exception as exc:  # noqa: BLE001 - recorded and retried
             err = f"{type(exc).__name__}: {str(exc)[:160]}"
@@ -247,7 +256,7 @@ def cmd_pdf(args: argparse.Namespace) -> int:
         record = {"announcementId": row.announcementId, "url": url}
         try:
             time.sleep(args.sleep)
-            resp = answered(requests.get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60))
+            resp = ask(requests.get, url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60)
             record["sha256_16"] = hashlib.sha256(resp.content).hexdigest()[:16]
             record["bytes"] = len(resp.content)
             if str(row.adjunctType).upper() == "PDF" or resp.content[:4] == b"%PDF":
@@ -257,7 +266,7 @@ def cmd_pdf(args: argparse.Namespace) -> int:
             else:
                 record["text"] = _html_text(resp.content)
             fetched += 1
-        except SiteRefused:            # says nothing about this document: no record, or it would never be asked again
+        except (SiteRefused, cninfo_door.NotNow):      # says nothing about this document: no record, or it would never be asked again
             raise
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -950,6 +959,9 @@ def main() -> int:
     except SiteRefused as exc:
         print(exc, file=sys.stderr, flush=True)
         return REFUSED_EXIT
+    except cninfo_door.NotNow as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return NOT_NOW_EXIT
 
 
 if __name__ == "__main__":

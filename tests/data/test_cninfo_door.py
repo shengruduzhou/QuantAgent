@@ -358,3 +358,71 @@ def test_every_worktree_uses_the_one_state_of_the_machine(monkeypatch, tmp_path)
     assert REAL_FOLDER() == tmp_path / "u0"
     monkeypatch.setenv("QUANTAGENT_DATA_ROOT", str(tmp_path / "other"))
     assert REAL_FOLDER() == tmp_path / "other/u0"
+
+
+#: files that name a host of cninfo and send it nothing themselves
+NAMES_ONLY = {
+    "src/quantagent/data/ingestion/source_registry.py": "the list of sources",
+    "src/quantagent/data/ashare/notice_index.py": "where a row came from",
+    "src/quantagent/data/ashare/cninfo_halts.py": "the address, asked by scripts/u0_cninfo_halts.py",
+    "src/quantagent/data/ashare/fundamental_sources.py": "asks through HttpClient",
+}
+#: direct requests in files that speak of cninfo: none goes to it
+ELSEWHERE = {
+    ("src/quantagent/data/ashare/http.py", "_send"): "behind the door for cninfo's hosts",
+    ("src/quantagent/data/crawler/http_client.py", "_request_once"): "behind the door for cninfo's hosts",
+    ("scripts/u0_st_announcements.py", "_sse_get"): "Shanghai's exchange",
+    ("scripts/u0_quality_features.py", "fetch"): "huggingface.co",
+    ("scripts/u0_quality_features.py", "filings"): "Eastmoney's archive",
+    ("scripts/u0_second_source.py", "_open"): "GitHub",
+}
+#: cninfo through the package akshare: no pace, no count, no answer to a refusal of ours
+THROUGH_AKSHARE = {
+    ("src/quantagent/concept/announcements.py", "_titles_cninfo"): "the 17:30 job, which has stopped before the network since 2026-07-02; "
+                                                                   "it must pass the door before it is repaired (docs/ROADMAP.md, P2-6)",
+}
+SENDS = {"get", "post", "put", "head", "request", "send", "open", "urlopen", "urlretrieve"}
+
+
+def sends(source: str) -> tuple[set[str], set[str]]:
+    """The functions that send a request themselves, and those that ask cninfo through akshare."""
+    direct, akshare = set(), set()
+
+    def walk(node, function: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            name, _, last = ast.unparse(node.func).rpartition(".")
+            if last in SENDS and any(x in name.lower().rpartition(".")[2] for x in ("requests", "session", "httpx", "opener", "urllib")) or last == "urlopen":
+                direct.add(function)
+            if last.endswith("_cninfo") and name:
+                akshare.add(function)
+        for child in ast.iter_child_nodes(node):
+            walk(child, function)
+
+    walk(ast.parse(source), "")
+    return direct, akshare
+
+
+def test_no_program_asks_cninfo_beside_the_door():
+    naming, direct, akshare = set(), set(), set()
+    for path in (p for folder in ("src", "scripts", "services") for p in (REPO / folder).rglob("*")):
+        if path.suffix not in (".py", ".sh", ".js", ".ts", ".json", ".yml", ".yaml") or "__pycache__" in path.parts:
+            continue
+        text, name = path.read_text(encoding="utf-8"), path.relative_to(REPO).as_posix()
+        if "cninfo.com.cn" in text and "cninfo_door" not in text:
+            naming.add(name)
+        if path.suffix == ".py" and "cninfo" in text.lower():
+            sent, through = sends(text)
+            direct |= {(name, function) for function in sent}
+            akshare |= {(name, function) for function in through}
+    assert naming == set(NAMES_ONLY), "a program names cninfo and does not use quantagent.data.ashare.cninfo_door"
+    assert direct == set(ELSEWHERE), "send it with cninfo_door.ask(requests.get, url, ...), not with requests.get(url, ...)"
+    assert akshare == set(THROUGH_AKSHARE)
+
+
+def test_the_walk_sees_a_program_that_goes_past_the_door():
+    assert sends("import requests\ndef f():\n    requests.get(URL)")[0] == {"f"}
+    assert sends("def g(self):\n    return self.session.request('GET', URL)")[0] == {"g"}
+    assert sends("def h():\n    ak.stock_profile_cninfo(symbol='1')")[1] == {"h"}
+    assert sends("def f():\n    cninfo_door.ask(requests.get, URL)\n    session.headers.get('x')\n    {}.get('requests')") == (set(), set())

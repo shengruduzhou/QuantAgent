@@ -27,7 +27,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
 
 import fund_forward as app  # noqa: E402
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL, HttpClient  # noqa: E402
+from quantagent.data.ashare import cninfo_door  # noqa: E402
+from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research import fund_c33 as rules  # noqa: E402
 from quantagent.research import fund_c33_gates as gates  # noqa: E402
@@ -122,17 +123,17 @@ def cmd_fetch(args) -> None:
     draw = the_draw()
     folder, failed = root_of(draw) / "pdf", []
     folder.mkdir(exist_ok=True)
-    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 0.6
     client = HttpClient(timeout=90, max_attempts=3, follow_redirects=False, max_bytes=MAX_PDF)
     for n, r in enumerate(sample_of(draw).drop_duplicates("announcement_id").itertuples(), 1):
         path = folder / f"{hashlib.sha256(r.announcement_id.encode()).hexdigest()[:12]}.pdf"
         if path.exists():
             continue
         app.network_free()
-        outcome = client.get(FILE_SERVER + r.document_url.lstrip("/"), encoding="latin-1")          # bytes, unchanged
+        try:
+            outcome = client.get(FILE_SERVER + r.document_url.lstrip("/"), encoding="latin-1")      # bytes, unchanged
+        except (cninfo_door.Refused, cninfo_door.NotNow) as error:
+            raise app.Refused(f"cninfo: {error}; look at it before trying again") from error
         content = (outcome.text or "").encode("latin-1") if outcome.ok else b""
-        if outcome.status_code in (403, 429):
-            raise app.Refused(f"cninfo refuses us with {outcome.status_code}; look at it before trying again")
         if hashlib.sha256(content).hexdigest() != r.document_sha256:
             failed.append(f"{r.symbol} {r.report_period} {r.document_url}: {outcome.error or 'other content'}")
             if len(failed) > 25:

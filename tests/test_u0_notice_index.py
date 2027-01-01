@@ -132,7 +132,7 @@ def test_a_window_still_open_when_fetched_is_asked_again(ni, tmp_path):
     assert not ni.finished(path, lo, dt.date(2026, 12, 31), retry_short=False)
 
 
-@pytest.mark.parametrize("status, sent", [(403, 1), (429, 1), (500, 5)])
+@pytest.mark.parametrize("status, sent", [(403, 1), (429, 1), (555, 1), (500, 5)])
 def test_refusal_stops_and_leaves_the_marker(ni, tmp_path, status, sent):
     fake = FakeSite([], status=status)
     with pytest.raises(ni.Refused):

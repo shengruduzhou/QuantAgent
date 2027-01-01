@@ -199,7 +199,7 @@ def test_holders_pages_asks_nothing_without_the_flag_or_after_a_refusal(root, mo
         build.cmd_holders_pages(_args(root, stop_at=time(5, 45), allow_network=True))
 
 
-@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("status", [403, 429, 555])
 def test_a_refusal_leaves_the_marker_and_exit_code_5(root, monkeypatch, status):
     build.cmd_holders(_args(root))
     asked = []
