@@ -181,18 +181,18 @@ def shut_gates() -> list[str]:
     """The tables of 甲 and 乙 whose own gates have not passed for the file the study reads, and those of the shareholders and of the notices for each item of them that takes part."""
     given, on = {name: path for name, (path, _) in named().items()}, [name for name in inputs.NOTICES if switches()[name]]
     found = [f"the gates of the {name} items: {why}" for name in GATES for why in files.gates_open(read_json(given[f"gates, {name}"]), given[f"{name} items"], files.GATES[name])]
-    for name in (*inputs.HOLDERS, *inputs.NOTICES):
+    for name in inputs.HOLDERS:
         if switches()[name]:
-            found += [f"the gates of {name}: {why}" for why in item_open(read_json(first.DATA / takes_part()["items"][name]["evidence"]), name)]
+            found += [f"the gates of {name}: {why}" for why in holders_open(read_json(first.DATA / takes_part()["items"][name]["evidence"]), name)]
     return found + (files.notices_open(given["gates, notices"], given["gates, notice classes"], given["notices of 丁"], on) if on else [])
 
 
-def item_open(said: object, name: str) -> list[str]:
-    """Why ``said``, what scripts/alpha_c37_item_gates.py wrote, does not let this item of the numbers of shareholders or of the notices take part."""
-    said, given = said if isinstance(said, dict) else {}, takes_part()
-    about = {"table": ("files", "holders")} if name in inputs.HOLDERS else {"table": ("files", "notices"), "verdict": ("gates", "notices"), "notice classes": ("gates", "notice classes")}
-    return ([] if ((said.get("items") or {}).get(name) or {}).get("passed") is True else ["its evidence does not say that it has passed"]) + [
-        f"its evidence is about another {part} than {TAKES_PART.name} names" for part, (kind, file) in about.items() if (said.get(part) or {}).get("sha256") != given[kind][file]["sha256"]]
+def holders_open(said: object, name: str) -> list[str]:
+    """Why ``said``, what scripts/alpha_c37_holder_gates.py wrote, does not let this item of the numbers of shareholders take part."""
+    said = said if isinstance(said, dict) else {}
+    one, table = (said.get("items") or {}).get(name) or {}, said.get("table") or {}
+    return ([] if one.get("passed") is True else ["its evidence does not say that it has passed"]) + (
+        [] if table.get("sha256") == takes_part()["files"]["holders"]["sha256"] else ["its evidence is about another table than the holders of 丁"])
 
 
 def other_builder(which: str) -> list[str]:

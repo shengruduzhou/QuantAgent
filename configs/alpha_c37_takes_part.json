@@ -20,10 +20,10 @@
   "holders_number_change": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 98.0%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
   "value_per_holder": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 98.5%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
   "report_earlier": {"on": true, "why": "ALPHA_C36 §3 的门 1、4、6、7、8 全部通过（最低一年的覆盖 97.0%）", "evidence": "u0/alpha_c37/holder_items_gates.json"},
-  "reduction_running": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
-  "company_buying": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
-  "inquiry": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
-  "investigation": {"on": false, "why": "公告索引还在下载，它的门还没有结果", "evidence": null},
+  "reduction_running": {"on": false, "why": "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等", "evidence": null},
+  "company_buying": {"on": false, "why": "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等", "evidence": null},
+  "inquiry": {"on": false, "why": "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等", "evidence": null},
+  "investigation": {"on": false, "why": "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等", "evidence": null},
   "industry_attention": {"on": false, "why": "一名读者三次没有照事先写好的次序作答，照 POLICY_C33 §10 停止，信息门没有结果", "evidence": "u0/policy_c33/v1/sessions_words_claude-sonnet-5-6.json"}
  }
 }

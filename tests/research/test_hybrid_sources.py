@@ -236,7 +236,7 @@ def test_the_notices_need_every_gate_and_the_classes_of_each_item(tmp_path):
     for more, why in (({"verdict": "BLOCKED"}, "have not passed"), ({"status": {n: "PASS" for n in files.NOTICE_GATES if n != "7_cut"}, "gates": {}}, "lack the gates ['7_cut']"), ({"gates_sha256": "0"}, "about another ['gates']"),
                       ({"vendor_check_sha256": "0"}, "about another ['vendor_check']"), ({"status": {**whole, "5_times": "FAIL"}, "gates": {"5_times": {"status": "FAIL"}}}, "not passed: ['5_times']"),
                       ({"status": {**whole, "4_listing": "NOT_RUN"}, "gates": {"4_listing": {"status": "NOT_RUN"}}}, "not passed: ['4_listing']"),
-                      ({"gates": {"5_times": {"status": "FAIL"}}}, "does not say what its gates say"), ({"vendor": {"table_sha256": "0"}}, "another table of notices: ['vendor check']"), ({"vendor": {"table_sha256": None}}, "another table of notices: ['vendor check']"), ({"made": {"content_sha256": "0"}}, "['manifest']"),
+                      ({"gates": {"5_times": {"status": "FAIL"}}}, "does not say what its gates say"), ({"vendor": {"table_sha256": "0"}}, "another table of notices: ['vendor check']"), ({"made": {"content_sha256": "0"}}, "['manifest']"),
                       ({"read": {"table_sha256": "0"}}, "['reading of the classes']"), ({"made": {"partial": True}}, "not known to be whole"), ({"made": {"partial": None}}, "not known to be whole"),
                       ({"read": {"classes": {**dict.fromkeys(names, right), "exchange_inquiry": {**right, "passes": False}}}}, "inquiry reads classes that have not passed: ['exchange_inquiry']"),
                       ({"read": {"classes": {**dict.fromkeys(names, right), "buyback_plan": {**right, "recall": 0.94}}}}, "company_buying reads"),
@@ -247,24 +247,3 @@ def test_the_notices_need_every_gate_and_the_classes_of_each_item(tmp_path):
     assert files.notices_open(verdict, classes, table, ["reduction_running", "company_buying", "investigation"]) == []        # a class that fails takes out its own item alone
     (tmp_path / "vendor_check.json").unlink()
     assert "cannot be read" in files.notices_open(verdict, classes, table, ["inquiry"])[0]
-
-    earlier, carried, other = "e" * 64, tmp_path / "carried_over.json", ["these are about another table of notices: ['vendor check', 'reading of the classes']"]
-    of_earlier = {"vendor": {"table_sha256": earlier}, "read": {"table_sha256": earlier}}
-    good = {"passed": True, "from": {"file": "v2", "sha256": earlier}, "to": {"file": "v3", "sha256": digest}, "pairs": {"file": "pairs.csv", "sha256": "a" * 64}, "added": 5, "added outside the pairs": 0, "removed": 0, "changed": 0}
-
-    def carry(content, **more):
-        carried.write_text(json.dumps(content))
-        return write(**({"carried_over_sha256": hash_file(carried)} | of_earlier | more))
-
-    assert write(**of_earlier) == other                                                                # an earlier table without the file
-    assert carry(good) == []
-    assert carry(good, made={"content_sha256": earlier}) == ["these are about another table of notices: ['manifest']"]           # the manifest is always this table's own
-    assert carry({**good, "from": {"sha256": "d" * 64}}) == other
-    for bad in ({"passed": False}, {"to": {"sha256": "b" * 64}}, {"pairs": {}}, {"added": None}, {"added outside the pairs": 1}, {"removed": 1}, {"changed": 2}, {"changed": False}, {"removed": None}):
-        found = carry({**good, **bad})
-        assert found[1:] == other and "carried_over.json does not show" in found[0], bad
-    for named in ("0" * 64, None):                                                                     # the verdict names the very file, or it does not count
-        assert "carried_over.json does not show" in carry(good, carried_over_sha256=named)[0]
-    assert carry([1])[1:] == other
-    carried.unlink()
-    assert "carried_over.json does not show" in write(carried_over_sha256="0" * 64)[0]

@@ -1461,24 +1461,9 @@ def test_the_notices_are_asked_for_only_when_an_item_of_them_takes_part(proofs, 
     monkeypatch.setattr(runner, "named", lambda: own | {name: (Path(name), "0") for name in ("gates, notices", "gates, notice classes", "notices of 丁")})
     monkeypatch.setattr(runner.files, "notices_open", lambda verdict, classes, table, items: asked.append((str(verdict), str(classes), str(table), items)) or ["shut"])
     monkeypatch.setattr(runner, "switches", lambda: on)
-    proofs.part["files"] = {"notices": {"file": "n.parquet", "sha256": "1" * 64}}
-    proofs.part["gates"] = {"notices": {"file": "verdict.json", "sha256": "2" * 64}, "notice classes": {"file": "read.json", "sha256": "3" * 64}}
-    proofs.part["items"] = {item: {"on": item == "inquiry", "evidence": "n_gates.json"} for item in inputs.NOTICES}
-    said = {"table": {"sha256": "1" * 64}, "verdict": {"sha256": "2" * 64}, "notice classes": {"sha256": "3" * 64}, "items": {"inquiry": {"passed": True}, "investigation": {"passed": False}}}
-
-    def ask(content):
-        first.keep_json(proofs.data / "n_gates.json", content)
-        return runner.shut_gates()
-
-    assert ask(said) == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
-    why = "the gates of inquiry: its evidence"                                                  # its own evidence besides, and about each of the three files
-    assert ask({**said, "items": {"inquiry": {"passed": False}, "investigation": {"passed": True}}}) == [f"{why} does not say that it has passed", "shut"]
-    for part in ("table", "verdict", "notice classes"):
-        for other in ({"sha256": "4" * 64}, {"sha256": None}, {}, None):
-            assert ask({**said, part: other}) == [f"{why} is about another {part} than {runner.TAKES_PART.name} names", "shut"]
-    assert len(ask([])) == 5
-    on["inquiry"], asked[:] = False, []
-    assert runner.shut_gates() == [] == asked
+    assert runner.shut_gates() == ["shut"] and asked == [("gates, notices", "gates, notice classes", "notices of 丁", ["inquiry"])]
+    on["inquiry"] = False
+    assert runner.shut_gates() == [] and len(asked) == 1
 
 
 def test_an_item_of_the_shareholders_takes_part_only_with_its_own_gates(proofs, monkeypatch):
@@ -1494,7 +1479,7 @@ def test_an_item_of_the_shareholders_takes_part_only_with_its_own_gates(proofs, 
     failed = [f"the gates of {name}: its evidence does not say that it has passed"]
     for passed in ({"passed": False}, {"passed": "yes"}, {}, None):
         assert ask({**said, "items": {**said["items"], name: passed}}) == failed
-    about = f"its evidence is about another table than {runner.TAKES_PART.name} names"
+    about = "its evidence is about another table than the holders of 丁"
     assert ask({**said, "table": {"sha256": "2" * 64}}) == [f"the gates of {item}: {about}" for item in (name, other)]
     for unrelated in ({"passed": True, "gates": {}}, [1], {}):
         assert len(ask(unrelated)) == 4
