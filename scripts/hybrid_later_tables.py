@@ -76,6 +76,7 @@ ORIGIN = ("source", "source_endpoint", "retrieved_at", "available_at", "serving_
 DIVIDENDS = ["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]
 #: what of a panel row follows from the steps of the stock; the price of a halted one is carried over them
 OF_A_STEP = ["open", "high", "low", "close", "adjust_factor", "is_limit_up", "is_limit_down", "limit_up_status", "limit_down_status", "ca_cash_per_share", "ca_share_ratio", "ca_basis", "buy_excluded", "buy_excluded_reason"]
+SH_SZ = r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ"      # A shares of both exchanges, as the command of the flow tables counts them
 BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "serving_provider", "available_at"]
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
 MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minute_1m/gap_2026/raw", "2026-12-18"), ("capture", "u0/minute_1m/live", None))
@@ -495,7 +496,7 @@ def base_turnovers(folder: Folder, to: pd.Timestamp) -> None:
     raw, root, minutes = folder.raw, folder.raw.data / "u0/second_source", folder.raw.data / "u0/minute_1m/raw"
     with folder.timed("measured_turnover"):
         bars = pd.concat([pd.read_parquet(f["path"], columns=BARS) for f in folder.more["bars"]["files"]], ignore_index=True) if folder.more["bars"]["files"] else pd.DataFrame(columns=BARS)
-        lacking = bars[bars["amount"].isna() & (bars["volume"] > 0) & bars["symbol"].str.fullmatch(r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ")]
+        lacking = bars[bars["amount"].isna() & (bars["volume"] > 0) & bars["symbol"].str.fullmatch(SH_SZ)]
         rows, confirmed, last = pd.DataFrame(), 0, raw.end
         if len(lacking):
             bundle = root / "unpacked/inv/qlib_bin"
@@ -1133,10 +1134,11 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
     What a reading is worth is said by the command that made it, in its status file, for each of the tables::
 
         {"complete": true, "began": "2027-01-07T22:31:00+08:00", "from": "2026-10-29", "files": ["2027-01-07/2027-01-07_unusual_....json.gz"], "gone": ["600001.SH 2026-12-30 ..."],
-         "sessions": {"2027-01-07": {"published": false, "why": "SZ has 12 rows"}, ...}}
+         "sessions": {"2027-01-07": {"published": false, "why": "SZ has 12 rows", "readings": [{"rows": {"SH": 30, "SZ": 12}, ...}]}, ...}}
 
     ``complete``: no error, as many rows as the vendor says, and what was stored of the last weeks is still there; ``began``: when the first of the readings that count did; ``files``: the answers that count, in the
-    folder of the answers, which hold every day since ``from``; ``checked whole``, of margin alone and only when it is so: when its last 70 days were last read again. The rows of every session that was published take the place of those that are stored.
+    folder of the answers, which hold every day since ``from``; ``checked whole``, of margin alone and only when it is so: when its last 70 days were last read again. The rows of every session that was published take the place of those that are stored;
+    of an event table only when as many of them are here as the last of its ``readings`` counted on each exchange: otherwise nobody knows what was lost, and the session is missing.
     """
     raw = folder.raw
     with folder.timed("flows"):
@@ -1166,8 +1168,14 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
             read = pd.DatetimeIndex([d for d, there in sessions.items() if there]).sort_values()
             read = read[read.isin(whole["trade_date"])] if name == "margin" else read                   # its answers are of one session each, and the status also speaks of sessions that it read on earlier evenings
             now, stored = (later.conform(f, schema).to_pandas() for f in (later.after(whole, "available_at", raw.end, day) if len(whole) else whole, pd.concat([pd.read_parquet(p) for p in raw.rest(name)] or [pd.DataFrame(columns=schema.names)])))
-            now, stored = (f[later.days_read(f[dated], read, since, raw.sessions)] for f in (now, stored))
+            everything = now, stored
+            now, stored = (f[later.days_read(f[dated], read, since, raw.sessions)] for f in everything)
             fresh, old = later.renewed(stored, now, keys, [c for c in ORIGIN if c not in keys])
+            if name != "margin" and (other := other_counts(together(fresh, later.without(stored, old, keys)[0]), dated, read[read >= since], one["sessions"])):
+                sessions, read = sessions | dict.fromkeys(other, False), read[~read.isin(list(other))]
+                said["not published"] |= {str(d.date()): why for d, why in other.items()}
+                now, stored = (f[later.days_read(f[dated], read, since, raw.sessions)] for f in everything)
+                fresh, old = later.renewed(stored, now, keys, [c for c in ORIGIN if c not in keys])
             came = len(later.without(fresh, stored, keys)[0])
             if name == "margin":
                 up_to, lacks = hour(one["began"]) if all(sessions.get(d) for d in wanted) and not holes else prior.up_to, ()
@@ -1178,6 +1186,18 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
             checked = max([prior.checked, *([hour(one["checked whole"])] if "checked whole" in one else [])]) if name == "margin" else None
             folder.add(name, fresh, up_to, folder.without_rows(name, files[name], old), lacks=lacks, checked=checked, **{"complete": True, **said, "already there": len(now) - len(fresh), "new": came,
                        "changed or no longer there": len(old), "of earlier sessions": int((fresh[dated] < (wanted[-1] if name == "margin" and len(wanted) else day)).sum())})
+
+
+def other_counts(rows: pd.DataFrame, dated: str, read: pd.DatetimeIndex, said: dict) -> dict[pd.Timestamp, str]:
+    """The sessions of which there are more or fewer rows here than the command counted when it read them: A shares, by exchange."""
+    mine = rows[rows["symbol"].str.fullmatch(SH_SZ).eq(True)]
+    here = mine.groupby([mine[dated].dt.normalize(), mine["symbol"].str[-2:]]).size()
+    out = {}
+    for d in read:
+        for place, n in said[str(d.date())]["readings"][-1]["rows"].items():
+            if here.get((d, place), 0) != n:
+                out[d] = "; ".join(x for x in (out.get(d), f"{place} has {n} rows in the status and {here.get((d, place), 0)} here") if x)
+    return out
 
 
 def answers_in(folder: Folder, name: str, store: Path, files: Sequence[str]) -> pd.DataFrame:
@@ -1211,6 +1231,12 @@ def hour(x: object) -> pd.Timestamp | None:
     return at.tz_convert("Asia/Shanghai").tz_localize(None).floor("s") if at is not None and at.tzinfo is not None else None
 
 
+def _counted(session: dict) -> bool:
+    runs = session.get("readings")
+    rows = runs[-1].get("rows") if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
+    return isinstance(rows, dict) and set(rows) == {"SH", "SZ"} and all(type(n) is int for n in rows.values())
+
+
 def not_said(one: dict, day: pd.Timestamp | None) -> str:
     """What a status file leaves open about one table. ``day``: the session that an event table must speak of."""
     sessions = one.get("sessions")
@@ -1218,6 +1244,8 @@ def not_said(one: dict, day: pd.Timestamp | None) -> str:
         return "whether the reading is complete"
     if not isinstance(sessions, dict) or not sessions or not all(isinstance(x, dict) and isinstance(x.get("published"), bool) for x in sessions.values()) or (one["complete"] and day is not None and str(day.date()) not in sessions):
         return "which sessions were published"
+    if day is not None and one["complete"] and not all(_counted(x) for x in sessions.values() if x["published"]):
+        return "how many rows a published session had"
     if hour(one.get("began")) is None or ("checked whole" in one and hour(one["checked whole"]) is None):
         return "at what time in China it began"
     return "" if isinstance(one.get("files"), list) and (not one["complete"] or (one["files"] and tables._a_day(one.get("from")))) else "which answers count, and since which day they go"

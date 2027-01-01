@@ -780,7 +780,12 @@ def answers(world, monkeypatch):
             line = [token if c in ("SCODE", "SECURITY_CODE") else None for c in columns]
             path = folder / f"{day.date()}_{name}_w_{stamp}.json.gz"
             path.write_bytes(gzip.compress(json.dumps({"columns": columns, "rows": [line], "retrieved_at": f"{day.date()}T14:31:30+00:00"}).encode()))
+            counted = {}
+            for s, d, _ in kept[token][name]:
+                counted.setdefault(str(D(d).date()), {"SH": 0, "SZ": 0})[s[-2:]] += 1
             tables_said[name] = {"complete": True, "began": f"{day.date()}T{stamp[:2]}:{stamp[2:4]}:00.123456+08:00", "from": str(END.date()), "files": [f"{day.date()}/{path.name}"], "sessions": {str(d.date()): {"published": True} for d in days if name != "margin" or d < day}} | said.get(name, {})
+            for d, one in tables_said[name]["sessions"].items():
+                one.setdefault("readings", [{"rows": {"SH": 99, "SZ": 99}}, {"rows": counted.get(d, {"SH": 0, "SZ": 0})}])              # the last reading counts
         put_json(folder / f"{day.date()}_status_{stamp}.json", {"tables": tables_said})
         return tables_said
 
@@ -846,6 +851,25 @@ def test_the_source_counts_as_it_is_now_row_by_row(world, answers):
     assert before == {p: hash_file(p) for p in first.iterdir()}
 
 
+@pytest.mark.parametrize("sh, sz, here", [(45, 0, 1), (0, 0, 1), (1, 3, 0)])
+def test_an_event_table_has_as_many_rows_as_the_status_says_or_the_session_is_missing(world, answers, sh, sz, here):
+    """The command counted when it read: fewer or more here, on either exchange, and nobody knows what was lost. The stored rows of the day stay as they are, those of other days go on."""
+    counts = {"SH": sh, "SZ": sz}
+    told = lambda: {"sessions": {"2025-06-04": {"published": True}, "2025-06-05": {"published": True, "readings": [{"rows": dict(counts)}]}, "2025-06-06": {"published": True}, "2025-06-09": {"published": True}}}  # noqa: E731
+    answers.put(FIRST, {"unusual": [(OPEN, FIRST, 1)] * here}, unusual={"sessions": {d: one for d, one in told()["sessions"].items() if d < "2025-06-06"}})
+    _, first, said = evening(world, FIRST, start(world), **answers.how)
+    assert not_there(first) == {"block_trades": [], "unusual": ["2025-06-05"], "institutions": [], "holders": []} and handed_on(first, "unusual", "reason_code") == []
+    place = "SZ" if counts["SZ"] else "SH"
+    assert f"{place} has {counts[place]} rows in the status and {here if place == 'SH' else 0} here" in said["tables"]["unusual"]["not published"]["2025-06-05"]
+    answers.put(SECOND, {"unusual": [(OPEN, FIRST, 1), (CHAIN, SECOND, 1), ("900957.SH", SECOND, 1)]}, unusual={"sessions": {"2025-06-05": {"published": True, "readings": [{"rows": {"SH": 1, "SZ": 0}}]}, "2025-06-06": {"published": True, "readings": [{"rows": {"SH": 1, "SZ": 0}}]}}})
+    _, second, _ = evening(world, SECOND, first, **answers.how)
+    assert not_there(second)["unusual"] == [] and [r[:2] for r in handed_on(second, "unusual", "reason_code")] == [(OPEN, "2025-06-05"), (CHAIN, "2025-06-06"), ("900957.SH", "2025-06-06")]                     # a B share is not counted
+    counts["SZ"] = 7
+    answers.put(THIRD, {"unusual": [(CHAIN, SECOND, 1)]}, unusual=told())
+    _, third, _ = evening(world, THIRD, second, **answers.how)
+    assert "2025-06-05" in not_there(third)["unusual"] and (OPEN, "2025-06-05", "1") in handed_on(third, "unusual", "reason_code")
+
+
 def test_the_margin_numbers_stop_at_a_hole_and_say_when_they_were_checked(world, answers):
     answers.put(FIRST, {}, margin={"sessions": {"2025-06-04": {"published": False, "why": "SH has 90 % of the day before"}}})
     base = start(world)
@@ -897,7 +921,7 @@ def test_a_margin_row_of_the_morning_after_waits_for_its_evening(world, answers)
 
 
 @pytest.mark.parametrize("change, left_open", [({"complete": "yes"}, "whether the reading is complete"), ({"sessions": {}}, "which sessions were published"), ({"sessions": {"2025-06-04": {"published": True}}}, "which sessions"),
-                                               ({"sessions": {"2025-06-05": {"published": None}}}, "which sessions"), ({"began": "2025-06-05"}, "at what time in China"), ({"began": "2025-06-05T22:31:00"}, "at what time in China"), ({"files": []}, "which answers count"), ({"from": None}, "since which day")])
+                                               ({"sessions": {"2025-06-05": {"published": None}}}, "which sessions"), ({"sessions": {"2025-06-05": {"published": True, "readings": []}}}, "how many rows"), ({"sessions": {"2025-06-05": {"published": True, "readings": [{"rows": {"SH": 1}}]}}}, "how many rows"), ({"began": "2025-06-05"}, "at what time in China"), ({"began": "2025-06-05T22:31:00"}, "at what time in China"), ({"files": []}, "which answers count"), ({"from": None}, "since which day")])
 def test_a_status_that_leaves_something_open_is_refused(world, answers, change, left_open):
     answers.put(FIRST, {}, unusual=change)
     with pytest.raises(Refused, match=f"does not say of its tables what they are worth.*unusual.*{left_open}"):
