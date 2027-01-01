@@ -86,6 +86,7 @@ INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
+SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
 CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # how often the closing capture is asked for once more after an answer that means "not now", and until when: it cannot be made up, so it does not wait for the morning
 SZSE_QUESTIONS, SZSE_A_RUN = 6, 3                # to www.szse.cn on one evening at most, and how many one run of the register may put: it asks twice more when the connection is cut
@@ -339,6 +340,10 @@ def without_paths(text: str) -> str:
     return PATH.sub(lambda path: Path(path[0]).name, redact(text))
 
 
+def days(n: int) -> str:
+    return f"{n} day" if n == 1 else f"{n} days"
+
+
 def of_a_program(pairs: Sequence[Mapping]) -> list[dict[str, str]]:
     return [pair(*(without_paths(one[x])[:2000] for x in ("zh", "en"))) for one in pairs]
 
@@ -436,7 +441,35 @@ class Evening:
         """What stands in every status of the evening."""
         end = self.sessions[-1]
         calendar = pair(f"交易日历只到 {end.date()}，在那以前要接上新的一年：u0_pit_intervals.py calendar --allow-network。", f"The trading calendar ends on {end.date()} and has to be continued before: u0_pit_intervals.py calendar --allow-network.")
-        return [*([self.no_model] if self.no_model else []), *([calendar] if end - self.day <= WARN_OF_THE_CALENDAR else [])]
+        return [*([self.no_model] if self.no_model else []), *self.whole_readings(), *([calendar] if end - self.day <= WARN_OF_THE_CALENDAR else [])]
+
+    def whole_readings(self) -> list[dict]:
+        """When the tables that are read whole once a month were last read so, and by when they have to be again. Somebody has to start those readings; this command does not."""
+        try:
+            good = [path for d, _, path, fine in self.folders() if fine and d <= self.day]
+            more, last = read(good[-1] / "more.json") if good else {}, {}
+            for name, when in (("shares", "fetched up to"), ("industry", "fetched up to"), ("margin", "checked whole")):
+                if when in more.get(name, {}):
+                    last[name] = china(more[name][when]).normalize()
+            for path in (self.chain / "monthly").glob("[!.]*/manifest.json"):                  # one that the next folder of a day will take
+                for name, one in read(path)["tables"].items():
+                    if one["complete"] and china(one["retrieved_at"]) < self.day + pd.Timedelta(days=1):
+                        last[name] = max(china(one["retrieved_at"]).normalize(), last.get(name, self.day - pd.Timedelta(days=9999)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return [pair("读不出各表上次整张重读是哪天。", "It cannot be read when the tables were last read whole.")]
+        said = []
+        for name, day in last.items():
+            (zh, en), ago, due, stop = rules.NAMED[name], (self.day - day).days, day + rules.WHOLE_MARK, day + rules.WHOLE_STOP
+            left, rest = (due - self.day).days, (stop - self.day).days
+            how = (("，命令 u0_flow_tables.py margin", ", by u0_flow_tables.py margin") if name == "margin" else ("，命令 hybrid_later_tables.py monthly", ", by hybrid_later_tables.py monthly")) if left <= SAY_HOW else ("", "")
+            if left >= 0:
+                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），最迟 {due.date()} 再读（还有 {left} 天）{how[0]}。", f"The {en}: last read whole on {day.date()}, {days(ago)} ago; due again by {due.date()}, in {days(left)}{how[1]}."))
+            elif rest >= 0:
+                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），已过期 {-left} 天，名单会带标记；{stop.date()}（{rest} 天后）以后不再打分{how[0]}。",
+                                 f"The {en}: last read whole on {day.date()}, {days(ago)} ago, {days(-left)} too long: a list carries a mark, and after {stop.date()}, in {days(rest)}, nothing is scored{how[1]}."))
+            else:
+                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），超过 {rules.WHOLE_STOP.days} 天，重读以前不打分{how[0]}。", f"The {en}: last read whole on {day.date()}, {days(ago)} ago, more than {rules.WHOLE_STOP.days}: nothing is scored until it is read again{how[1]}."))
+        return said
 
     def still_there(self) -> None:
         """Says so once more, when the last time is a while ago."""

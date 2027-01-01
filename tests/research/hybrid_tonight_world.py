@@ -138,7 +138,7 @@ if step == "day":
     if on["the evening's program refuses"]:
         sys.exit(2)
     status()
-    write(half / "more.json", {"holders": {"fetched up to": plan.get("holders", now().isoformat())}})
+    write(half / "more.json", {**plan.get("more", {}), "holders": {"fetched up to": plan.get("holders", now().isoformat())}})
     refuses = "panel does not reach it" if out.name in plan.get("cannot stand", []) else None
     write(half / "manifest.json", {"kind": "day", "day": day, "made at": now().astimezone(dt.timezone.utc).isoformat(), "the evening's program refuses": refuses})
     os.rename(half, out)

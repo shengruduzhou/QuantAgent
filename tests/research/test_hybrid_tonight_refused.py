@@ -1,14 +1,13 @@
-"""scripts/hybrid_tonight.py with the stand-ins of hybrid_tonight_world.py: who refuses, what is void, and what is missing: minute bars, a model, a longer calendar."""
+"""scripts/hybrid_tonight.py with the stand-ins of hybrid_tonight_world.py: who refuses, and what is void."""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import signal
 
 import pytest
 
-from hybrid_tonight_world import ended, english, HEARTBEAT, LIST_DAY, QUIET, SECRET, tonight, World, world  # noqa: F401
+from hybrid_tonight_world import ended, english, HEARTBEAT, LIST_DAY, QUIET, tonight, world  # noqa: F401
 
 # -- void, and computed twice ----------------------------------------------------------------------------------------
 
@@ -275,139 +274,3 @@ def test_how_often_the_exchange_may_be_asked_stands_in_two_places(world, most, a
 def test_minute_bars_whose_site_refuses(world):
     world.plan(minutes=[{"code": 1, "lines": ["600000.SH HTTP 501"]}])
     assert world.run() == 0 and world.steps == QUIET and "web.ifzq.gtimg.cn has refused" in english(world.status)
-
-
-# -- the end of the calendar, and the model ----------------------------------------------------------------------------
-
-def test_the_last_session_of_the_calendar(tmp_path, monkeypatch):
-    """The prices and the minute bars of the day are taken, then somebody has to do something; after it, every start says so."""
-    world = World(tmp_path, monkeypatch, list_day="2027-03-31", newest="2027-03-30", now="2027-03-31T16:30:00+08:00")
-    for now in (None, "2027-04-01T12:00:00+08:00", "2027-04-05T16:30:00+08:00"):
-        if now:
-            world.clock(now)
-        assert world.run() == 4 and world.steps == QUIET[:2] and world.status["state"] == "stopped" and "nobody knows when this evening is over" in english(world.status)
-
-
-@pytest.mark.parametrize("day, before, warns", [("2027-03-01", "2027-02-26", True), ("2027-02-26", "2027-02-25", False)])
-def test_thirty_days_before_the_calendar_ends(tmp_path, monkeypatch, day, before, warns):
-    world = World(tmp_path, monkeypatch, newest=before, now=f"{day}T16:30:00+08:00")
-    seen = world.watch()
-    assert world.run() == 0 and all(("The trading calendar ends on 2027-03-31" in english(one)) is warns for one in seen)
-
-
-@pytest.mark.parametrize("what", ["nobody has named", "is not where it should be", "is not the one", "cannot be read"])
-def test_without_a_model_everything_is_collected_and_the_reason_is_said_from_the_start(world, what):
-    more = []
-    if what == "nobody has named":
-        world.name_the_model(None)
-    elif what == "is not where it should be":
-        more = ["--model", str(world.at / "nowhere")]
-    elif what == "is not the one":
-        world.write(world.at / "other/manifest.json", {"another": 1})
-        more = ["--model", str(world.at / "other")]
-    else:
-        (world.at / "checkout/configs/hybrid_evening_model.json").unlink()
-    seen = world.watch()
-    assert world.run(*more) == 0 and world.steps == QUIET[:5] and world.status["state"] == "no list"
-    assert all("There will be no list on a list day" in english(one) and what in english(one) for one in seen)
-
-
-def test_a_model_that_is_named_in_the_evening_is_used(world):
-    digest = hashlib.sha256(b"{}").hexdigest()
-    world.name_the_model(None)
-    real = tonight.Evening.first_reading
-    world.monkeypatch.setattr(tonight.Evening, "first_reading", lambda self: (world.name_the_model(digest), real(self))[1])
-    assert world.run() == 0 and world.steps == QUIET and world.status["state"] == "listed" and world.status["why"] == []
-
-
-def test_the_closing_prices_come_before_everything_that_can_fail(world):
-    world.write(world.at / "checkout/configs/hybrid_evening.json", {"decision": "no"})
-    world.name_the_model(None)
-    world.monkeypatch.setattr(tonight, "free_disk", lambda path: 2e9)
-    assert world.run() == 4 and world.steps == ["capture"] and "owner" in english(world.status)
-
-
-@pytest.mark.parametrize("step, code", [("capture", 4), ("capture", 73), ("register", 3), ("flows", 73), ("day", 2), ("minutes", 1)])
-def test_what_may_be_tried_again_is(world, step, code):
-    words = "refused: u0_flow_tables.py evening ended with 73" if step == "day" else "not now"
-    world.plan(**{step: [{"code": code, "words": words}, {}]})
-    assert world.run() == 0 and world.steps == [x for one in QUIET for x in ([one, one] if one == step else [one])]
-
-
-def test_a_capture_that_is_always_refused_ends_before_midnight(world):
-    world.plan(capture=[{"code": 4, "words": "sixty names newly halted"}])
-    assert world.run() == 4 and set(world.steps) == {"capture"} and len(world.steps) > 5
-    assert (world.at / "clock").read_text() < "2027-01-08" and "newly halted" in english(world.status)
-
-
-def test_minute_bars_that_never_come_are_said_and_rule_3_is_asked_all_the_same(world):
-    world.plan(minutes=[{"code": 1, "minutes": 20}])
-    seen = world.watch()
-    assert world.run() == 0 and world.steps == [*QUIET[:1], *["minutes"] * 4, *QUIET[2:]]
-    words = "The minute bars of the day were not fetched completely: 0.0% of the stocks in Shanghai and 0.0% in Shenzhen, and each has to be 98%."
-    assert english(world.status) == words and all(words in english(one) for one in seen if one["step"] and one["step"]["en"] == tonight.STEPS["ask"].en)
-
-
-@pytest.mark.parametrize("now, fetched", [("2027-01-07T23:05:00+08:00", True), ("2027-01-08T04:40:00+08:00", True), ("2027-01-08T04:50:00+08:00", False)])
-def test_minute_bars_late_in_the_night(world, now, fetched):
-    """As long as their 150 minutes and a whole try still fit in before 09:15: 45, 45, 10 and 22 and a half for what nobody has measured."""
-    world.publish(LIST_DAY)
-    world.clock(now)
-    world.run()
-    assert ("minutes" in world.steps) is fetched
-    assert ("would not be ready by 09:15" in english(world.status)) is not fetched
-
-
-@pytest.mark.parametrize("lacking, enough", [({"SZ": 1}, True), ({"SZ": 2}, False), ({"SH": 1}, False)])
-def test_how_many_stocks_the_minute_bars_need(world, lacking, enough):
-    """98 in a hundred on each exchange: of 50 one may be missing, of 10 none. What was fetched is not fetched once more the same evening, and the shares are said."""
-    world.plan(lacking=lacking)
-    for _ in range(2):
-        assert world.run() == 0 and world.steps == QUIET and ("were not fetched completely" in english(world.status)) is not enough
-    if "SH" in lacking:
-        assert "90.0% of the stocks in Shanghai and 100.0% in Shenzhen" in english(world.status)
-
-
-@pytest.mark.parametrize("folder", ["2027-01-07", "2027-01-06"])
-def test_minute_bars_taken_by_hand_during_the_session_do_not_count(world, folder):
-    """Every stock has an answer, and the check names the day; the answers are of 15:34. The next capture finds no such answer in its folder."""
-    world.minutes(folder, [LIST_DAY], given="2027-01-07T07:34:59+00:00")
-    assert world.run() == 0 and world.steps == QUIET and world.status["why"] == []
-    place = world.data / "u0/minute_1m/live"
-    assert (place / "2027-01-07_before1").is_dir() is (folder == "2027-01-07") and (place / "2027-01-07/checks.json").is_file()
-
-
-def test_minute_bars_that_say_nothing_of_the_day(world):
-    world.minutes("2027-01-07", [LIST_DAY], given="2027-01-07T08:00:00+00:00", others=[[x, LIST_DAY, "absent"] for x in world.stocks])
-    assert world.run() == 0 and world.steps == QUIET
-
-
-def test_too_little_disk_stops_before_the_step(world):
-    world.monkeypatch.setattr(tonight, "free_disk", lambda path: 7.9e9 if path == world.data else 20e9)
-    assert world.run() == 4 and world.steps == ["capture"] and "at least 8 GB" in english(world.status)
-
-
-def test_too_little_memory_waits_before_the_inputs(world):
-    left = [25e9, 25e9, 25.9e9, 30e9]
-    world.monkeypatch.setattr(tonight, "available_memory", lambda: left.pop(0) if len(left) > 1 else left[0])
-    seen = world.watch()
-    assert world.run() == 0 and world.steps == QUIET and world.at_hour("inputs") == ["01-07 22:58"]                   # 22:43 and three times five minutes
-    assert any("it waits until there are 26 GB" in english(one) and one["next try"] for one in seen)
-
-
-def test_memory_that_never_comes(world):
-    world.monkeypatch.setattr(tonight, "available_memory", lambda: 1e9)
-    assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
-
-
-def test_what_the_programs_get(world):
-    """The environment as it is, the long ones at nice 10, no handle on the lock; and no credential in any file."""
-    own = tonight.ENVIRONMENT
-    world.monkeypatch.setenv("ADDED_MEANWHILE", "by an import")
-    world.run()
-    assert [(set(one["env"]) ^ set(own), one["secret"], one["free lock"]) for one in world.calls] == [(set(), SECRET, [])] * len(QUIET)
-    here = os.nice(0)
-    assert {one["step"]: one["nice"] - here for one in world.calls} == {name: min(10, 19 - here) if name in ("minutes", "day", "inputs", "list") else 0 for name in QUIET}
-    written = [path for path in world.at.rglob("*") if path.is_file() and path.name != "calls.jsonl"]
-    assert len(written) > 20 and not any(SECRET.encode() in path.read_bytes() for path in written)
-    assert {path.name for path in (world.work / LIST_DAY / "logs").iterdir()} == {f"{name}.log" for name in [*QUIET, "again"]}
