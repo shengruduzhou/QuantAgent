@@ -209,7 +209,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 
 - **谁可以读**：整个文件在 FRESH 隔离窗内，只许数据校验，不得计算任何收益；只能经 `quantagent.data.ashare.forward_execution.load_forward_panel` 读取。它核对 sha256 与 manifest；
   状态不是 `COMPLETE` 时，除非调用者逐类逐只写明接受的缺口，否则拒绝；`limit_undecided` 与 `not_compared`（没有可比公布值的交易日）只列出，不拒绝。
-  获准读取的程序只有 `scripts/fund_forward_value.py`（FUND_F33 的估值，登记文件 §11）；新增读者须先登记并改 `tests/test_u0_extend_panel.py` 中的名单。
+  获准读取的程序只有 `scripts/fund_forward_value.py`（FUND_F33 的估值，登记文件 §11）与 `scripts/hybrid_later_tables.py`（下一节；不算收益）；新增读者须先登记并改 `tests/test_u0_extend_panel.py` 中的名单。
 - **因子**：认证表管到 2026-07-24，其后用最新的 `u0/pit_<日期>/`，只取它与接缝日水平之比。新页面在接缝日没有水平，或两份页面在接缝之前有任何一个除权日不同，则不接，其后记 `adjustment_unknown`（`factors_not_joined`）。
 - **缺证据即不买**：没有带日期 ST 证据记 `st_unknown`，没有读过复权页面的日子记 `adjustment_unknown`（页面只算知道读取日前一天为止的除权）；仍可持有与卖出。`missing_evidence.parquet` 逐证券逐日列出。
 - **与公布值核对**：`published_differences.parquet` 列出与收盘快照、次日 TickFlow 名单不符之处；有任何不符，状态就是 `INCOMPLETE`（退出码 4），那是有效结果。成交价超出除权后涨跌幅范围的除权日记 `step_outside_the_days_range`，至今 0 行。
@@ -223,6 +223,18 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 102 日中只有 21 日有公布值可比：涨跌停标志 0 处不符，前收盘 6 只不符、都差 2 分以内（交易所参考价按摊薄后的现金计）；其余 81 日没有比过。
 - 没有分红记录可解释的大台阶（≥5%），按因子值入账：300176.SZ 08-21、300980.SZ 09-30、301237.SZ 09-01。
 - 14 行有成交却带停牌标志（r33 有 672 行）；53 行北交所的成交额/成交量超出当日最高最低价 1 分以上（最多 20%）。
+
+### 混合模型原始表的后续 / Raw tables of ALPHA_C37 after its last day
+
+`scripts/hybrid_later_tables.py`（规则在 `quantagent.data.ashare.later_tables`）把 ALPHA_C37 的 18 张原始表从 2025-08-29 接下去，写成 `hybrid_evening.py --more` 要的形式。**2025-09-01 起的日子，在 `configs/hybrid_evening.json` 写有所有者的决定之前一律拒绝**；真实文件还没有做过。
+
+- `base --to <交易日> --out <新文件夹>`：全部取自本机已存的来源，不联网。以 2026-12-26 的存档能到 2026-12-25；股东户数只到 2026-12-22，财报及其读数到 12-24。
+- `day --day <交易日> --on <上一晚> --out <新文件夹>`：从当天收盘快照做面板行（与续接执行面板同一函数），只对除权、首日上市与未了结的证券问新浪因子页与分红页；股本只问快照与表不同的证券（东财），行业表每晚下载一次（申万）。
+  财报、读数与股东户数只接本机已存的，不问巨潮。早先的文件按路径与 sha256 引用；证券表与行业表每晚整份替换。来源日（`fetched up to`）是来源真正答复过的日子，不是最新一行的日子。
+- **当晚因子页没有台阶**：该证券记 `adjustment_unknown`，不买；此后每晚都如此，直到把那几晚重做。新浪在除权日当晚是否已有台阶**没有测过**：三次存档都在周末读取，里面没有一个未来的台阶；2026-12-31 除权的一只在 2027-01-02 已有。
+- 快照晚于北京时间 22:00 的，那一晚不能用（2026-12-22 与 12-25 两晚如此）。
+- **开放日上的证明**（2025-05-30 当作终点，接到 2025-08-29）：日线、行业、分红、财报、读数、股东户数、五张资金流表与分钟统计量逐格相同；面板 346,820 行中 123 行不同（689009.SH 的公告除权 56 行，其余为北交所入账与涨停价取整、退市日的 ST），股本 4,217 行中 5 行被供应商改过。
+  三个交易日（2025-06-06、06-30、07-23）的认证行改成快照形式再走一遍，16,251 行中 28 行不同，原因逐只可说明。真实快照与续接执行面板的价格比较只输出计数（`evenings`）。
 
 ### 退市结果表（`configs/delisting_outcomes.json`；读取与校验 `quantagent.data.ashare.delisting_outcomes`）
 

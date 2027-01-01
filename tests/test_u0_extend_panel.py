@@ -1173,9 +1173,12 @@ def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
             for root in ("src", "scripts", "services", "apps") for p in (REPO / root).rglob("*.py")}
     module = "src/quantagent/data/ashare/forward_execution.py"
     value = "scripts/fund_forward_value.py"      # FUND_F33, section 11
+    # Hands the rows on as raw tables of the hybrid, and only after configs/hybrid_evening.json holds the owner's decision; before it, it
+    # compares prices and states and writes counts. It computes no return (tests/test_hybrid_later_tables.py).
+    tables = "scripts/hybrid_later_tables.py"
     assert {name for name, text in code.items() if "forward_holdout_execution" in text} == {module}
-    assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value}
-    assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, "scripts/u0_extend_panel.py"}
+    assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value, tables}
+    assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, tables, "src/quantagent/data/ashare/later_tables.py", "scripts/u0_extend_panel.py"}
     # Its functions compute a value without asking for the owner's yes, which only its command does: nobody may import them.
     assert [name for name, text in code.items() if "fund_" in text and uses_the_valuation(text)] == [value]       # its own child
     for text in ("from scripts import (\n    a,\n    fund_forward_value as v,\n)", "import importlib\nimportlib.import_module('scripts.fund_forward_value')",

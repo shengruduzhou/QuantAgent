@@ -903,8 +903,8 @@ def cmd_evenings(args) -> int:
     """Captures of real evenings against the forward panel: how many cells differ, in which columns, for which stocks. No price, no row and no figure of a day is written."""
     import u0_eod_snapshot as captures
 
-    if args.forward is None:
-        raise Refused("evenings needs --forward, the panel to compare with")
+    if args.forward is None or not (args.allow_quarantined or "").strip():
+        raise Refused("evenings needs --forward, the panel to compare with, and --allow-quarantined with the reason: it reads prices of a closed window")
     days = pd.DatetimeIndex(args.days)
     about = json.loads((args.before / forward.MANIFEST_FILE).read_text())
     right = json.loads((args.forward / forward.MANIFEST_FILE).read_text())
@@ -923,7 +923,7 @@ def cmd_evenings(args) -> int:
     stocks = extend.stocks_since(last, days[-1], pd.read_parquet(newer["instruments"]))
     bars = as_bars(pl.scan_parquet(used["bars"])).filter(pl.col("trade_date") <= last)
     factors = with_notices(factors[factors["effective_date"] <= last], bars, join, last, list(factors))[0]
-    rows, still_open, report = mine[mine["trade_date"].eq(last)], {}, {}
+    rows, still_open, report = mine[mine["trade_date"].eq(last)], {}, {"read for": args.allow_quarantined, "before": str(args.before), "forward": str(args.forward)}
     vendor = Stored(newer["adjust_factors"].parent, Path(), Path())
     for day in days:
         begun = time.perf_counter()
@@ -987,6 +987,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "evenings":
             one.add_argument("--before", type=Path, required=True, help="forward panel that ends on the session before the first of --days")
             one.add_argument("--days", nargs="+", required=True)
+            one.add_argument("--allow-quarantined", metavar="REASON", help="why prices of a closed window are read; it stands in the report")
     args = parser.parse_args(argv)
     try:
         return args.run(args)

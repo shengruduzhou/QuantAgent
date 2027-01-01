@@ -188,6 +188,13 @@ def test_a_step_is_put_on_the_level_of_the_panel():
     assert far["steps against the exchange's price"]["over one in a thousand"] == 1
 
 
+def test_a_step_of_tonight_that_was_known_before_is_a_step_of_tonight():
+    """A later reading of the pages, as a proof uses it, holds the step already: it must not count as the level of the session before."""
+    known = factors(("b", D("2020-01-01"), 3.0), ("b", TO, 3.0 * 20 / 19.5))
+    steps, _, said = later.steps_of_tonight(before_tonight(known), known, later.references(*prices()), ["b"], TO)
+    assert len(steps) == 1 and not said["open"]
+
+
 @pytest.mark.parametrize("page", [factors(("b", D("2020-01-01"), 3.0)), factors()])
 def test_a_page_without_the_step_leaves_the_stock_open(page):
     steps, known, said = later.steps_of_tonight(before_tonight(), page, later.references(*prices()), ["b"], TO)

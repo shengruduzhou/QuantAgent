@@ -58,8 +58,8 @@ VENDOR_DIVIDENDS = dividend_rows((CHAIN, "2025-06-05", 0.5), (HALT, "2025-06-05"
 
 
 def register_rows() -> pd.DataFrame:
-    rows = pd.DataFrame({"symbol": [*STOCKS, "600009.SH"]})
-    return rows.assign(code=rows["symbol"].str[:6], exchange=rows["symbol"].str[-2:].map({"SH": "SSE", "SZ": "SZSE"}), board="main", security_type="A_share", name=rows["symbol"], status="listed", listing_date=D("2010-01-04"), delisting_date=pd.NaT,
+    rows = pd.DataFrame({"symbol": [*STOCKS, "600009.SH", "900957.SH"]})                                     # one that leaves later, and a B share
+    return rows.assign(code=rows["symbol"].str[:6], exchange=rows["symbol"].str[-2:].map({"SH": "SSE", "SZ": "SZSE"}), board="main", security_type=np.where(rows["symbol"].eq("900957.SH"), "B_share", "A_share"), name=rows["symbol"], status="listed", listing_date=D("2010-01-04"), delisting_date=pd.NaT,
                        current_st=False, bse_legacy_code=False, total_shares=1e8, float_shares=1e8, tick_size=0.01, vendor_limit_up=11.0, vendor_limit_down=9.0, origin="x", source="x", available_at=D("2010-01-04"), source_timestamp="x", master_build="x")
 
 
@@ -95,6 +95,7 @@ def world(tmp_path):
     events = pd.DataFrame({"symbol": OPEN, "trade_date": days, "available_at": days + pd.Timedelta(hours=21), **ORIGIN})
     panel = panel_rows(days)
     bars = panel[["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount"]].assign(**ORIGIN, available_at=panel["available_at"].astype(str), serving_provider="tickflow")
+    bars = pd.concat([bars, bars[bars["symbol"].eq(OPEN)].assign(symbol="900957.SH")], ignore_index=True)
     frames = {"panel": panel, "bars": bars, "adjust_factors": VENDOR_FACTORS.iloc[:4], "dividends": dividend_rows((OPEN, "2025-04-10", 0.1)), "master": register_rows(),
               "measured_turnover": events.assign(amount=1.0, confirmed_by="minutes").iloc[:1], "shares": share_rows(*((s, "2020-01-01", 1e8) for s in STOCKS)), "industry": industry_rows(*((s, "2020-01-01", None) for s in STOCKS)),
               "reports": late, "readings": late, "holder_counts": late.assign(holders=5), "rests": late.assign(field="revenue", printed=1.0, value=2.0, how="x").iloc[:1],
@@ -186,6 +187,11 @@ def test_evenings_follow_each_other(world):
     more = json.loads((second / "more.json").read_text())
     assert [Path(f["path"]).parent.name for f in more["panel"]["files"]] == [str(FIRST.date()), str(SECOND.date())] and all(hash_file(Path(f["path"])) == f["sha256"] for one in more.values() for f in one["files"])
     assert len(more["master"]["files"]) == len(more["industry"]["files"]) == 1
+    assert set(panel.index) == {*STOCKS, NEW} and "600009.SH" in said["tables"]["panel"]["checks"]["missing"]["no_row_while_listed"]                     # no B share; a stock without a bar or a word is named
+    _, third, said = evening(world, THIRD, second)
+    more = json.loads((third / "more.json").read_text())
+    assert said["the evening's program refuses"] is None and len(more["master"]["files"]) == len(more["industry"]["files"]) == 1 and len(more["panel"]["files"]) == 3
+    assert rows(third, "master").index.tolist() == [NEW] and rows(third, "panel").loc[NEW, "ca_cash_per_share"] == 0
     assert registered == {name: hash_file(program.Raw(world.data, world.data / "u0/flows/v1", world.data, {}).path(name)) for name in registered}
     assert not [p for p in world.out.iterdir() if p.name.startswith(".")]
 
@@ -197,7 +203,7 @@ def test_a_silent_vendor_keeps_the_stock_out_of_every_list_until_its_evening_is_
     row = rows(first, "panel").loc[CHAIN]
     assert row["buy_excluded"] and row["buy_excluded_reason"] == "adjustment_unknown" and row["adjust_factor"] == 1.0 and CHAIN not in rows(first, "adjust_factors").index
     _, second, said = evening(world, SECOND, first)                                                 # the page is there now, but the rows of the first evening are written
-    assert CHAIN in said["open"] and rows(second, "panel").loc[CHAIN, "buy_excluded_reason"] == "adjustment_unknown"
+    assert said["open"] == {CHAIN: str(FIRST.date())} and rows(second, "panel").loc[CHAIN, "buy_excluded_reason"] == "adjustment_unknown"
     _, again, said = evening(world, FIRST, base, name="again")
     _, second, said = evening(world, SECOND, again, name="second_again")
     assert said["open"] == {} and not rows(second, "panel").loc[CHAIN, "buy_excluded"]
@@ -283,6 +289,39 @@ def test_what_is_made_can_be_held_against_the_registered_rows(world):
     assert said["reports"] == {"ours": 1, "registered": 1, "equal": 1, "different": 0, "missing": 0, "additional": 0, "by column": {}, "names": {}}
     assert said["adjust_factors"]["additional"] == 2 and said["panel"]["ours"] == said["panel"]["registered"] == 4 and said["panel"]["by column"]["ca_cash_per_share"] == 2
     assert said["block_trades"] == {"not compared": "no --present: nobody made it"}
+
+
+def test_captures_are_held_against_the_forward_panel_and_only_counts_are_kept(world, monkeypatch):
+    place, u0 = forward_panel(world, join=FIRST), world.data / "u0"
+    right = json.loads((place / program.forward.MANIFEST_FILE).read_text())
+    right["inputs"]["instruments"] = {"path": "security_master.parquet"}
+    put_json(place / program.forward.MANIFEST_FILE, right)
+    earlier = world.out / "earlier"
+    bars = pd.read_parquet(u0 / "panel/daily_bars_raw.parquet")
+    put(u0 / "later/bars.parquet", bars[bars["trade_date"] <= END])
+    put(earlier / program.forward.PANEL_FILE, panel_rows([END])), put(earlier / program.forward.MISSING_FILE, pd.DataFrame()), put(earlier / program.forward.DIFFERENCES_FILE, pd.DataFrame())
+    put_json(earlier / program.forward.MANIFEST_FILE, right | {"window": ["2025-05-30", str(END.date())]})
+    monkeypatch.setattr(program.forward, "gaps", lambda *a: {})
+    monkeypatch.setattr(program.forward, "load_forward_panel", lambda folder, accepted: (pd.read_parquet(folder / program.forward.PANEL_FILE), None))
+    monkeypatch.setattr(program.extend, "stocks_since", lambda last, day, listed: pd.concat([register_rows().query("security_type == 'A_share'"), register_rows().iloc[:1].assign(symbol=NEW, listing_date=SECOND)]))
+
+    def published(day):
+        folder = capture(world.out / f"published_{day.date()}", day, EVENINGS[day])
+        return tuple(pd.read_parquet(folder / name) for name in ("daily_bars.parquet", "security_evidence.parquet"))
+
+    monkeypatch.setitem(sys.modules, "u0_eod_snapshot", SimpleNamespace(load_published=published, _ledger=lambda: ([{"passed": True, "convention": {"STAR": "a"}}], 0)))
+    monkeypatch.setattr(program, "align_to_tickflow", lambda frame, hours: frame)
+    given = args_of(world, "evenings", before=earlier, forward=place, days=[str(FIRST.date()), str(SECOND.date())], report=world.out / "counts.json", allow_quarantined="prices only")
+    assert program.cmd_evenings(given) == 0
+    said = json.loads((world.out / "counts.json").read_text())
+    assert said["read for"] == "prices only" and said["2025-06-05"]["volume"]["differ"] == 4 and said["2025-06-05"]["open"] == {}
+    assert said["2025-06-05"]["ex-days"]["asked because"]["the previous close moved"] == 2 and said["2025-06-06"]["additional"] == 1
+    assert said["2025-06-06"]["by column"]["st_status"] == 1 and said["2025-06-06"]["risk warning and exclusion, here > there"] == {"st_status: UNKNOWN > FALSE": 1, "buy_excluded_reason: st_unknown > ": 1}
+    for bad in ({"allow_quarantined": " "}, {"forward": None}):
+        with pytest.raises(Refused, match="evenings needs"):
+            program.cmd_evenings(SimpleNamespace(**vars(given) | bad))
+    with pytest.raises(Refused, match="no rows of 2025-06-05"):
+        program.cmd_evenings(SimpleNamespace(**vars(given) | {"days": [str(SECOND.date())]}))
 
 
 # -- the two commands of the other program -----------------------------------------------------------------------
