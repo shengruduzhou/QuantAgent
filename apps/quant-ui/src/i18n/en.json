@@ -2459,8 +2459,7 @@
  "{0} 张没有通过、本轮不用": "{0} failed and {0:is|are} not used this round",
  "{0} 张还没有": "{0} {0:has|have} not",
  "数据表 {0} 张：{1}": "{0} data tables: {1}",
- "对照里没找到的公告，表里其实都有，只是写法不同；真正缺的是几家北交所公司在交易所开市以前的公告。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。": "The notices the comparison did not find are in fact in the table, only written differently; what is really missing are notices of a few Beijing exchange companies from before that exchange opened. But the two proofs promised in advance (the comparison with a second source, and two separate language models sorting by title alone) failed, and a rule fixed beforehand is not bent afterwards.",
- "模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、两项独立审计和登记": "the model's program is in this code; before a test can start there are still to come: the final tuning on made-up data, two independent audits and the registration",
+ "和第二个来源对照时没找到的公告，表里其实都有，只是写法不同；对照里真正缺的是几家北交所公司在交易所开市以前的公告。另外，网站当时列明的公告，表里还缺 187 条（涉及 122 个“公司×日”，都在 4 月底）。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。": "Every notice the comparison with the second source did not find is in the table after all, only written differently; what the comparison really lacks are the notices of a few Beijing-exchange companies from before that exchange opened. Apart from that, the table lacks 187 notices that the site had stated (122 company-days, all at the end of April). But the two proofs promised beforehand (the comparison with a second source, and two unconnected models classing the titles alone) did not pass, and a rule set beforehand is not loosened afterwards.",
  "要紧的最小差别 {0}": "Least that matters {0}",
  "日内成交与资金、持有人、公告": "Intraday trading, money flows, holders and notices",
  "两种神经网络（前馈网络和 GRU）": "The two neural networks (feed-forward and GRU)",
@@ -2515,5 +2514,10 @@
  "覆盖还没核对": "Coverage not checked yet",
  "{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进": "the coverage of {0} columns (the groups of intraday trading and money flows) is only checked at the calibration, so they are not counted yet",
  "{0} 列覆盖还没核对": "coverage of {0} {0:column|columns} not checked yet",
- "定参结果里有本页不认识的列名，日内成交和资金两组的覆盖按没有核对算：{0}": "The calibration result names columns this page does not know, so the coverage of the intraday and money-flow groups counts as not checked: {0}"
+ "定参结果里有本页不认识的列名，日内成交和资金两组的覆盖按没有核对算：{0}": "The calibration result names columns this page does not know, so the coverage of the intraday and money-flow groups counts as not checked: {0}",
+ "模型程序在这份代码里；已经登记，还没有运行": "the model's program is in this code; registered, not run yet",
+ "模型程序在这份代码里；已经登记，正在运行": "the model's program is in this code; registered and running",
+ "模型程序和设置都在这份代码里；开始检验前还差：预演和登记": "the model's program and settings are in this code; before the test: a rehearsal and the registration",
+ "模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、预演和登记": "the model's program is in this code; before the test: a last calibration on made-up data, a rehearsal and the registration",
+ "模型程序在这份代码里": "the model's program is in this code"
 }

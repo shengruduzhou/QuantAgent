@@ -23,8 +23,14 @@ export const tablesLine = ({ ready, sampled, open, unused }: ModelInputs["progre
   ].filter(Boolean);
   return t("数据表 {0} 张：{1}", total, parts.join(t("，")));
 };
-export const programLine = ({ program, settings }: ModelInputs["progress"]): string =>
-  (!program ? t("模型程序还不在这份代码里") : settings ? t("模型程序和设置都在这份代码里") : t("模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、两项独立审计和登记"));
+/** What is still missing is what the register says: once the study is registered or running, nothing is said to be missing. */
+export function programLine({ program, settings }: ModelInputs["progress"], status: QuestionStatus | undefined): string {
+  if (!program) return t("模型程序还不在这份代码里");
+  if (status === "registered") return t("模型程序在这份代码里；已经登记，还没有运行");
+  if (status === "running") return t("模型程序在这份代码里；已经登记，正在运行");
+  if (status === "preparing") return settings ? t("模型程序和设置都在这份代码里；开始检验前还差：预演和登记") : t("模型程序在这份代码里；开始检验前还差：用人造数据做最后一次定参、预演和登记");
+  return settings ? t("模型程序和设置都在这份代码里") : t("模型程序在这份代码里");
+}
 /** An unread register says nothing either way. */
 export const testedLine = (status: QuestionStatus | undefined): string =>
   (status === undefined ? t("读不到是否检验过") : status === "blocked" ? t("检验没有跑成") : BEFORE_A_RESULT.has(status) ? t("还没有用任何收益检验过") : t("检验结论见“检验结果”"));

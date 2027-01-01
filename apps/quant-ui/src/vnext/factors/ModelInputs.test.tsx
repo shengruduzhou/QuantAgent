@@ -229,7 +229,7 @@ test("the top line keeps the sampled table apart from the passed ones", async ()
   open({ inputs: { ...INPUTS, progress: { noticeOut: 0, unused: 0, ready: 4, sampled: 1, open: 3, program: true, settings: false } } });
   const line = (await screen.findByText("进度：")).closest("p")!;
   expect(line.textContent).toContain("数据表 8 张：4 张通过了自己的检查，1 张只抽查过是否用到未来，3 张还没有");
-  expect(line.textContent).toContain("开始检验前还差：用人造数据做最后一次定参、两项独立审计和登记");
+  expect(line.textContent).toContain("开始检验前还差：用人造数据做最后一次定参、预演和登记");
 });
 
 test("the evening news is marked where its group is described, and an empty group F where it is read", async () => {

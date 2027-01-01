@@ -146,7 +146,7 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
       <div className="atlas-surface-body">
         {data ? (
           <p className="model-progress">
-            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress), register.isPending ? t("读研究登记中") : testedLine(status)].join(t("；"))}{t("。")}{" "}
+            <strong>{t("进度：")}</strong>{[tablesLine(data.progress), programLine(data.progress, status), register.isPending ? t("读研究登记中") : testedLine(status)].join(t("；"))}{t("。")}{" "}
             <Link className="ops-link" to={MODEL_QUESTION}>{t("在研究问题里看这一项")}</Link>
           </p>
         ) : null}
@@ -190,7 +190,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
           {sameBuild ? <small>{t("证书按同一次构建签发，文件指纹与清单相同。")}</small> : null}
-          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("对照里没找到的公告，表里其实都有，只是写法不同；真正缺的是几家北交所公司在交易所开市以前的公告。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
+          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("和第二个来源对照时没找到的公告，表里其实都有，只是写法不同；对照里真正缺的是几家北交所公司在交易所开市以前的公告。另外，网站当时列明的公告，表里还缺 187 条（涉及 122 个“公司×日”，都在 4 月底）。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
           {unmet ? <small>{UNMET[unmet]}</small> : null}
           {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
           {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}

@@ -166,7 +166,7 @@ export function HybridModel(): JSX.Element {
       {!progress ? <Waiting pending={inputs.isPending} error={inputs.error} what={t("混合模型")} /> : (
         <>
           <p className="ops-body">{tablesLine(progress)}</p>
-          <p className="ops-body">{programLine(progress)}</p>
+          <p className="ops-body">{programLine(progress, status)}</p>
           <p className="ops-body">{register.isPending ? t("读研究登记中") : testedLine(status)}</p>
         </>
       )}
