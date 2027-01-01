@@ -7,7 +7,7 @@ It computes nothing and judges nothing: whether an evening may be scored, and ev
 that may be scored is never tried with other inputs. All hours are China time. An evening lasts from 15:30 of its session to 09:15 of the next one; without --day it is the one that is going on.
 
 Every session: the closing capture (from 16:20, when that program allows it; what was missed cannot be made up), the minute bars (on a list day, or when a session would otherwise fall out of the last five, the only ones that
-the vendor keeps), the register of delistings, the sessions that the chain of day folders still lacks, from 22:00 the first reading of the money-flow tables, and half an hour after it ended the folder of the day, whose
+the vendor keeps; begun before 23:00, midnight in Tokyo, where its folder changes), the register of delistings, the sessions that the chain of day folders still lacks, from 22:00 the first reading of the money-flow tables, and half an hour after it ended the folder of the day, whose
 program reads them again by itself. On a list day then the inputs, the question of rule 3, and the list, which is made twice: the second time it is held against the first, bit for bit. When the answer is no,
 everything from the folder of the day on is made anew at the hour that the flow tables' own status names, or else after 45 minutes, as long as a try can still end by 09:15. On the sessions after a list day: how the trades
 of large shareholders that were entered late change the columns of the last list, once.
