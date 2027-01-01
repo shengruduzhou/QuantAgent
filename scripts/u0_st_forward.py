@@ -100,7 +100,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     out = CACHE / "instrument_snapshots"
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"instruments_{finished.astimezone(CST):%Y%m%dT%H%M%S}.parquet"
-    frame.to_parquet(target, index=False)
+    _st30()._store(frame, target)              # whole or not at all: a damaged list stops every later reader
     print(json.dumps({"written": str(target), "rows": int(len(frame)), "by_exchange": provenance,
                       "retrieval_started": started.isoformat(timespec="seconds"),
                       "retrieved_at": finished.isoformat(timespec="seconds")}, ensure_ascii=False))

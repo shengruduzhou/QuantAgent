@@ -3,13 +3,16 @@
 Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3, Amendments A3 and A4.
 The rows of all three exchanges are those of the unchanged ENG_ST31 forward register
 (``st_forward``). This module decides whether they may be used, joins them to the
-evidence table, and compares them once the Shenzhen register answers. Pure functions;
-files and commands are in ``scripts/u0_st_sz_backup.py``.
+evidence table, and compares them once the Shenzhen register answers. Pure functions but
+for the reading of a switch; files and commands are in ``scripts/u0_st_sz_backup.py``.
 
 ``rows`` always means ``symbol, trade_date, state`` (TRUE / FALSE / UNKNOWN) and
 ``truth`` means ``symbol, trade_date, truth`` (bool) from a register.
 """
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pandas as pd
 
@@ -288,6 +291,18 @@ def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame
     same = out.loc[due, "is_st"].astype(bool).eq(truth_due)
     out.loc[due, "quality_status"] = same.map({True: CONFIRMED, False: CONTRADICTED})
     return out.drop(columns=["truth", "judge"])
+
+
+def decision_in(path: Path, registration: str) -> str:
+    """The owner's decision that turns a rule on for this registration; empty while it is off."""
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(config, dict) or not isinstance(config.get("decision"), str):
+        return ""
+    on = config.get("enabled") is True and config.get("registration") == registration
+    return config["decision"].strip() if on else ""
 
 
 # ---------------------------------------------------------------------------

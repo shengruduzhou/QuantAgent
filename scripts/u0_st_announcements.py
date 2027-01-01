@@ -802,7 +802,8 @@ def cmd_refresh_szse(args: argparse.Namespace) -> int:
     overwritten; the fresh register is written next to the crawl cache, or with
     ``--alone`` into a folder of its own. www.szse.cn is asked for it once a day: ``--alone``
     asks for nothing that is stored already, and the ordinary read takes over what
-    ``--alone`` stored the same morning.
+    ``--alone`` stored the same morning, unless rows were published since: only a register
+    read after that can be compared with them.
     """
     import pandas as pd
 
@@ -816,8 +817,10 @@ def cmd_refresh_szse(args: argparse.Namespace) -> int:
         alone.mkdir(parents=True, exist_ok=True)
     elif stored:
         read = pd.to_datetime(pd.read_parquet(stored)["retrieved_at"].iloc[0]).tz_convert(cst.tzinfo)
+        journal = cache.parent / "_st_sz_backup/journal.parquet"
+        published_since = journal.exists() and journal.stat().st_mtime > read.timestamp()
         # a read before the pre-open does not vouch for the session of that day, one after it does
-        if ((read.hour, read.minute) < (9, 25)) == ((cst.hour, cst.minute) < (9, 25)):
+        if not published_since and ((read.hour, read.minute) < (9, 25)) == ((cst.hour, cst.minute) < (9, 25)):
             for name in (stored.name.replace("szse_register_", "szse_name_history_"), stored.name):
                 _store(pd.read_parquet(alone / name), cache / name)
             print(f"the Shenzhen register was read this morning: {stored}")

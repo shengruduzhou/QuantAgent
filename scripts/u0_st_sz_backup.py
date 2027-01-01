@@ -86,18 +86,7 @@ def _write_status(state: str, **fields) -> dict:
 
 def decision() -> str:
     """The owner's decision that turns the backup on for the registration this code implements; empty while it is off."""
-    return decision_in(CONFIG, rule.REGISTRATION)
-
-
-def decision_in(path: Path, registration: str) -> str:
-    try:
-        config = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(config, dict) or not isinstance(config.get("decision"), str):
-        return ""
-    on = config.get("enabled") is True and config.get("registration") == registration
-    return config["decision"].strip() if on else ""
+    return rule.decision_in(CONFIG, rule.REGISTRATION)
 
 
 def journal() -> pd.DataFrame:
@@ -259,11 +248,14 @@ class Interruption(NamedTuple):
     problems: list[str]
 
 
-def interruption(facts: dict) -> Interruption:
-    """What every backup needs first, whatever its rows come from; the same conditions for all."""
+def interruption(facts: dict, read: dict | None = None) -> Interruption:
+    """What every backup needs first, whatever its rows come from; the same conditions for all.
+
+    ``read``: the last complete read, if it is not the newest stored register.
+    """
     now, calendar = _now(), st31._calendar()
     as_of = pd.Timestamp(st31._default_as_of())
-    read = last_read()
+    read = read or last_read()
     settled = rule.settled_session(read["read_at"], calendar)
     sessions = rule.interruption(settled, as_of, calendar)
     facts |= {"register_read": read["path"], "register_read_at": read["read_at"].isoformat(),
@@ -429,6 +421,23 @@ def _listing(wrong: pd.DataFrame) -> list[dict]:
              "register_is_st": bool(r.register_is_st)} for r in wrong.itertuples()]
 
 
+def _evidence_of(row) -> str:
+    """The hash of the file that gives a corrected row its state.
+
+    The evidence table if it does; while the registers are not both back it may not reach that
+    day, and then the Shenzhen register with which the row was compared.
+    """
+    table = pd.read_parquet(EVIDENCE)
+    own = table[table["symbol"].eq(row.symbol) & pd.to_datetime(table["start_date"]).le(row.trade_date)
+                & pd.to_datetime(table["end_date"]).ge(row.trade_date)]
+    if len(own) and bool(own["is_st"].iloc[0]) == bool(row.register_is_st):
+        return sha256_file(EVIDENCE)
+    for folder in (st31.ST30_CACHE, st31.ST30_CACHE / st30.SZSE_ALONE):
+        if str(row.compared_with).startswith("szse_register_") and (folder / row.compared_with).exists():
+            return sha256_file(folder / row.compared_with)
+    raise SystemExit(f"no stored file gives {row.symbol} {row.trade_date.date()} its corrected state; nothing written")
+
+
 def cmd_correct_panel(args) -> int:
     """Report the wrong rows; with --output write a corrected NEW version, never the live panel."""
     import catchup_panel_chunked as cu
@@ -446,7 +455,7 @@ def cmd_correct_panel(args) -> int:
         keyed = read_from(cu.PANEL, start).set_index(["symbol", "trade_date"])
         where = pd.MultiIndex.from_frame(held[["symbol", "trade_date"]])
         keyed.loc[where, "is_st"] = held["register_is_st"].astype(bool).to_numpy()
-        keyed.loc[where, "st_evidence_sha256"] = sha256_file(EVIDENCE)
+        keyed.loc[where, "st_evidence_sha256"] = [_evidence_of(row) for row in held.itertuples()]
         changed = pd.concat([held[["symbol", "trade_date"]].assign(column=c)
                              for c in ("is_st", "st_evidence_sha256")])
         summary |= {"source_sha256": source_sha, "output": str(target), "output_sha256": write_version(

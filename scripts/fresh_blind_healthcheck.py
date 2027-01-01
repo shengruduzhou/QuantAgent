@@ -244,11 +244,17 @@ def st_register_check(now=None) -> dict:
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
         read, late, present = manifest["szse_register_as_of"], pending, pending
         behind = sessions_behind(calendar, read, now)
-        two_lists = record(REPO / "configs/st_two_lists.json").get("enabled") is True
-        enabled = not two_lists and record(REPO / "configs/st_sz_backup.json").get("enabled") is True
+
+        def switched_on(name: str, registration: str) -> bool:
+            record(REPO / "configs" / name)                       # an unreadable switch is told, not taken for off
+            return bool(rule.decision_in(REPO / "configs" / name, registration))
+        two_lists = switched_on("st_two_lists.json", st_two_lists.REGISTRATION)
+        enabled = not two_lists and switched_on("st_sz_backup.json", rule.REGISTRATION)
         if len(pending) or (behind and enabled):
-            newest = pd.read_parquet(max((PIT / "_st_announcements").glob("szse_register_*.parquet")),
-                                     columns=["retrieved_at"])["retrieved_at"].iloc[0]
+            # the rows in force follow the register of their table, which need not be the newest stored
+            newest = manifest["szse_register"] if manifest.get("sz_backup") else max(
+                (PIT / "_st_announcements").glob("szse_register_*.parquet"))
+            newest = pd.read_parquet(newest, columns=["retrieved_at"])["retrieved_at"].iloc[0]
             days = Calendar.from_dates(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])
             settled = rule.settled_session(newest, days)
         if len(pending):

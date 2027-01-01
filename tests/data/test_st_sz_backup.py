@@ -838,7 +838,8 @@ def seen(market, monkeypatch, tmp_path):
     pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [_day("2026-12-23")],
                   "is_st": [False]}).to_parquet(panel)
     (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/st_sz_backup.json").write_text('{"enabled": true}')
+    (tmp_path / "configs/st_sz_backup.json").write_text(
+        '{"registration": "ENG_ST33", "enabled": true, "decision": "owner, test"}')
     for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
         monkeypatch.setattr(health, name, value)
 

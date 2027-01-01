@@ -332,21 +332,46 @@ def test_the_register_confirms_the_rows_and_the_table_is_the_registers_again(mar
     assert not pd.read_parquet(market.cmd.EVIDENCE)["evidence_id"].eq(rule.EVIDENCE_ID).any()
 
 
-def test_the_health_record_says_that_it_is_in_use_and_names_no_limit(market, monkeypatch, tmp_path):
-    health = importlib.import_module("fresh_blind_healthcheck")
+@pytest.fixture()
+def health(market, monkeypatch, tmp_path):
+    """The health record of this market at a China time, with both switches on unless ``switch`` changes one."""
+    module = importlib.import_module("fresh_blind_healthcheck")
     (tmp_path / "configs").mkdir()
-    for name in ("st_two_lists", "st_sz_backup"):
-        (tmp_path / f"configs/{name}.json").write_text('{"enabled": true}')
     panel = tmp_path / "panel.parquet"
     pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [DAY], "is_st": [False]}).to_parquet(panel)
     for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
-        monkeypatch.setattr(health, name, value)
+        monkeypatch.setattr(module, name, value)
+
+    def look(now: str) -> dict:
+        return module.st_register_check(pd.Timestamp(now, tz="Asia/Shanghai"))
+
+    def switch(name: str, **changes) -> None:
+        on = {"registration": {"st_two_lists": "ENG_ST36", "st_sz_backup": "ENG_ST33"}[name], "enabled": True,
+              "decision": "owner, test"}
+        (tmp_path / f"configs/{name}.json").write_text(json.dumps(on | changes))
+    look.switch = switch
+    switch("st_two_lists")
+    switch("st_sz_backup")
+    return look
+
+
+def test_the_health_record_says_that_it_is_in_use_and_names_no_limit(market, health):
     market.capture("2026-12-22")
     market.morning("2026-12-23")
     assert market.publish() == 0
-    seen = health.st_register_check(pd.Timestamp("2026-12-23 08:00", tz="Asia/Shanghai"))
+    seen = health("2026-12-23 08:00")
     assert seen["status"] == "WARN" and "ST_TWO_LISTS_IN_USE 1 sessions" in seen["detail"]
     assert seen["evidence"]["limit"] is None and seen["evidence"]["backup_ends"] == "2027-03-31"
+
+
+@pytest.mark.parametrize("change", [{"decision": ""}, {"decision": " "}, {"registration": "ENG_ST33"}, {"enabled": False}])
+def test_the_health_record_reports_the_rule_that_the_job_uses(health, change):
+    """Without a decision the switch is off for the job, which then uses ENG_ST33."""
+    health.switch("st_two_lists", **change)
+    seen = health("2026-12-23 18:00")["evidence"]
+    assert seen["limit"] == backup.MAX_SESSIONS and seen["backup_ends"] == "2027-01-04"
+    health.switch("st_sz_backup", decision="")
+    assert "backup_ends" not in health("2026-12-23 18:00")["evidence"]
 
 
 # --- the Shenzhen register without cninfo (§3.3) -------------------------------------
@@ -498,7 +523,8 @@ def exchange(market, monkeypatch):
         seen.now = now
         return market.st30.cmd_refresh_szse(argparse.Namespace(cache=str(market.cache), alone=alone))
     monkeypatch.setattr(pit, "_szse_name_history", download)
-    monkeypatch.setattr(market.st30, "dt", SimpleNamespace(datetime=Clock, timezone=dt.timezone, timedelta=dt.timedelta))
+    monkeypatch.setattr(market.st30, "dt", SimpleNamespace(datetime=Clock, timezone=dt.timezone, timedelta=dt.timedelta,
+                                                          date=dt.date))
     seen.run, seen.cache, seen.alone = run, market.cache, market.cache / market.st30.SZSE_ALONE
     return seen
 
@@ -528,6 +554,100 @@ def test_a_register_that_did_not_answer_is_asked_by_the_next_attempt_and_leaves_
         with pytest.raises(SystemExit, match="SZSE register fetch failed"):
             exchange.run(f"2026-12-30 {clock}", alone=True)
     assert exchange.asked == 2 and not list(exchange.alone.iterdir())
+
+
+def test_a_register_stored_before_rows_were_published_is_asked_for_again_to_compare_them(market, exchange):
+    """05:06 Shenzhen alone, 07:30 rows published, 08:30 the refresh by hand is answered."""
+    import os
+
+    exchange.run("2026-12-23 05:06", alone=True)
+    market.cmd.JOURNAL.parent.mkdir(exist_ok=True)
+    market.cmd.JOURNAL.touch()
+    os.utime(market.cmd.JOURNAL, (pd.Timestamp("2026-12-23 05:00", tz="Asia/Shanghai").timestamp(),) * 2)
+    exchange.run("2026-12-23 08:30", alone=False)                             # nothing published since: taken over
+    assert exchange.asked == 1
+    os.utime(market.cmd.JOURNAL, (pd.Timestamp("2026-12-23 07:30", tz="Asia/Shanghai").timestamp(),) * 2)
+    exchange.run("2026-12-23 08:31", alone=False)
+    assert exchange.asked == 2
+
+
+def test_a_list_that_could_not_be_written_whole_leaves_no_file(market, monkeypatch):
+    """A half-written one made every later reader stop until somebody removed it."""
+    from types import SimpleNamespace
+
+    from quantagent.data.ashare import sources
+    answer = [{"symbol": "x", "code": "1", "name": "甲", "type": "stock", "ext": {}}]
+    monkeypatch.setattr(sources, "build_tickflow_client",
+                        lambda: SimpleNamespace(exchanges=SimpleNamespace(get_instruments=lambda exchange: answer)))
+    monkeypatch.setattr(market.st31.time, "sleep", lambda seconds: None)
+    whole = pd.DataFrame.to_parquet
+
+    def half(frame, path, **k):
+        Path(path).write_bytes(b"PAR1")
+        raise OSError("no space left")
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", half)
+    with pytest.raises(OSError, match="no space"):
+        market.st31.cmd_snapshot(argparse.Namespace(env_file=None))
+    folder = market.st31.CACHE / "instrument_snapshots"
+    assert list(folder.iterdir()) == []
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", whole)
+    assert market.st31.cmd_snapshot(argparse.Namespace(env_file=None)) == 0
+    assert [p.name[:12] for p in folder.iterdir()] == ["instruments_"]
+
+
+def test_a_register_whose_table_was_never_built_does_not_stop_the_next_days(market, health):
+    """12-23: cninfo and Shenzhen answered and `build` failed. From 12-24 on cninfo refuses."""
+    market.read_register("20261223", "2026-12-22T21:02:30+00:00")
+    path = market.cache / "szse_register_20261223.parquet"
+    pd.read_parquet(path).assign(source_endpoint="https://www.szse.cn/x").to_parquet(path)
+    market.capture("2026-12-22")
+    market.morning("2026-12-23")
+    _refused(market, "already covers every session")                          # both registers were read that day
+    market.capture("2026-12-23", NEW)
+    market.morning("2026-12-24", NEW)
+    assert market.publish() == 0, market.status()["reasons"]
+    status, book = market.status(), market.journal()
+    assert status["register_read"].endswith("szse_register_20261222.parquet")
+    assert status["shenzhen_register"].endswith("szse_register_20261223.parquet")
+    assert status["shenzhen_from_the_register"] == ["2026-12-22"] and status["sessions"] == ["2026-12-22", "2026-12-23"]
+    first = book[book["symbol"].eq("000002.SZ")].set_index("trade_date")["name_list"][DAY]
+    assert first.startswith("_st_announcements/szse_register_20261223.parquet ")
+    seen = health("2026-12-24 08:00")
+    assert seen["status"] == "WARN" and "ST_TWO_LISTS_IN_USE 2 sessions" in seen["detail"]
+
+
+def test_a_corrected_row_names_the_file_that_gives_its_state(market, monkeypatch, tmp_path):
+    """Found by the register read without cninfo: the table of the last complete read ends before that day."""
+    from quantagent.data.ashare.panel_version import sha256_file
+
+    cu = importlib.import_module("catchup_panel_chunked")
+    _two_days(market, {})
+    assert market.publish() == 0
+    market.capture("2026-12-24", NEW)
+    market.morning("2026-12-25", NEW)
+    market.alone("20261225", "2026-12-24T21:05:00+00:00", [VANKE])
+    _refused(market, "contradicts 1 rows")
+    live = tmp_path / "live/market_panel.parquet"
+    live.parent.mkdir()
+    pd.DataFrame([(s, pd.Timestamp(d), False, "old") for d in ("2026-12-22", "2026-12-23") for s in ("000001.SZ", "000002.SZ")],
+                 columns=["symbol", "trade_date", "is_st", "st_evidence_sha256"]).to_parquet(live, index=False)
+    monkeypatch.setattr(cu, "PANEL", live)
+    register = market.cache / market.st30.SZSE_ALONE / "szse_register_20261225.parquet"
+
+    def corrected(name: str) -> dict:
+        assert market.cmd.cmd_correct_panel(argparse.Namespace(output=str(tmp_path / name))) == 0
+        rows = pd.read_parquet(tmp_path / name)
+        return {(r.symbol, str(r.trade_date.date())): r.st_evidence_sha256 for r in rows[rows["is_st"]].itertuples()}
+    assert corrected("one.parquet") == {("000002.SZ", "2026-12-23"): sha256_file(register)}
+    register.rename(register.with_suffix(".gone"))
+    with pytest.raises(SystemExit, match="no stored file gives 000002.SZ 2026-12-23"):
+        corrected("two.parquet")
+    register.with_suffix(".gone").rename(register)
+    market.read_register("20261228", "2026-12-27T21:00:30+00:00", extra=[VANKE])       # both answer again
+    market.cninfo_answers()
+    market.morning("2026-12-28", NEW, as_of="2026-12-25")
+    market.reconcile()
+    assert corrected("three.parquet") == {("000002.SZ", "2026-12-23"): sha256_file(market.cmd.EVIDENCE)}
 
 
 # --- what the catch-up asks for ------------------------------------------------------

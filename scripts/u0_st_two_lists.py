@@ -50,7 +50,7 @@ def ended_path() -> Path:
 
 
 def decision() -> str:
-    return daily.decision_in(CONFIG, rule.REGISTRATION)
+    return backup.decision_in(CONFIG, rule.REGISTRATION)
 
 
 def evening_list(session) -> pd.DataFrame | None:
@@ -84,16 +84,30 @@ def read_lists(sessions, calendar) -> tuple[dict, dict, dict]:
     return both, morning, seen
 
 
+def _complete_read(now) -> dict:
+    """The last complete read: the register from which the table in force was built.
+
+    A newer one whose table was never built (`build` failed) counts from the next day on like
+    one read without cninfo. On its own day both registers were read, and the rule stays off.
+    """
+    newest = daily.last_read()
+    of_the_table = json.loads(daily.MANIFEST.read_text())["szse_register"]
+    if newest["path"] == of_the_table or backup.china_time(newest["read_at"]).date() == backup.china_time(now).date():
+        return newest
+    return daily.newest_of([p for p in sorted(st31.ST30_CACHE.glob("szse_register_*.parquet")) if p.name <= Path(of_the_table).name])
+
+
 def shenzhen_alone(main: dict, now, facts: dict) -> dict | None:
     """The newest register read without cninfo that lacks no change, if newer than the last complete read.
 
     One that lacks a change stops everything on the day it was read, and is passed over after that.
     """
-    reads = sorted((st31.ST30_CACHE / st30.SZSE_ALONE).glob("szse_register_*.parquet"))
-    newer = [p for p in reads if pd.Timestamp(pd.read_parquet(p, columns=["retrieved_at"]).iloc[0, 0]) > main["read_at"]]
-    ordinary = sorted(st31.ST30_CACHE.glob("szse_register_*.parquet"))
+    at = {p: pd.Timestamp(pd.read_parquet(p, columns=["retrieved_at"]).iloc[0, 0])
+          for folder in (st31.ST30_CACHE, st31.ST30_CACHE / st30.SZSE_ALONE) for p in folder.glob("szse_register_*.parquet")}
+    newer = sorted((p for p in at if at[p] > main["read_at"]), key=at.get)
+    earlier = [p for p in sorted(st31.ST30_CACHE.glob("szse_register_*.parquet")) if p not in newer]
     for last in range(len(newer), 0, -1):
-        read = daily.newest_of([*ordinary, *newer[:last]])
+        read = daily.newest_of([*earlier, *newer[:last]])
         if not read["lost"]:
             return read
         if backup.china_time(read["read_at"]).date() == backup.china_time(now).date():
@@ -140,7 +154,7 @@ def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
     own = own[backup.KEYS].assign(
         state=own["truth"].map(backup._BOOL_STATE), source=rule.REGISTER_SOURCE, evidence_id=rule.REGISTER_EVIDENCE_ID,
         source_endpoint=read["register"]["source_endpoint"].iloc[0], retrieved_at=read["read_at"].isoformat(),
-        name_list=f"{st30.SZSE_ALONE}/{path.name} {daily.sha256_file(path)[:16]}")
+        name_list=f"{path.parent.name}/{path.name} {daily.sha256_file(path)[:16]}")
     return pd.concat([out[~here], own], ignore_index=True)
 
 
@@ -156,7 +170,7 @@ def ledger_problems() -> list[str]:
 def _publish(facts: dict) -> None:
     if ended_path().exists():
         raise daily.Refused(f"{rule.REGISTRATION} ended: a register contradicted it, see {ended_path()}")
-    gap = daily.interruption(facts)
+    gap = daily.interruption(facts, _complete_read(daily._now()))
     reasons = list(gap.problems)
     result = json.loads(result_path().read_text())["verdict"] if result_path().exists() else "NOT_RUN"
     if result != "PASS":
