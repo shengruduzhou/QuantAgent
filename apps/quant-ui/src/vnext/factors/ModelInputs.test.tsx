@@ -133,14 +133,14 @@ test("the tables say how many of their measures take part and what the notices w
   const [company] = INPUTS.groups.A!.tables;
   const notices = INPUTS.groups.D!.tables[1];
   open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups,
-    A: { columns: 59, taking: 52, tables: [{ ...company, state: "checked", columns: 60, least: 0.6, dropped: ["sue", "turn_20"] }] },
+    A: { columns: 59, taking: 52, tables: [{ ...company, state: "checked", columns: 60, least: 0.6, dropped: ["sue", "turn_20", "turn_120"] }] },
     D: { columns: 30, taking: 25, tables: [{ ...notices, state: "blocked", failedChecks: ["3_delisted", "99_new"], newer: true }, { ...INPUTS.groups.D!.tables[0], passedItems: 3 }] },
   } } });
   const groups = await screen.findByRole("table", { name: "六组信息" });
   const company_ = within(groups).getByRole("row", { name: /公司财报/ }).textContent;
   expect(company_).toContain("现在 52");
-  expect(company_).toContain("表里 60 个指标，58 个参加");
-  expect(company_).toContain("有数的股票日不到 60%、退出的列：sue、换手率均值");
+  expect(company_).toContain("表里 60 个指标，57 个参加");
+  expect(company_).toContain("有数的股票日不到 60%、退出的列：sue、换手率均值（2 列）");
   const flows = within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
   expect(flows).toContain("没通过或还没做的核对：退市公司是否齐全、另一项核对");
   expect(flows).toContain("更新的一版正在建");

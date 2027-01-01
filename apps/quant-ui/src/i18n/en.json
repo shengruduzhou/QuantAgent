@@ -2447,5 +2447,6 @@
  "现在 {0}": "now {0}",
  "不在内": "Not in",
  "另有 {0} 项设计里有、现在不在内。": "{0} more {0:item is|items are} in the design but not in today.",
- "其中 {0} 列覆盖不足，不进": "{0} of its {0:column|columns} left out for too little data"
+ "其中 {0} 列覆盖不足，不进": "{0} of its {0:column|columns} left out for too little data",
+ "{0}（{1} 列）": "{0} ({1} columns)"
 }

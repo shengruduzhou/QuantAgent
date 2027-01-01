@@ -163,6 +163,10 @@ function Head({ data }: { data: ModelInputs | undefined }): JSX.Element {
   );
 }
 
+/** Several columns of one item are one name, with how many they are. */
+const listed = (names: string[]): string => [...new Set(names)]
+  .map((name) => { const times = names.filter((one) => one === name).length; return times > 1 ? t("{0}（{1} 列）", name, times) : name; }).join(t("、"));
+
 function Tables({ tables, named }: { tables: InputTable[]; named: (column: string) => string }): JSX.Element {
   return (
     <>
@@ -173,8 +177,8 @@ function Tables({ tables, named }: { tables: InputTable[]; named: (column: strin
           {through ? <small>{t("数据到 {0}", through)}</small> : null}
           {id === "company" && state === "awaitingGates" ? <small>{t("2009 到 2013 年的公告还在补充中。")}</small> : null}
           {columns !== null ? <small>{t("表里 {0} 个指标，{1} 个参加", columns, columns - dropped.length)}</small> : null}
-          {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", dropped.map(named).join(t("、")))
-            : t("有数的股票日不到 {0}、退出的列：{1}", formatPercent(least, 0), dropped.map(named).join(t("、")))}</small> : null}
+          {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", listed(dropped.map(named)))
+            : t("有数的股票日不到 {0}、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {failedChecks.length ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
           {newer ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
           {passedItems !== null ? <small>{t("三个股东户数指标里，{0} 个通过了它们自己的核对。", passedItems)}</small> : null}
