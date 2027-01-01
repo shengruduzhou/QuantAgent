@@ -270,6 +270,22 @@ def test_fetch_also_asks_for_the_names_a_capture_lost(fetching, ext):
     assert sorted(asked) == ["000001.SZ", "000022.SZ", "600519.SH"]                  # 12-23 is after the window
 
 
+def test_fetch_finds_the_captures_before_a_credentials_file_names_another_folder(fetching, ext, tmp_path, monkeypatch):
+    """On 2027-01-01 a fresh process looked for the captures below the folder that the file named, found none, and asked for none of the seven old codes."""
+    run, asked, _ = fetching
+    monkeypatch.setenv("QUANTAGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("QUANTAGENT_DATA_ROOT", "")
+    monkeypatch.delenv("QUANTAGENT_DATA_ROOT")
+    monkeypatch.setattr(ext, "U0", tmp_path / "home/data/u0")
+    monkeypatch.delitem(sys.modules, "u0_eod_snapshot")                             # as in a fresh process
+    folder = ext.U0 / "eod_snapshots/published/2026-12-22"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"validation": {"missing_live": {"000022.SZ": "NOT_RETURNED"}}}))
+    (tmp_path / "credentials").write_text(f"QUANTAGENT_DATA_ROOT={tmp_path / 'elsewhere'}\n")
+    assert run("--allow-network", "--env-file", str(tmp_path / "credentials")) == 0
+    assert "000022.SZ" in asked
+
+
 def test_fetch_waits_while_another_quota_owner_runs(fetching, ext, monkeypatch):
     run, asked, _ = fetching
     owners, waits = ["fresh_blind_daily.py", None, None], []

@@ -218,6 +218,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if in_reserved_window(now):
         raise SystemExit("inside the 05:45-13:10 JST window reserved for the catch-up")
     budget = min(args.max_minutes, minutes_until_reserved(now))
+    import u0_eod_snapshot as eod_script      # before the credentials are loaded: they may name another data folder, and its paths are fixed here
+
     staging = staging_dir(through)
     staging.mkdir(parents=True, exist_ok=True)
     # One lock for every window: the request quota belongs to the account.
@@ -232,8 +234,6 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     symbols, stats = _universe(through)
     # Old codes are not in the panel's universe, but a session is full only if TickFlow
     # answered for every name its capture lost.
-    import u0_eod_snapshot as eod_script
-
     lost = {s for d in eod_script.published_sessions() if OVERLAP_START < d <= through
             for s in eod_script.missing_live(d)} - set(symbols)
     symbols, stats = [*symbols, *lost], {**stats, "lost_by_a_capture": len(lost)}
