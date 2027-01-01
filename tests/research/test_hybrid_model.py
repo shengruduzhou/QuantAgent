@@ -221,6 +221,9 @@ def test_a_score_knows_nothing_of_the_days_after_it(made, whole, tmp_path):
     assert np.abs(out["main"][:, 41:] - whole[0]["main"][:, 41:]).max() > 0.1
 
 
+ALONE = "stocks with other bits when the day is computed alone"
+
+
 @pytest.fixture(scope="module")
 def evening(made, tmp_path_factory):
     """What was known on the evening of a day of the test year: its features, 戊 computed in arrays of the whole year, and its bars."""
@@ -244,7 +247,8 @@ def test_control_3_asks_the_fitted_models_twice(made, whole, evening):
     year = _year(store, own)
     fine, said = model.twice_on(year, day, alone, together())
     assert fine.place == 60 and said == {"cells": 0, "inputs": 0, "largest": 0}                        # a processor rounds alike
-    out, _ = _scores(store, own, twice=[fine])
+    out, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])
+    assert story["main"][ALONE] == {fine.day: {"ridge": 0, "trees": 0, "small": 0}}
     assert _bits(out, whole[0], ["main"])                                                              # and what was asked beside leaves the scores as they are
     assert model.gru_twice(year, bars, whole[1], whole[2], day, TINY) == 0
     with pytest.raises(ValueError, match="what was known on .* of the GRU is another one"):
@@ -269,7 +273,8 @@ def test_control_3_takes_arrays_as_long_as_those_the_books_are_scored_from(made,
     alone = torch.cat([model.own_features(cut, day, day, 1, TEXTS, "cpu"), evening[1][world.FACTORS + len(TEXTS):]])
     fine, said = model.twice_on(year, day, alone, together())
     assert said["inputs"] == len(TEXTS) and said["largest"] > 0
-    _scores(store, own, twice=[fine])
+    _, story = model.year_scores(year, whole[2], SMALL, BLOCKS, {"main": model.MODELS["main"]}, twice=[fine])
+    assert story["main"][ALONE][fine.day]["ridge"] == int(np.asarray(store["universe"][:, day]).sum())
     raw = model.gru_on(store, whole[1], year.test_days, "cpu", TINY)
     assert model.gru_twice(year, bars, whole[1], raw, day, TINY) == world.STOCKS
     monkeypatch.setattr(model, "beside", lambda window, day, all_=model.beside: all_(window, day)[:-1])
