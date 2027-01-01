@@ -231,21 +231,28 @@ def test_a_table_that_is_left_out_is_named(complete, name):
         _asked(complete, lambda more: more.pop(name))
 
 
+#: what is published on a day is known on the next session, so these must have answered up to the day, or the session, before
+A_DAY_LATER = {"reports", "readings", "rests", "holder_counts", "margin"}
+
+
 @pytest.mark.parametrize("name", tables.TABLES)
 def test_a_table_that_does_not_reach_the_day_stops_it_or_is_told(complete, name):
-    def behind(more):
-        more[name]["fetched up to"] = str(DAYS[89].date())
+    def until(day):
+        return lambda more: more[name].update({"fetched up to": str(day.date())})
 
-    table = tables.TABLES[name]
-    if table.late:
-        assert _asked(complete, behind).behind(LAST) == {name: DAYS[89]}
+    table, one_less = tables.TABLES[name], until(DAYS[89])
+    if name in A_DAY_LATER:
+        assert LAST - DAYS[89] == pd.Timedelta(days=1)
+        assert _asked(complete, one_less).behind(LAST) == {} and _asked(complete, until(DAYS[88])).behind(LAST) == {name: DAYS[88]}
+    elif table.late:
+        assert _asked(complete, one_less).behind(LAST) == {name: DAYS[89]}
     elif table.sessions:                         # the rows say it, not the note
-        _asked(complete, behind)
+        _asked(complete, one_less)
         with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
             _asked(complete, day=DAYS[91])
     else:
         with pytest.raises(tables.Refused, match=f"{name}: fetched only up to {DAYS[89].date()}"):
-            _asked(complete, behind)
+            _asked(complete, one_less)
 
 
 def _other(complete, tmp_path, name, change, match):
