@@ -518,6 +518,10 @@ def test_a_sample_is_measured_in_the_market_of_the_first_source_and_never_passes
     said = _report(tmp_path / "drawn.json")
     assert said["stocks compared"] == 1 and said["statistics"]["comovement"]["within"] == 1 and not said["passed"] and not said["statistics that fail"]
     assert said["covered"]["other"]["accepted"]["2024-03-04"] == {"SH": 1.0, "SZ": None}                   # of what was drawn
+    _write_second(tmp_path / "second/SZ/202403.parquet", [_second_lines("000001.SZ", pd.concat(bars["000001.SZ"].values()))])
+    assert run("sources", *words, tmp_path / "both.json", "--sample") == 4
+    said = _report(tmp_path / "both.json")
+    assert said["numbers hold"] and said["sample"] and said["passed"] is False                             # nothing that a reader writes makes it pass
 
 
 def test_the_rule_of_a_pass_by_hand() -> None:
