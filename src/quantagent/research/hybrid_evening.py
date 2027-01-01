@@ -112,10 +112,10 @@ def evening_store(known: Fields, ranks: np.ndarray | None) -> model.Known:
 
 def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], columns: Sequence[Mapping]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """``hybrid_inputs.as_known_on`` for a day that nobody has stored: the places of every column on the last session of ``store``, as they are packed; the values behind them; the states; and for
-    each flag that stands for several columns how many stocks lack only some of them. By rule 3 of section 12 such a stock lacks them all: it has no place in any of them, and the flag is 1."""
+    each flag that stands for several columns which stocks lack only some of them, columns x stocks. By rule 3 of section 12 such a stock lacks them all: it has no place in any of them, and the flag is 1."""
     day = len(store.sessions) - 1
     universe, exchange = np.asarray(store["universe"][:, day:]), store.symbols.str[-2:].to_numpy()
-    wanted, now, values, torn = {c["name"] for c in columns}, {}, {}, np.zeros(len(columns), dtype=np.int32)
+    wanted, now, values, torn = {c["name"] for c in columns}, {}, {}, np.zeros((len(columns), len(store.symbols)), dtype=bool)
     together, given = {name for c in columns if len(c.get("of", ())) > 1 for name in c["of"]}, {}
     for column, x, group in inputs.every_value(store, tables, sources, switches, day, day):
         if column.name in wanted:
@@ -129,7 +129,7 @@ def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, swi
             each = np.stack([(now[name] == inputs.MISSING) & universe for name in column["of"]])
             lost = each.any(0)
             if (only_some := lost & ~each.all(0)).any():
-                torn[n] = only_some.sum()
+                torn[n] = only_some[:, 0]
                 for one, x, group in (given[name] for name in column["of"]):
                     now[one.name] = inputs.placed(one, np.where(lost, np.nan, x), group, universe, exchange)
             now[column["name"]], values[column["name"]] = inputs.packed(inputs.places(lost, universe)), lost.astype(np.float32)
@@ -191,7 +191,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **ab
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), day["formulas_there"], day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), int(day["absent"].sum()), coverage, day["minutes"].tolist(), {c["name"]: int(n) for c, n in zip(wanted.columns, day["torn"], strict=True) if n}, **about_the_sources)
+    return rules.Seen(when, int(universe.sum()), day["symbols"][day["absent"]].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

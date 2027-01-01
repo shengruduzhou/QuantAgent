@@ -11,7 +11,7 @@ from quantagent.research import hybrid_evening_rules as rules
 
 DAY = pd.Timestamp("2027-03-31")
 LOWEST = {"bp": 0.97, "sue": 0.40, "loans": 0.99}
-GOOD = rules.Seen(DAY, 5000, 0, {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
+GOOD = rules.Seen(DAY, 5000, [], {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
 
 
 def _say(**other) -> rules.Answer:
@@ -36,8 +36,9 @@ def test_a_column_that_nobody_has_measured_is_an_error():
 
 @pytest.mark.parametrize(("absent", "score"), [(50, True), (51, False)])
 def test_daily_bars_may_lack_for_one_stock_in_a_hundred(absent, score):
-    found = _say(absent=absent)
-    assert found.score == score and bool(found.told) == score and not found.marks and str(absent) in (found.told or found.against)[0].zh
+    found = _say(absent=[f"s{n}" for n in range(absent)])
+    (one,) = found.told or found.against
+    assert found.score == score and bool(found.told) == score and not found.marks and str(absent) in one.zh and all(f"s{absent - 1}" in text for text in (one.zh, one.en))
 
 
 @pytest.mark.parametrize(("minutes", "score", "marks"), [([True] * 5, True, 0), ([False, True, True, True, True], True, 1), ([True, True, True, False, True], True, 1), ([False, True, False, True, True], False, 0), ([True] * 4 + [False], False, 0)])
@@ -73,7 +74,8 @@ def test_reports_last_read_a_year_ago_stop_the_evening_whatever_the_share(last, 
 
 @pytest.mark.parametrize(("stocks", "score"), [(0, True), (50, True), (51, False)])
 def test_columns_of_one_flag_may_be_torn_for_one_stock_in_a_hundred(stocks, score):
-    assert _say(torn={"missing_bp": stocks}).score == score
+    found = _say(torn={"missing_bp": [f"s{n}" for n in range(stocks)]})
+    assert found.score == score and (not stocks or all(f"s{n}" in text for n in (0, stocks - 1) for text in vars((found.told or found.against)[0]).values()))
 
 
 @pytest.mark.parametrize(("how", "stocks", "score"), [("unresolved", 50, True), ("unresolved", 51, False), ("stand-in", 51, True), ("stand-in after the fifth session", 51, True)])
@@ -98,7 +100,7 @@ def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():
 
 
 def test_every_reason_is_told_at_once_and_in_both_languages():
-    found = _say(absent=100, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": 70}, unread={"reports": 600, "holder_counts": 90})
+    found = _say(absent=["s"] * 100, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": ["s"] * 70}, unread={"reports": 600, "holder_counts": 90})
     assert len(found.against) == 5 and len(found.marks) == 1 and not found.score
     for one in (*found.against, *found.marks):
         assert any("一" <= c <= "鿿" for c in one.zh) and not any("一" <= c <= "鿿" for c in one.en)

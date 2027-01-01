@@ -34,10 +34,10 @@ class Seen:
     industries were last read whole; ``ex_days``: the stocks with an ex-day for which the vendor shows no step, by what was done with them."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
-    absent: int                                  # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
+    absent: Sequence[str]                        # stocks of the universe of the session before that have no daily bar on the day; one that is halted has a row
     coverage: Mapping[str, float]                # of every column of the model but flags and states, among the stocks that can have a value
     minutes: Sequence[bool]                      # of the last five sessions, the day last: whether there are minute bars
-    torn: Mapping[str, int] = field(default_factory=dict)                     # of each flag that stands for several columns, the stocks that lack some of them only
+    torn: Mapping[str, Sequence[str]] = field(default_factory=dict)           # of each flag that stands for several columns, the stocks that lack some of them only
     behind: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     unread: Mapping[str, int] = field(default_factory=dict)                   # of the reports or the shareholder counts, the stocks with one that the official list of disclosures has and we have not read
     may_lack: Mapping[str, float] = field(default_factory=dict)               # without that list: the share by ``published_between`` from the last day that the source answers for
@@ -83,10 +83,10 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         raise ValueError(f"nobody has measured the usual coverage of {unknown}")
     against, marks, told = [], [], []
 
-    if n := seen.absent:
+    if n := len(seen.absent):
         share = n / seen.universe
-        (against if share > FEW else told).append(Reason(f"有 {n} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%），当晚不打分。",
-                                                         f"{n} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%); they get no score."))
+        (against if share > FEW else told).append(Reason(f"有 {n} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%），当晚不打分：{'、'.join(seen.absent)}。",
+                                                         f"{n} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%); they get no score: {', '.join(seen.absent)}."))
 
     lost = sum(not there for there in seen.minutes)
     if not seen.minutes[-1]:
@@ -123,11 +123,11 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         else:
             told.append(Reason(f"{zh}：没有读到的最多占 {_share(share)}，在 1% 以内（{how[0]}）。", f"{en[0].upper()}{en[1:]}: at most {_share(share)} of the stocks are unread, within 1% ({how[1]})."))
 
-    for flag, stocks in seen.torn.items():
-        if stocks:
-            share = stocks / seen.universe
-            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {stocks} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理。",
-                                                             f"Of the columns that share the flag {flag}, {stocks} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing."))
+    for flag, who in seen.torn.items():
+        if who:
+            share = len(who) / seen.universe
+            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {len(who)} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理：{'、'.join(who)}。",
+                                                             f"Of the columns that share the flag {flag}, {len(who)} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing: {', '.join(who)}."))
 
     for how, who in seen.ex_days.items():
         zh, en = EX_DAYS[how]
