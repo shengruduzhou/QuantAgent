@@ -12,6 +12,7 @@ from quantagent.data.ashare import notice_gap as ng
 from quantagent.data.ashare import notice_index as ni
 from quantagent.data.ashare import notice_vendor_check as vc
 from tests.test_u0_notice_build import RULES, REPO
+from tests.test_u0_notice_classes import whole
 from tests.test_u0_notice_index import FakeSite, notices, site_of
 
 HIDDEN, DAY = "300105", "2019-04-29"
@@ -137,14 +138,14 @@ def test_the_drawn_reading_is_carried_over_and_checked(tmp_path):
                     ignore_index=True)
     built, scope = {("sz", "201901")}, vc.Scope(SCOPE_PATH)
     session = Session({"000001": [("2019-01-09", "董事会决议公告")], "000002": [("2019-01-15", "重大合同公告")]})
-    result = vc.run(old, master, built, tmp_path, scope, session=session, downloaded=built, sleep=lambda _: None)
+    result = vc.run(old, master, built, tmp_path, scope, session=session, downloaded=whole(built), sleep=lambda _: None)
     assert result["status"] == "FAIL"                    # a silent month with a notice we lack
-    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, built, scope)
+    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, whole(built), scope)
     assert got["reproduces_the_old_result"] and got["company_months_that_change_group"] == 1
     assert got["groups_as_drawn"]["silent_with_a_notice_we_lack"] == 0
     assert got["groups_as_drawn"]["status"] == "PASS" and got["groups_by_the_new_table"]["status"] == "NOT_RUN"
     assert got["status"] == "FAIL"                       # it passes only if both readings pass
-    other = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", new, new, built, scope)
+    other = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", new, new, whole(built), scope)
     assert not other["reproduces_the_old_result"] and other["status"] == "FAIL"
 
 
@@ -159,9 +160,9 @@ def test_a_failed_draw_is_not_repaired_by_later_rows(tmp_path, held_before, stat
     old, new, scope = table_of_both(rows[:held_before]), table_of_both(rows), vc.Scope(SCOPE_PATH)
     session = Session({"000001": [("2019-01-10", "董事会决议公告"), ("2019-01-15", "重大合同公告")]})
     result = vc.run(old, master, {("sz", "201901")}, tmp_path, scope, session=session,
-                    downloaded={("sz", "201901")}, sleep=lambda _: None)
+                    downloaded=whole({("sz", "201901")}), sleep=lambda _: None)
     assert result["status"] == status
-    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, {("sz", "201901")}, scope)
+    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, whole({("sz", "201901")}), scope)
     assert got["groups_as_drawn"]["status"] == got["groups_by_the_new_table"]["status"] == "PASS"
     assert got["reproduces_the_old_result"] and got["status"] == status
 
@@ -252,3 +253,19 @@ def test_a_later_answer_adds_no_row_the_window_holds(script, hidden, tmp_path):
     assert stats["gap_rows"] == {f"sz_201904 {DAY}": 30}
     new = pq.read_table(tmp_path / "new.parquet", columns=["announcement_id", "sec_code"]).to_pandas()
     assert not new.duplicated().any()
+
+
+def test_a_part_month_is_judged_the_same_way_in_the_carry_over(tmp_path):
+    from tests.test_u0_notice_classes import Dated, december
+
+    master, old, built, downloaded = december()
+    new = pd.concat([old, table_of_both([("000001.SZ", "甲公司", "重大合同公告", "2026-12-24", "notices")])],
+                    ignore_index=True)
+    scope = vc.Scope(SCOPE_PATH)
+    session = Dated({"000001": [("2026-12-10", "董事会决议公告"), ("2026-12-24", "重大合同公告"),
+                                ("2026-12-25", "另一公告"), ("2026-12-26", "第三公告")]}, late=True)
+    result = vc.run(old, master, built, tmp_path, scope, session=session, downloaded=downloaded, sleep=lambda _: None)
+    got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, downloaded, scope)
+    assert got["reproduces_the_old_result"]
+    after = got["groups_as_drawn"]
+    assert (after["found"], after["vendor_notices_judged"], after["of_those_on_the_last_day_of_a_part_month"]) == (2, 2, 1)

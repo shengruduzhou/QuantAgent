@@ -336,8 +336,32 @@ def check_tables(folder: Path, manifest: dict) -> None:
             raise SystemExit(f"{folder}/{name}.parquet is not the table its manifest names")
 
 
-def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFrame, set, set, dict]:
-    """Rows of both tabs, the windows the comparison may draw from, and all windows of the build.
+def days_held(root: Path, manifest: dict) -> dict[tuple[str, str], str]:
+    """(exchange, month) -> the last day the build holds of it, from the records of its windows.
+
+    A month the second tab holds for fewer days is held only that far.
+    """
+    ends: dict[tuple[str, str], str] = {}
+    for folder, windows in (("raw", manifest["raw_sha256"]),
+                            ("raw_relation", manifest["relation_tab"]["raw_sha256"])):
+        records = ni.finished_windows(root / folder)
+        changed = [n for n, sha in windows.items() if records.get(n, {}).get("raw_sha256") != sha]
+        if changed:
+            raise SystemExit(f"{folder}: the records of {changed[:3]} are not those the table was built from")
+        for name in sorted(windows):
+            exchange, month = name.split("_")
+            last = records[name]["window"][1]
+            for plate in ("sh", "sz") if exchange == "all" else (exchange,):
+                if folder == "raw":
+                    ends[plate, month] = last
+                elif (plate, month) in ends:
+                    ends[plate, month] = min(ends[plate, month], last)
+    return ends
+
+
+def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFrame, set, dict, dict]:
+    """Rows of both tabs, the windows the comparison may draw from, and all windows of the build
+    with the last day held of each.
 
     A window is drawn from when the second tab's month is in the build too, and when no
     build named in ``exclude`` had it. Which notices can be judged depends on all windows
@@ -353,14 +377,14 @@ def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFram
     columns = ["master_symbol", "name", "title", "dated"]
     table = pd.concat([pd.read_parquet(out / f"{name}.parquet", columns=columns).assign(tab=name)
                        for name in ("notices", "relation")], ignore_index=True)
-    records = ni.finished_windows(root / "raw")
-    built = ni.built_months({n: records[n] for n in manifest["raw_sha256"]})
+    held = days_held(root, manifest)
+    built = set(held)
     second = ni.built_months(dict.fromkeys(manifest["relation_tab"]["windows"]))
     relation = {month for _, month in second if all((p, month) in second for p in ni.RELATION_PLATES)}
     used = set()
     for other in exclude:
         used |= ni.built_months(json.loads((root / other / "notices.manifest.json").read_text())["raw_sha256"])
-    return table, {(p, m) for p, m in built - used if m in relation}, built, manifest
+    return table, {(p, m) for p, m in built - used if m in relation}, held, manifest
 
 
 def write_verdict(out: Path, vendor_status: str, source: Path | None = None) -> str:

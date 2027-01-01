@@ -14,6 +14,12 @@ were in the table under another writing. Three differences of writing are now un
 site's later mark "(已取消)", numbers written in Chinese characters, and the vendor's own
 trailing "(n)" when the table holds at least n documents of that name near that day. The
 next draw is on the full table with a new seed.
+
+The statistician, 2027-01-01, before anything of that draw was asked: where the table holds
+only part of a month's days (December 2026, to the 25th), the vendor is asked only for the
+days held, and the table's last day counts as the edge of a month does: a notice of that
+day the table lacks is not judged, and such notices are counted apart. This holds for every
+draw and for the carry-over to a later table; the draw, the seed and the limits stay.
 """
 from __future__ import annotations
 
@@ -121,7 +127,8 @@ def read_store(path: Path) -> tuple[dict, int]:
             break
         if not member.eof:
             break
-        for line in text.decode("utf-8").splitlines():
+        # "\n" only: json leaves U+2028, U+2029 and U+0085 of a title as they are
+        for line in filter(None, text.decode("utf-8").split("\n")):
             got = json.loads(line)
             held[got["code"], got["month"]] = got["rows"]
         good = len(data) - len(member.unused_data)
@@ -226,12 +233,18 @@ class Vendor:
             self.failures = 0
             return data
 
-    def company_month(self, code: str, month: str) -> list[dict]:
-        """The vendor's notices of one company dated in one month: ``date``, ``title``, ``name``, ``codes``."""
+    def company_month(self, code: str, month: str, held_to: str | None = None) -> list[dict]:
+        """The vendor's notices of one company dated in one month: ``date``, ``title``, ``name``, ``codes``.
+
+        ``held_to``: the table's last day of that month; nothing later is asked for.
+        """
         first = pd.Timestamp(f"{month}01")
+        last = first + pd.offsets.MonthEnd(0)
+        if held_to:
+            last = min(last, pd.Timestamp(held_to))
         params = {"sr": "-1", "page_size": str(PAGE_SIZE), "page_index": "1", "ann_type": "A",
                   "client_source": "web", "f_node": "0", "s_node": "0", "stock_list": code,
-                  "begin_time": f"{first:%Y-%m-%d}", "end_time": f"{first + pd.offsets.MonthEnd(0):%Y-%m-%d}"}
+                  "begin_time": f"{first:%Y-%m-%d}", "end_time": f"{last:%Y-%m-%d}"}
         # an answer with fewer items than it states is a failed request, not a short month
         for attempt in range(1, 6):
             rows, received, page = [], 0, 1
@@ -257,11 +270,14 @@ class Vendor:
         raise Stopped(f"{code} {month}: {received} of {total} stated notices received, five times")
 
 
-def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) -> dict:
+def compare(found: list[dict], mine: pd.DataFrame, month: str, months: set[str], held_to: str | None = None) -> dict:
     """``mine``: the company's rows of both tables (title, name, dated, tab). Notices not found are listed.
 
-    A notice on the first or last day of the month that is not found while the month next to
-    it is not downloaded cannot be judged (``edge``).
+    ``months``: those the table holds for the company's exchange; ``held_to``: its last day of
+    ``month``. A notice on the first or last day of the month that is not found while the
+    month next to it is not held cannot be judged (``edge``). Where the table holds only part
+    of the month, its last day is such an edge too (``edge_at_table_end``), and a notice dated
+    after it was not asked for and is left aside.
     """
     names = name_forms(list(mine["name"].unique()) + [r["name"] for r in found])
     have: dict[str, list] = {}
@@ -269,7 +285,10 @@ def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) 
         have.setdefault(bare_title(title, names), []).append((day, tab))
     first = pd.Timestamp(f"{month}01")
     last = first + pd.offsets.MonthEnd(0)
-    matched, on_relation, unseen, edge = 0, 0, [], 0
+    end = min(last, pd.Timestamp(held_to)) if held_to else last
+    if end < last:
+        found = [row for row in found if pd.Timestamp(row["date"]) <= end]
+    matched, on_relation, unseen, edge, at_end = 0, 0, [], 0, 0
     for row in found:
         day = pd.Timestamp(row["date"])
         same = lambda title: [tab for d, tab in have.get(bare_title(title, names), [])
@@ -282,13 +301,16 @@ def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) 
         if near:
             matched += 1
             on_relation += "notices" not in near
-        elif ((day == first and f"{first - pd.Timedelta(days=1):%Y%m}" not in built)
-              or (day == last and f"{last + pd.Timedelta(days=1):%Y%m}" not in built)):
+        elif end < last and day == end:
+            edge += 1
+            at_end += 1
+        elif ((day == first and f"{first - pd.Timedelta(days=1):%Y%m}" not in months)
+              or (day == last and f"{last + pd.Timedelta(days=1):%Y%m}" not in months)):
             edge += 1
         else:
             unseen.append({"date": row["date"], "title": row["title"], "codes": row["codes"]})
     return {"vendor": len(found), "found": matched, "found_only_on_relation_tab": on_relation, "edge": edge,
-            "unseen": unseen}
+            "edge_at_table_end": at_end, "unseen": unseen}
 
 
 def verdict(results: list[dict]) -> dict:
@@ -311,18 +333,19 @@ def verdict(results: list[dict]) -> dict:
             "silent_vendor_notices_found_in_neighbouring_day": sum(r["found"] for r in silent),
             "other_company_months": len(other), "vendor_notices_judged": judged, "found": found,
             "found_share": found_share, "at_an_edge": sum(r["edge"] for r in results),
+            "of_those_on_the_last_day_of_a_part_month": sum(r["edge_at_table_end"] for r in results),
             "found_only_on_relation_tab": sum(r["found_only_on_relation_tab"] for r in results),
             "out_of_scope": sum(r["out_of_scope"] for r in results),
             "unseen_with_several_companies": sum(u["codes"] > 1 for r in other for u in r["unseen"])}
 
 
 def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], folder: Path, scope: Scope,
-        session=None, *, downloaded: set[tuple[str, str]], expect_draw: str | None = None, **how) -> dict:
+        session=None, *, downloaded: dict[tuple[str, str], str], expect_draw: str | None = None, **how) -> dict:
     """Draw, ask, compare; answers are kept in ``folder`` so that a second run asks only what is missing.
 
     ``table``: rows of both tabs, marked in a column ``tab``. ``built``: the months drawn from.
-    ``downloaded``: every month the table holds, which may be more: a notice next to a month
-    that is held but not drawn from is judged. ``expect_draw``: refuse, before any request, a
+    ``downloaded``: every (exchange, month) the table holds, which may be more, with the last
+    day held of it: a notice next to a month that is held but not drawn from is judged. ``expect_draw``: refuse, before any request, a
     draw with another ``draw_sha256``. One run at a time for all folders beside each other.
     """
     sample = draw(company_months(table, master, built))
@@ -342,11 +365,12 @@ def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], 
         results, marker = [], folder / "vendor_REFUSED.json"
         for row in sample.itertuples():
             key = (row.symbol[:6], row.month)
+            held_to = downloaded[row.plate, row.month]
             if key not in held:
                 if marker.exists():
                     raise Stopped(f"{marker} records an earlier stop; look at it and remove it by hand. Nothing asked")
                 try:
-                    held[key] = vendor.company_month(*key)
+                    held[key] = vendor.company_month(*key, held_to)
                 except Stopped as exc:
                     marker.write_text(json.dumps(
                         {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -361,6 +385,9 @@ def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], 
             months = {m for p, m in downloaded if p == row.plate}
             judged = [v for v in held[key] if not scope.out(v, row.symbol[-2:])]
             results.append({"symbol": row.symbol, "month": row.month, "silent": bool(row.silent),
-                            "out_of_scope": len(held[key]) - len(judged), **compare(judged, mine, row.month, months)})
+                            "out_of_scope": len(held[key]) - len(judged),
+                            **compare(judged, mine, row.month, months, held_to)})
+    parts = {f"{p} {m}": day for (p, m), day in sorted(downloaded.items())
+             if pd.Timestamp(day) < pd.Timestamp(f"{m}01") + pd.offsets.MonthEnd(0)}
     return {**verdict(results), "seed": SEED, "draw_sha256": drawn, "requests": vendor.requests, "source": URL,
-            "company_months": results}
+            "months_held_in_part": parts, "company_months": results}

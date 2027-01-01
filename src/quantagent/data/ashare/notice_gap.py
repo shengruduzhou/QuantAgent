@@ -224,7 +224,7 @@ def compare_tables(old: Path, new: Path, pairs: set[tuple[str, str]]) -> dict:
 
 # ---------------------------------------------------------------- the vendor draw, carried over
 
-def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, downloaded: set, scope) -> list[dict]:
+def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, downloaded: dict, scope) -> list[dict]:
     """The drawn company-months judged again from the stored answers, as ``vendor_check.run`` does."""
     rows_of = dict(tuple(table.groupby("master_symbol")))
     empty = table.iloc[:0]
@@ -235,15 +235,17 @@ def _judge(drawn: list[dict], held: dict, table: pd.DataFrame, downloaded: set, 
         mine = rows_of.get(symbol, empty)
         mine = mine[(mine["dated"] >= first - pd.Timedelta(days=1))
                     & (mine["dated"] <= first + pd.offsets.MonthEnd(0) + pd.Timedelta(days=1))]
-        months = {m for p, m in downloaded if p == symbol[-2:].lower()}
+        plate = symbol[-2:].lower()
+        months = {m for p, m in downloaded if p == plate}
         answer = held[symbol[:6], month]
         judged = [v for v in answer if not scope.out(v, symbol[-2:])]
         out.append({"symbol": symbol, "month": month, "silent": entry["silent"],
-                    "out_of_scope": len(answer) - len(judged), **vc.compare(judged, mine, month, months)})
+                    "out_of_scope": len(answer) - len(judged),
+                    **vc.compare(judged, mine, month, months, downloaded[plate, month])})
     return out
 
 
-def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame, downloaded: set,
+def carry_vendor(result: dict, store: Path, old: pd.DataFrame, new: pd.DataFrame, downloaded: dict,
                  scope) -> dict:
     """``result`` and ``store``: the old table's draw and answers; ``old``, ``new``: rows of both tabs.
 

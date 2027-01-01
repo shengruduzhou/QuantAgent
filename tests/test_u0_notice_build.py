@@ -267,9 +267,12 @@ def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):
 
 def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used(tmp_path):
     build = builder()
-    raw = tmp_path / "raw"
+    raw, second = tmp_path / "raw", tmp_path / "raw_relation"
     for month, day in (("201901", "2019-01-09"), ("201902", "2019-02-11"), ("201903", "2019-03-11")):
         window(raw, f"sz_{month}", [row(1, "000001", f"{day} 00:00:00")], day[:8] + "01", day[:8] + "28")
+        # the second tab was fetched a week shorter for the last month
+        for name in (f"all_{month}", f"bj_{month}"):
+            window(second, name, [], day[:8] + "01", day[:8] + ("21" if month == "201903" else "28"))
     columns = {"master_symbol": ["000001.SZ"], "name": ["甲"], "title": ["公告"], "dated": pd.to_datetime(["2019-01-09"])}
     for tag, windows, relation in (("old", ["sz_201901"], {}),
                                    ("new", ["sz_201901", "sz_201902", "sz_201903"],
@@ -278,15 +281,24 @@ def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used
         out.mkdir()
         for name in ("notices", "relation"):
             pd.DataFrame(columns).to_parquet(out / f"{name}.parquet")
-        manifest = {"raw_sha256": dict.fromkeys(windows, "x"), "content_sha256": ni.file_sha256(out / "notices.parquet"),
-                    "relation_tab": relation and {**relation, "content_sha256": ni.file_sha256(out / "relation.parquet")}}
+        def shas(folder, names):
+            return {n: json.loads((folder / f"{n}.json").read_text())["raw_sha256"] for n in names}
+
+        manifest = {"raw_sha256": shas(raw, windows), "content_sha256": ni.file_sha256(out / "notices.parquet"),
+                    "relation_tab": relation and {**relation, "raw_sha256": shas(second, relation["windows"]),
+                                                  "content_sha256": ni.file_sha256(out / "relation.parquet")}}
         (out / "notices.manifest.json").write_text(json.dumps(manifest))
     table, built, downloaded, _ = build.vendor_inputs(tmp_path, "new", ["old"])
     assert built == {("sz", "201902")} and sorted(table["tab"]) == ["notices", "relation"]
     # what can be judged is all the build holds, not only what is drawn from
-    assert downloaded == {("sz", "201901"), ("sz", "201902"), ("sz", "201903")}
+    assert downloaded == {("sz", "201901"): "2019-01-28", ("sz", "201902"): "2019-02-28",
+                          ("sz", "201903"): "2019-03-21"}
     with pytest.raises(SystemExit, match="second tab"):
         build.vendor_inputs(tmp_path, "old", [])
+    window(raw, "sz_201902", [], "2019-02-01", "2019-02-14")          # fetched again since the build
+    with pytest.raises(SystemExit, match="not those the table was built from"):
+        build.vendor_inputs(tmp_path, "new", ["old"])
+    window(raw, "sz_201902", [row(1, "000001", "2019-02-11 00:00:00")], "2019-02-01", "2019-02-28")
     for name in ("relation", "notices"):
         whole = (tmp_path / f"new/{name}.parquet").read_bytes()
         pd.DataFrame(columns).head(0).to_parquet(tmp_path / f"new/{name}.parquet")
