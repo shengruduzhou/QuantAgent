@@ -35,7 +35,8 @@ How inputs, ask, score and list end, for the command that runs the evening:
   1  an error: nothing is known of the evening but that the program did not do what it should; the traceback or the last line says why
   2  the command line is wrong
   3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
-  4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile, or it is not yet 22:00; the same again later
+  4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile,
+     the card could not be opened, or it is not yet 22:00; the same again later
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
@@ -78,6 +79,7 @@ from quantagent.data.manifest import hash_file, utc_now_iso  # noqa: E402
 from quantagent.factors import company_items as ci  # noqa: E402
 from quantagent.factors import published_items as pi  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_card as cards  # noqa: E402
 from quantagent.research import hybrid_evening_list as lists  # noqa: E402
 from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
@@ -445,9 +447,17 @@ def same_study(args: argparse.Namespace) -> dict:
 
 
 def machine(device: str) -> dict:
-    """What decides about the last bit of a score: the versions, the device, the card and its driver."""
+    """What decides about the last bit of a score: the versions, the device, the card and its driver. Without the card's name there is no answer but a refusal for now."""
     told = Path("/proc/driver/nvidia/version")
-    return {**runner.machine(device), "driver": told.read_text().split("\n")[0] if device == "cuda" and told.is_file() else None}
+    return {**cards.named(device, runner.machine), "driver": told.read_text().split("\n")[0] if device == "cuda" and told.is_file() else None}
+
+
+def this_machine(args: argparse.Namespace) -> dict:
+    """The machine, and this process has opened its card. Asked before the large reading and once in a run: the card that is open is the one that computes to the end."""
+    if "machine" not in args:
+        args.machine = machine(args.device)
+        cards.opened(args.device)
+    return args.machine
 
 
 def cmd_keep(args: argparse.Namespace) -> None:
@@ -460,6 +470,7 @@ def cmd_keep(args: argparse.Namespace) -> None:
     if chosen.problems:
         raise SystemExit("; ".join(chosen.problems))
     texts = formulas(args.study, args.year, args.first)
+    this_machine(args)
     with aside(args.out) as work:
         kept, fitted, about = evening.fit(store, columns, library, args.year, texts, chosen.small, chosen.small_blocks, chosen.gru_blocks, args.device, model.nets.GruSettings())
         kept.save(work)
@@ -470,7 +481,7 @@ def cmd_keep(args: argparse.Namespace) -> None:
             theirs = {name: own[name] for name in again}
         held = dict(zip(evening.HELD, (evening.against(again, theirs, there), evening.against(fitted, theirs, there), evening.against(again, fitted, there))))
         wrong = evening.not_the_study(held)
-        write_json(work / (REFUSED if wrong else MANIFEST), {**about, **held, "longest way from the training in the study, sessions": max(w.test[1] - w.cutoff for w in store.windows.values()), "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **machine(args.device),
+        write_json(work / (REFUSED if wrong else MANIFEST), {**about, **held, "longest way from the training in the study, sessions": max(w.test[1] - w.cutoff for w in store.windows.values()), "settings of the small nets": vars(chosen.small), "blocks of the small nets": chosen.small_blocks, "blocks of the GRU": chosen.gru_blocks, **said, **this_machine(args),
                                      "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     for what, cells in held.items():
@@ -527,7 +538,7 @@ REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入
 
 
 def refusal(why: evening.Refused) -> rules.Answer:
-    if isinstance(why, lists.Void):
+    if isinstance(why, (lists.Void, cards.NoCard)):
         return rules.Answer((rules.Reason(**why.pair),), (), ())
     zh, en = MEANS[why.code]
     return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
@@ -696,8 +707,8 @@ def the_one(args: argparse.Namespace) -> dict:
 
 def same_machine(args: argparse.Namespace, about: Mapping) -> None:
     """Rule (1): on the registered card and versions the same inputs give the same bits; on others nobody has looked."""
-    here = machine(args.device)
-    if other := {name: f"{here[name]} instead of {about.get(name)}" for name in here if here[name] != about.get(name)}:
+    now_on = this_machine(args)
+    if other := {name: f"{now_on[name]} instead of {about.get(name)}" for name in now_on if now_on[name] != about.get(name)}:
         raise evening.Refused(f"the model was kept on another machine: {other}. Before anything is scored here, keep the model again and run the three days of rule 1 again (inputs, compare, score --study)")
 
 
@@ -720,6 +731,7 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     found, book, by = rule_3(args, said, day)
     if not found.score:
         raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
+    this_machine(args)
     table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
     table = table.merge(lists.groups_of(day), how="left", on="symbol")
     table.to_parquet(folder / SCORES, index=False)
@@ -744,7 +756,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         found, _, by, table = scored(args, said, day, work)
         write_json(work / "score.json", {"day": said["day"], "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
                                          "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table, day) if args.study else None, "model": about["files"], "inputs": said["files"],
-                                         "rule 3": found.as_dict(), **by, **machine(args.device), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+                                         "rule 3": found.as_dict(), **by, **this_machine(args), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     held = read_json(args.out / "score.json")["against the study"]
     print(args.out, len(table), "stocks", json.dumps(held, ensure_ascii=False), usage(started), flush=True)
@@ -807,7 +819,7 @@ def cmd_list(args: argparse.Namespace) -> None:
     code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"], **by, "model": hash_file(args.model / MANIFEST), "inputs": said["files"][DAY]}
     write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "files of the model": about["files"],
-                                   "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **machine(args.device), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
+                                   "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **this_machine(args), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short, lambda: lists.still(when, sessions(), now()))       # it has taken a while
     print(f"{book.at(said['day'])}: {verdict}, {short['names']} names, line {entry['sequence']} of the ledger, {entry['record_hash']}", usage(started), flush=True)
     ended(verdict)
@@ -936,6 +948,8 @@ def main(argv: list[str] | None = None) -> None:
         in_book = alone(args.book / "book") if args.book and args.command != "inputs" else nullcontext()      # its lock lies inside it
         its_own = nullcontext() if args.command in ("list", "late") else alone(args.inputs if args.command in ("compare", "ask") else work_folder(args.out) / args.name if args.command == "part" else args.out)
         with its_own, in_book:
+            if args.device == "cuda" and args.command in ("compare", "late", "reference"):
+                this_machine(args)
             {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except evening.Refused as why:
         why = turned_down(args, why)
