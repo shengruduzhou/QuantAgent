@@ -887,6 +887,10 @@ export interface InputItem {
   now: InputNow | null;
   /** Columns of this item that their coverage takes out. */
   gone: string[];
+  /** The code of the programme the second list takes its formulas from. */
+  code: string;
+  /** Chinese and English: what goes in instead of a measure that does not. */
+  instead: string[];
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }
@@ -907,6 +911,10 @@ export interface InputTable {
   newer: "" | "building" | "failed";
   proofDays: number | null;
   proofFactors: number | null;
+  sameBuild: boolean;
+  /** Measures of the table that take part and are counted apart from the items. */
+  aside: number;
+  notice: { stated: number | null; notDelivered: number | null; shortWindows: number; allApril: boolean; belowHeld: boolean; samplesPending: boolean; deadline: string | null } | null;
   passedItems: number | null;
 }
 export interface ModelInputs {
@@ -915,7 +923,7 @@ export interface ModelInputs {
   /** By group, A to F. `columns` is null where a table that names them is missing. */
   groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
-  progress: { ready: number; open: number; program: boolean; settings: boolean };
+  progress: { ready: number; sampled: number; open: number; program: boolean; settings: boolean };
   /** Words for things that are in neither list, and what to answer. */
   absent: Array<{ words: string; zh: string; en: string }>;
   blindFrom: string | null;

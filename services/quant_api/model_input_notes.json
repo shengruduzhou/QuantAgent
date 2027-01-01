@@ -182,11 +182,11 @@
  "reasons": {
   "missing: forum postings, comments and readings (CNRDS)": ["我们没有这项数据：股吧帖子、评论和阅读数。", "We do not hold the data: forum posts, comments and readings."],
   "missing: web search volume index (CNRDS)": ["我们没有这项数据：网络搜索指数。", "We do not hold the data: a web search volume index."],
-  "§3 point 5: needs the CH-3 factors (value factor lacks first-published inputs 2012-2014)": ["需要 CH-3 或 CH-4 因子，2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors, whose first-published inputs are not there for 2012–2014."],
-  "§3 point 5: needs the CH-4 factors": ["需要 CH-3 或 CH-4 因子，2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors, whose first-published inputs are not there for 2012–2014."],
-  "§3 point 5: needs the CH-3 factors": ["需要 CH-3 或 CH-4 因子，2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors, whose first-published inputs are not there for 2012–2014."],
+  "§3 point 5: needs the CH-3 factors (value factor lacks first-published inputs 2012-2014)": ["需要 CH-3 或 CH-4 因子（Liu、Stambaugh、Yuan 为中国市场做的三、四因子模型），2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors (the three- and four-factor models of Liu, Stambaugh and Yuan for China), whose first-published inputs are not there for 2012–2014."],
+  "§3 point 5: needs the CH-4 factors": ["需要 CH-3 或 CH-4 因子（Liu、Stambaugh、Yuan 为中国市场做的三、四因子模型），2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors (the three- and four-factor models of Liu, Stambaugh and Yuan for China), whose first-published inputs are not there for 2012–2014."],
+  "§3 point 5: needs the CH-3 factors": ["需要 CH-3 或 CH-4 因子（Liu、Stambaugh、Yuan 为中国市场做的三、四因子模型），2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors (the three- and four-factor models of Liu, Stambaugh and Yuan for China), whose first-published inputs are not there for 2012–2014."],
   "missing: counts of newspaper and internet news": ["我们没有这项数据：报纸和网络新闻的条数。", "We do not hold the data: counts of newspaper and internet news."],
-  "§3 point 5: residuals are taken from the CH-4 factors": ["需要 CH-3 或 CH-4 因子，2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors, whose first-published inputs are not there for 2012–2014."],
+  "§3 point 5: residuals are taken from the CH-4 factors": ["需要 CH-3 或 CH-4 因子（Liu、Stambaugh、Yuan 为中国市场做的三、四因子模型），2012–2014 年没有首次公告的数可用。", "It needs the CH-3 or CH-4 factors (the three- and four-factor models of Liu, Stambaugh and Yuan for China), whose first-published inputs are not there for 2012–2014."],
   "missing: cost of goods sold (gross profit)": ["我们没有这项数据：营业成本（毛利）。", "We do not hold the data: cost of goods sold (gross profit)."],
   "missing: cost of goods sold, selling and administrative and interest expense": ["我们没有这项数据：营业成本、销售管理费用、利息费用。", "We do not hold the data: cost of goods sold, selling, administrative and interest expense."],
   "missing: pretax income (with the parent's net profit for it the ratio would be constant)": ["我们没有这项数据：税前利润。", "We do not hold the data: pretax income."],
@@ -263,7 +263,9 @@
   "HQZ:B.2.1.7": ["利润率（近四个季度）", "Profit margin (last four quarters)"],
   "HQZ:B.2.1.8": ["单季利润率", "Quarterly profit margin"],
   "HQZ:B.2.3.16": ["净资产一年变动/总资产", "One-year change in book equity over assets"],
-  "GHZ:sin": ["酒类和博彩股哑变量", "Alcohol and gambling stocks"]
+  "GHZ:sin": ["酒类和博彩股哑变量", "Alcohol and gambling stocks"],
+  "LWZ:73": ["单季营收环比增量 ÷ 市值", "Quarterly revenue, change on the quarter before ÷ market value"],
+  "GHZ:sue": ["单季净利润同比增量 ÷ 市值", "Quarterly net profit, change on a year before ÷ market value"]
  },
  "topics": [
   {"words": "市盈率 PE P/E 盈利价格比 price-to-earnings earnings yield 估值 valuation", "items": ["HQZ:B.2.2.8", "HQZ:B.2.2.9", "HQZ:B.2.4.30", "GHZ:ep", "GHZ:sfe"]},
@@ -282,7 +284,7 @@
   {"words": "毛利率 毛利 gross margin gross profitability", "items": ["HQZ:B.2.1.11", "HQZ:B.2.1.12", "HQZ:B.2.1.13", "HQZ:B.2.4.13", "LWZ:31", "LWZ:54"]},
   {"words": "利润率 净利率 profit margin", "items": ["HQZ:B.2.1.7", "HQZ:B.2.1.8", "LWZ:19", "LWZ:20", "GHZ:chpm", "GHZ:chpmia"]},
   {"words": "应计 accruals 盈余质量 earnings quality", "items": ["HQZ:B.2.3.12", "HQZ:B.2.3.13", "HQZ:B.2.3.17", "HQZ:B.2.3.18", "HQZ:B.2.3.19", "HQZ:B.2.3.20", "LWZ:1", "LWZ:2", "LWZ:60", "LWZ:81"]},
-  {"words": "盈利意外 预期外盈利 超预期 业绩超预期 SUE earnings surprise unexpected earnings", "items": ["HQZ:B.2.1.5", "HQZ:B.2.1.6", "HQZ:B.1.3.11", "GHZ:sue", "GHZ:aeavol", "LWZ:29", "LWZ:73"]},
+  {"words": "盈利意外 盈利惊喜 预期外盈利 超预期 业绩超预期 SUE earnings surprise unexpected earnings", "items": ["HQZ:B.2.1.5", "HQZ:B.2.1.6", "HQZ:B.1.3.11", "GHZ:sue", "GHZ:aeavol", "LWZ:29", "LWZ:73"]},
   {"words": "流动性 非流动性 liquidity illiquidity Amihud 成交额 trading volume", "items": ["HQZ:B.1.1.6", "HQZ:B.1.1.7", "HQZ:B.1.1.8", "HQZ:B.1.1.9", "HQZ:B.1.1.10", "HQZ:B.1.1.11", "LWZ:27", "LWZ:36", "LWZ:79", "LWZ:86", "own:amihud_20d", "own:turnover_20d"]},
   {"words": "成长 增长 growth", "items": ["HQZ:B.2.1.24", "HQZ:B.2.1.25", "HQZ:B.2.3.2", "HQZ:B.2.3.3", "HQZ:B.2.2.12", "LWZ:3", "LWZ:30", "LWZ:39", "LWZ:77", "GHZ:egr", "GHZ:lgr"]},
   {"words": "杠杆 负债率 资产负债率 leverage debt", "items": ["HQZ:B.2.1.22", "HQZ:B.2.1.23", "HQZ:B.2.2.4", "HQZ:B.2.2.5", "HQZ:B.2.2.19", "LWZ:38", "LWZ:39", "GHZ:lgr"]},
@@ -298,8 +300,13 @@
   {"words": "涨停 跌停 price limit", "items": ["own:market_limit_up", "own:market_limit_down"]}
  ],
  "absent": [
+  {"words": "业绩预告 业绩快报 快报 earnings preview forecast express", "zh": "业绩预告和业绩快报：原来计划用，数字的读取没有通过盲读核对，本轮不用。", "en": "Earnings previews and express reports: they were planned, the reading of their figures failed its blind check, and they are not used in this round."},
+  {"words": "前十大股东 十大股东 前十名股东 top ten holders largest holders", "zh": "前十大股东的变化：原来计划用，读取没有通过盲读核对，本轮不用。", "en": "Changes among the ten largest holders: they were planned, the reading failed its blind check, and they are not used in this round."},
   {"words": "北向 北向资金 北上资金 沪股通 深股通 northbound stock connect", "zh": "北向资金不在两份目录里，也不在我们自己的列里，模型不读它。", "en": "Northbound (Stock Connect) flows are in neither published list and in none of our own columns: the model does not read them."}
  ],
+ "instead": {
+  "HQZ:B.2.1.5": ["进模型的相近指标是第二份目录的“单季净利润同比增量 ÷ 市值”和“单季营收环比增量 ÷ 市值”。它们除的是市值，不是历史波动，不是标准化的意外。", "The related measures that go in are the second list's “Quarterly net profit, change on a year before ÷ market value” and “Quarterly revenue, change on the quarter before ÷ market value”. They are divided by market value, not by past volatility, so they are no standardised surprise."]
+ },
  "rows": {
   "HQZ:B.2.1.23": ["和第一份目录 B.2.1.22 是同一列。用最新一季的资产负债表时，单季和年度两个比率是同一个数。", "It is the same column as list 1 B.2.1.22. With the latest balance sheet the quarterly and the annual ratio are the same number."],
   "HQZ:B.2.2.2": ["和第一份目录 B.2.2.1 是同一列。原文两者只差市值的取值日期；这里都用当天市值。", "It is the same column as list 1 B.2.2.1. The paper tells them apart only by the date of the market value; here both use the value of the day."],
@@ -339,5 +346,6 @@
   "GHZ:ep": ["和第一份目录 B.2.2.8 是同一个量（一年的利润除以市值），用那一项的定义。", "The same quantity as list 1 B.2.2.8 (a year of profit over market value); that definition is used."],
   "GHZ:chato": ["两份目录里只列了减去行业平均的版本，这个原值不是单独一项。单季版本在模型里（第二份目录 13）。", "The lists name only the industry-adjusted version; this plain one is not an item of its own. The quarterly version is in (list 2, item 13)."],
   "GHZ:chpm": ["两份目录里只列了减去行业平均的版本，这个原值不是单独一项。单季版本在模型里（第二份目录 19）。", "The lists name only the industry-adjusted version; this plain one is not an item of its own. The quarterly version is in (list 2, item 19)."]
- }
+ },
+ "deadline": "公告四项的门全部有结果之日，或 (\\d{4}-\\d{2}-\\d{2})"
 }

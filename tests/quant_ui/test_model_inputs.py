@@ -7,10 +7,12 @@ import json
 from pathlib import Path
 import re
 import shutil
+import threading
 import time
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from scripts.build_u0_full_universe_gold import FEATURE_COLUMNS, build_features
 
@@ -315,12 +317,12 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "00cfaf33e139223989429f45319a41aec958a4584e6c7b8c36f239b8d8745643"
+SENTENCES = "5990d5a5888503b51e230a43fe263a031ec761ad1877f03b91b4563621f8ee74"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
     notes = json.loads(NOTES.read_text(encoding="utf-8"))
-    said = json.dumps({part: notes[part] for part in ("items", "own", "reasons", "rows")}, ensure_ascii=False, sort_keys=True)
+    said = json.dumps({part: notes[part] for part in ("items", "own", "reasons", "rows", "instead", "absent")}, ensure_ascii=False, sort_keys=True)
     assert _sha(said.encode()) == SENTENCES, _sha(said.encode())
 
 
@@ -388,7 +390,7 @@ def test_a_search_word_finds_the_whole_family(empty_quant_ui_settings) -> None:
 
     assert {"HQZ:B.2.1.5", "GHZ:sue", "LWZ:73"} <= found("earnings surprise") == found("盈利意外")
     assert {"HQZ:B.2.2.8", "GHZ:ep"} <= found("市盈率") == found("PE")
-    assert data["absent"][0]["words"].startswith("北向")
+    assert any(entry["words"].startswith("北向") for entry in data["absent"])
     assert items["GHZ:sin"]["titleZh"] == "酒类和博彩股哑变量" and items["GHZ:sin"]["fileName"] == "烟酒股哑变量"
     assert items["HQZ:B.2.1.7"]["titleZh"] == "利润率（近四个季度）" and "周转率" in items["HQZ:B.2.1.7"]["fileName"]
     minute = items["own:twap"]
@@ -486,3 +488,126 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     data, items = view()
     assert items["HQZ:B.2.1.5"]["now"] == "coverage" and items["HQZ:B.2.1.5"]["gone"] == ["sue"]
     assert data["count"]["coverage"] == 1 and data["groups"]["A"]["taking"] == data["groups"]["A"]["columns"] - 1
+
+
+def test_the_panel_is_checked_only_by_a_certificate_of_the_same_build_and_the_very_file(empty_quant_ui_settings) -> None:
+    folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
+    folder.mkdir(parents=True)
+    (folder / "execution_panel.parquet").write_bytes(b"days")
+    certificate, manifest = {"granted": True, "source_commit": "abc"}, {"source_commit": "abc", "file_sha256_16": _sha(b"days")[:16]}
+
+    def panel(certificate_: dict, manifest_: dict) -> dict:
+        (folder / "quality_certificate.json").write_text(json.dumps(certificate_))
+        (folder / "execution_panel_manifest.json").write_text(json.dumps(manifest_))
+        return _tables(empty_quant_ui_settings)["panel"]
+
+    good = panel(certificate, manifest)
+    assert (good["state"], good["sameBuild"]) == ("checked", True)
+    assert panel(certificate | {"granted": False}, manifest)["state"] == "failed"
+    assert panel(certificate, manifest | {"source_commit": "def"})["state"] == "built"
+    assert panel({"granted": True}, {"file_sha256_16": manifest["file_sha256_16"]})["state"] == "built", "two missing builds are not the same build"
+    assert panel(certificate, manifest | {"file_sha256_16": "0" * 16})["state"] == "otherVersion"
+    assert panel(certificate, {"source_commit": "abc"})["sameBuild"] is False
+
+
+def _wait(ready) -> None:
+    for _ in range(200):
+        if ready():
+            return
+        time.sleep(0.02)
+    raise AssertionError("not within four seconds")
+
+
+def test_large_files_are_read_by_one_worker_and_a_path_is_not_begun_twice(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    begun, release, threads = [], threading.Event(), set()
+
+    def slow(key) -> None:
+        begun.append(key[0].name)
+        threads.add(threading.get_ident())
+        release.wait(4)
+        model_inputs._HASHES[key] = "read"
+
+    monkeypatch.setattr(model_inputs, "_hash_one", slow)
+    first, second = tmp_path / "first", tmp_path / "second"
+    for number in range(5):
+        first.write_bytes(b"x" * (number + 1))  # rewritten while it is being read
+        assert model_inputs._digests([first]) is None
+        _wait(lambda: begun)
+    second.write_bytes(b"y")
+    assert model_inputs._digests([second]) is None
+    assert begun == ["first"] and len([key for key in model_inputs._READING if key[0] == first]) == 1
+    release.set()
+    _wait(lambda: not model_inputs._READING)
+    assert begun == ["first", "second"] and len(threads) == 1
+    assert model_inputs._digests([first]) is None, "the rewritten file is read next"
+    _wait(lambda: model_inputs._digests([first]) == ["read"])
+
+
+@pytest.mark.parametrize("error", [OSError, MemoryError])
+def test_a_failed_read_is_not_kept_and_does_not_stay_verifying(tmp_path, monkeypatch, error) -> None:
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    path = tmp_path / "file"
+    path.write_bytes(b"x")
+    real = hashlib.file_digest
+
+    def failing(*_: object) -> None:
+        raise error()
+
+    for at_once in (1 << 28, 0):
+        monkeypatch.setattr(model_inputs, "_AT_ONCE", at_once)
+        model_inputs._HASHES.clear()
+        monkeypatch.setattr(model_inputs.hashlib, "file_digest", failing)
+        model_inputs._digests([path])
+        _wait(lambda: not model_inputs._READING)
+        assert not model_inputs._HASHES
+        monkeypatch.setattr(model_inputs.hashlib, "file_digest", real)
+        _wait(lambda: model_inputs._digests([path]) == [_sha(b"x")])
+
+
+def test_the_open_checks_of_the_notices_carry_their_figures(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, model_inputs.DESIGN)
+    folder = settings.runtime_root / "data/u0/notice_index/v2"
+    folder.mkdir(parents=True)
+    gates = {"1_windows": {"stated": 100, "short_windows": {"sh_202004": {"short_by": 2}, "sz_202504": {"short_by": 5}}}, "2b_company_months": {"below_documents_held": 1}}
+    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "status": {"2b_company_months": "FAIL"}, "gates": gates}))
+    said = _tables(settings)["notices"]["notice"]
+    assert said == {"stated": 100, "notDelivered": 7, "shortWindows": 2, "allApril": True, "belowHeld": True, "samplesPending": True, "deadline": "2027-01-31"}
+    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "gates": {"1_windows": [], "2b_company_months": None}}))
+    said = _tables(settings)["notices"]["notice"]
+    assert (said["stated"], said["notDelivered"], said["belowHeld"]) == (None, None, False)
+
+
+def test_names_and_words_by_which_the_second_list_is_read(empty_quant_ui_settings) -> None:
+    _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    data = _view(empty_quant_ui_settings)["data"]
+    items = {item["id"]: item for item in data["items"]}
+    assert (items["GHZ:chatoia"]["code"], items["GHZ:chatoia"]["titleEn"]) == ("chatoia", "Industry-adjusted change in asset turnover (annual)")
+    assert (items["LWZ:29"]["code"], items["LWZ:29"]["titleEn"].split()[0]) == ("ear", "Earnings")
+    assert all(not item["titleEn"].startswith(f"{item['code']} ") for item in items.values() if item["code"])
+    profit, revenue = items["GHZ:sue"], items["LWZ:73"]
+    assert profit["titleZh"] == "单季净利润同比增量 ÷ 市值" and profit["formula"].startswith("earnings_change_q_to_me = (NI_0 - NI_4) / ME")
+    assert revenue["titleZh"] == "单季营收环比增量 ÷ 市值" and revenue["formula"].startswith("revenue_change_q_to_me = (REV_0 - REV_1) / ME")
+    assert (profit["fileName"], revenue["fileName"]) == ("盈利意外/市值", "营收意外/市值")
+    said = items["HQZ:B.2.1.5"]["instead"]
+    assert profit["titleZh"] in said[0] and revenue["titleZh"] in said[0] and profit["titleEn"] in said[1] and revenue["titleEn"] in said[1]
+    assert "盈利惊喜" in items["HQZ:B.2.1.5"]["words"]
+    words = " ".join(entry["words"] for entry in data["absent"])
+    assert all(word in words for word in ("业绩预告", "业绩快报", "快报", "前十大股东"))
+    assert all("没有通过盲读核对" in entry["zh"] for entry in data["absent"] if "业绩预告" in entry["words"] or "前十大股东" in entry["words"])
+
+
+def test_the_sampled_library_is_not_counted_among_the_passed_tables(empty_quant_ui_settings) -> None:
+    data = empty_quant_ui_settings.runtime_root / "data"
+    folder = data / "gold/full_universe_r33"
+    folder.mkdir(parents=True)
+    names = ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_gtja191.parquet")
+    for name in names:
+        (folder / name).write_bytes(b"x")
+    proof = data / "u0/library_cut_days_v1/proof.json"
+    proof.parent.mkdir(parents=True)
+    proof.write_text(json.dumps({"passed": True, "days": ["d"], "columns": {"a": {}}, "outputs": {name: _sha(b"x") for name in names}}))
+    progress = _view(empty_quant_ui_settings)["data"]["progress"]
+    assert (progress["ready"], progress["sampled"], progress["open"]) == (0, 1, 7)

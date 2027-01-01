@@ -63,6 +63,10 @@ BASE_FORMULAS = {
     "gap_open": "open(t) / close(t-1) - 1",
     "intraday_range": "(high - low) / close",
 }
+#: The column for the age of the newest report: a measure of the company table that is no item of the lists.
+_AGE = "days_since_report"
+#: The registration of the model says until when the items of the notices are waited for.
+DESIGN = Path("docs/research/preregistrations/ALPHA_C37_preregistration.md")
 _FLOWS = ("margin", "block_trades", "unusual", "institutions", "holders")
 #: Which items of the third list take part and why, as the builders of the model's program record it.
 TAKES_PART = Path("configs/alpha_c37_takes_part.json")
@@ -106,8 +110,9 @@ class ModelInputsAdapter:
             every = list(state.values())
             count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "out", "unknown")}}
         states = [table["state"] for group in groups.values() for table in group["tables"]]
-        ready = sum(state in _PASSED for state in states)
-        progress = {"ready": ready, "open": len(states) - ready,
+        sampled = states.count("cutChecked")
+        ready = sum(state in _PASSED for state in states) - sampled
+        progress = {"ready": ready, "sampled": sampled, "open": len(states) - ready - sampled,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
@@ -146,6 +151,15 @@ class ModelInputsAdapter:
         windows = _json(self.settings.project_root / BLIND).get("windows")
         starts = [window["start"] for window in windows if isinstance(window, dict) and isinstance(window.get("start"), str) and window["start"]] if isinstance(windows, list) else []
         return min(starts, default=None)
+
+    def _deadline(self) -> str | None:
+        """The day the registration waits until; the words that stand before it are kept with the other words."""
+        pattern = _json(NOTES).get("deadline")
+        try:
+            found = re.search(str(pattern), (self.settings.project_root / DESIGN).read_text(encoding="utf-8")) if pattern else None
+        except (OSError, ValueError, re.error):
+            return None
+        return found[1] if found else None
 
     def _library(self) -> dict[str, list[str]] | None:
         """The three lists of names, taken from the source without running the script."""
@@ -207,7 +221,7 @@ class ModelInputsAdapter:
             ends = [_end(folder / manifest) for manifest in manifests]
             through = min(ends) if ends and all(ends) and state != "absent" else None
             return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [],
-                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, **more}
+                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, "sameBuild": False, "aside": 0, "notice": None, **more}
 
         if group == "A":
             # Every build has its own folder r<N>; what lies beside them is superseded.
@@ -231,14 +245,13 @@ class ModelInputsAdapter:
             states = [_checked(flows, f"{name}.parquet", f"{name}_manifest.json", _passed_for(name)) for name in _FLOWS]
             return [table("flows", flows, min(states, key=_WORST_FIRST.index), tuple(f"{name}_manifest.json" for name in _FLOWS)),
                     table("holders", holders, _checked(holders, "holders.parquet", "holders.manifest.json", _holder_checks), ("holders.manifest.json",)),
-                    _notice_table(table, notices)]
+                    _notice_table(table, notices, self._deadline())]
         folder = root / _PANEL
         if group == "E":
             state, more = _library_state(folder, root / _LIBRARY_PROOF)
             return [table("library", folder, state, ("manifest.json",), **more)]
-        # No check names the daily panel by its hash: a certificate over other files is not one of this table.
-        state = _certified(folder, ("execution_panel.parquet",))
-        return [table("panel", folder, "built" if state == "checked" else state, ("execution_panel_manifest.json",))]
+        state = _panel_state(folder)
+        return [table("panel", folder, state, ("execution_panel_manifest.json",), sameBuild=state == "checked")]
 
 
 # A group with several parts is as far as its least finished one.
@@ -271,14 +284,19 @@ def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | No
     return first
 
 
-#: Files above this size together are read in the background; until then their table is "verifying".
+#: Files above this size together are read by one worker in the background; until then their table is "verifying".
 _AT_ONCE = 256 * 1024 * 1024
 _HASHES: dict[tuple[Path, int, int], str] = {}
+_LOCK = threading.Lock()
+_QUEUE: list[tuple[Path, int, int]] = []
 _READING: set[tuple[Path, int, int]] = set()
+_WORKER: threading.Thread | None = None
 
 
 def _digests(paths: list[Path]) -> list[str | None] | None:
-    """sha256 of every file, None for one that cannot be read; None for the whole while large files are still being read."""
+    """sha256 of every file, None for one that cannot be read; None for the whole while large files are still being read.
+    A failed read is not kept: the next request reads again."""
+    global _WORKER
     keys: list[tuple[Path, int, int] | None] = []
     for path in paths:
         try:
@@ -288,24 +306,57 @@ def _digests(paths: list[Path]) -> list[str | None] | None:
             keys.append(None)
     missing = [key for key in keys if key is not None and key not in _HASHES]
     if sum(size for _, _, size in missing) <= _AT_ONCE:
-        _hash_all(missing)
-    else:
-        begin = [key for key in missing if key not in _READING]
-        if begin:
-            _READING.update(begin)
-            threading.Thread(target=_hash_all, args=(begin,), daemon=True).start()
-        return None
-    return [_HASHES.get(key) if key else None for key in keys]
+        for key in missing:
+            _hash_one(key)
+        return [_HASHES.get(key) if key else None for key in keys]
+    with _LOCK:
+        busy = {path for path, _, _ in _READING}
+        new = [key for key in missing if key[0] not in busy]
+        _READING.update(new)
+        _QUEUE.extend(new)
+        if _QUEUE and (_WORKER is None or not _WORKER.is_alive()):
+            _WORKER = threading.Thread(target=_work, daemon=True)
+            _WORKER.start()
+    return None
 
 
-def _hash_all(keys: list[tuple[Path, int, int]]) -> None:
-    for key in keys:
+def _work() -> None:
+    global _WORKER
+    while True:
+        with _LOCK:
+            if not _QUEUE:
+                _WORKER = None
+                return
+            key = _QUEUE.pop(0)
         try:
-            with key[0].open("rb") as handle:
-                _HASHES[key] = hashlib.file_digest(handle, "sha256").hexdigest()
-        except OSError:
-            _HASHES[key] = ""
-        _READING.discard(key)
+            _hash_one(key)
+        finally:
+            with _LOCK:
+                _READING.discard(key)
+
+
+def _hash_one(key: tuple[Path, int, int]) -> None:
+    try:
+        with key[0].open("rb") as handle:
+            _HASHES[key] = hashlib.file_digest(handle, "sha256").hexdigest()
+    except Exception:  # noqa: BLE001 - nothing is kept, and the worker goes on
+        pass
+
+
+def _panel_state(folder: Path) -> str:
+    """The certificate of the panel names no file. It counts for the daily panel only when it is of the same build as the
+    panel's manifest (one source_commit) and that manifest names the very file that is there."""
+    state = _certified(folder, ("execution_panel.parquet",))
+    if state != "checked":
+        return state
+    certificate, manifest = _json(folder / "quality_certificate.json"), _json(folder / "execution_panel_manifest.json")
+    commit, named = certificate.get("source_commit"), manifest.get("file_sha256_16")
+    if not (isinstance(commit, str) and commit and commit == manifest.get("source_commit") and isinstance(named, str)):
+        return "built"
+    found = _digests([folder / "execution_panel.parquet"])
+    if found is None:
+        return "verifying"
+    return "checked" if (found[0] or "")[:16] == named else "otherVersion"
 
 
 def _library_state(folder: Path, proof: Path) -> tuple[str, dict[str, Any]]:
@@ -402,6 +453,7 @@ def _verdict(folder: Path, table: str) -> tuple[str, dict[str, Any]] | None:
     for gate in gates:
         if isinstance(gate.get("by_year"), dict) and isinstance(gate.get("drop_out"), (list, dict)):
             least = gate.get("least", gate.get("least_coverage_of_each_year"))
+            lists["aside"] = int(_AGE in gate["by_year"] and _AGE not in gate["drop_out"])
             lists["columns"], lists["least"] = len(gate["by_year"]), least if isinstance(least, float) else None
     passed = said.get("passed") is True and bool(gates) and all(gate.get("passed") is True for gate in gates)
     return "checked" if passed else "failed", lists
@@ -472,7 +524,21 @@ def _notice_said(build: Path) -> tuple[str, list[str]] | None:
     return state, sorted(name for name, one in (status.items() if isinstance(status, dict) else []) if one != "PASS")
 
 
-def _notice_table(table, folder: Path) -> dict[str, Any]:
+def _notice_figures(build: Path, deadline: str | None) -> dict[str, Any]:
+    """What the open checks are about, in figures: what the site stated and did not deliver, and whether the builder has
+    said its last word (before it, the sample checks have not been made)."""
+    gates = _json(build / "gates.json").get("gates")
+    gates = gates if isinstance(gates, dict) else {}
+    windows, months = (gates.get(name) if isinstance(gates.get(name), dict) else {} for name in ("1_windows", "2b_company_months"))
+    short = windows.get("short_windows")
+    short = {name: one["short_by"] for name, one in short.items() if isinstance(one, dict) and isinstance(one.get("short_by"), int)} if isinstance(short, dict) else {}
+    stated, below = windows.get("stated"), months.get("below_documents_held")
+    return {"stated": stated if isinstance(stated, int) else None, "notDelivered": sum(short.values()) if short else None, "shortWindows": len(short),
+            "allApril": bool(short) and all(name.endswith("04") for name in short), "belowHeld": isinstance(below, int) and below > 0,
+            "samplesPending": not (build / "verdict.json").is_file(), "deadline": deadline}
+
+
+def _notice_table(table, folder: Path, deadline: str | None) -> dict[str, Any]:
     """The builder writes notice_index/<tag>/. Folders trial_* are trials; the real ones are v<N>."""
     builds = _numbered(folder, "v")
     if not builds:
@@ -484,7 +550,8 @@ def _notice_table(table, folder: Path) -> dict[str, Any]:
         whole = (build / "notices.parquet").is_file() and recorded == _digest(build / "notices.parquet")
         gates = _json(build / "verdict.json").get("gates_sha256")
         state = state if whole and (gates is None or gates == _digest(build / "gates.json")) else "otherVersion"
-    return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building")
+    return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building",
+                 notice=None if state == "noticesPass" else _notice_figures(build, deadline))
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:
@@ -549,6 +616,7 @@ def _describe(items: list[dict[str, Any]], notes: dict, daily: dict[str, str]) -
     for item in items:
         ident = item["id"]
         item["words"] = " ".join(topic["words"] for topic in topics if ident in topic["items"])
+        item["instead"] = notes.get("instead", {}).get(ident, [])
         item["related"] = sorted({other for topic in topics if ident in topic["items"] for other in topic["items"]} - {ident})
         if ident in notes.get("titles", {}):
             item["fileName"], item["fileNameEn"] = item["titleZh"], item["titleEn"]
@@ -568,7 +636,7 @@ _NO_WORDS = ["", "", "", ""]
 def _item(ident: str, origin: str, number: str, group: str, verdict: str, columns: list[str], title: tuple[str, str], text: tuple[str, str], **more: Any) -> dict[str, Any]:
     return {"id": ident, "list": origin, "number": number, "group": group, "verdict": verdict, "columns": columns,
             "titleZh": title[0], "titleEn": title[1], "textZh": text[0], "textEn": text[1],
-            "formula": "", "change": "", "reason": "", "now": None, "gone": [], "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
+            "formula": "", "change": "", "reason": "", "code": "", "instead": [], "now": None, "gone": [], "factors": [], "words": "", "related": [], "fileName": "", "fileNameEn": "", "daily": "", **more}
 
 
 def _listed(row: dict[str, str], notes: dict) -> dict[str, Any]:
@@ -580,8 +648,11 @@ def _listed(row: dict[str, str], notes: dict) -> dict[str, Any]:
         text = notes.get("items", {}).get(columns[0])
     elif text is None and verdict == "out":
         text = notes.get("reasons", {}).get(reason)
+    # The second list's names begin with the programme's code; it is shown beside the source, not in the name.
+    code, _, rest = row["name"].partition(" ")
+    code, name = (code, rest) if row["list"] != "HQZ" and rest else ("", row["name"])
     return _item(ident, row["list"], row["no"], _LETTERS.get(row["group"], ""), verdict, columns if verdict == "in" else [],
-                 (row["name_zh"] or row["name"], row["name"]), tuple(text or ("", "")), formula=row["formula"], change=row["changed"], reason=reason)
+                 (row["name_zh"] or name, name), tuple(text or ("", "")), formula=row["formula"], change=row["changed"], reason=reason, code=code)
 
 
 def _own(rows: list[dict[str, str]], notes: dict) -> list[dict[str, Any]]:
