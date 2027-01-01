@@ -29,7 +29,7 @@ SECRET = "not-for-anybodys-eyes-4711"
 
 HEARTBEAT = tonight.HEARTBEAT
 
-#: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl"};
+#: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
 import datetime as dt, json, os, sys, time                # few and early: this starts some hundred times
@@ -104,6 +104,8 @@ if code == 1 or (code == 2 and step == "day"):
     if half:
         __import__("shutil").rmtree(half)              # as the real ones do, unless they are killed
     sys.exit(code)
+if do.get("nothing"):
+    sys.exit(0)
 if step == "capture" and not code:
     write(data / f"u0/eod_snapshots/published/{now().date()}/manifest.json", {})
 if step == "minutes":
@@ -312,6 +314,28 @@ def test_a_quiet_list_day_from_half_past_four_to_the_list_made_twice(world):
     assert argv["list"] == ["--model", str(world.at / "model"), "--inputs", inputs, *book]
 
 
+@pytest.mark.parametrize("step", ["capture", "register", "flows", "day"])
+def test_a_program_that_ends_well_but_does_not_deliver(world, step):
+    """An exit code alone proves nothing."""
+    world.plan(**{step: [{"nothing": True}]})
+    assert world.run() == 4 and world.steps == QUIET[:QUIET.index(step) + 1] and world.status["state"] == "stopped" and "exit code" not in english(world.status)
+
+
+def test_words_of_an_older_run_are_not_those_of_this_one(world):
+    world.plan(register=[{"code": 5, "words": "the first time"}, {"code": 5}])
+    assert world.run() == 4 and "the first time" in english(world.status)
+    assert world.run() == 4 and english(world.status) == "The program ended with exit code 5."
+
+
+def test_a_status_is_there_as_a_whole(tmp_path):
+    """A reader that has the file open keeps the old one: it is never written over."""
+    file = tmp_path / "status.json"
+    tonight.put(file, "old")
+    with file.open() as reader:
+        tonight.put(file, "newer")
+        assert reader.read() == "old" and file.read_text() == "newer" and os.listdir(tmp_path) == ["status.json"]
+
+
 def test_what_was_done_is_not_done_again(world):
     world.run()
     assert world.run() == 0 and world.steps == QUIET and world.status["state"] == "listed"
@@ -371,9 +395,20 @@ def test_refused_until_the_end(world, step):
 
 
 def test_the_last_try_counts_with_the_time_that_the_inputs_took(world):
-    world.plan(ask=[{"code": 3}], inputs=[{"minutes": 80}])
-    assert world.run() == 0
-    assert pd.Timestamp([one for one in world.calls if one["step"] == "inputs"][-1]["at"]) + pd.Timedelta(minutes=80) <= pd.Timestamp("2027-01-08T09:15:00+08:00")
+    """After the fifth refusal, at 08:10, one of 35 minutes would still fit in, but one of 70 does not."""
+    world.plan(ask=[{"code": 3}], inputs=[{"minutes": 70}])
+    assert world.run() == 0 and world.at_hour("inputs")[-1] == "01-08 06:59" and world.steps.count("inputs") == 5
+
+
+def test_an_hour_that_is_named_too_late_is_not_waited_for(world):
+    world.plan(no_rows_until="2027-01-08T09:00:00+08:00")
+    assert world.run() == 0 and world.status["state"] == "no list" and world.steps == QUIET[:7]
+    assert (world.at / "clock").read_text() < "2027-01-08"
+
+
+def test_memory_that_comes_too_late_for_the_inputs(world):
+    world.monkeypatch.setattr(tonight, "available_memory", lambda: 50e9 if (world.at / "clock").read_text() >= "2027-01-08T08:45" else 1e9)
+    assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
 
 
 def test_no_list_within_the_limits(world):
