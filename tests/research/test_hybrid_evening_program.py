@@ -1205,6 +1205,58 @@ def test_the_file_of_the_model_has_its_form():
     assert digest is None or len(digest) == 64 and set(digest) <= set("0123456789abcdef")
 
 
+def _a_card(patch, name, opened=lambda: None):
+    """The side process answers with this name, and the main process opens a card that is the processor; told is the order of both and of the first use."""
+    told = []
+    real = program.runner.machine
+    patch.setattr(program.runner, "machine", lambda device: told.append("asked") or {**real("cpu"), "device": device, "card": name})
+    patch.setattr(program.cards, "opened", lambda device: (told.append("opened"), opened())[0])
+    patch.setattr(program.cards, "room", lambda always=False: None)
+    patch.setattr(program.cards.time, "sleep", lambda seconds: None)
+    return told
+
+
+def _shut():
+    raise program.cards.NoCard("CUDA driver initialization failed")
+
+
+@pytest.mark.parametrize("what", ["no name", "shut for this process"])
+def test_nothing_is_kept_when_the_card_cannot_be_opened(study, monkeypatch, what):
+    """Neither a manifest without the card's name nor one that was fitted after half an hour for nothing."""
+    s = study
+    monkeypatch.setattr(program.evening, "fit", lambda *a: pytest.fail("fitted"))
+    told = _a_card(monkeypatch, *((None,) if what == "no name" else ("a card", _shut)))
+    with pytest.raises(SystemExit, match="the card could not be opened") as ended:
+        program.main(["keep", "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(s.tmp / "kept"), "--device", "cuda"])
+    assert ended.value.code == 4 and not (s.tmp / "kept").exists() and told == (["asked"] * 5 if what == "no name" else ["asked", "opened"])
+
+
+def test_the_card_is_open_before_the_years_are_read_and_its_name_is_in_the_manifest(study, monkeypatch):
+    s, fit, load, again = study, program.evening.fit, program.evening.Kept.load, program.evening.scores_of_year
+    told = _a_card(monkeypatch, "a card")
+    on = lambda a: ["cpu" if x == "cuda" else x for x in a]  # noqa: E731
+    monkeypatch.setattr(program.evening, "fit", lambda *a: told.append("fitted") or fit(*on(a)))
+    monkeypatch.setattr(program.evening.Kept, "load", lambda *a: load(*on(a)))
+    monkeypatch.setattr(program.evening, "scores_of_year", lambda *a: again(*on(a)))
+    program.main(["keep", "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(s.tmp / "kept"), "--device", "cuda"])
+    said = program.read_json(s.tmp / "kept/manifest.json")
+    assert told == ["asked", "opened", "fitted"] and (said["card"], said["device"]) == ("a card", "cuda")
+
+
+@pytest.mark.parametrize("what", ["no name", "shut for this process"])
+def test_an_evening_whose_card_cannot_be_opened_may_be_tried_again(list_of, monkeypatch, what):
+    """It is not another machine: the program ends with 4, writes the try down, and the next run makes the list."""
+    s, say = list_of, list_of.tmp / "say.json"
+    with monkeypatch.context() as patch:
+        _a_card(patch, *((None,) if what == "no name" else ("a card", _shut)))
+        with pytest.raises(SystemExit, match="the card could not be opened") as ended:
+            program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cuda", "--say", str(say)])
+    (why,) = program.read_json(say)["against"]
+    assert ended.value.code == 4 and "another machine" not in why["en"] and why["zh"].startswith("显卡现在打不开") and _tries(s) == [("list", "REFUSED")] and program.lists.Book(s.book).entries() == []
+    s.list()
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST"]
+
+
 @pytest.mark.parametrize("what", ["driver", "card", "versions"])
 def test_another_machine_than_that_of_the_model_scores_nothing(list_of, monkeypatch, what):
     s, real = list_of, program.machine
