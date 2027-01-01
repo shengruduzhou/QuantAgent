@@ -31,7 +31,7 @@ SECRET = "not-for-anybodys-eyes-4711"
 HEARTBEAT = tonight.HEARTBEAT
 
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
-#: "asleep": so many minutes pass while the computer sleeps;
+#: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
 #: a step may also print "lines"; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
@@ -59,7 +59,7 @@ do = mine[min(before, len(mine) - 1)]
 below = None
 if do.get("hang"):
     import signal, subprocess
-    below = subprocess.Popen(["/bin/sleep", "600"])
+    below = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)", str(data)] if do.get("named") else ["/bin/sleep", "600"])
 with (world / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"step": step, "at": now().isoformat(), "argv": argv, "pid": os.getpid(), "keeper": os.getppid(), "below": below and below.pid, "nice": os.nice(0), "secret": os.environ.get("SOME_API_KEY"),
                           "env": sorted(os.environ), "free lock": [x for x in os.listdir("/proc/self/fd") if os.path.realpath("/proc/self/fd/" + x).endswith("tonight.lock")]}) + "\n")
@@ -311,6 +311,12 @@ class World:
                     os.kill(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
             except ChildProcessError:
+                pass
+        for pid in {one[x] for one in self.calls for x in ("pid", "below") if one[x]}:      # what a failed test has left: only with this world in its environment
+            try:
+                if f"TONIGHT_WORLD={self.at}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                    os.kill(pid, signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
                 pass
 
     def until(self, step: str, number: int = 1) -> dict:

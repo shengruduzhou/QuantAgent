@@ -215,10 +215,11 @@ def put(path: Path, text: str) -> None:
 
 
 #: Runs one program in a session of its own and ends everything that it has started: when it is told to (SIGTERM), when the program has ended, and at once when this command dies, however that happens, because then the
-#: pipe on its standard input closes. It holds this command's lock meanwhile, so that no other one begins beside a child that still lives. If the keeper itself is killed, the kernel ends the program.
+#: pipe on its standard input closes. It holds this command's lock meanwhile, so that no other one begins beside a child that still lives. If the keeper itself is killed, the kernel ends the program,
+#: but not what that has started: therefore its session is written down before it begins, and the line is taken away when nothing of it lives any more (``end_what_was_left``).
 KEEPER = r"""
 import ctypes, os, select, signal, sys, time
-nice, grace, lock, argv = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
+nice, grace, lock, record, about, argv = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6:]
 os.set_inheritable(lock, False)
 libc, me = ctypes.CDLL(None), os.getpid()
 libc.prctl(36, 1, 0, 0, 0)                     # orphans below it become its own children
@@ -237,6 +238,10 @@ if child == 0:
         libc.prctl(1, signal.SIGKILL, 0, 0, 0)
         if os.getppid() != me:
             os._exit(1)
+        started = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
+        with open(record + ".new", "w") as file:
+            file.write(about.replace('"SESSION"', str(os.getpid())).replace('"STARTED"', started))
+        os.replace(record + ".new", record)
         signal.set_wakeup_fd(-1)
         for one in (*ends, signal.SIGCHLD):
             signal.signal(one, signal.SIG_DFL)
@@ -272,6 +277,10 @@ def nothing_left():
         reap()
         mine = open(f"/proc/{me}/task/{me}/children").read().split()
         if not mine:
+            try:
+                os.unlink(record)
+            except FileNotFoundError:
+                pass
             return
         for pid in mine:
             try:
@@ -299,6 +308,28 @@ while code is None:
 nothing_left()
 os._exit(code if code >= 0 else 128 - code)
 """
+
+#: the same boot of the computer, without which the number of a process says nothing
+BOOT = Path("/proc/sys/kernel/random/boot_id")
+
+
+@dataclass(frozen=True)
+class Process:
+    pid: int
+    session: int
+    started: int                                 # in ticks since the computer began
+    mine: bool                                   # of the same user
+    words: str                                   # its command line
+
+
+def process(pid: int) -> Process | None:
+    """A process that lives; None when there is none, or when it has ended and nobody has asked for its code."""
+    try:
+        said = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if said[0] in "ZX" else Process(pid, int(said[3]), int(said[19]), os.stat(f"/proc/{pid}").st_uid == os.getuid(), Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip())
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
 
 PATH = re.compile(r"(?<![\w:/.~-])~?(?:/[^\s/:'\",;()\[\]]+)+/?")
 
@@ -444,11 +475,13 @@ class Evening:
             self.count(count)
         self.say("collecting", step, why)
         began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, args)]      # unbuffered: the last line is the last thing it said
+        record = next(x for n in range(1, 1000) if not (x := self.args.work / f"running/{step}_{n}.json").exists())
+        record.parent.mkdir(parents=True, exist_ok=True)
         with log.open("ab") as out:
             out.write(f"== {told(began)} {' '.join(argv[2:])}\n".encode())
             out.flush()
             since, code = out.tell(), None
-            keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
+            keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), str(record), self.to_be_written_down(program), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
                                       start_new_session=True, env=ENVIRONMENT)
             try:
                 while (code := keeper.poll()) is None:
@@ -461,6 +494,7 @@ class Evening:
             finally:
                 end_of(keeper)
                 self.refused_by(step, lines := printed(log, since), code)
+                self.end_what_was_left(record)
         if code not in good:
             raise Failed(code, without_paths(lines[-1])[:300] if lines else "", step, of_a_program(read(answer)["against"]) if answer and answer.is_file() else ())
         if code != 5 and not (step == "inputs" and code):                     # refused ones are ended long before they are done
@@ -468,6 +502,49 @@ class Evening:
         if label:
             put(self.place / "steps" / f"{label}.json", json.dumps({"step": step, "code": code, "began": told(began), "ended": told(self.clock.now())}))
         return code
+
+    def to_be_written_down(self, program: str) -> str:
+        """What the keeper writes down of a program that it starts; it puts in the number of the session and when its first process began."""
+        return json.dumps({"session": "SESSION", "started": "STARTED", "boot": BOOT.read_text().strip(), "program": program, "folders": [str(PROGRAMS), str(self.data), str(self.args.work)]})
+
+    def begin(self, what: Callable[[], int]) -> int:
+        try:
+            for path in sorted((self.args.work / "running").glob("*.json")):
+                self.end_what_was_left(path)
+        except Stop:
+            if what == self.go:
+                self.capture()                                                # nothing else goes on beside a stranger, but this cannot be made up
+            raise
+        return what()
+
+    def end_what_was_left(self, path: Path) -> None:
+        """Ends what a program has started and what still lives because its keeper was killed. Only what is really ours: in the session that was written down, its first process begun at that moment and no other one
+        earlier, of this user, and with one of our folders in its command line. Anything else there is named, and left alone."""
+        if not path.is_file():
+            return
+        one, began = read(path), time.monotonic()
+        while one["boot"] == BOOT.read_text().strip():
+            alive = [x for pid in os.listdir("/proc") if pid.isdigit() and (x := process(int(pid))) is not None and x.session == one["session"]]
+            if not alive:
+                break
+            waited = time.monotonic() - began
+            if strange := [x for x in alive if not self.is_ours(x, one)] or (alive if waited > GRACE + 15 else []):
+                zh, en = ("；".join(f"{x.pid}（{without_paths(x.words)[:200]}）" for x in strange), "; ".join(f"{x.pid} ({without_paths(x.words)[:200]})" for x in strange))
+                raise Stop(pair(f"上次的 {one['program']} 留下的会话 {one['session']} 里还有进程，不能确定是这个命令起的，或者结束不了：{zh}。请先查看并结束它，再运行。",
+                                f"In session {one['session']}, which an earlier {one['program']} has left, a process still lives that is not certainly of this command, or that cannot be ended: {en}. Look at it and end it, then run again."))
+            for x in alive:
+                if (now := process(x.pid)) is not None and now.started == x.started:          # still the same one, at the last moment before
+                    try:
+                        os.kill(x.pid, signal.SIGKILL if waited > GRACE else signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+            time.sleep(0.05)
+        path.unlink(missing_ok=True)
+
+    @staticmethod
+    def is_ours(x: Process, one: Mapping) -> bool:
+        began = x.started == one["started"] if x.pid == one["session"] else x.started >= one["started"]
+        return began and x.mine and any(folder in x.words for folder in one["folders"])
 
     def times(self) -> dict[str, dict[str, float]]:
         """For each step the longest time, in seconds, that it has taken on each evening."""
@@ -1130,7 +1207,7 @@ def guarded(evening: Evening, what: Callable[[], int]) -> int:
 
     before = {one: signal.signal(one, end) for one in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP) if signal.getsignal(one) is not signal.SIG_IGN}      # one that nohup has closed stays closed
     try:
-        code = what()
+        code = evening.begin(what)
     except Stop as no:
         evening.say("stopped", no.step or (evening.said and evening.said["step"]), no.why)
         code = 4

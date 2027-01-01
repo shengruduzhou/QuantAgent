@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 
@@ -115,6 +117,64 @@ def test_killed_during_every_step(world, step, how):
     assert sorted(world.steps) == sorted([*whole, name])
     aside = sorted(path.name for path in (world.work / "aside").glob("*"))
     assert [x.split("_", 1)[1] for x in aside] == {"day": [f"{LIST_DAY}.abcd"]}.get(step, [])             # the program of the inputs goes on with what it has finished
+
+
+def killed_with_its_keeper(world, **how) -> dict:
+    """The command and the keeper are killed at the same moment, in the middle of the inputs: the kernel ends the program, and what it has started lives on."""
+    world.plan(inputs=[{"hang": True, **how}, {}])
+    pid = world.start()
+    one = world.until("inputs")
+    os.kill(one["keeper"], signal.SIGSTOP)
+    os.kill(pid, signal.SIGKILL)
+    ended(pid)
+    os.kill(one["keeper"], signal.SIGKILL)
+    assert gone(one["pid"]) and gone(one["keeper"]) and tonight.process(one["below"]) is not None
+    return one
+
+
+def test_the_next_start_ends_what_was_left(world):
+    one = killed_with_its_keeper(world, named=True)
+    assert world.run() == 0 and gone(one["below"]) and world.status["state"] == "listed" and not list((world.work / "running").iterdir())
+
+
+def test_what_is_not_certainly_ours_is_named_and_left_alone(world):
+    """Nothing begins beside it; once somebody has ended it the evening goes on."""
+    one = killed_with_its_keeper(world)
+    for _ in range(2):
+        assert world.run() == 4 and world.steps == QUIET[:6] and tonight.process(one["below"]) is not None
+        assert f"{one['below']} (sleep 600)" in english(world.status) and "hybrid_evening.py" in english(world.status)
+    os.kill(one["below"], signal.SIGKILL)
+    assert gone(one["below"]) and world.run() == 0 and world.status["state"] == "listed"
+
+
+def test_a_keeper_that_is_killed_alone(world):
+    """The command itself then ends what its program has started."""
+    world.plan(inputs=[{"hang": True, "named": True}, {}])
+    pid = world.start()
+    one = world.until("inputs")
+    os.kill(one["keeper"], signal.SIGKILL)
+    assert ended(pid) == 4 and gone(one["pid"]) and gone(one["below"]) and not list((world.work / "running").iterdir())
+    assert world.run() == 0
+
+
+@pytest.mark.parametrize("what", ["started", "folder", "boot", "ours"])
+def test_when_a_process_is_ours(world, what):
+    """A process of this test stands for one whose number was written down."""
+    other = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)", str(world.data)], start_new_session=True)
+    try:
+        now = tonight.process(other.pid)
+        assert now.session == other.pid and now.mine
+        world.write(world.work / "running/day_1.json", {"session": other.pid, "started": now.started + (what == "started"), "boot": "another" if what == "boot" else tonight.BOOT.read_text().strip(), "program": "hybrid_evening.py",
+                                                  "folders": [str(world.data) if what != "folder" else "/nowhere"]})
+        code = world.run()
+        if what == "ours":
+            assert code == 0 and other.wait(5) == -signal.SIGTERM
+        else:
+            assert code == (0 if what == "boot" else 4) and other.poll() is None and world.steps == (QUIET if what == "boot" else ["capture"])                       # that one cannot be made up
+            assert what == "boot" or str(other.pid) in english(world.status)
+    finally:
+        other.kill()
+        other.wait()
 
 
 def test_a_hangup_that_was_closed_off_stays_closed_off(world):
