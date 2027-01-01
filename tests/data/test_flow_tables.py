@@ -563,6 +563,8 @@ def test_every_session_asked_for_has_to_be_whole(tonight, name, day, keep, excha
     assert [n for n, one in said["tables"].items() if not one["published"]] == ([] if enough else [name])
     if not enough and day != "2024-10-03" and said["tables"][name]["lacking"]:
         assert day in said["tables"][name]["lacking"]
+    empty = name == "margin" and keep == 0 and not exchange                          # "no rows" is an answer only for the day itself
+    assert [line[:10] for line in said["tables"][name].get("not read", [])] == ([day] if empty else [])
 
 
 def test_margin_without_a_session_before_is_not_whole():
