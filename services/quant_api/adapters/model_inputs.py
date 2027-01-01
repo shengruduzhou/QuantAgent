@@ -441,7 +441,12 @@ def _checked(folder: Path, table: str, manifest: str, judge) -> str:
     """absent, built (no checks file), otherVersion (table, manifest and checks do not belong together), or what ``judge`` reads in the checks."""
     if not (folder / table).is_file() or not (folder / manifest).is_file():
         return "absent"
-    if not _is_the_file_of(folder / table, folder / manifest):
+    found = _digests([folder / table])  # a large table is read by the background worker, never inside a request
+    if found is None:
+        return "verifying"
+    if found[0] is None:
+        return "cannotRead"
+    if found[0] != _hash(_json(folder / manifest)):
         return "otherVersion"
     if not (folder / "checks.json").is_file():
         return "built"
@@ -569,7 +574,8 @@ def _notice_table(table, folder: Path) -> dict[str, Any]:
         return table("notices", folder, "building" if folder.is_dir() else "absent")
     for build in builds:  # the newest build that anything has been said about
         gates = _newest_gates(build)
-        if gates is None:
+        # A file that is there and holds no object, half written for one, is not "nothing said".
+        if gates is None or any(path.exists() and not isinstance(read_json(path, None), dict) for path in (gates, build / "verdict.json")):
             return table("notices", build, "unreadable")
         final = _json(build / "verdict.json")
         if final.get("gates_file", "gates.json") != gates.name:

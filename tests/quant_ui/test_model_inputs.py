@@ -483,6 +483,24 @@ def _wait(ready) -> None:
     raise AssertionError("not within four seconds")
 
 
+def test_a_large_table_is_hashed_by_the_worker_and_not_inside_the_request(empty_quant_ui_settings, monkeypatch) -> None:
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    threads: set[str] = set()
+    read = model_inputs._hash_one
+
+    def watched(key) -> None:
+        threads.add(threading.current_thread().name)
+        read(key)
+
+    monkeypatch.setattr(model_inputs, "_hash_one", watched)
+    settings = empty_quant_ui_settings
+    _table(settings, MINUTE, "intraday.parquet", "intraday_manifest.json", {"passed": True, "tables": {"minute bars": _sha(b"m")}}, b"m")
+    assert _tables(settings)["intraday"]["state"] == "verifying"
+    _wait(lambda: _tables(settings)["intraday"]["state"] == "checked")
+    assert threading.current_thread().name not in threads
+
+
 def test_large_files_are_read_by_one_worker_and_a_path_is_not_begun_twice(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
     monkeypatch.setattr(model_inputs, "_HASHES", {})
@@ -727,4 +745,14 @@ def test_the_table_of_notices_says_from_its_files_whether_it_passed(empty_quant_
     (root / "v2/verdict.json").write_text(json.dumps({"verdict": "FAIL", "gates_file": "gates_abc.json"}))
     assert state() == "noticesFail"
     (root / "v2/gates_def.json").write_text('{"verdict": "BLO')
+    assert state() == "unreadable"
+    (root / "v2/gates_def.json").unlink()
+    for name in ("gates_abc.json", "verdict.json"):  # half written: not "nothing said", and not the older build
+        whole = (root / "v2" / name).read_text()
+        (root / "v2" / name).write_text(whole[:10])
+        assert state() == "unreadable", name
+        (root / "v2" / name).write_text(whole)
+    (root / "v2/gates_abc.json").unlink()
+    (root / "v2/verdict.json").unlink()
+    (root / "v2/gates.json").write_text('{"verd')
     assert state() == "unreadable"

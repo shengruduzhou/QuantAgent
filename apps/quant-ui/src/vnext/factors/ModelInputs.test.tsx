@@ -278,6 +278,13 @@ test("notice items that are out leave nothing waiting: two sentences at the tabl
   expect((await items()).textContent).toContain("事先的规则去掉了它。");
 });
 
+test("the sentences about the notice table stand only beside a table whose checks failed", async () => {
+  const notices = { ...INPUTS.groups.D!.tables[1], state: "unreadable" as const };
+  open({ inputs: { ...INPUTS, progress: { ...INPUTS.progress, noticeOut: 4 }, groups: { ...INPUTS.groups, D: { columns: 30, taking: 25, tables: [notices] } } } });
+  const row = within(await screen.findByRole("table", { name: "六组信息" })).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
+  for (const said of ["本轮研究不用", "这张表留着", "187"]) expect(row).not.toContain(said);
+});
+
 test("a measure whose file is still being checked is neither counted nor called in", async () => {
   const [size] = INPUTS.items;
   open({ inputs: { ...INPUTS, items: [{ ...size, now: "verifying" }] } });

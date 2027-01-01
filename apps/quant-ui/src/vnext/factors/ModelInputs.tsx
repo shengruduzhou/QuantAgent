@@ -177,7 +177,7 @@ function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (co
     <>
       {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, newer, passedItems, proofDays, proofFactors, sameBuild, aside, unmet }) => {
         // The notice items are out for this round: the table is kept, and two sentences say why.
-        const dropped_ = id === "notices" && noticeOut > 0;
+        const dropped_ = id === "notices" && state === "noticesFail" && noticeOut > 0;   // only a table whose checks really failed
         const chip = dropped_ ? UNUSED : STATES[state];
         return (
         <div key={id} className="model-table">
