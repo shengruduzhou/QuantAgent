@@ -75,7 +75,7 @@ def main_checkout(repo: Path) -> Path:
 FLOWS = main_checkout(REPO) / "runtime/data/u0/flows"
 #: what is stored since the study; evening and margin measure by it and never write to it
 PRESENT = FLOWS / "_raw_present"
-CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
+CALENDAR = FLOWS.parent / "pit/trading_calendar.parquet"
 #: sessions drawn at random whose rows are compared with the exchange's own
 COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.

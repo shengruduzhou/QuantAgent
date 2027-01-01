@@ -388,7 +388,7 @@ def test_the_record_is_there_when_the_first_question_of_an_evening_is_asked(scri
     assert found and all(one == ["inputs"] for one in found)
 
 
-def test_the_lock_is_one_for_every_checkout_and_every_temporary_folder(tmp_path, monkeypatch):
+def test_lock_answers_and_calendar_are_one_for_every_checkout(tmp_path, monkeypatch):
     """Of the checkout that holds the data and of a worktree of it: both are beside the tables of the first."""
     main, tree = tmp_path / "main", tmp_path / "tree"
     (main / ".git/worktrees/tree").mkdir(parents=True)
@@ -403,9 +403,9 @@ def test_the_lock_is_one_for_every_checkout_and_every_temporary_folder(tmp_path,
         spec = importlib.util.spec_from_file_location("u0_flow_tables_somewhere", repo / "scripts/u0_flow_tables.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        places.add((module.HOST_LOCK, module.PRESENT))
+        places.add((module.HOST_LOCK, module.PRESENT, module.CALENDAR))
     flows = main / "runtime/data/u0/flows"
-    assert places == {(flows / ".datacenter-web.eastmoney.com.lock", flows / "_raw_present")}
+    assert places == {(flows / ".datacenter-web.eastmoney.com.lock", flows / "_raw_present", main / "runtime/data/u0/pit/trading_calendar.parquet")}
 
 
 def _notice(day, code="600519", **more):
