@@ -97,6 +97,7 @@ NO_GUARD_NEEDED = {
     "scripts/analysis/exp010_hysteresis_overlay.py": HARD_CAP,
     "scripts/analysis/exp011_book_churn.py": HARD_CAP,
     "scripts/analysis/regime_weight_meta.py": HARD_CAP,
+    "scripts/audits/alpha_c37/scores37.py": "holds the four learners' scores against each other; reads no label and no return",
     "scripts/build_executable_labels_dataset.py": "writes labels, chooses nothing",
     "scripts/build_u0_full_universe_gold.py": "writes labels, chooses nothing",
     "scripts/compare_gold_panels.py": "counts the cells in which two panel versions differ, chooses nothing",
