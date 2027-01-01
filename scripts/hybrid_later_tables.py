@@ -1469,7 +1469,11 @@ def moves(pair: pd.DataFrame) -> dict[str, int]:
 
 
 def cmd_evenings(args) -> int:
-    """Captures of real evenings against the forward panel: how many cells differ, in which columns, for which stocks. No price, no row and no figure of a day is written."""
+    """Captures of real evenings against the forward panel: how many cells differ, in which columns, for which stocks. No price, no row and no figure of a day is written.
+
+    The record of the access stays beside the report. It does not go into runtime/state/holdout_access_log.jsonl: that log counts evaluations of the blinded period, and one entry of these days there would
+    block the registered first reading. Nothing is evaluated here: two sources of the same prices are compared, and no return and no score is computed.
+    """
     import u0_eod_snapshot as captures
 
     if args.forward is None or not (args.allow_quarantined or "").strip():

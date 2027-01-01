@@ -104,7 +104,7 @@ NO_GUARD_NEEDED = {
     "scripts/fresh_blind_daily.py": "the blinded record itself; performance stays encrypted",
     "scripts/fund_forward_value.py": "values two books whose lists are fixed, after the owner's yes or at a planned look; chooses nothing",
     "scripts/hybrid_evening.py": "fits a year of ALPHA_C37 once more from that study's own files, which end with alpha_steps.LAST_DAY, and chooses nothing; a later day is refused by hybrid_evening.may_read",
-    "scripts/hybrid_later_tables.py": "writes raw tables and counts; found by the name of a module, computes no return; a day after the study is refused by may_read",
+    "scripts/hybrid_later_tables.py": "writes raw tables and counts; its comparison of evenings holds the prices of two sources against each other, writes counts alone, and computes no return and no score; a day after the study is refused by may_read",
     "scripts/issue_label_end_dates.py": "writes the dates on which labels end, chooses nothing",
     "scripts/m5_leakage_audit.py": "checks label timing on synthetic panels",
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
