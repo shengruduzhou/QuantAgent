@@ -54,7 +54,7 @@ test("the model's inputs are read in English, with the definitions' own words an
 });
 
 test("the evening list takes the English of each pair and translates neither", async () => {
-  show(<EveningListView />, { "/factors/evening-list": evening({}, { state: "stopped", day: "2027-01-19", step: { zh: "取分钟线", en: "minute bars" } }), "/factors/model-result": RESULT });
+  show(<EveningListView />, { "/factors/evening-list": evening({}, { state: "stopped", day: "2027-01-19", step: { zh: "取分钟线", en: "minute bars" } }), "/factors/model-result": RESULT, "/register": REGISTER });
   expect(await screen.findByRole("heading", { name: "List of the evening of 2027-01-12" })).toBeInTheDocument();
   const page = document.body.textContent ?? "";
   for (const said of ["Minute bars incomplete.", "One notice is missing.", "Late trades are not counted.", "an error stopped the program at: minute bars.", "4 stocks, 2 of them new", "top 1%", "this is not an independent confirmation"]) expect(page).toContain(said);

@@ -4,7 +4,7 @@ import { useRegister, type ResearchQuestion } from "../../api/register";
 import type { ModelResult } from "../../api/types";
 import { t } from "../../i18n";
 import { formatPercent } from "../../utils/format";
-import { doNotQuoteAlone, moreOrLess, reached } from "../factors/judged";
+import { doNotQuoteAlone, goalLine, moreOrLess } from "../factors/judged";
 import { brokenLine, eveningLine, useEveningList } from "../factors/eveningState";
 import { MODEL, useModelResult } from "../factors/modelState";
 import { QUESTION } from "../runs/ResearchQuestions";
@@ -22,13 +22,12 @@ function waiting({ status, excess, expected }: ResearchQuestion): string {
 
 /** The published run: the goal first, then the excess after costs with its interval and years, then the largest fall. */
 function published(result: Extract<ModelResult, { state: "published" }>): string[] {
-  const goal = reached(result.conditions);
   const { excess, start, end, model } = result;
   return [
-    goal === null ? t("目标达没达到，记录里判不出来。") : goal ? t("目标达到。") : t("目标没有达到：{0} 项条件里有 {1} 项没有达到。", result.conditions.length, result.conditions.filter(({ passed }) => passed === false).length),
+    goalLine(result.conditions),
     start && end ? t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}），{3} 至 {4}。", moreOrLess(excess.point), points(excess.low), points(excess.high), start.slice(0, 7), end.slice(0, 7))
       : t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}），检验区间没有记录。", moreOrLess(excess.point), points(excess.low), points(excess.high)),
-    model.fall === null ? t("最大跌幅没有记录。") : t("最大跌幅 {0}。", formatPercent(model.fall)),
+    model.fall === null ? t("整段时间里的最大跌幅没有记录。") : t("整段时间里从高点到低点的最大跌幅 {0}。", formatPercent(model.fall)),
     doNotQuoteAlone(result) ?? "",
   ].filter(Boolean);
 }
@@ -38,10 +37,11 @@ function Evening(): JSX.Element | null {
   const answer = useEveningList();
   const data = answer.data?.data;
   if (!data) return answer.error ? <span>{t("读不到晚间名单。")}</span> : null;
+  const { line, notice } = eveningLine(data);
   return (
     <>
-      {data.list ? <span>{t("最近一份名单：{0}，{1} 只。", data.list.day, data.list.rows.length)}</span> : null}
-      <span>{brokenLine(data.broken) ?? eveningLine(data).line}</span>
+      {data.list && !notice.length ? <span>{t("最近一份名单：{0}，{1} 只。", data.list.day, data.list.rows.length)}</span> : null}
+      <span>{brokenLine(data.broken) ?? line}</span>
       <Link className="ops-link" to="/factors?view=list">{t("看晚间名单")}<ArrowRight size={12} aria-hidden="true" /></Link>
     </>
   );

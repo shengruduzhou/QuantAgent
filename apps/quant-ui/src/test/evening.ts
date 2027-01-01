@@ -14,7 +14,7 @@ const STATUS: EveningList["status"] = { state: "listed", day: "2027-01-12", list
 
 export function evening(over: Partial<EveningList> = {}, status: Partial<EveningList["status"]> = {}): EveningList {
   return {
-    state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], newest: { day: "2027-01-12", verdict: "list", holds: true }, calendar: "ok", nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
+    state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], void: [], voided: null, newest: { day: "2027-01-12", verdict: "list", holds: true }, calendar: "ok", nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
     list: {
       day: "2027-01-12", before: "2027-01-05", lastTraining: "2025-08-22", scored: 3000, rows: [0, 1, 2, 3].map((at) => stock(at)),
       said: [NO_ADVICE, pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],
@@ -23,7 +23,7 @@ export function evening(over: Partial<EveningList> = {}, status: Partial<Evening
   };
 }
 
-export const NOTHING: Partial<EveningList> = { state: "none", days: [], newest: null, list: null };
+export const NOTHING: Partial<EveningList> = { state: "none", days: [], void: [], voided: null, newest: null, list: null };
 
 export const CONTRIBUTIONS: Contribution[] = [
   { learner: "ridge", groupId: "company", contribution: 0.0123 }, { learner: "trees", groupId: "company", contribution: -0.004 }, { learner: "small", groupId: "market", contribution: 0.5 },

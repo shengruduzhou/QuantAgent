@@ -3,8 +3,15 @@ import { useApi } from "../../hooks/useApi";
 import { gap, language, t } from "../../i18n";
 import { beijingTime } from "../../utils/format";
 
+/** A refusal may name thousands of stocks: past twenty codes in a row, the first twenty and how many there are. */
+const CODES = /\d{6}(?:\.[A-Z]{2})?(?:(?:[、，,;]\s*|\s+)\d{6}(?:\.[A-Z]{2})?){20,}/g;
+const shortened = (text: string): string => text.replace(CODES, (run) => {
+  const codes = run.match(/\d{6}(?:\.[A-Z]{2})?/g) ?? [];
+  return t("{0} 等 {1} 只", codes.slice(0, 20).join(t("、")), codes.length);
+});
+
 /** A sentence of the evening's files comes in both languages; the page picks one and translates neither. */
-export const said = (sentence: Sentence): string => sentence[language];
+export const said = (sentence: Sentence): string => shortened(sentence[language]);
 
 export const useEveningList = (day?: string) =>
   useApi<EveningList>(["evening-list", day ?? null], day ? `/factors/evening-list?day=${day}` : "/factors/evening-list", undefined, { refetchInterval: 60_000 });
@@ -15,35 +22,83 @@ export const brokenLine = (broken: EveningList["broken"]): string | null => (bro
     : broken === "hash" ? t("这一晚的文件和记录的指纹对不上，一行也不显示。")
       : t("这一晚的文件不是应有的样子，一行也不显示。"));
 
-/** What became of the evenings, in a few sentences, and the reasons that the program gave. Nothing beside broken records. */
-export function eveningLine({ state, broken, status, newest, days, nextListDay, calendar }: EveningList): { line: string; why: Sentence[] } {
-  if (state === "noResult") return { line: t("登记检验的结果现在没有发布、读不了或已作废，所以不显示任何名单。"), why: [] };
-  if (broken === "ledger") return { line: "", why: [] };
+/** The last evening of a list day that ended without a list, where nothing newer has one, and why. */
+function without({ newest, status, state, broken }: EveningList): { day: string; why: string[] } | null {
+  if (state === "noResult" || broken === "ledger") return null;
+  if (status.state === "noList" && status.listDay && status.day && status.day > (newest?.day ?? "")) return { day: status.day, why: status.why.map(said) };
+  return newest?.verdict === "kept" ? { day: newest.day, why: [t("在限制内排不出名单。")] } : null;
+}
+
+/** What has to be read before the list itself: a void evening, or an evening without one. ``below``: the list stands under these words,
+ * as on its own page, which gives every reason; elsewhere the first one is enough. */
+function noticeOf(data: EveningList, below: boolean): string[] {
+  const { voided, list, days } = data;
+  if (data.state === "noResult" || data.broken === "ledger") return [];
+  if (voided) {
+    return [t("{0} 的名单已作废：同一份输入再算一遍，结果不同。", voided.day), t("原因：{0}", said(voided.why)),
+      list ? (below ? t("下面是 {0} 的旧名单。", list.day) : t("最近一份没有作废的是 {0} 的名单。", list.day)) : t("没有别的名单可看。")];
+  }
+  const missed = without(data);
+  if (!missed) return [];
+  return [
+    !days.length ? t("{0} 晚上没有生成名单，现在还没有名单。", missed.day)
+      : below && list ? t("{0} 晚上没有生成名单，下面是 {1} 的旧名单。", missed.day, list.day) : t("{0} 晚上没有生成名单，最近一份是 {1} 的旧名单。", missed.day, days[0]),
+    missed.why.length ? t("原因：{0}", (below ? missed.why : missed.why.slice(0, 1)).join(gap)) : "",
+  ].filter(Boolean);
+}
+
+export interface EveningWords {
+  /** A void evening, or one without a list. */
+  notice: string[];
+  /** What the command is doing, or what is wrong with what it left. */
+  now: string;
+  /** When the next list comes; empty where another sentence already names it. */
+  coming: string;
+  /** All of it in one line, as the start page says it. */
+  line: string;
+  /** The sentences the program gave beside a state that is not a finished evening, and beside a finished one. */
+  why: string[];
+  also: string[];
+}
+
+/** What became of the evenings, in a few sentences, and what the program said. Nothing beside broken records. */
+export function eveningLine(data: EveningList, below = false): EveningWords {
+  const { state, broken, status, newest, days, nextListDay, calendar, voided, list } = data;
+  const nothing = { notice: [], now: "", coming: "", line: "", why: [], also: [] };
+  if (state === "noResult") {
+    const line = t("登记检验的结果现在没有发布、读不了或已作废，所以不显示任何名单。");
+    return { ...nothing, now: line, line };
+  }
+  if (broken === "ledger") return nothing;
   const day = status.day ?? "";
   const listed = days.length > 0;
+  const made = days.includes(day);
   const step = status.step ? said(status.step) : null;
   const next = nextListDay ?? "";
+  const notice = noticeOf(data, below);
+  const holds = newest && !newest.holds ? t("{0} 晚上的文件和记录对不上。", newest.day) : "";
+  const ofVoid = voided?.day === day;
   /** On a session that is no list day the command only gathers that day's data, which the next list stands on. */
   const gathering = !status.listDay && nextListDay !== null;
-  const kept = newest?.verdict !== "kept" ? "" : listed
-    ? t("{0} 晚上在限制内排不出名单，沿用上一份。", newest.day) : t("{0} 晚上在限制内排不出名单，现在还没有名单。", newest.day);
-  const holds = newest && !newest.holds ? t("{0} 晚上的文件和记录对不上。", newest.day) : "";
-  const now = ((): string => {
+  const now = ofVoid ? "" : ((): string => {
     switch (status.state) {
       case "collecting":
+        if (made) return step ? t("{0} 晚上的名单已生成，正在再算一遍核对；现在这一步：{1}。", day, step) : t("{0} 晚上的名单已生成，正在再算一遍核对。", day);
         if (status.listDay) return t("{0} 晚上的名单正在做：在取数据、算模型要的指标。", day);
         return gathering ? t("{0} 的数据正在收集；下一份名单在 {1} 晚上生成。", day, next) : t("{0} 的数据正在收集。", day);
       case "refused":
+        if (made) return t("{0} 晚上的名单已生成，还没有核对完。", day);
         if (status.listDay) return status.nextTry ? t("{0} 晚上暂时不能打分，{1}再试一次。", day, beijingTime(status.nextTry)) : t("{0} 晚上暂时不能打分。", day);
         return status.nextTry ? t("{0} 的数据暂时还不能用，{1}再试一次。", day, beijingTime(status.nextTry)) : t("{0} 的数据暂时还不能用。", day);
       case "noList":
-        if (status.listDay) return listed ? t("{0} 晚上结束时没有名单，沿用上一份。", day) : t("{0} 晚上结束时没有名单，现在还没有名单。", day);
+        if (status.listDay) return "";
         return gathering ? t("{0} 的数据没有取全；这一天本来不出名单。这天的数据如果再也取不到，{1} 的名单可能出不来。", day, next) : t("{0} 的数据没有取全。", day);
       case "stopped": {
         if (status.listDay) return step ? t("{0} 晚上程序出错停了，停在：{1}。", day, step) : t("{0} 晚上程序出错停了。", day);
         const where = step ? t("收集 {0} 的数据时程序出错停了，停在：{1}。", day, step) : t("收集 {0} 的数据时程序出错停了。", day);
         return gathering ? `${where}${gap}${t("这天的数据如果补不上，{0} 的名单可能出不来。", next)}` : where;
       }
+      case "halted": return t("程序已经停下（{0} 那一晚），最后一次报告在 {1}；再运行同一条命令即可继续。", day, status.at ? beijingTime(status.at) : "");
       case "torn": return t("运行状态的记录读不了，现在在做什么不知道。");
       case "stale": return t("运行状态的记录是旧的（写于 {0}），之后做了什么不知道。", status.at ? beijingTime(status.at) : "");
       case "missing": return newest ? t("没有运行状态的记录。") : "";
@@ -51,15 +106,21 @@ export function eveningLine({ state, broken, status, newest, days, nextListDay, 
     }
   })();
   // A sentence about an evening's making, or one that already names the next list, needs no second one.
-  const named = (status.state === "collecting" || status.state === "refused") && status.listDay
-    || gathering && ["collecting", "noList", "stopped"].includes(status.state);
-  const noneSaid = !listed && (kept !== "" || status.state === "noList" && status.listDay);
+  const named = !made && (["collecting", "refused", "halted"].includes(status.state) && status.listDay
+    || gathering && ["collecting", "noList", "stopped"].includes(status.state));
+  const noneSaid = !listed && (notice.length > 0 || status.state === "noList" && status.listDay);
   const coming = named ? "" : calendar === "unreadable" ? t("交易日历读不了，下一份名单是哪天不知道。")
     : calendar === "ends" ? t("交易日历到这里就结束了，之后没有名单日。")
       : listed ? t("下一份名单在 {0} 晚上生成。", next)
         : noneSaid ? t("第一份名单最早在 {0} 晚上生成。", next) : t("还没有名单。第一份最早在 {0} 晚上生成。", next);
+  const finished = status.state === "listed" || status.state === "kept";
+  // what the list already says of itself is not said again
+  const already = new Set([...(list?.marks ?? []), ...(list?.told ?? []), ...(list?.said ?? [])].map((one) => one.zh));
+  const given = ofVoid || (status.state === "noList" && status.listDay) ? [] : status.why;
   return {
-    line: [kept, holds, now, coming].filter(Boolean).join(gap),
-    why: ["refused", "noList", "stopped"].includes(status.state) ? status.why : [],
+    notice, now: [holds, now].filter(Boolean).join(gap), coming,
+    line: [...notice, holds, now, coming].filter(Boolean).join(gap),
+    why: finished ? [] : given.map(said),
+    also: finished && (day === list?.day || day === newest?.day) ? given.filter((one) => !already.has(one.zh)).map(said) : [],
   };
 }

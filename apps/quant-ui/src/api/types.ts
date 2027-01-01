@@ -997,7 +997,7 @@ export interface ListedStock {
   isNew: boolean;
 }
 
-export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "missing" | "torn" | "stale";
+export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "halted" | "missing" | "torn" | "stale";
 
 export interface EveningList {
   /** noResult: the registered test has no published result to show a list under, so the server sends nothing of any evening. */
@@ -1005,8 +1005,12 @@ export interface EveningList {
   broken: "ledger" | "hash" | "files" | null;
   /** The days that have a list, the newest first. */
   days: string[];
+  /** The days whose list is void, the newest first: not one stock of them is sent. */
+  void: string[];
+  /** The void day that was asked for, or is the newest: `list` is then the last one before it that is not void. */
+  voided: { day: string; why: Sentence } | null;
   /** holds: the files of that evening are those its record names. */
-  newest: { day: string; verdict: "list" | "kept"; holds: boolean } | null;
+  newest: { day: string; verdict: "list" | "kept" | "void"; holds: boolean } | null;
   list: null | {
     day: string;
     before: string | null;
