@@ -44,7 +44,7 @@ function Verdict(): JSX.Element {
   const answer = useModelResult();
   const register = useRegister();
   const result = answer.data?.data;
-  const limits = register.data?.data.questions?.find(({ id }) => id === MODEL)?.limits;
+  const limits = register.data?.data?.questions?.find(({ id }) => id === MODEL)?.limits;
   const unmet = result?.state === "published" && result.verdict === "EFFECTIVE" ? result.conditions.filter(({ passed }) => passed !== true) : [];
   const span = result?.state === "published" && result.start && result.end ? t("登记检验的结论（检验区间 {0} 至 {1}）", result.start, result.end) : t("登记检验的结论");
   return (

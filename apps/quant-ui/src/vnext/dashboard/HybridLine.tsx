@@ -36,7 +36,7 @@ function published(result: Extract<ModelResult, { state: "published" }>): string
 function Evening(): JSX.Element | null {
   const answer = useEveningList();
   const data = answer.data?.data;
-  if (!data) return answer.error ? <span>{t("读不到晚间名单。")}</span> : null;
+  if (!data?.status) return answer.error ? <span>{t("读不到晚间名单。")}</span> : null;
   const { line, notice } = eveningLine(data);
   return (
     <>
