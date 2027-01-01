@@ -1047,7 +1047,12 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             "number of shares still unknown": sorted(folder.said["shares"]["still different"]),
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
     print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
-    return 4 if manifest["the evening's program refuses"] or manifest["behind"] or manifest["not read completely"] or manifest["too late for a list of its own"] else 0
+    return exit_code(manifest)
+
+
+def exit_code(manifest: dict) -> int:
+    """4 for an evening from which no list can be made as it is, or not a whole one."""
+    return 4 if any(manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own")) else 0
 
 
 def suspect(frame: pd.DataFrame) -> list[str]:

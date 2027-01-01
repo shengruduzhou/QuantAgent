@@ -524,6 +524,12 @@ def test_an_evening_made_days_later_is_marked(world):
         assert json.loads((world.out / name / "manifest.json").read_text())["too late for a list of its own"] == marked
 
 
+@pytest.mark.parametrize("what, said", [("the evening's program refuses", "x"), ("behind", {"margin": "x"}), ("not read completely", {"shares": "x"}), ("too late for a list of its own", "asked at x")])
+def test_an_evening_that_lacks_something_ends_with_four(what, said):
+    whole = {"the evening's program refuses": None, "behind": {}, "not read completely": {}, "too late for a list of its own": None}
+    assert program.exit_code(whole) == 0 and program.exit_code(whole | {what: said}) == 4
+
+
 def test_what_the_capture_doubts_is_named(world):
     place = capture(world.out / "c", FIRST, EVENINGS[FIRST])
     for file, name in (("daily_bars.parquet", OPEN), ("security_evidence.parquet", HALT)):
@@ -1075,6 +1081,20 @@ def test_a_stock_whose_later_page_is_not_used_goes_on_as_unresolved(world):
     assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, found, SECOND, THIRD)["the vendor had no step for an ex-day"] == [CHAIN]
 
 
+def test_a_base_hands_on_the_stocks_whose_later_page_is_not_used(world, monkeypatch):
+    def prices(folder, src, to):
+        folder.add("panel", panel_rows([FIRST, SECOND]), to)
+        folder.add("adjust_factors", None, to, not_joined={CHAIN: "the newer page has no level at the join"})
+        return FIRST
+
+    monkeypatch.setattr(program, "base_prices", prices)
+    for name in ("base_histories", "base_rests", "base_turnovers", "base_master"):
+        monkeypatch.setattr(program, name, lambda folder, *a: None)
+    monkeypatch.setattr(program, "finish", lambda folder, out, to, kind, **said: {"the evening's program refuses": None, "behind": {}, "seconds": 0, "peak memory in MB": 0})
+    program.cmd_base(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date()), out=world.out / "base", forward=world.out))
+    assert ex_days(world.out / "base")["treated"].to_dict() == {CHAIN: "unresolved"}
+
+
 def add_bars(folder) -> program.Folder:
     bars = pd.read_parquet(folder.raw.path("bars"))
     folder.add("bars", pd.concat([bars[bars["trade_date"] > END], bars.iloc[:1].assign(symbol=NEW, trade_date=SECOND)]), SECOND)
@@ -1225,6 +1245,8 @@ def test_a_handshake_that_fails_is_tried_again_only_where_that_is_known(monkeypa
     for handshakes, questions in ((2, 2), (program.HANDSHAKES, 8)):
         site.urls.clear()
         assert not program.Careful({}, handshakes=handshakes).get("https://host.invalid/a").ok and len(site.urls) == questions
+    site.turns, site.urls = [500], []
+    assert not program.Careful({}, handshakes=program.HANDSHAKES).get("https://host.invalid/a").ok and len(site.urls) == 2                 # any other failure ends the host there too
 
 
 def test_the_network_counts_its_questions_and_names_a_page_that_was_not_read(monkeypatch):
