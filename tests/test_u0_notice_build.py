@@ -366,3 +366,37 @@ def test_the_title_sheets_keep_the_rules_answers_apart(tmp_path):
     assert len(pd.read_csv(tmp_path / "titles_v_key/answers.csv")) == len(sheet)
     with pytest.raises(SystemExit, match="refusing"):
         build.cmd_titles(args)
+
+
+def test_compare_judges_the_carried_draw_by_all_downloaded_months(tmp_path, monkeypatch):
+    import argparse
+
+    build = builder()
+    monkeypatch.setattr(build, "code_state", lambda: {"commit": "x"})
+    monkeypatch.setattr(build, "check_tables", lambda *a: None)
+    monkeypatch.setattr(build.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
+    monkeypatch.setattr(build.notice_gap, "read_pairs", lambda path: {})
+    monkeypatch.setattr(build.notice_gap, "compare_tables",
+                        lambda *a: {"same_but_for_the_listed_rows": True, "added_rows": 0})
+    drawn_from, held = {("sz", "201901")}, {("sz", "201812"), ("sz", "201901")}
+    monkeypatch.setattr(build, "vendor_inputs", lambda root, tag, exclude: (tag, drawn_from, held, {}))
+    given = {}
+
+    def carry(result, store, old, new, downloaded, scope):
+        given.update(old=old, new=new, downloaded=downloaded)
+        return {"status": "FAIL"}
+
+    monkeypatch.setattr(build.notice_gap, "carry_vendor", carry)
+    for tag in ("v2", "v3"):
+        (tmp_path / tag).mkdir()
+        (tmp_path / tag / "notices.manifest.json").write_text(json.dumps(
+            {"content_sha256": tag, "classes_sha256": "c", "commit": "x"}))
+        (tmp_path / tag / "relation.parquet").write_bytes(b"same")
+    (tmp_path / "v2/vendor_check.json").write_text(json.dumps(
+        {"table_sha256": "v2", "status": "PASS", "exclude_tags": []}))
+    (tmp_path / "v3/gates.json").write_text(json.dumps({"gates": {}}))
+    monkeypatch.setattr(build.ni, "file_sha256",
+                        lambda path: path.parent.name if path.name == "notices.parquet" else "s")
+    build.cmd_compare(argparse.Namespace(root=tmp_path, old="v2", tag="v3", gap=tmp_path / "pairs.csv",
+                                         exclude_tag=[], scope=REPO / "configs/notice_vendor_scope.json"))
+    assert given == {"old": "v2", "new": "v3", "downloaded": held}
