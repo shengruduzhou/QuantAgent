@@ -166,6 +166,15 @@
       "source": "docs/research/preregistrations/FUND_F33_preregistration.md"
     },
     {
+      "id": "hybrid-look-back",
+      "asked": "2027-01-02",
+      "question": "混合模型可不可以读 2025 年 9 月以后的行情，只用来算当天的指标？",
+      "why": "要给今天的股票排名，程序必须先读近期的股价、成交和财报。照我们自己的规矩，2025 年 9 月以后的数据是锁着的，其中 2026 年 5 月 19 日起的留给最后检验。",
+      "answered": "2027-01-02",
+      "answer": "可以，只用来算指标。不算任何股票后来涨了还是跌了，不用来改模型，每次读取都留下记录。",
+      "source": "docs/research/preregistrations/ALPHA_F37_preregistration.md"
+    },
+    {
       "id": "delisting-period",
       "asked": "2026-12-23",
       "question": "盲测的策略是否跳过退市整理期的股票？",
