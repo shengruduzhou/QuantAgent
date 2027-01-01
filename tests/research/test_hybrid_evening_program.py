@@ -26,13 +26,16 @@ from tests.data.test_panel_build import store  # noqa: E402, F401
 from tests.factors import test_company_items as companies  # noqa: E402
 from tests.factors import test_published_items as measures  # noqa: E402
 from tests.factors.test_library_cuts import data, ready  # noqa: E402, F401
+from tests.research import hybrid_cut  # noqa: E402
 from tests.research import hybrid_world as world  # noqa: E402
 from tests.test_label_end_dates import register_inputs  # noqa: E402
 from tests.research.test_alpha_c37_runner import built, small  # noqa: E402, F401
+from tests.research import test_hybrid_evening_more as later  # noqa: E402
 
 company_world, measure_files, measure_world, measures_built = companies.world, measures.files, measures.world, measures.built
 keep_json, hash_file = program.first.keep_json, program.hash_file
 NOBODY = {"decision": None}
+NOBODY_LACKS = {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
 
 
 @pytest.fixture(autouse=True)
@@ -137,10 +140,11 @@ def _keep(s, out, *more):
 def evening_of(study, monkeypatch):
     """A day of the small study as its builders would leave it, and what the commands read beside it. The year's model is not fitted: the columns come from the study."""
     s = study
+    s.without_a_bar = program.evening.without_a_bar
     store = s.store = model.Plain(s.first / "store", s.study / "store")
     whole, at = world.sources(store), store.windows[2019].test[0] + 60
     day, work, table = store.sessions[at], s.tmp / "day.unfinished", world.tables(store, at)
-    work.mkdir()
+    program.work_folder(work)
     world.values(store, at, work / "library.parquet")
     for name, group in (("company", program.inputs.COMPANY), ("published", program.inputs.PUBLISHED)):
         x = pd.DataFrame({"symbol": store.symbols, **{n: v[:, -1] for n, v in table.values[group].items()}, **({program.QUARTER: table.quarter[:, -1]} if name == "company" else {})})
@@ -157,7 +161,7 @@ def evening_of(study, monkeypatch):
     store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
     for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
-                                (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
+                                (program.evening, "without_a_bar", lambda raw, d: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
     s.reference = s.tmp / "reference.json"
     some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
@@ -306,7 +310,7 @@ def test_a_changed_file_of_the_fitting_code_must_be_named_and_is_written_down(st
 
 
 def test_a_later_day_is_refused_by_every_way_in(study, capsys):
-    for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+    for command in (["inputs", "--day", "2025-09-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp / "parts")]):
         with pytest.raises(SystemExit, match="REFUSED.*has not decided"):
             program.main(command)
     assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
@@ -314,11 +318,11 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
 
 def test_a_day_after_the_last_of_the_decision_is_refused_by_every_way_in(study, nobody_has_decided):
     keep_json(nobody_has_decided, {"decision": "yes", "decided_by": "the owner", "decided_on": "2026-01-01", "up_to": "2026-05-29"})
-    for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp)]):
+    for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp / "parts")]):
         with pytest.raises(SystemExit, match="REFUSED.*2026-06-01 lies after 2026-05-29, the last day of the owner's decision"):
             program.main(command)
     with pytest.raises(SystemExit, match="REFUSED.*nobody names what goes on with"):                                # the last day itself is allowed, and then the tables are asked for
-        program.main(["part", "--name", "library", "--day", "2026-05-29", "--out", str(study.tmp)])
+        program.main(["part", "--name", "library", "--day", "2026-05-29", "--out", str(study.tmp / "parts")])
 
 
 def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, monkeypatch):
@@ -378,7 +382,7 @@ def list_of(evening_of, monkeypatch):
     np.savez(s.out / "inputs.npz", **day)
     said = program.read_json(s.out / "manifest.json")
     assert said["newest session of the later tables"] is None
-    _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")}, **{"newest session of the later tables": s.day})
+    _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")}, **{"newest session of the later tables": s.day, "made at": f"{s.day}T13:50:00+00:00"})
     at = s.store.sessions.get_loc(pd.Timestamp(s.day))
     real, s.names = program.lists.the_list, 30
     monkeypatch.setattr(program.lists, "the_list", lambda day, table, held: real(day, table, held, names=s.names))
@@ -388,7 +392,14 @@ def list_of(evening_of, monkeypatch):
     s.doc = s.tmp / "rules.md"
     s.doc.write_text("## 12. 修订记录\n- 另一条\n- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 又一条\n- 某日，**四条规则的补充（二）**。\n  （1）三\n- 某日，**四条规则的补充（三）**。\n\n  （1）四\n\n- 某日，**最后的预演**\n  照补充（二）第（2）条\n\n## 13. 出处\n- **四条规则的补充**\n", encoding="utf-8")
     monkeypatch.setattr(program, "DOC", s.doc)
-    s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "book"
+    monkeypatch.setattr(program, "REFERENCE", s.reference)
+    s.asked = []
+    monkeypatch.setattr(program, "committed", lambda *paths: s.asked.append(paths))
+    monkeypatch.setattr(program, "MODEL", s.tmp / "model.json")
+    monkeypatch.setattr(program.lists, "RUNTIME", s.tmp / "runtime")
+    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+    s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "runtime/paper/hybrid_evening"
+    s.first_evening = lambda: {"reference figures": hash_file(s.reference), "text of the rules": program.hashlib.sha256(program.rules_text().encode()).hexdigest(), "model": hash_file(s.tmp / "kept/manifest.json")}
     s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
     return s
 
@@ -406,6 +417,9 @@ def test_the_list_of_a_signal_day(list_of):
     (line,) = program.lists.Book(s.book).entries()
     assert line["metrics"]["sha256"] == {p.name: hash_file(p) for p in folder.iterdir()} and line["window"] == {"signal": s.day} and len(scores) == about_universe(s)
     assert about["reference figures"] == hash_file(s.reference) == line["metrics"]["reference figures"] and about["text of the rules"] == line["metrics"]["text of the rules"] == program.hashlib.sha256(program.rules_text().encode()).hexdigest()
+    between = int(((s.store.sessions > learnt) & (s.store.sessions <= s.day)).sum())
+    assert 0 < between < s.store.sessions.get_loc(pd.Timestamp(s.day)) and f" {between} " in about["to be said"][1]["zh"] and f" {between} " in about["to be said"][1]["en"]
+    assert s.asked == [(program.DECISION, program.MODEL, program.REFERENCE, program.DOC)] and about["model"] == line["metrics"]["model"] == hash_file(s.tmp / "kept/manifest.json")
     assert program.rules_text() == "- 某日，**给某一个晚上打分的四条规则**。\n  （1）一\n- 某日，**四条规则的补充**。\n  （1）二\n- 某日，**四条规则的补充（二）**。\n  （1）三\n- 某日，**四条规则的补充（三）**。\n\n  （1）四"
 
 
@@ -434,7 +448,7 @@ def _tries(s) -> list:
 
 
 def test_an_evening_with_a_list_is_computed_again_and_gives_every_bit(list_of, monkeypatch, capsys):
-    """Rule (4): the same inputs as often as one likes, and nothing is written but the try; other inputs never; and if the same gave something else, that stops it."""
+    """Rule (4): the same inputs as often as one likes, and nothing is written but the try; other inputs never."""
     s = list_of
     s.list()
     folder = s.book / "lists" / s.day
@@ -443,23 +457,99 @@ def test_an_evening_with_a_list_is_computed_again_and_gives_every_bit(list_of, m
     s.list()
     assert "every bit as it was written" in capsys.readouterr().out and {p.name: hash_file(p) for p in folder.iterdir()} == was and len(program.lists.Book(s.book).entries()) == 1
     program.main(["ask", "--inputs", str(s.out), "--book", str(s.book)])
-    assert _tries(s) == [("list", "MAY BE SCORED"), ("list", "SCORED"), ("list", "MAY BE SCORED"), ("ask", "MAY BE SCORED")]
+    assert _tries(s) == [("list", "MAY BE SCORED"), ("list", "SCORED"), ("list", "MAY BE SCORED"), ("list", "THE SAME AGAIN"), ("ask", "MAY BE SCORED")]
+    (same,) = [e for e in program.lists.Book(s.book).tries(pd.Timestamp(s.day)) if e["verdict"] == "THE SAME AGAIN"]
+    assert same["metrics"] == {"sha256": {name: digest for name, digest in was.items() if name != "list.json"}, "inputs": hash_file(s.out / "inputs.npz"), "model": hash_file(s.tmp / "kept/manifest.json")}
     assert sorted(p.name for p in s.book.iterdir() if p.is_dir()) == ["lists"]                                       # what was made for the comparison is gone
-    score = program.evening.score
-    with monkeypatch.context() as patch:
-        patch.setattr(program.evening, "score", lambda *a: ((got := score(*a))[0].assign(score=got[0]["score"] + 1e-9), got[1]))
-        with pytest.raises(SystemExit, match="the same inputs gave other scores than the first time"):
-            s.list()
-    with monkeypatch.context() as patch:
-        patch.setattr(program.lists, "the_list", lambda day, table, held, was=program.lists.the_list: was(day, table, held).iloc[::-1])
-        with pytest.raises(SystemExit, match="the same inputs gave another one"):
-            s.list()
     with np.load(s.out / "inputs.npz") as stored:
         _inputs(s, beta=stored["beta"] * 1.01)
     for command in (["ask"], ["score", "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "scored"), "--device", "cpu"], ["list", "--model", str(s.tmp / "kept"), "--device", "cpu"]):
         with pytest.raises(SystemExit, match="has been scored with other inputs"):
             program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
     assert {p.name: hash_file(p) for p in folder.iterdir()} == was and not (s.tmp / "scored").exists()
+
+
+def _other_scores(patch):
+    """The last bit of one number of the second computation is another one."""
+    def score(*a, real=program.evening.score):
+        table, parts = real(*a)
+        first_ = table["score"].to_numpy().copy()
+        first_[0] = np.nextafter(first_[0], 9)
+        return table.assign(score=first_), parts
+
+    patch.setattr(program.evening, "score", score)
+
+
+def _another_list(patch):
+    patch.setattr(program.lists, "the_list", lambda day, table, held, real=program.lists.the_list: real(day, table, held).iloc[::-1])
+
+
+def _no_list(patch):
+    patch.setattr(program.lists, "the_list", lambda *a: (_ for _ in ()).throw(program.lists.NoList("none")))
+
+
+@pytest.mark.parametrize(("change", "differ", "first_"), [(_other_scores, ["scores.parquet"], "LIST"), (_another_list, ["list.parquet"], "LIST"), (_no_list, ["list.parquet"], "LIST"), (_other_scores, ["scores.parquet"], "NO LIST WITHIN THE LIMITS")])
+def test_a_second_computation_with_another_result_makes_the_evening_void(list_of, monkeypatch, change, differ, first_):
+    """Rule (1): not the same means void. The files of the first stay, one line behind the list's says so, nothing takes it back, and the next list goes on from the one before."""
+    s, say = list_of, list_of.tmp / "say.json"
+    with monkeypatch.context() as patch:
+        if first_ != "LIST":
+            _no_list(patch)
+            with pytest.raises(SystemExit) as ended:
+                s.list()
+            assert ended.value.code == 7
+        else:
+            s.list()
+        folder = s.book / "lists" / s.day
+        was = {p.name: hash_file(p) for p in folder.iterdir()}
+        change(patch)
+        with pytest.raises(SystemExit, match="gave another result .*is void") as ended:
+            program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu", "--say", str(say)])
+    book = program.lists.Book(s.book)
+    made, void = book.entries()
+    told = void["metrics"]
+    assert ended.value.code == 8 and [made["verdict"], void["verdict"]] == [first_, "VOID"] and void["window"] == made["window"] == {"signal": s.day} and void["previous_hash"]
+    assert set(told) == {"sha256", "again", "which differ", "why", "inputs", "model"} and told["sha256"] == was == {p.name: hash_file(p) for p in folder.iterdir()} and told["which differ"] == differ
+    assert {name for name in {*was, *told["again"]} - {"list.json"} if told["again"].get(name) != was.get(name)} >= set(differ) and told["again"]["contributions.parquet"] == was["contributions.parquet"]
+    assert set(told["why"]) == {"zh", "en"} and "同一份输入" in told["why"]["zh"] and program.read_json(say)["against"] == [told["why"]] and told["inputs"] == hash_file(s.out / "inputs.npz")
+    assert book.of(pd.Timestamp(s.day))["verdict"] == "VOID" and book.last(s.store.sessions[s.store.sessions > s.day][4]) == (None, [])
+    assert _tries(s)[-1] == ("list", "REFUSED") and not list(s.book.glob(".again*"))
+    for command in (["list", "--model", str(s.tmp / "kept"), "--device", "cpu"], ["score", "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "scored"), "--device", "cpu"], ["ask"]):           # a third time, and the first result again
+        with pytest.raises(SystemExit, match="is void: the same inputs, computed once more, had given another result") as ended:
+            program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
+        assert ended.value.code == 8
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == [first_, "VOID"] and was == {p.name: hash_file(p) for p in folder.iterdir()} and "THE SAME AGAIN" not in [v for _, v in _tries(s)]
+
+
+def test_an_evening_that_was_only_scored_can_be_void_too(list_of, monkeypatch):
+    """There is no line of a list behind which it could stand; then it stands among the tries, and the evening gets no list."""
+    s = list_of
+    score = lambda out: program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--out", str(s.tmp / out), "--device", "cpu"])  # noqa: E731
+    score("one")
+    with monkeypatch.context() as patch:
+        _other_scores(patch)
+        with pytest.raises(SystemExit, match="gave another result .*is void"):
+            score("two")
+    (void,) = [e for e in program.lists.Book(s.book).tries(pd.Timestamp(s.day)) if e["verdict"] == "VOID"]
+    assert set(void["metrics"]) == {"sha256", "again", "which differ", "why", "inputs", "model"} and void["metrics"]["which differ"] == ["scores.parquet"] and not (s.tmp / "two").exists()
+    with pytest.raises(SystemExit, match="is void") as ended:
+        s.list()
+    assert ended.value.code == 8 and program.lists.Book(s.book).entries() == [] and program.lists.Book(s.book).of(pd.Timestamp(s.day)) is None
+
+
+def test_a_run_that_is_stopped_after_the_line_void_leaves_the_evening_void(list_of, monkeypatch):
+    """Killed before it could say so: the line is there, and the next run reads it."""
+    s = list_of
+    s.list()
+    with monkeypatch.context() as patch:
+        _other_scores(patch)
+        patch.setattr(program, "turned_down", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            s.list()
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST", "VOID"] and _tries(s)[-1] == ("list", "MAY BE SCORED")
+    with pytest.raises(SystemExit, match="is void") as ended:
+        s.list()
+    assert ended.value.code == 8 and _tries(s)[-1] == ("list", "REFUSED") and len(program.lists.Book(s.book).entries()) == 2
 
 
 def test_a_refused_evening_may_be_asked_again_with_more_data(list_of):
@@ -500,14 +590,14 @@ def test_an_evening_is_asked_in_its_own_hours_only(list_of, monkeypatch, now, wh
             continue
         with pytest.raises(SystemExit, match=why):
             program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
-    assert bool(_tries(s)) == (why is None)
+    assert [v for _, v in _tries(s)] == (["MAY BE SCORED", "MAY BE SCORED", "SCORED"] if why is None else ["REFUSED"] * 2)
 
 
 def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_of):
     s = list_of
     book = program.lists.Book(s.book)
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
-    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": "0" * 64})
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening() | {"reference figures": "0" * 64})
     with pytest.raises(SystemExit, match="are not those of the first list of this book"):
         s.list()
     for title in program.RULES:
@@ -516,7 +606,7 @@ def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_o
         with pytest.raises(SystemExit, match="does not hold the rules of an evening and their supplements once each"):
             s.list()
         s.doc.write_text(whole, encoding="utf-8")
-    assert _tries(s) == []
+    assert _tries(s) == [("list", "REFUSED")] * 5
 
 
 @pytest.mark.parametrize("more", ["\n- 某日，**四条规则的补充（四）**。\n  （1）五\n", "\n## 14. 又一节\n某日，四条规则的补充 (4) 见别处。\n", "\n- 某日，**四条规则的更正**。\n"])
@@ -526,7 +616,7 @@ def test_a_supplement_that_the_program_does_not_know_refuses_the_evening(list_of
     s.doc.write_text(whole + more, encoding="utf-8")
     with pytest.raises(SystemExit, match="REFUSED.*that this program does not know: .*四条规则的(补充（四）|补充 \\(4\\)|更正)"):
         s.list()
-    assert _tries(s) == []
+    assert _tries(s) == [("list", "REFUSED")]
 
 
 @pytest.mark.parametrize("after", ["", "\n- 某日，**别的事**。\n  照四条规则的补充（二）\n", "\n## 13. 出处\n- x\n", "\n一段话\n\n### 12.1 小节\n- y\n"])
@@ -593,7 +683,7 @@ def test_a_later_list_goes_on_from_the_last_and_names_the_days_without_one(list_
     book = program.lists.Book(s.book)
     work, held = book.new(pd.Timestamp(s.before[0])), list(s.store.symbols[::3])
     pd.DataFrame({"symbol": held}).to_parquet(work / "list.parquet")
-    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": hash_file(s.reference)})
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening())
     s.list()
     names, about = pd.read_parquet(s.book / "lists" / s.day / "list.parquet"), program.read_json(s.book / "lists" / s.day / "list.json")
     assert names["on_the_last_list"].tolist() == names["symbol"].isin(held).tolist() and names["on_the_last_list"].sum() > 10
@@ -604,7 +694,7 @@ def test_without_a_list_within_the_limits_the_last_one_stays(list_of):
     s = list_of
     book = program.lists.Book(s.book)
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
-    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", {"reference figures": hash_file(s.reference)})
+    book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening())
     s.names = 1000
     for _ in range(2):                                                       # computed again it ends in the same way
         with pytest.raises(SystemExit) as ended:
@@ -630,8 +720,9 @@ def test_an_evening_that_may_have_no_list_leaves_nothing_behind(list_of, monkeyp
         (s.tmp / "kept/trees.txt").write_text("x")
     with pytest.raises(SystemExit, match={"past": "lasts from 22:00 to 09:15", "older tables": "not the newest session", "no signal day": "no signal day", "rule 3": "rule 3 does not let", "model": "not those of its manifest"}[what]):
         s.list()
-    assert not (s.book / "lists").exists() and _tries(s) == ([("list", "REFUSED")] if what == "rule 3" else [])
-    assert what == "rule 3" or not s.book.exists() or not [p for p in s.book.rglob("*") if p.is_file()]
+    assert not (s.book / "lists").exists() and _tries(s) == [("list", "REFUSED")] and not list(s.book.glob(".again*"))
+    (line,) = program.lists.Book(s.book).tries(pd.Timestamp(s.day))
+    assert line["metrics"]["inputs"] == hash_file(s.out / "inputs.npz") and line["metrics"]["raw"] and not line["metrics"]["rule 3"]["score"]        # every refusal is written down, with its reason and what it was asked of
 
 
 def test_every_end_of_an_evening_has_its_own_code_and_a_pair_of_sentences(list_of, monkeypatch, capsys):
@@ -643,6 +734,8 @@ def test_every_end_of_an_evening_has_its_own_code_and_a_pair_of_sentences(list_o
 
     def end(*command, at=f"{s.day} 22:30"):
         monkeypatch.setattr(program, "now", lambda: pd.Timestamp(at, tz="Asia/Shanghai"))
+        for name in ("ledger.jsonl", "ledger.head.json"):                       # one evening after the other, and not one whose clock goes back
+            (s.book / name).unlink(missing_ok=True)
         say, code = s.tmp / f"say_{next(n)}.json", 0
         try:
             program.main([*command, "--say", str(say)])
@@ -698,9 +791,27 @@ def test_a_list_that_is_ready_after_the_evening_is_not_written(list_of, monkeypa
         return real(*a)
 
     monkeypatch.setattr(program.evening, "score", slowly)
-    with pytest.raises(SystemExit, match="lasts from 22:00 to 09:15") as ended:
+    with pytest.raises(SystemExit, match="was not ready before 09:15") as ended:
         s.list()
-    assert ended.value.code == 5 and not (s.book / "lists").exists() and program.lists.Book(s.book).entries() == []
+    assert ended.value.code == 5 and not (s.book / "lists").exists() and program.lists.Book(s.book).entries() == [] and _tries(s) == [("list", "MAY BE SCORED"), ("list", "REFUSED")]
+    monkeypatch.setattr(program.evening, "score", real)
+    scored = ["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--out", str(s.tmp / "scored"), "--device", "cpu"]
+    for command in (s.list, lambda: program.main(scored)):                       # the score was ready in time, and the clock strikes before the line about the list, or the score
+        monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:30", tz="Asia/Shanghai"))
+        (s.book / "ledger.jsonl").unlink()
+        (s.book / "ledger.head.json").unlink()
+        which, was = ((program.lists, "the_list"), program.lists.the_list) if command is s.list else ((program.evening, "score"), real)
+
+        def strikes(*a, was=was, **k):
+            monkeypatch.setattr(program, "now", lambda: pd.Timestamp(f"{later} 09:15", tz="Asia/Shanghai"))
+            return was(*a, **k)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(*which, strikes)
+            with pytest.raises(SystemExit, match="was not ready before 09:15") as ended:
+                command()
+        assert ended.value.code == 5 and program.lists.Book(s.book).entries() == [] and not [p for p in (s.book / "lists").glob("*")] and not (s.tmp / "scored").exists()
+        assert [verdict for _, verdict in _tries(s)] == ["MAY BE SCORED", *(["SCORED"] if command is s.list else []), "REFUSED"]
 
 
 def test_a_rehearsal_answers_at_any_hour_and_is_nothing_to_the_other_commands(list_of, monkeypatch, capsys):
@@ -794,7 +905,7 @@ def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study
     late = {"reports": pd.Timestamp("2027-01-31"), "holder_counts": when}
     assert program.may_lack(found, late, when) == {"reports": pytest.approx(february[:6].sum() / february.sum()), "holder_counts": 0.0} and february[:6].any()
     rows.iloc[1:].to_parquet(data / program.company.REPORTS[0], index=False)
-    with pytest.raises(SystemExit, match="are not those that the reference figures name"):
+    with pytest.raises(evening.Refused, match="are not those that the reference figures name"):
         program.may_lack(found, late, when)
 
 
@@ -829,11 +940,12 @@ def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evenin
     said = program.read_json(path)
     now = (work / "published.parquet").read_bytes()
 
-    def again(command, check):                                                                                      # the builder in its own process
+    def again(command):                                                                                             # the builder in its own process
         ran.append(command[command.index("--name") + 1])
         assert not path.exists()
         (work / "published.parquet").write_bytes(now)
         keep_json(path, said)
+        return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(program.subprocess, "run", again)
     if what == "values":
@@ -848,8 +960,8 @@ def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypat
     hashes = iter([{"a": "1"}, {"a": "2"}])
     monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes), ())})
     with pytest.raises(SystemExit, match="an input changed during the run"):
-        program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path)])
-    assert [p.name for p in tmp_path.iterdir()] == []
+        program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path / "day.unfinished")])
+    assert {p.name for p in (tmp_path / "day.unfinished").iterdir()} <= {program.OURS, ".company.lock"}
 
 
 def test_a_raw_file_that_changes_while_the_day_is_joined_leaves_no_day(evening_of, monkeypatch):
@@ -886,3 +998,252 @@ def test_the_formulas_come_from_the_file_that_the_study_pinned(tmp_path):
         program.formulas(tmp_path / "study", 2025, tmp_path / "first")
     keep_json(tmp_path / "study/sealed/found/2025.json", {"accepted by the first round": ["open"]})
     assert program.formulas(tmp_path / "study", 2025, None) == ["open"]
+
+
+# -- an evening after the study -----------------------------------------------------------------------------------
+
+@pytest.fixture
+def after(list_of, monkeypatch):
+    """Later tables in miniature, which reach the day of the small study; the three builders and the grids of a few stocks are made up, all the rest is the program's own."""
+    s = list_of
+    at = s.store.sessions.get_loc(pd.Timestamp(s.day))
+    s.days = s.store.sessions[at - 20:at + 5]
+    whole, s.more = later.miniature(s.tmp / "later/whole", s.days, s.store.sessions)
+    for name, value in (("DATA", whole.data), ("FLOWS", whole.flows), ("CALENDAR", whole.calendar)):
+        monkeypatch.setattr(program.first, name, value)
+    monkeypatch.setattr(program, "DAILY", s.tmp / "daily.parquet")
+    shutil.copyfile(whole.calendar, program.DAILY)
+    monkeypatch.setattr(program.evening, "Raw", lambda *a: program.tables.Raw(*a, end=s.days[10]))
+    monkeypatch.setattr(program.evening, "without_a_bar", s.without_a_bar)
+    keep_json(program.DECISION, later.AGREED)
+    builders = {name: (None, lambda raw, name=name: {"raw": name}, names) for name, names in (("library", ("panel",)), ("company", ("shares",)), ("published", ("dividends",)))}
+    monkeypatch.setattr(program, "PARTS", builders)
+    about = program.read_json(s.tmp / "kept/manifest.json")
+    keep_json(s.tmp / "kept/manifest.json", {**about, "inputs of the study": {**about["inputs of the study"], "raw": hash_file(program.runner.features()["raw"])}})
+    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+    s.evening = s.tmp / "evening"
+    monkeypatch.setattr(program, "utc_now_iso", lambda: f"{s.day}T14:20:00+00:00")
+
+    def prepare(day, more):
+        """The parts as the builders would leave them, for the tables that ``more`` names."""
+        hybrid_cut.write_more(s.tmp / "more.json", more)
+        work = s.evening.with_name("evening.unfinished")
+        shutil.rmtree(work, ignore_errors=True)
+        program.work_folder(work)
+        raw = program.raw_tables(pd.Timestamp(day), s.tmp / "more.json")
+        for name in builders:
+            shutil.copyfile(s.out / f"{name}.parquet", work / f"{name}.parquet")
+            keep_json(work / f"{name}.json", {"day": str(pd.Timestamp(day).date()), "sha256": hash_file(work / f"{name}.parquet"), "inputs": program.read_by(name, raw, pd.Timestamp(day)), "code": program.code_files()})
+        return work
+
+    s.prepare = prepare
+    s.inputs = lambda day=s.day, *more: program.main(["inputs", "--day", str(pd.Timestamp(day).date()), "--model", str(s.tmp / "kept"), "--more", str(s.tmp / "more.json"), "--book", str(s.book), "--out", str(s.evening), *more])
+    return s
+
+
+def _panel(s, more, change):
+    path = s.tmp / f"panel_{len(list(s.tmp.glob('panel_*')))}.parquet"
+    change(pd.read_parquet(more["panel"]["files"][0]["path"])).to_parquet(path, index=False)
+    more["panel"]["files"] = [{"path": str(path), "sha256": hash_file(path)}]
+
+
+def test_a_whole_run_for_a_day_after_the_study(after, capsys):
+    """A source that is behind, missing sessions, ex-days of all four kinds and readings that are some days old: each has its place in the manifest, and from there in the answer."""
+    s, more, days, names = after, json.loads(json.dumps(after.more)), after.days, later.NAMES
+    _panel(s, more, lambda f: f.assign(adjust_factor=f["adjust_factor"].where(~(f["symbol"].eq(names[1]) & (f["trade_date"] >= days[16])), 1.25), ca_basis=f["ca_basis"].where(~(f["symbol"].eq(names[1]) & (f["trade_date"] == days[16])), "corporate_action"),
+                                       buy_excluded=f["symbol"].eq(names[2])))
+    factors = pd.read_parquet(more["adjust_factors"]["files"][0]["path"])
+    pd.concat([factors, factors.tail(1).assign(symbol=names[1], effective_date=days[16], available_at=str(days[16].date()), hfq_factor=1.25)]).to_parquet(s.tmp / "factors.parquet", index=False)
+    more["adjust_factors"]["files"] = [{"path": str(s.tmp / "factors.parquet"), "sha256": hash_file(s.tmp / "factors.parquet")}]
+    more["ex_days"].update(hybrid_cut.ex_days(s.tmp / "ex.parquet", [(names[1], days[16], "stand-in", 1.25), (names[2], days[20], "unresolved"), (names[3], days[19], "known since")]))
+    more["margin"].update({"fetched up to": hybrid_cut.at(days[19] + pd.Timedelta(hours=8)), "checked whole": hybrid_cut.at(days[18] + pd.Timedelta(hours=8))})
+    more["unusual"]["missing sessions"] = [str(days[17].date())]
+    more["shares"]["still different"] = ["600002.SH"]
+    more["adjust_factors"]["size disputed"] = [{"symbol": names[1], "ex_date": str(days[16].date()), "vendor": 1.25, "exchange": 1.24}]
+    more["shares"]["fetched up to"] = hybrid_cut.at(days[15] + pd.Timedelta(hours=22))
+    s.prepare(s.day, more)
+    s.inputs()
+    said, panel = program.read_json(s.evening / "manifest.json"), more["panel"]["files"][0]["sha256"]
+    assert said["sources that were behind"] == {"margin": str(days[17].date())}                            # read before 09:00 of the twentieth: the numbers of the nineteenth were not out
+    assert said["missing sessions"] == [["unusual", str(days[17].date())]]
+    assert said["ex-days"] == {"stand-in": [f"{names[1]} ({days[16].date()})"], "unresolved": [f"{names[2]} ({days[20].date()})"]}
+    assert said["tables last read whole"] == {"shares": str(days[15].date()), "industry": s.day, "margin": str(days[18].date())}
+    assert said["read completely up to, China time"] == {name: str(pd.Timestamp(one["fetched up to"][:19])) for name, one in more.items()}
+    assert said["newest session of the later tables"] == s.day == said["day"]
+    assert said["share numbers that still differ"] == ["600002.SH"] and said["sizes of ex-days that are disputed"] == [[names[1], str(days[16].date()), 1.25, 1.24]]
+    assert panel in said["inputs"].values() and hash_file(program.DAILY) in said["inputs"].values() and said["parts"]["library"]["inputs"]["raw"] == "library" and panel in said["parts"]["library"]["inputs"].values()
+    assert program.OURS not in {p.name for p in s.evening.iterdir()}
+    with np.load(s.evening / "inputs.npz") as day:
+        assert day["absent"].tolist() == day["absent_before"].tolist() == []
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ended:                                     # one stock of ninety is more than 1%
+        program.main(["ask", "--inputs", str(s.evening), "--rehearse", "--say", str(s.tmp / "say.json")])
+    assert ended.value.code == 3
+    told = " ".join(x["zh"] for part in ("against", "marks", "told") for x in program.read_json(s.tmp / "say.json")[part])
+    assert f"龙虎榜缺 {days[17].date()}" in told and f"{names[1]} ({days[16].date()})" in told and f"{names[2]} ({days[20].date()})" in told and "照用股本表：600002.SH" in told and "1.25 / 1.24" in told and f"融资融券只取到 {days[17].date()}" in told, told
+
+
+def test_an_ex_day_of_the_fourth_kind_and_a_day_before_the_newest(after):
+    s, days, names = after, after.days, later.NAMES
+    more = json.loads(json.dumps(s.more))
+    _panel(s, more, lambda f: f.assign(adjust_factor=f["adjust_factor"].where(~(f["symbol"].eq(names[1]) & (f["trade_date"] >= days[16])), 1.25), ca_basis=f["ca_basis"].where(~(f["symbol"].eq(names[1]) & (f["trade_date"] == days[16])), "corporate_action")))
+    factors = pd.read_parquet(more["adjust_factors"]["files"][0]["path"])
+    pd.concat([factors, factors.tail(1).assign(symbol=names[1], effective_date=days[16], available_at=str(days[16].date()), hfq_factor=1.25)]).to_parquet(s.tmp / "factors.parquet", index=False)
+    more["adjust_factors"]["files"] = [{"path": str(s.tmp / "factors.parquet"), "sha256": hash_file(s.tmp / "factors.parquet")}]
+    more["ex_days"].update(hybrid_cut.ex_days(s.tmp / "ex.parquet", [(names[1], days[16], "stand-in after the fifth session", 1.25)]))
+    s.prepare(days[19], more)
+    s.inputs(days[19])
+    said = program.read_json(s.evening / "manifest.json")
+    assert said["ex-days"] == {"stand-in after the fifth session": [f"{names[1]} ({days[16].date()})"]} and said["day"] == str(days[19].date()) and said["newest session of the later tables"] == s.day
+
+
+def test_the_parts_must_come_from_the_tables_in_hand(after, monkeypatch):
+    """The reviewer's: the later tables are replaced by newer ones while the builders run, and the parts are of two states."""
+    s = after
+    work = s.prepare(s.day, s.more)
+    panel = program.read_json(work / "library.json")
+    keep_json(work / "library.json", {**panel, "inputs": {**panel["inputs"], "raw": "other"}})
+    monkeypatch.setattr(program, "may_be_taken_over", lambda *a: True)
+    with pytest.raises(SystemExit, match="made from other files than the tables in hand.*: library;") as ended:
+        s.inputs()
+    assert ended.value.code == 4 and not s.evening.exists() and _tries(s) == [("inputs", "REFUSED")]
+
+
+def test_a_registered_file_must_be_the_one_that_the_model_was_fitted_from(after):
+    s = after
+    s.prepare(s.day, s.more)
+    program.runner.features()["raw"].write_text("another")
+    with pytest.raises(SystemExit, match=r"not those that the model of the study was fitted from: \['raw'\]") as ended:
+        s.inputs()
+    assert ended.value.code == 8 and not s.evening.exists() and _tries(s) == [("inputs", "REFUSED")]
+
+
+@pytest.mark.parametrize(("code", "ends"), [(4, 4), (8, 8)])
+def test_a_builder_that_refuses_gives_its_code_on(after, monkeypatch, code, ends):
+    s = after
+    s.prepare(s.day, s.more)
+    monkeypatch.setattr(program, "may_be_taken_over", lambda *a: False)
+    monkeypatch.setattr(program.subprocess, "run", lambda *a, was=subprocess.run, **k: SimpleNamespace(returncode=code) if "part" in a[0] else was(*a, **k))
+    with pytest.raises(SystemExit, match="the builder of library ended with") as ended:
+        s.inputs()
+    assert ended.value.code == ends and _tries(s) == [("inputs", "REFUSED")]
+
+
+@pytest.mark.parametrize("what", ["nobody has named it", "another one", "none at all", "another year"])
+def test_an_evening_after_the_study_takes_only_the_model_that_is_named(after, what):
+    s, said = after, program.read_json(program.MODEL)
+    s.prepare(s.day, s.more)
+    keep_json(program.MODEL, {**said, **{"nobody has named it": {"sha256 of its manifest.json": None}, "another one": {"sha256 of its manifest.json": "0" * 64}, "none at all": {}, "another year": {"test year": 2020}}[what]})
+    with pytest.raises(SystemExit, match={"nobody has named it": "nobody has named the model", "another year": "the test year 2019, not of 2020"}.get(what, "must be the kept model whose manifest")) as ended:
+        program.main(["inputs", "--day", s.day, "--study", str(s.study), "--first", str(s.first), "--year", "2019", "--more", str(s.tmp / "more.json"), "--book", str(s.book), "--out", str(s.evening)]) if what == "none at all" else s.inputs()
+    assert ended.value.code == 8 and _tries(s) == [("inputs", "REFUSED")]
+    if what != "none at all":
+        for command in (["score", "--out", str(s.tmp / "scored")], ["list"]):
+            with pytest.raises(SystemExit) as ended:
+                program.main([*command, "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
+            assert ended.value.code == 8
+        assert not (s.book / "lists").exists() and not (s.tmp / "scored").exists()
+
+
+def test_the_file_of_the_model_has_its_form():
+    said = json.loads((program.REPO / "configs/hybrid_evening_model.json").read_text(encoding="utf-8"))
+    assert list(said) == ["what", "used for", "test year", "sha256 of its manifest.json"] and said["test year"] == 2025 and said["used for"] == "lists shown before ALPHA_F37 is registered"
+    digest = said["sha256 of its manifest.json"]
+    assert digest is None or len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+
+
+@pytest.mark.parametrize("what", ["driver", "card", "versions"])
+def test_another_machine_than_that_of_the_model_scores_nothing(list_of, monkeypatch, what):
+    s, real = list_of, program.machine
+    monkeypatch.setattr(program, "machine", lambda device: {**real(device), what: "another"})
+    with pytest.raises(SystemExit, match=f"kept on another machine: .*{what}.*run the three days of rule 1 again") as ended:
+        s.list()
+    assert ended.value.code == 8 and _tries(s) == [("list", "REFUSED")]
+
+
+def test_every_refusal_of_an_evening_is_a_line_with_what_it_was_asked_of(list_of, monkeypatch):
+    """Those that the review found without one: other inputs after a score, a file that was changed, other reference figures, inputs of tomorrow, a clock that goes back."""
+    s, n = list_of, 0
+
+    def refused(match, *command):
+        nonlocal n
+        with pytest.raises(SystemExit, match=match) as ended:
+            program.main([*(command or ["ask"]), "--inputs", str(s.out), "--book", str(s.book)])
+        n += 1
+        last = program.lists.Book(s.book).tries(pd.Timestamp(s.day))[-1]
+        assert ended.value.code == 8 and last["verdict"] == "REFUSED" and last["metrics"]["why"] in str(ended.value) and last["metrics"]["inputs"] == hash_file(s.out / "inputs.npz") and last["window"]["China time"].endswith("+08:00")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(program, "REFERENCE", s.tmp / "the committed one")
+        refused("goes by .*the committed one and by no other figures")
+    made = program.read_json(s.out / "manifest.json")["made at"]
+    _say(s, **{"made at": f"{s.day}T14:31:00+00:00"})
+    refused("made at .* 22:31 in China, which is later than now")
+    _say(s, **{"made at": made})
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    was = (s.out / "inputs.npz").read_bytes()
+    np.savez(s.out / "inputs.npz", **day | {"beta": day["beta"] * 2})
+    refused("is not the file its manifest names")
+    (s.out / "inputs.npz").write_bytes(was)
+    s.list()
+    _inputs(s, beta=day["beta"] * 1.01)
+    refused("has been scored with other inputs")
+    (s.out / "inputs.npz").write_bytes(was)
+    _say(s, files={**program.read_json(s.out / "manifest.json")["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
+    s.doc.write_text(s.doc.read_text(encoding="utf-8").replace("（1）一", "（1）另一条"), encoding="utf-8")
+    refused("the text of the rules .* are not those of the first list of this book")
+    with monkeypatch.context() as patch:
+        patch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:29", tz="Asia/Shanghai"))
+        refused("the clock is wrong")
+    assert len([v for _, v in _tries(s) if v == "REFUSED"]) == n == 6
+
+
+def test_the_lists_of_evenings_after_the_study_lie_in_one_book(list_of):
+    """In a second one the same evening could have a second list."""
+    s, other = list_of, list_of.tmp / "another"
+    for command in (["ask"], ["score", "--model", str(s.tmp / "kept"), "--out", str(s.tmp / "scored"), "--device", "cpu"], ["list", "--model", str(s.tmp / "kept"), "--device", "cpu"], ["late", "--more", "x"]):
+        with pytest.raises(SystemExit, match="lie in .*paper/hybrid_evening and in no other folder") as ended:
+            program.main([*command, "--inputs", str(s.out), "--book", str(other)])
+        assert ended.value.code == 8 and not [p for p in other.glob("*") if p.name != ".book.lock" and not p.name.startswith(".")]
+
+
+def test_what_binds_is_what_was_committed(tmp_path, monkeypatch):
+    def git(*command):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *command], check=True, capture_output=True)
+
+    one = tmp_path / "configs/one.json"
+    keep_json(one, {"a": 1})
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    monkeypatch.setattr(program, "REPO", tmp_path)
+    program.committed(one)
+    keep_json(tmp_path / "configs/two.json", {"a": 1})
+    for path in (tmp_path / "configs/two.json", tmp_path.parent / "outside.json"):
+        with pytest.raises(program.evening.Refused, match="is not as it was committed"):
+            keep_json(path, {"a": 1})
+            program.committed(path)
+    keep_json(one, {"a": 2})
+    with pytest.raises(program.evening.Refused, match="one.json is not as it was committed"):
+        program.committed(one)
+
+
+def test_a_builder_writes_into_no_folder_that_this_program_did_not_make(tmp_path, monkeypatch):
+    monkeypatch.setattr(program, "raw_tables", lambda *a: None)
+    (tmp_path / "somebody's").mkdir()
+    with pytest.raises(SystemExit, match="this program has not made it"):
+        program.main(["part", "--name", "library", "--day", "2025-08-29", "--out", str(tmp_path / "somebody's")])
+    assert not list((tmp_path / "somebody's").iterdir())
+    program.work_folder(tmp_path / "ours")
+    program.work_folder(tmp_path / "ours")
+
+
+@pytest.mark.parametrize("oldest", ["reports", "readings", "rests"])
+def test_the_oldest_of_the_three_tables_of_the_company_reports_counts(list_of, monkeypatch, oldest):
+    s, seen = list_of, []
+    monkeypatch.setattr(program, "may_lack", lambda figures, late, when: seen.append(late) or {"reports": 0.0})
+    behind = {name: str((pd.Timestamp(s.day) - pd.Timedelta(days=20 if name == oldest else 5)).date()) for name in ("reports", "readings", "rests")}
+    _say(s, **{"sources that were behind": behind})
+    program.main(["ask", "--inputs", str(s.out), "--book", str(s.book)])
+    assert seen and seen[-1]["reports"] == pd.Timestamp(behind[oldest])

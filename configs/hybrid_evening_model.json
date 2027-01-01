@@ -1,0 +1,6 @@
+{
+ "what": "The one kept model that scripts/hybrid_evening.py accepts for a day after 2025-08-29. Whoever has made it with the command keep from the registered study writes the sha256 of its manifest.json here, in a commit of its own. As long as it is null no such day gets inputs, a score or a list.",
+ "used for": "lists shown before ALPHA_F37 is registered",
+ "test year": 2025,
+ "sha256 of its manifest.json": null
+}

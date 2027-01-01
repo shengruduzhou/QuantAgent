@@ -103,6 +103,36 @@ def test_the_fields_know_a_listing_only_when_it_is_there(tmp_path):
         assert not said.universe[list(said.symbols).index(STOCK)].any()
 
 
+@pytest.mark.parametrize("looser", ["flows", "listed", "membership"])
+def test_what_the_first_cut_of_the_fields_would_let_through_the_second_removes(tmp_path, monkeypatch, looser):
+    """Three of the cuts in ``fields_on`` stand twice: the registered builder places every row on the session on which it was public. Given rows from beyond the evening it gives the same fields."""
+    w, more = _world(), []
+    w["flows"] = {**w["flows"], **{name: pd.concat([w["flows"][name], pd.DataFrame([{**w["flows"][name].iloc[0].to_dict(), "symbol": STOCK, **told, "available_at": at} for told, at in rows])], ignore_index=True) for name, rows in
+                                   {"unusual": [({"trade_date": DAYS[61]}, DAYS[61] + F.DECISION), ({"trade_date": DAY}, DAY + LATER)], "holders": [({"notice_date": DAY}, DAY + LATER)]}.items()}}
+    w["membership"] = pd.concat([w["membership"].assign(end_date=w["membership"]["end_date"].mask(w["membership"]["symbol"].eq(STOCK), DAYS[57])), pd.DataFrame({"symbol": [STOCK], "industry": "a", "start_date": DAYS[58], "end_date": pd.NaT, "available_at": DAYS[61]})], ignore_index=True)
+    w["listed"] = pd.concat([w["listed"].where(w["listed"].index != "000001.SZ", DAYS[61]), pd.Series({"688009.SH": DAYS[62]})])
+    _write(tmp_path, w)
+    raw = evening.Raw(tmp_path, tmp_path / "flows", tmp_path / "calendar.parquet", {})
+    build, days = evening.fields.build, pd.DatetimeIndex(DAYS)
+
+    def twice(panel, shares, membership, listed, sessions, flows):
+        day = sessions[-1]
+        later = days[days.get_loc(day) + 3]
+        given = {"flows": {name: raw.known(name, later) for name in flows}, "listed": raw.listed, "membership": evening.members_known(raw.membership, later, raw.sessions)}[looser]
+        mine = {"flows": flows, "listed": listed, "membership": membership}
+        more.append(sum(len(x) for x in given.values()) - sum(len(x) for x in flows.values()) if looser == "flows" else len(given) - len(mine[looser]))
+        strict, loose = build(panel, shares, membership, listed, sessions, flows), build(panel, shares, *({**mine, looser: given}[name] for name in ("membership", "listed")), sessions, {**mine, looser: given}["flows"])
+        assert strict.symbols.equals(loose.symbols) and np.array_equal(strict.universe, loose.universe)
+        where = [np.append(evening.names_of(x).to_numpy(object), "")[code] for x, code in ((membership, strict.industry), (given if looser == "membership" else membership, loose.industry))]
+        assert np.array_equal(*where) and all(np.array_equal(x, loose.values[name], equal_nan=True) for name, x in strict.values.items())
+        return strict
+
+    monkeypatch.setattr(evening.fields, "build", twice)
+    for day in DAYS[57:63]:
+        evening.fields_on(raw, day)
+    assert max(more) > 0, "nothing came from beyond the evening, so this test would see nothing"
+
+
 # -- the library -------------------------------------------------------------------------------------------------
 
 LIBRARY_DAY = pd.Timestamp("2025-03-31")
@@ -201,6 +231,18 @@ def test_the_company_figures_do_not_see_a_row_of_the_next_day(of_companies, monk
         quarter = w.splits.iloc[[0]].assign(symbol=COMPANY, ca_share_ratio=1.0)
         build = lambda at: _company(w, monkeypatch, day, **({} if at is None else {"splits": pd.concat([w.splits, quarter.assign(trade_date=at)], ignore_index=True)}))  # noqa: E731
         _seen(build, None, companies.SESSIONS[companies.SESSIONS.get_loc(day) - 60], day + LATER)
+
+
+def test_what_the_first_cut_of_the_company_reports_would_let_through_the_items_remove(of_companies, monkeypatch):
+    """The table of events may hold reports of the future: each item asks for the newest one that was public on the session."""
+    w, later = of_companies, 0
+    for day in map(pd.Timestamp, ("2019-04-29", "2019-04-30", "2019-05-10")):
+        later += int((w.reports[program.company.PUBLIC["reports"]] > day + program.cuts.DECISION).sum())
+        cut = _company(w, monkeypatch, day)
+        with monkeypatch.context() as patch:
+            patch.setattr(program.company, "PUBLIC", {})
+            pd.testing.assert_frame_equal(_company(w, monkeypatch, day), cut, check_exact=True)
+    assert later > 0
 
 
 # -- 乙 ----------------------------------------------------------------------------------------------------------
