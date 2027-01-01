@@ -44,6 +44,12 @@ ORDERS = pd.DataFrame({"trade_date": DAYS[1], "symbol": ["a", "b"], "side": "BUY
 PHASES, YEARS = first.PHASES, runner.TEST_YEARS
 
 
+@pytest.fixture(autouse=True)
+def room_enough(monkeypatch):
+    """The program refuses to start on a full disk. How much the computer of the tests has left is no matter of these tests."""
+    monkeypatch.setattr(runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=100e9))
+
+
 class Bench:
     """A finished first round of stand-ins, a calibration, and children that write what the steps would."""
 

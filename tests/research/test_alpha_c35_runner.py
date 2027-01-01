@@ -35,6 +35,12 @@ FAMILY = FAMILY_ALPHA_DISCOVERY + "_rehearsal"
 FIRST, SECOND = runner.first.RUN_ID, runner.earlier.Study.run_id
 
 
+@pytest.fixture(autouse=True)
+def room_enough(monkeypatch):
+    """The program refuses to start on a full disk. How much the computer of the tests has left is no matter of these tests."""
+    monkeypatch.setattr(runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=100e9))
+
+
 class Bench:
     """Finished rounds of stand-ins, and children that write net values: ``gain`` is what the morning adds to the list, per cent a year."""
 
