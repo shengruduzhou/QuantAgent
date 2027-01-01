@@ -1,6 +1,7 @@
 """The second view of the factor page: what goes into the hybrid model, and how far its tables are."""
 from __future__ import annotations
 
+import os
 import csv
 import hashlib
 import json
@@ -165,34 +166,6 @@ def test_the_published_table_needs_its_passed_manifest_and_every_array(empty_qua
     assert _tables(settings)["published"]["state"] == "otherVersion"
 
 
-def test_the_notices_say_the_builders_verdict_and_a_trial_is_no_table(empty_quant_ui_settings) -> None:
-    settings = empty_quant_ui_settings
-    root = settings.runtime_root / "data/u0/notice_index"
-
-    def build(tag: str, verdict: str | None) -> None:
-        folder = root / tag
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "notices.parquet").write_bytes(b"notices")
-        (folder / "notices.manifest.json").write_text(json.dumps({"content_sha256": _sha(b"notices")}))
-        (folder / "gates.json").write_text("{}")
-        if verdict:
-            (folder / "verdict.json").write_text(json.dumps({"verdict": verdict, "gates_sha256": _sha(b"{}")}))
-
-    state = lambda: _tables(settings)["notices"]["state"]  # noqa: E731
-    assert state() == "absent"
-    build("trial_4", "PASS")
-    assert state() == "building"
-    build("v1", None)
-    assert state() == "awaitingGates"
-    for verdict, said in (("PASS", "noticesPass"), ("BLOCKED", "blocked"), ("FAIL", "noticesFail")):
-        build("v1", verdict)
-        assert state() == said
-    build("v2", "PASS")
-    assert state() == "noticesPass"
-    (root / "v2/notices.parquet").write_bytes(b"")
-    assert state() == "otherVersion"
-
-
 def test_flows_are_as_far_as_their_worst_table_and_a_checks_file_of_another_shape_is_no_crash(empty_quant_ui_settings) -> None:
     settings = empty_quant_ui_settings
     names = ("margin", "block_trades", "unusual", "institutions", "holders")
@@ -265,6 +238,7 @@ def test_published_arrays_are_read_and_a_newer_failed_build_is_said(empty_quant_
     _gates(settings, PUBLISHED, "manifest.json")
     assert _tables(settings)["published"]["state"] == "checked"
     (folder / "size.npy").write_bytes(b"arraz")
+    os.utime(folder / "size.npy", ns=(0, 0))  # two writes within one tick of the file clock would carry the same times
     assert _tables(settings)["published"]["state"] == "otherVersion", "the same size is not the same file"
     (folder / "size.npy").write_bytes(b"array")
     monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
@@ -317,7 +291,7 @@ def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings
 
 #: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
 #: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
-SENTENCES = "5f070964cc86f2e997d7d3797ec83d8f16a9d33409141310c41427ac2c599f6a"
+SENTENCES = "ab5a5691970a726a5a7994d453cb18c261860a48aa599e3598add928e3dc4982"
 
 
 def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
@@ -436,24 +410,6 @@ def test_the_build_that_counts_is_the_newest_one_whose_checks_passed(empty_quant
     assert _tables(settings)["published"]["path"].endswith("published_items_v2")
 
 
-def test_before_the_last_word_the_gates_of_the_notices_can_refuse_and_never_pass(empty_quant_ui_settings) -> None:
-    settings = empty_quant_ui_settings
-    folder = settings.runtime_root / "data/u0/notice_index/v1"
-    folder.mkdir(parents=True)
-
-    def say(verdict: str) -> dict:
-        (folder / "gates.json").write_text(json.dumps({"verdict": verdict, "status": {"1_windows": "PASS", "3_delisted": "FAIL", "2c_vendor": "NOT_RUN"}, "gates": {}}))
-        return _tables(settings)["notices"]
-
-    notices = say("BLOCKED")
-    assert (notices["state"], notices["failedChecks"], notices["newer"]) == ("blocked", ["2c_vendor", "3_delisted"], "")
-    assert say("PASS")["state"] == "awaitingGates"
-    say("BLOCKED")
-    (folder.with_name("v2")).mkdir()
-    newer = _tables(settings)["notices"]
-    assert (newer["state"], newer["newer"]) == ("blocked", "building") and newer["path"].endswith("v1")
-
-
 def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -> None:
     settings = empty_quant_ui_settings
     _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
@@ -465,7 +421,7 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     data, items = view()
     count = data["count"]
     assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "waiting", "out", "unknown"))
-    assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 7, 0), "no table is there; the six of the daily panel are unknown"
+    assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 11, 0), "no table is there; the six of the daily panel and the four of the notices are unknown"
     assert items["own:value_per_holder"]["now"] == "waiting" and items["own:industry_attention"]["now"] == "unknown"
 
     holders = settings.runtime_root / HOLDERS
@@ -479,7 +435,7 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     takes.write_text(json.dumps({"items": {"industry_attention": {"on": False, "evidence": "u0/x.json"}, "inquiry": {"on": True}, "holders_number_change": {"on": True}}}))
     data, items = view()
     assert [items[f"own:{name}"]["now"] for name in ("holders_number_change", "value_per_holder", "report_earlier")] == ["in", "out", "waiting"]
-    assert items["own:industry_attention"]["now"] == "out" and items["own:inquiry"]["now"] == "waiting", "a switch is no passed check"
+    assert items["own:industry_attention"]["now"] == "out" and items["own:inquiry"]["now"] == "unknown", "a switch is no passed check"
     evidence.write_text(json.dumps(said | {"table": {"sha256": "of another table"}}))
     assert view()[1]["own:holders_number_change"]["now"] == "waiting"
 
@@ -583,16 +539,6 @@ def test_a_large_file_that_cannot_be_read_says_so_and_is_read_again_once_it_chan
     _wait(lambda: model_inputs._digests([path]) == [_sha(b"yz")])
 
 
-@pytest.mark.parametrize(("windows", "april"), [(("sh_202004", "sz_202504"), True), (("sh_202004", "sz_202507"), False), (("sz_202501",), False)])
-def test_the_months_of_the_missing_notices_come_from_the_file(empty_quant_ui_settings, windows, april) -> None:
-    folder = empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2"
-    folder.mkdir(parents=True)
-    gates = {"1_windows": {"stated": 100, "short_windows": {name: {"short_by": 1} for name in windows}}}
-    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "gates": gates}))
-    said = _tables(empty_quant_ui_settings)["notices"]["notice"]
-    assert (said["allApril"], said["shortWindows"]) == (april, len(windows))
-
-
 def test_the_daily_panel_is_unknown_when_a_condition_fails(empty_quant_ui_settings) -> None:
     _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
     folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
@@ -604,20 +550,6 @@ def test_the_daily_panel_is_unknown_when_a_condition_fails(empty_quant_ui_settin
         data = _view(empty_quant_ui_settings)["data"]
         assert data["groups"]["F"]["tables"][0]["unmet"] == unmet
         assert {item["now"] for item in data["items"] if item["group"] == "F" and item["verdict"] == "in"} == {"unknown"}
-
-
-def test_the_open_checks_of_the_notices_carry_their_figures(empty_quant_ui_settings) -> None:
-    settings = empty_quant_ui_settings
-    _project(settings, model_inputs.DESIGN)
-    folder = settings.runtime_root / "data/u0/notice_index/v2"
-    folder.mkdir(parents=True)
-    gates = {"1_windows": {"stated": 100, "short_windows": {"sh_202004": {"short_by": 2}, "sz_202504": {"short_by": 5}}}, "2b_company_months": {"below_documents_held": 1}}
-    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "status": {"2b_company_months": "FAIL"}, "gates": gates}))
-    said = _tables(settings)["notices"]["notice"]
-    assert said == {"stated": 100, "notDelivered": 7, "shortWindows": 2, "allApril": True, "belowHeld": True, "samplesPending": True, "deadline": "2027-01-31"}
-    (folder / "gates.json").write_text(json.dumps({"verdict": "BLOCKED", "gates": {"1_windows": [], "2b_company_months": None}}))
-    said = _tables(settings)["notices"]["notice"]
-    assert (said["stated"], said["notDelivered"], said["belowHeld"]) == (None, None, False)
 
 
 def test_names_and_words_by_which_the_second_list_is_read(empty_quant_ui_settings) -> None:
@@ -653,25 +585,6 @@ def test_the_sampled_library_is_not_counted_among_the_passed_tables(empty_quant_
     assert (progress["ready"], progress["sampled"], progress["open"]) == (0, 1, 7)
 
 
-def test_the_newest_run_of_the_notice_checks_is_read_alone(empty_quant_ui_settings) -> None:
-    folder = empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2"
-    folder.mkdir(parents=True)
-
-    def gates(name: str, failed: str, stated: int, **more: str) -> None:
-        (folder / name).write_text(json.dumps({"verdict": "BLOCKED", "status": {failed: "FAIL"}, "gates": {"1_windows": {"stated": stated}}, **more}))
-
-    gates("gates.json", "3_delisted", 1)
-    assert _tables(empty_quant_ui_settings)["notices"]["failedChecks"] == ["3_delisted"]
-    (folder / "verdict.json").write_text(json.dumps({"verdict": "PASS", "status": {}}))
-    gates("gates_zzz.json", "2b_company_months", 2, gated_at="2026-12-31T10:00:00")
-    gates("gates_aaa.json", "8_code_names", 3, gated_at="2027-01-01T10:00:00")
-    said = _tables(empty_quant_ui_settings)["notices"]
-    assert (said["state"], said["failedChecks"], said["notice"]["stated"], said["notice"]["samplesPending"]) == ("blocked", ["8_code_names"], 3, True)
-    (folder / "verdict.json").write_text(json.dumps({"verdict": "BLOCKED", "status": {"2c_vendor": "FAIL"}, "gates_file": "gates_aaa.json"}))
-    said = _tables(empty_quant_ui_settings)["notices"]
-    assert (said["failedChecks"], said["notice"]["stated"], said["notice"]["samplesPending"]) == (["2c_vendor"], 3, False)
-
-
 def test_columns_whose_files_are_still_being_read_are_counted_apart(empty_quant_ui_settings, monkeypatch) -> None:
     _project(empty_quant_ui_settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
     monkeypatch.setattr(model_inputs, "_library_state", lambda *_: ("verifying", {}), raising=True)
@@ -692,30 +605,9 @@ def _switched(settings, **items: dict) -> None:
     (settings.project_root / model_inputs.TAKES_PART).write_text(json.dumps({"items": items}))
 
 
-def _passed_notices(settings, named: str | None = None) -> None:
-    folder = settings.runtime_root / "data/u0/notice_index/v2"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "gates.json").write_text("{}")
-    (folder / "verdict.json").write_text(json.dumps({"verdict": "PASS", "gates_sha256": named or _sha(b"{}")}))
-    (folder / "notices.parquet").write_bytes(b"n")
-    (folder / "notices.manifest.json").write_text(json.dumps({"content_sha256": _sha(b"n")}))
-
-
 def _own(settings) -> tuple[dict, dict]:
     data = _view(settings)["data"]
     return data, {item["id"].removeprefix("own:"): item for item in data["items"] if item["list"] == "own"}
-
-
-def test_a_notice_item_goes_in_only_switched_on_with_its_evidence_over_a_passed_table(empty_quant_ui_settings) -> None:
-    settings = empty_quant_ui_settings
-    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
-    _passed_notices(settings)
-    (settings.runtime_root / "data/u0/proof_of_item.json").write_text("{}")
-    for switch, evidence, said in ((True, "u0/proof_of_item.json", "in"), (False, None, "waiting"), (True, None, "waiting"),
-                                   (True, "u0/none.json", "waiting"), (False, "u0/proof_of_item.json", "out")):
-        _switched(settings, inquiry={"on": switch, "evidence": evidence, "why": "原因"})
-        item = _own(settings)[1]["inquiry"]
-        assert (item["now"], item["whyZh"]) == (said, "原因" if said == "out" else ""), (switch, evidence)
 
 
 def test_the_four_notice_items_out_leave_nothing_waiting_and_carry_their_reason(empty_quant_ui_settings) -> None:
@@ -727,7 +619,7 @@ def test_the_four_notice_items_out_leave_nothing_waiting_and_carry_their_reason(
     data, items = _own(settings)
     assert {(items[name]["now"], items[name]["whyZh"], items[name]["whyEn"]) for name in model_inputs._NOTICE_ITEMS} == {("out", *notes["why"][why])}
     progress = data["progress"]
-    assert (progress["noticeItems"], progress["noticeOut"]) == (0, 4)
+    assert progress["noticeOut"] == 4
 
 
 def test_every_reason_of_an_item_that_is_out_has_plain_words_without_a_study_number() -> None:
@@ -759,18 +651,6 @@ def test_an_array_that_cannot_be_read_does_not_bring_back_the_older_build() -> N
     assert chosen[:2] == (Path("v2"), "cannotRead")
 
 
-def test_a_half_written_run_of_the_checks_makes_the_notices_unknown(empty_quant_ui_settings) -> None:
-    _passed_notices(empty_quant_ui_settings)
-    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "noticesPass"
-    (empty_quant_ui_settings.runtime_root / "data/u0/notice_index/v2/gates_abc.json").write_text('{"verdict": "BLO')
-    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "unreadable"
-
-
-def test_a_verdict_about_other_gates_of_the_same_name_does_not_pass(empty_quant_ui_settings) -> None:
-    _passed_notices(empty_quant_ui_settings, named="0" * 64)
-    assert _tables(empty_quant_ui_settings)["notices"]["state"] == "otherVersion"
-
-
 def test_the_panel_without_a_whole_manifest_says_so(empty_quant_ui_settings) -> None:
     folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
     folder.mkdir(parents=True)
@@ -780,3 +660,35 @@ def test_the_panel_without_a_whole_manifest_says_so(empty_quant_ui_settings) -> 
         if manifest is not None:
             (folder / "execution_panel_manifest.json").write_text(manifest)
         assert _tables(empty_quant_ui_settings)["panel"]["unmet"] == "manifest", manifest
+
+
+def test_no_notice_item_reads_in_whatever_the_list_and_the_table_say(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    folder = settings.runtime_root / "data/u0/notice_index/v2"
+    folder.mkdir(parents=True)
+    (folder / "gates.json").write_text(json.dumps({"verdict": "PASS"}))
+    (folder / "verdict.json").write_text(json.dumps({"verdict": "PASS"}))
+    for one in ({"on": True}, {"on": True, "evidence": "u0/notice_index/v2/verdict.json"}, {"on": False, "evidence": None}):
+        _switched(settings, inquiry=one)
+        assert _own(settings)[1]["inquiry"]["now"] == "unknown", one
+
+
+def test_the_table_of_notices_says_from_its_files_whether_it_passed(empty_quant_ui_settings) -> None:
+    root = empty_quant_ui_settings.runtime_root / "data/u0/notice_index"
+    state = lambda: _tables(empty_quant_ui_settings)["notices"]["state"]  # noqa: E731
+    assert state() == "absent"
+    (root / "trial_1").mkdir(parents=True)
+    assert state() == "building"
+    (root / "v2").mkdir()
+    (root / "v2/gates.json").write_text(json.dumps({"verdict": "BLOCKED"}))
+    assert state() == "noticesFail"
+    (root / "v3").mkdir()
+    assert state() == "noticesFail", "a build with nothing said about it hides no refusal"
+    (root / "v2/gates_abc.json").write_text(json.dumps({"verdict": "PASS", "gated_at": "2027-01-01"}))
+    (root / "v2/verdict.json").write_text(json.dumps({"verdict": "FAIL"}))  # about the earlier run of the gates
+    assert state() == "built"
+    (root / "v2/verdict.json").write_text(json.dumps({"verdict": "FAIL", "gates_file": "gates_abc.json"}))
+    assert state() == "noticesFail"
+    (root / "v2/gates_def.json").write_text('{"verdict": "BLO')
+    assert state() == "unreadable"

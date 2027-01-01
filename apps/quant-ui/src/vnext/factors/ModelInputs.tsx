@@ -49,8 +49,6 @@ const STATES: Record<TableState, { label: string; tone: Tone }> = {
   otherVersion: { label: t("文件、说明和核对结果不是同一版，不算数"), tone: "warning" },
   cannotRead: { label: t("文件读不出来"), tone: "warning" },
   unreadable: { label: t("核对结果文件读不懂，不算数"), tone: "warning" },
-  noticesPass: { label: t("已建成，核对通过"), tone: "success" },
-  blocked: { label: t("还不能用"), tone: "warning" },
   noticesFail: { label: t("核对没有通过"), tone: "danger" },
   awaitingGates: { label: t("已建成，最后的核对还没做完"), tone: "warning" },
   building: { label: t("正在建"), tone: "warning" },
@@ -63,13 +61,6 @@ const LISTS: Record<InputList, { label: string; source: string; links: Array<[st
   GHZ: { label: t("第二份目录"), source: t("Green、Hand、Zhang 目录里上面那篇没有收的项；公式取自公开程序"), links: [[t("名称表（arXiv 2509.04812）"), "https://arxiv.org/pdf/2509.04812"], [t("公开程序"), "https://feng-cityuhk.github.io/EquityCharacteristicsSAS"]] },
   own: { label: t("我们自己的"), source: t("本项目定义"), links: [] },
 };
-/** The checks of the table of notices, in words. */
-const NOTICE_CHECKS: Record<string, string> = {
-  "1_windows": t("时间段是否下全"), "2_known_notices": t("已知公告找不找得到"), "2b_company_months": t("公司按月有没有公告"), "2c_vendor": t("和第二个来源对照"),
-  "3_delisted": t("退市公司是否齐全"), "4_listing": t("上市日期对照"), "5_times": t("公告时间是否可信"), "6_duplicates": t("重复记录"), "7_cut": t("截断重算"),
-  "8_code_names": t("网站的分类代号都有名称"), "9_relation_tab": t("投资者关系栏目"),
-};
-
 /** The letters that the audited formulas are written in. A line is shown where its sign occurs. */
 const SIGNS: Array<[RegExp, string, string]> = [
   [/\bNI(_|\b)/, "NI", t("归母净利润")],
@@ -188,30 +179,12 @@ const UNMET: Record<string, string> = {
 /** A table that is kept and that no item of this round reads. */
 const UNUSED: { label: string; tone: Tone } = { label: t("本轮研究不用"), tone: "neutral" };
 
-/** What is open at the notices and what happens next. */
-function Notices({ notice, failed }: { notice: NonNullable<InputTable["notice"]>; failed: string[] }): JSX.Element {
-  const { stated, notDelivered, shortWindows, allApril, belowHeld, samplesPending, deadline } = notice;
+function Tables({ tables, named, noticeOut }: { tables: InputTable[]; named: (column: string) => string; noticeOut: number }): JSX.Element {
   return (
     <>
-      {stated !== null && notDelivered ? (
-        <small>{t("网站称有 {0} 条公告，其中 {1} 条没有给出（{2} 个拥挤时段）。", formatNumber(stated, 0), formatNumber(notDelivered, 0), shortWindows)}
-          {allApril ? t("这些时段都在每年 4 月。") : null}{belowHeld ? t("因此有一项核对要等网站能重新查询才能通过。") : null}</small>
-      ) : null}
-      {samplesPending ? <small>{t("两项抽样核对还没做：和第二个来源对照；让两个人互不商量、只看标题给公告归类，再和程序的归类对照。")}</small> : null}
-      {failed.includes("3_delisted") ? <small>{t("“退市公司是否齐全”查的是：已退市的公司，退市前最后一个月有没有公告。")}</small> : null}
-      {failed.includes("8_code_names") ? <small>{t("“网站的分类代号都有名称”查的是：网站给公告打的分类代号，常见的每一个都要查得到名称。")}</small> : null}
-      <small>{t("这张表通过以后，4 项公告指标还要各自过一次核对，过了的在本轮的参加名单里逐项打开。")}{deadline ? t("到 {0} 还没走到这一步的项，本轮不用。", deadline) : null}</small>
-    </>
-  );
-}
-
-function Tables({ tables, named, progress }: { tables: InputTable[]; named: (column: string) => string; progress: ModelInputs["progress"] }): JSX.Element {
-  const { noticeItems, noticeOut } = progress;
-  return (
-    <>
-      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems, proofDays, proofFactors, sameBuild, aside, notice, unmet }) => {
-        // The notice items are out for this round: what was still awaited no longer holds, and two sentences say why.
-        const dropped_ = id === "notices" && noticeOut > 0 && noticeItems === 0;
+      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, newer, passedItems, proofDays, proofFactors, sameBuild, aside, unmet }) => {
+        // The notice items are out for this round: the table is kept, and two sentences say why.
+        const dropped_ = id === "notices" && noticeOut > 0;
         const chip = dropped_ ? UNUSED : STATES[state];
         return (
         <div key={id} className="model-table">
@@ -224,11 +197,8 @@ function Tables({ tables, named, progress }: { tables: InputTable[]; named: (col
             : t("有数的股票×交易日不到 {0}（一只股票一个交易日算一个）、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {aside ? <small>{t("参加的指标里有 1 个是“最新报告有多旧”，在逐项表之外另计，不在左边的列数里。")}</small> : null}
           {sameBuild ? <small>{t("证书按同一次构建签发，文件指纹与清单相同。")}</small> : null}
-          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("并没有发现表里缺公告，但事先答应的两项证明（和第二个来源对照、两个人只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
-          {notice && !dropped_ ? <Notices notice={notice} failed={failedChecks} /> : null}
-          {id === "notices" && state === "noticesPass" && noticeItems ? <small>{t("这张表通过了。4 项公告指标里还有 {0} 项要过自己的核对、再在本轮的参加名单里打开。", noticeItems)}</small> : null}
+          {dropped_ ? <><small>{t("{0} 项公告指标本轮不用；这张表留着，研究不用它。", noticeOut)}</small><small>{t("对照里没找到的公告，表里其实都有，只是写法不同；真正缺的是几家北交所公司在交易所开市以前的公告。但事先答应的两项证明（和第二个来源对照、两个互不相通的模型只看标题归类）没有通过，事先定下的规则不事后放宽。")}</small></> : null}
           {unmet ? <small>{UNMET[unmet]}</small> : null}
-          {failedChecks.length && !dropped_ ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
           {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
           {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
           {proofDays !== null && proofFactors !== null ? <small>{t("抽查了 {0} 天：{1} 个因子重算后和存档逐位相同。只说明没有偷看未来，不说明行情历史没被改过。", proofDays, proofFactors)}</small> : null}
@@ -266,7 +236,7 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
-          { header: t("数据表"), cell: (group) => <Tables tables={groups[group]?.tables ?? []} named={named} progress={data.progress} /> },
+          { header: t("数据表"), cell: (group) => <Tables tables={groups[group]?.tables ?? []} named={named} noticeOut={data.progress.noticeOut} /> },
         ]}
       />
       <div className="atlas-surface-body"><p className="atlas-note">{t("这里说的是每一组要读的数据表到了哪一步，状态读自它们旁边的说明和核对结果文件。模型的输入还要按定义表从这些表算出来。")}</p>

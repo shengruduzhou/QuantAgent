@@ -309,7 +309,7 @@
   "HQZ:B.2.1.5": ["进模型的相近指标是第二份目录的“单季净利润同比增量 ÷ 市值”和“单季营收环比增量 ÷ 市值”。它们除的是市值，不是历史波动，不是标准化的意外。", "The related measures that go in are the second list's “Quarterly net profit, change on a year before ÷ market value” and “Quarterly revenue, change on the quarter before ÷ market value”. They are divided by market value, not by past volatility, so they are no standardised surprise."]
  },
  "why": {
-  "公告索引的供应商抽样与类别盲读最后一次都不过，照 ALPHA_C36 的规则去掉，不再等": ["公告表和第二个来源的对照、两个人的盲读归类，最后一次都没有通过；按事先定好的规则去掉，不再等。", "The notice table failed both its last outside checks, the comparison with a second source and the blind sorting by two readers; by the rule fixed beforehand the measure is dropped and not waited for."],
+  "公告索引的两项抽样核对都没有通过（2027-01-01，都是最后一次），照 ALPHA_C36 事先的规则不进本轮": ["公告表和第二个来源的对照、两个互不相通的模型只看标题的归类，最后一次都没有通过；按事先定好的规则去掉，不再等。", "The notice table failed both its last outside checks, the comparison with a second source and the sorting by title alone by two separate language models; by the rule fixed beforehand the measure is dropped and not waited for."],
   "一名读者三次没有照事先写好的次序作答，照 POLICY_C33 §10 停止，信息门没有结果": ["读法三次没有照事先写好的规则做，按规则停止，这一列不再用。", "The reading broke the order written down in advance three times and was stopped by rule; this column is not used."]
  },
  "rows": {
@@ -351,6 +351,5 @@
   "GHZ:ep": ["和第一份目录 B.2.2.8 是同一个量（一年的利润除以市值），用那一项的定义。", "The same quantity as list 1 B.2.2.8 (a year of profit over market value); that definition is used."],
   "GHZ:chato": ["两份目录里只列了减去行业平均的版本，这个原值不是单独一项。单季版本在模型里（第二份目录 13）。", "The lists name only the industry-adjusted version; this plain one is not an item of its own. The quarterly version is in (list 2, item 13)."],
   "GHZ:chpm": ["两份目录里只列了减去行业平均的版本，这个原值不是单独一项。单季版本在模型里（第二份目录 19）。", "The lists name only the industry-adjusted version; this plain one is not an item of its own. The quarterly version is in (list 2, item 19)."]
- },
- "deadline": "公告四项的门全部有结果之日，或 (\\d{4}-\\d{2}-\\d{2})"
+ }
 }

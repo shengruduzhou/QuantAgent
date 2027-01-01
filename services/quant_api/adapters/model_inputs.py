@@ -37,7 +37,7 @@ _LIBRARY_FILES = ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_
 #: Which table a group's columns are read from. The items of group D that have checks of their own are named further below.
 _TABLE_OF = {"A": "company", "B": "published", "C": "intraday", "D": "flows", "E": "library", "F": "panel"}
 #: The states of a table whose checks have passed on the very files that are there.
-_PASSED = ("checked", "noticesPass", "cutChecked")
+_PASSED = ("checked", "cutChecked")
 #: What the two tables of configs/ must hold to be read at all. A file cut short or edited by hand gives no number.
 _CATALOGUE_HEADER = ("list", "no", "name", "name_zh", "verdict", "columns", "group", "formula", "changed", "reason")
 _OWN_HEADER = ("group", "column", "name_zh", "formula", "missing_when", "compared_with")
@@ -65,8 +65,6 @@ BASE_FORMULAS = {
 }
 #: The column for the age of the newest report: a measure of the company table that is no item of the lists.
 _AGE = "days_since_report"
-#: The registration of the model says until when the items of the notices are waited for.
-DESIGN = Path("docs/research/preregistrations/ALPHA_C37_preregistration.md")
 _FLOWS = ("margin", "block_trades", "unusual", "institutions", "holders")
 #: Which items of the third list take part and why, as the builders of the model's program record it.
 TAKES_PART = Path("configs/alpha_c37_takes_part.json")
@@ -115,10 +113,9 @@ class ModelInputsAdapter:
         notices = next((table for table in (groups.get("D") or {}).get("tables", []) if table["id"] == "notices"), {})
         switches = [self._switches().get(name, (None, "", "")) for name in _NOTICE_ITEMS]
         out = sum(on is False and bool(evidence) for on, evidence, _ in switches)
-        waiting = sum(on is not True for on, _, _ in switches) - out
-        # A table that has not passed and that no item is still waiting for is not open any more.
-        unused = int(out == len(_NOTICE_ITEMS) and bool(notices) and notices["state"] != "noticesPass")
-        progress = {"noticeTable": notices.get("state") == "noticesPass", "noticeItems": waiting, "noticeOut": out, "unused": unused, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled - unused,
+        # A table that has not passed and that no item is waiting for is not open any more.
+        unused = int(out == len(_NOTICE_ITEMS) and notices.get("state") == "noticesFail")
+        progress = {"noticeOut": out, "unused": unused, "ready": ready, "sampled": sampled, "open": len(states) - ready - sampled - unused,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
                 "sources": {"catalogue": CATALOGUE.as_posix(), "own": OWN_COLUMNS.as_posix(), "library": LIBRARY.as_posix()}}, issues
@@ -158,15 +155,6 @@ class ModelInputsAdapter:
         starts = [window["start"] for window in windows if isinstance(window, dict) and isinstance(window.get("start"), str) and window["start"]] if isinstance(windows, list) else []
         return min(starts, default=None)
 
-    def _deadline(self) -> str | None:
-        """The day the registration waits until; the words that stand before it are kept with the other words."""
-        pattern = _json(NOTES).get("deadline")
-        try:
-            found = re.search(str(pattern), (self.settings.project_root / DESIGN).read_text(encoding="utf-8")) if pattern else None
-        except (OSError, ValueError, re.error):
-            return None
-        return found[1] if found else None
-
     def _library(self) -> dict[str, list[str]] | None:
         """The three lists of names, taken from the source without running the script."""
         try:
@@ -194,7 +182,6 @@ class ModelInputsAdapter:
         u0 = self.settings.runtime_root / "data/u0"
         switches = self._switches()
         holders = _holder_items(u0 / "alpha_c37/holder_items_gates.json", u0 / "fundamentals/holders_v5/holders.parquet")
-        notices = next((table for table in tables["D"] if table["id"] == "notices"), {})
         by_id = {table["id"]: table for found in tables.values() for table in found}
         columns: dict[tuple[str, str], str] = {}
         for item in items:
@@ -209,9 +196,8 @@ class ModelInputsAdapter:
                     item["whyZh"], item["whyEn"] = plain
                 elif name in _HOLDER_ITEMS:
                     now = {True: "in" if on is True else "waiting", False: "out", None: "waiting"}[holders.get(name)]
-                elif name in _NOTICE_ITEMS:
-                    proven = bool(evidence) and (self.settings.runtime_root / "data" / evidence).is_file()
-                    now = "in" if on is True and proven and notices.get("state") == "noticesPass" else "waiting"
+                elif name in _NOTICE_ITEMS:  # dropped by rule: nothing can bring them back into this study
+                    now = "unknown"
                 else:
                     now = {True: "in", False: "waiting"}.get(on, "unknown")
             else:
@@ -240,7 +226,7 @@ class ModelInputsAdapter:
             ends = [_end(folder / manifest) for manifest in manifests]
             through = min(ends) if ends and all(ends) and state != "absent" else None
             return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [],
-                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, "sameBuild": False, "unmet": "", "aside": 0, "notice": None, **more}
+                    "columns": None, "least": None, "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, "sameBuild": False, "unmet": "", "aside": 0, **more}
 
         if group == "A":
             # Every build has its own folder r<N>; what lies beside them is superseded.
@@ -264,7 +250,7 @@ class ModelInputsAdapter:
             states = [_checked(flows, f"{name}.parquet", f"{name}_manifest.json", _passed_for(name)) for name in _FLOWS]
             return [table("flows", flows, min(states, key=_WORST_FIRST.index), tuple(f"{name}_manifest.json" for name in _FLOWS)),
                     table("holders", holders, _checked(holders, "holders.parquet", "holders.manifest.json", _holder_checks), ("holders.manifest.json",)),
-                    _notice_table(table, notices, self._deadline())]
+                    _notice_table(table, notices)]
         folder = root / _PANEL
         if group == "E":
             state, more = _library_state(folder, root / _LIBRARY_PROOF)
@@ -274,7 +260,7 @@ class ModelInputsAdapter:
 
 
 # A group with several parts is as far as its least finished one.
-_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "cannotRead", "otherVersion", "building", "blocked", "awaitingGates", "verifying", "unchecked", "built", "checked"]
+_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "cannotRead", "otherVersion", "building", "awaitingGates", "verifying", "unchecked", "built", "checked"]
 
 
 def _json(path: Path) -> dict:
@@ -557,54 +543,22 @@ def _newest_gates(build: Path) -> Path | None:
     return max(later)[2] if later else build / "gates.json"
 
 
-def _notice_said(build: Path) -> tuple[str, list[str], Path, dict[str, Any]] | None:
-    """The verdict on one build, the checks that did not pass, and the one file of gates all figures are read from; None
-    while nothing has been said about it. verdict.json is the builder's last word, on the run of gates that it names: one
-    about an earlier run says nothing any more. Gates alone can refuse a table and never pass it."""
-    gates = _newest_gates(build)
-    if gates is None:
-        return "unreadable", [], build / "gates.json", {}
-    final = _json(build / "verdict.json")
-    if final.get("gates_file", "gates.json") != gates.name:
-        final = {}
-    said = final or _json(gates)
-    verdict = said.get("verdict")
-    state = {"PASS": "noticesPass" if final else "awaitingGates", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(verdict if isinstance(verdict, str) else "")
-    if state is None:
-        return ("awaitingGates", [], gates, final) if final else None
-    status = said.get("status")
-    return state, sorted(name for name, one in (status.items() if isinstance(status, dict) else []) if one != "PASS"), gates, final
-
-
-def _notice_figures(source: Path, sampled: bool, deadline: str | None) -> dict[str, Any]:
-    """What the open checks are about, in figures: what the site stated and did not deliver, and whether the builder has
-    said its last word (before it, the sample checks have not been made)."""
-    gates = _json(source).get("gates")
-    gates = gates if isinstance(gates, dict) else {}
-    windows, months = (gates.get(name) if isinstance(gates.get(name), dict) else {} for name in ("1_windows", "2b_company_months"))
-    short = windows.get("short_windows")
-    short = {name: one["short_by"] for name, one in short.items() if isinstance(one, dict) and isinstance(one.get("short_by"), int)} if isinstance(short, dict) else {}
-    stated, below = windows.get("stated"), months.get("below_documents_held")
-    return {"stated": stated if isinstance(stated, int) else None, "notDelivered": sum(short.values()) if short else None, "shortWindows": len(short),
-            "allApril": bool(short) and all(name.endswith("04") for name in short), "belowHeld": isinstance(below, int) and below > 0,
-            "samplesPending": not sampled, "deadline": deadline}
-
-
-def _notice_table(table, folder: Path, deadline: str | None) -> dict[str, Any]:
-    """The builder writes notice_index/<tag>/. Folders trial_* are trials; the real ones are v<N>."""
+def _notice_table(table, folder: Path) -> dict[str, Any]:
+    """The table of notices is read by no item of this round; the page only says from its files whether it passed. The
+    builder writes notice_index/v<N>/ (folders trial_* are trials): its gates, then verdict.json on the run of gates it names."""
     builds = _numbered(folder, "v")
     if not builds:
         return table("notices", folder, "building" if folder.is_dir() else "absent")
-    build, said = next(((build, said) for build in builds if (said := _notice_said(build))),
-                       (builds[0], ("awaitingGates", [], builds[0] / "gates.json", {})))
-    state, failed, gates, final = said
-    if state == "noticesPass":
-        recorded = _json(build / "notices.manifest.json").get("content_sha256")
-        whole = (build / "notices.parquet").is_file() and recorded == _digest(build / "notices.parquet")
-        named = final.get("gates_sha256")
-        state = state if whole and (named is None or named == _digest(gates)) else "otherVersion"
-    return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building",
-                 notice=None if state in ("noticesPass", "unreadable") else _notice_figures(gates, bool(final), deadline))
+    for build in builds:  # the newest build that anything has been said about
+        gates = _newest_gates(build)
+        if gates is None:
+            return table("notices", build, "unreadable")
+        final = _json(build / "verdict.json")
+        if final.get("gates_file", "gates.json") != gates.name:
+            final = {}
+        if isinstance(verdict := (final or _json(gates)).get("verdict"), str):
+            return table("notices", build, "noticesFail" if verdict in ("BLOCKED", "FAIL") else "built")
+    return table("notices", builds[0], "built")
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:

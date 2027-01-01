@@ -897,7 +897,7 @@ export interface InputItem {
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }
-export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "cannotRead" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
+export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "cannotRead" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesFail";
 export type InputNow = "in" | "coverage" | "waiting" | "verifying" | "out" | "unknown";
 export interface InputTable {
   id: string;
@@ -910,7 +910,6 @@ export interface InputTable {
   leftOutYears: string[];
   columns: number | null;
   least: number | null;
-  failedChecks: string[];
   newer: "" | "building" | "failed";
   proofDays: number | null;
   proofFactors: number | null;
@@ -919,7 +918,6 @@ export interface InputTable {
   unmet: string;
   /** Measures of the table that take part and are counted apart from the items. */
   aside: number;
-  notice: { stated: number | null; notDelivered: number | null; shortWindows: number; allApril: boolean; belowHeld: boolean; samplesPending: boolean; deadline: string | null } | null;
   passedItems: number | null;
 }
 export interface ModelInputs {
@@ -928,7 +926,7 @@ export interface ModelInputs {
   /** By group, A to F. `columns` is null where a table that names them is missing. */
   groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
-  progress: { noticeTable: boolean; noticeItems: number; noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
+  progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
   /** Words for things that are in neither list, and what to answer. */
   absent: Array<{ words: string; zh: string; en: string }>;
   blindFrom: string | null;

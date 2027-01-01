@@ -1,6 +1,6 @@
 import type { InputItem, InputTable, ModelInputs, TableState } from "../api/types";
 
-const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], columns: null, least: null, failedChecks: [], newer: "", proofDays: null, proofFactors: null, passedItems: null, sameBuild: false, unmet: "", aside: 0, notice: null, ...more });
+const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], columns: null, least: null, newer: "", proofDays: null, proofFactors: null, passedItems: null, sameBuild: false, unmet: "", aside: 0,  ...more });
 
 const item = (change: Partial<InputItem> & { id: string }): InputItem => ({
   list: "HQZ", number: "B.1.1.1", group: "B", verdict: "in", columns: [], titleZh: "", titleEn: "", textZh: "", textEn: "",
@@ -26,7 +26,7 @@ export const INPUTS: ModelInputs = {
     F: { columns: 6, taking: 6, tables: [table("panel", "runtime/data/gold/full_universe_r33", "checked", { dropped: ["turn_20"], leftOutYears: ["2010"] })] },
   },
   count: null,
-  progress: { noticeTable: false, noticeItems: 4, noticeOut: 0, unused: 0, ready: 2, sampled: 0, open: 5, program: false, settings: false },
+  progress: { noticeOut: 0, unused: 0, ready: 2, sampled: 0, open: 5, program: false, settings: false },
   absent: [{ words: "北向 northbound", zh: "北向资金模型不读。", en: "Not read." }],
   blindFrom: "2025-09-01",
   sources: { catalogue: "configs/alpha_c37_catalogue.csv", own: "configs/alpha_c37_own_columns.csv", library: "scripts/e1_econ_test.py" },
