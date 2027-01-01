@@ -988,6 +988,7 @@
  "查看当日日志，修复代码后重跑。": "Read that day's log, fix the code, then rerun.",
  "查看日志尾部与输出目录判断进度；要重跑，请回到原来的页面重新开始。": "Check the end of the log and the output folder to judge progress; to rerun, start again from the original page.",
  "查看日志尾部与输出目录判断进度；需要时用相同参数重试。": "Look at the end of the log and the output folder to see how far it got; run it again with the same settings if needed.",
+ "标志": "Flags",
  "标志错了，模拟成交就会买到买不到的股票，或者错过能买的股票。": "With wrong flags, simulated fills would buy stocks that could not be bought, or miss stocks that could.",
  "标签必须由同一份行情面板算出来。": "Labels must be computed from the same price panel.",
  "标签文件读不出来": "Cannot read the label file",
