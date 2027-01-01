@@ -11,15 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from services.quant_api.adapters.backtests import BacktestAdapter
-from services.quant_api.adapters.standing import WITHDRAWN
+from services.quant_api.adapters.standing import NOT_CONDITIONS, WITHDRAWN
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import project_relative
 from quantagent.data.manifest import hash_file
 from quantagent.research.alpha_result import LEAST
 
 EXPERIMENT = "ALPHA_C37"
-#: The two criteria of a published verdict that are not among the fourteen conditions of the registration.
-_NOT_CONDITIONS = {"lower_end_95_above_0", "growth_10_above"}
 #: In the order of the page: never sorted by what they came to.
 _WITHOUT = ("no_company", "no_published", "no_flows", "no_own", "no_nets")
 _STYLES = ("small size", "low volatility", "low turnover", "reversal", "value")
@@ -56,7 +54,7 @@ def published_result(backtests: BacktestAdapter) -> dict[str, Any] | None:
         return unreadable
     return {
         "state": "published", "verdict": judged["verdict"], "inconclusive": judged["inconclusive"], "excess": excess, "measure": judged["measure"], "least": LEAST,
-        "conditions": [item for item in judged["criteria"] if item["id"] not in _NOT_CONDITIONS],
+        "conditions": [item for item in judged["criteria"] if item["id"] not in NOT_CONDITIONS],
         "goal": next((item for item in judged["criteria"] if item["id"] == "growth_10_above"), None),
         "contributions": parts, "lessFirstRound": first, "whereFrom": _where_from(backtests, folder, relative, verified, verdict),
         "priceSteps": _price_steps(folder, relative, verified, verdict),

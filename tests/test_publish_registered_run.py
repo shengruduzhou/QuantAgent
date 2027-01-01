@@ -778,3 +778,17 @@ def test_a_verdict_without_a_contribution_gives_no_figure(home: Path) -> None:
     publish.write(published(home) / "verdict.json", verdict)
     publish.seal(published(home), "ALPHA_C37", verdict["window"])                  # the checksums hold and the file does not
     assert result(home) == {"state": "unreadable", "sourcePath": "runtime/research/ALPHA_C37"}
+
+
+@pytest.mark.parametrize("missed, growth, said", [(1, False, "不能冻结为候选"), (1, True, "不能冻结为候选"), (0, False, "是否冻结按登记的规则")])
+def test_the_sentence_of_an_effective_result_follows_the_conditions_it_missed(home: Path, missed: int, growth: bool, said: str) -> None:
+    def change(found: dict) -> None:
+        found["gates"] = {name: {**gate, "pass": at >= missed} for at, (name, gate) in enumerate(found["gates"].items())}
+        found["difference of yearly growth, pp"] = 12.0 if growth else 6.5
+
+    hybrid(home, change)
+    publish.main(["ALPHA_C37"])
+    row = page(home)["main_0_8"]
+    assert row["standing"] == "effective" and said in row["standingReasons"][0] and "不能投入资金" in row["standingReasons"][0]
+    assert ("是否冻结" in row["standingReasons"][0]) == (missed == 0)
+    assert not CHINESE.search(translate(row["standingReasons"][0]))

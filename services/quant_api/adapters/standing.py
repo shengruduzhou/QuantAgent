@@ -26,6 +26,8 @@ PASSED = "passed"
 EFFECTIVE = "effective"
 UNVERIFIED = "unverified"
 CONTROL = "control"
+#: The two criteria of a factor round that are not among its conditions on robustness and risk.
+NOT_CONDITIONS = {"lower_end_95_above_0", "growth_10_above"}
 
 #: Kept by hand with the work it describes: every registered question and its answer.
 REGISTER = Path("configs/register.json")
@@ -126,6 +128,7 @@ def standing(
     verdict: str | None = None,
     control: bool = False,
     changed: bool = False,
+    criteria: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Classify a result as withdrawn, failed, passed or unverified, with reasons.
 
@@ -157,10 +160,24 @@ def standing(
     if verdict == "BLOCKED":
         return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
     if verdict == "EFFECTIVE":
-        return {"standing": EFFECTIVE, "standingReasons": ["扣除成本后的优势大于零，但没有达到预先登记的全部标准（目标增幅，或稳健性与风险条件里的某一项），所以不能冻结为候选；不能投入资金"]}
+        return {"standing": EFFECTIVE, "standingReasons": [_effective(criteria)]}
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准。只表示可以进入下一关和纸面跟踪，不能据此投入资金"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
+
+
+def _effective(criteria: list[dict[str, Any]] | None) -> str:
+    """Why a verdict that is no better than effective is not the goal, from the conditions it was judged by. A missed condition on
+    robustness or risk forbids freezing; where only the goal was missed, the registration says what follows."""
+    passed = {item["id"]: item["passed"] for item in criteria or []}
+    held = [ok for name, ok in passed.items() if name not in NOT_CONDITIONS]
+    if not held:
+        return "扣除成本后的优势大于零，但没有达到预先登记的全部标准；不能投入资金"
+    if any(ok is not True for ok in held):
+        return "扣除成本后的优势大于零，但稳健性与风险条件没有全部达到，所以不能冻结为候选；不能投入资金"
+    if passed.get("growth_10_above") is False:
+        return "扣除成本后的优势大于零，稳健性与风险条件全部达到，只是没有达到目标增幅；是否冻结按登记的规则；不能投入资金"
+    return "扣除成本后的优势大于零，但没有达到预先登记的全部标准；不能投入资金"
 
 
 def registered(project_root: Path, experiment: str) -> dict[str, Any]:
