@@ -7,9 +7,10 @@
   replay    the registration's test on stored files, once; refuses while it is a draft
 
 No command asks any site. A Shenzhen register that the refresh could still read is used for
-Shenzhen, and first judges what the two lists have said of Shenzhen so far. The journal, the restoring of the table before each refresh, the
-comparison once the registers answer and the correction of the price table are those of
-u0_st_sz_backup.py. Rules: docs/research/preregistrations/ENG_ST36_preregistration.md.
+Shenzhen, and first judges what the two lists have said of Shenzhen so far. The journal,
+the restoring of the table before each refresh, the comparison once the registers answer
+and the correction of the price table are those of u0_st_sz_backup.py.
+Rules: docs/research/preregistrations/ENG_ST36_preregistration.md.
 """
 from __future__ import annotations
 
@@ -130,7 +131,7 @@ def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
 def ledger_problems() -> list[str]:
     """§6: what the blinded test does with these sessions is registered before the first one is used."""
     lines = LEDGER.read_text(encoding="utf-8").splitlines()
-    places = {"its own entry": "**D-F11 ", "the list of second results": "D-F6（用过后备时", "point 11": "11. **第二结果**"}
+    places = {"its own entry": "D-F11 两份当日名单（ENG_ST36", "the list of second results": "D-F6（用过后备时", "point 11": "11. **第二结果**"}
     after = {name: next((i for i, line in enumerate(lines) if text in line), None) for name, text in places.items()}
     missing = [name for name, i in after.items() if i is None or "D-F11" not in " ".join(lines[i:i + 3])]
     return [f"D-F11 is not in EXPERIMENT_LEDGER.md: {', '.join(missing)}"] if missing else []
