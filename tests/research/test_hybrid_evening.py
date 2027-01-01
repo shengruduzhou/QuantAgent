@@ -270,3 +270,4 @@ def test_inputs_for_another_model_are_refused(made, day):
 
 def test_what_the_numbers_are_is_said():
     assert set(model.LEARNERS) < set(evening.MEANING) and "must not be added across learners" in evening.MEANING["together"]
+    assert f"for {inputs.FLAGS} (who lacks a value) and {inputs.MARKET} (states of the market) 0 is the middle only" in evening.MEANING["small"]

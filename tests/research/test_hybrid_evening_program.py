@@ -311,6 +311,21 @@ def test_a_closed_day_is_not_scored_even_if_its_inputs_are_there(evening_of, mon
         program.main(["score", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--out", str(s.tmp / "scored"), "--device", "cpu"])
 
 
+def test_what_the_scores_of_a_day_are_held_against(study):
+    """Another year has another model, the last session of the data has no score, and a stock that the evening left out is told and not passed over."""
+    args, store = SimpleNamespace(first=study.first, study=study.study), model.Plain(study.first / "store", study.study / "store")
+    first_, last = store.windows[2019].test
+    with np.load(study.study / "sealed/scores/2019.npz") as own:
+        scores = {name: own[name][:, 5] for name in own.files}
+    there = np.asarray(store["universe"][:, first_ + 5])
+    table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
+    found = program.against_the_study(args, 2019, store.sessions[first_ + 5], table)
+    assert all(one["different"] == 0 and one["stocks"] == there.sum() for one in found.values())
+    with pytest.raises(SystemExit, match="1 stocks were scored by only one"):
+        program.against_the_study(args, 2019, store.sessions[first_ + 5], table.iloc[1:])
+    assert "another model: it lies in 2018, and this is the model of the test year 2019" in program.against_the_study(args, 2019, store.sessions[first_ - 1], table)
+
+
 @pytest.mark.parametrize("what", ["nothing", "day", "values", "code", "code that is gone", "no code", "raw files"])
 def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evening_of, monkeypatch, what):
     s, ran = evening_of, []

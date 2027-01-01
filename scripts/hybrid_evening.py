@@ -380,11 +380,16 @@ def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, t
     """The scores of the day alone against those of the study, which come from arrays of the whole year."""
     sessions, symbols = (pd.read_parquet(args.first / f"store/{name}.parquet").iloc[:, 0] for name in ("sessions", "symbols"))
     plan = model.Plain(args.first / "store", args.study / "store").windows[year].test
+    if when.year != year:
+        return f"the study scored this day with another model: it lies in {when.year}, and this is the model of the test year {year}"
     at = int(pd.DatetimeIndex(sessions).get_loc(when)) - plan[0]
     if not 0 <= at <= plan[1] - plan[0]:
         return "the study has no score of this day: its test year ends one session before its data, because a list needs a next day"
     with np.load(args.study / f"sealed/scores/{year}.npz") as own:
         theirs = pd.DataFrame({name: own[f"{model.MAIN}{end}"][:, at] for name, end in (("score", ""), *((f"rank_{one}", f"_{one}") for one in model.LEARNERS))}, index=symbols).loc[table["symbol"]]
+    there = np.asarray(model.Plain(args.first / "store", args.study / "store")["universe"][:, plan[0] + at])
+    if other := set(symbols[there]) ^ set(table["symbol"]):
+        raise SystemExit(f"{len(other)} stocks were scored by only one of the evening and the study: {sorted(other)[:5]}")
     mine, out = table.set_index("symbol"), {}
     for name in theirs:
         a, b = mine[name], theirs[name]

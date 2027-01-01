@@ -35,7 +35,8 @@ MEANING = {
     "rank of a learner": "the place of its output among the stocks of the universe on that day, (rank - 0.5) / n - 0.5: from -0.5, the lowest, to 0.5",
     "ridge": "exact: weight times input, summed over the group; the groups add up to the output of the ridge",
     "trees": f"LightGBM's own pred_contrib (SHAP values of the trees), summed over the group; with \"{SAME}\" the groups add up to the output of the trees",
-    "small": "the output of the small nets less their output when every input of the group is 0, the middle, which is what the model is given for a missing value; the groups need not add up to anything",
+    "small": "the output of the small nets less their output when every input of the group is 0; the groups need not add up to anything. For a number of a company or a price 0 is the middle, and what the model is given for a "
+             f"missing value; for {inputs.FLAGS} (who lacks a value) and {inputs.MARKET} (states of the market) 0 is the middle only: it does not mean that nothing is known",
     "gru": "the output of the GRU less its output for a path of which nothing is known",
     "together": "each learner has its own unit, and the score is made from ranks, not from these outputs: the contributions must not be added across learners",
 }
