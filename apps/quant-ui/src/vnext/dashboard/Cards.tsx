@@ -12,7 +12,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { gap, t } from "../../i18n";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
-import { MODEL, programLine, tablesLine, testedLine } from "../factors/modelState";
+import { MODEL, programLine, tablesLine, testedLine, untilVerified } from "../factors/modelState";
 import { BY_HAND, accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
@@ -157,7 +157,7 @@ export function Machine(): JSX.Element {
 
 /** The model that is being built from the published literature: how far it is, in three lines. */
 export function HybridModel(): JSX.Element {
-  const inputs = useApi<ModelInputs>(["model-inputs"], "/factors/model-inputs");
+  const inputs = useApi<ModelInputs>(["model-inputs"], "/factors/model-inputs", undefined, untilVerified);
   const register = useRegister();
   const progress = inputs.data?.data?.progress;
   const status = register.data?.data.questions?.find(({ id }) => id === MODEL)?.status;

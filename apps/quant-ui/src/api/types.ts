@@ -890,7 +890,7 @@ export interface InputItem {
   /** What a column that is a mean is a mean of, in the words of the code. */
   daily: string;
 }
-export type TableState = "checked" | "built" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
+export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesPass" | "blocked" | "noticesFail";
 export type InputNow = "in" | "coverage" | "waiting" | "out" | "unknown";
 export interface InputTable {
   id: string;
@@ -904,11 +904,13 @@ export interface InputTable {
   columns: number | null;
   least: number | null;
   failedChecks: string[];
-  newer: boolean;
+  newer: "" | "building" | "failed";
+  proofDays: number | null;
+  proofFactors: number | null;
   passedItems: number | null;
 }
 export interface ModelInputs {
-  count: (Record<InputNow | "designed", number> & { unchecked: string[] }) | null;
+  count: (Record<InputNow | "designed", number>) | null;
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
   groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;

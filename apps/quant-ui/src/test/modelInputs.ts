@@ -1,6 +1,6 @@
 import type { InputItem, InputTable, ModelInputs, TableState } from "../api/types";
 
-const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], columns: null, least: null, failedChecks: [], newer: false, passedItems: null, ...more });
+const table = (id: string, path: string, state: TableState, more: Partial<InputTable> = {}): InputTable => ({ id, path, state, through: null, dropped: [], leftOutYears: [], columns: null, least: null, failedChecks: [], newer: "", proofDays: null, proofFactors: null, passedItems: null, ...more });
 
 const item = (change: Partial<InputItem> & { id: string }): InputItem => ({
   list: "HQZ", number: "B.1.1.1", group: "B", verdict: "in", columns: [], titleZh: "", titleEn: "", textZh: "", textEn: "",

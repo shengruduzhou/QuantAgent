@@ -8,7 +8,7 @@ import { formatNumber, formatPercent } from "../../utils/format";
 import type { Tone } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { QUESTION } from "../runs/ResearchQuestions";
-import { BEFORE_A_RESULT, MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine } from "./modelState";
+import { BEFORE_A_RESULT, MODEL, MODEL_QUESTION, programLine, tablesLine, testedLine, untilVerified } from "./modelState";
 import { DataTable } from "../workbench/DataTable";
 import { SegmentedTabs, TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
@@ -42,6 +42,8 @@ const TABLES: Record<string, string> = {
 const STATES: Record<TableState, { label: string; tone: Tone }> = {
   checked: { label: t("已建成，检查通过"), tone: "success" },
   built: { label: t("已建成，没有单独的检查结论"), tone: "neutral" },
+  cutChecked: { label: t("已建成，抽查过没有偷看未来"), tone: "success" },
+  verifying: { label: t("正在核对文件指纹"), tone: "neutral" },
   unchecked: { label: t("已建成，还有检查没做"), tone: "warning" },
   failed: { label: t("检查没有通过"), tone: "danger" },
   otherVersion: { label: t("文件、说明和核对结果不是同一版，不算数"), tone: "warning" },
@@ -88,12 +90,12 @@ const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label
 /** An item that goes in by design but not today says which of these holds it back. */
 const NOW: Record<InputNow, { label: string; tone: Tone }> = {
   in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
-  out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("读不到它用不用"), tone: "warning" },
+  out: { label: t("不再使用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
 const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
 /** Taken by the model today, as far as the files say. */
-const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && (now === "in" || now === "unknown");
-const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in" && now !== "unknown";
+const goesIn = ({ verdict, now }: InputItem): boolean => verdict === "in" && now === "in";
+const held = ({ verdict, now }: InputItem): boolean => verdict === "in" && now !== "in";
 const NEWS_STOPPED = t("读法三次没有照事先写好的规则做，按规则停止，这一列不再用。");
 
 type ListFilter = "first" | "second" | "own";
@@ -120,13 +122,12 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
     count.coverage ? t("{0} 列因为有数的股票日太少退出", count.coverage) : "",
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
     count.out ? t("{0} 列不再使用", count.out) : "",
-    count.unknown ? t("{0} 列读不到它用不用", count.unknown) : "",
+    count.unknown ? t("{0} 列还不能说参加（数据表没有自己的检查，或读不到记录）", count.unknown) : "",
   ].filter(Boolean);
   return (
     <>
       <p><strong>{t("设计里最多 {0} 列：{1} 列来自两份公开目录，{2} 列是我们自己的。", count.designed, listed, count.designed - listed)}</strong></p>
       <p><strong>{t("按现在的文件，{0} 列参加。", count.in)}</strong>{apart.length ? <>{" "}{t("另外：")}{apart.join(t("；"))}{t("。")}</> : null}</p>
-      {count.unchecked.length ? <p>{t("{0} 组还没有通过核对的数据表，覆盖太少的列还没有从上面扣除。", count.unchecked.join(t("、")))}</p> : null}
       <p>{t("另计的有：缺失标志、“最新报告有多旧”那一列，和每个测试年至多 20 个公式。")}</p>
     </>
   );
@@ -170,7 +171,7 @@ const listed = (names: string[]): string => [...new Set(names)]
 function Tables({ tables, named }: { tables: InputTable[]; named: (column: string) => string }): JSX.Element {
   return (
     <>
-      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems }) => (
+      {tables.map(({ id, path, state, through, dropped, leftOutYears, columns, least, failedChecks, newer, passedItems, proofDays, proofFactors }) => (
         <div key={id} className="model-table">
           <span className="atlas-chip" data-tone={STATES[state].tone}><StateIcon tone={STATES[state].tone} />{STATES[state].label}</span>{" "}
           {TABLES[id]}
@@ -180,7 +181,9 @@ function Tables({ tables, named }: { tables: InputTable[]; named: (column: strin
           {dropped.length ? <small>{least === null ? t("覆盖太少、不进模型的列：{0}", listed(dropped.map(named)))
             : t("有数的股票日不到 {0}、退出的列：{1}", formatPercent(least, 0), listed(dropped.map(named)))}</small> : null}
           {failedChecks.length ? <small>{t("没通过或还没做的核对：{0}", [...new Set(failedChecks.map((name) => NOTICE_CHECKS[name] ?? t("另一项核对")))].join(t("、")))}</small> : null}
-          {newer ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
+          {newer === "failed" ? <small>{t("更新的一版没有通过核对，这里显示的是旧的一版。")}</small> : null}
+          {newer === "building" ? <small>{t("更新的一版正在建，还没有核对结果。")}</small> : null}
+          {proofDays !== null && proofFactors !== null ? <small>{t("抽查了 {0} 天：{1} 个因子重算后和存档逐位相同。只说明没有偷看未来，不说明行情历史没被改过。", proofDays, proofFactors)}</small> : null}
           {passedItems !== null ? <small>{t("三个股东户数指标里，{0} 个通过了它们自己的核对。", passedItems)}</small> : null}
           {leftOutYears.length ? <small>{t("没通过核对、不用的财报年份：{0}", leftOutYears.join(t("、")))}</small> : null}
           <details><summary aria-label={t("{0}：{1}", TABLES[id] ?? id, t("文件位置"))}>{t("文件位置")}</summary><small><Path>{path}</Path></small></details>
@@ -329,7 +332,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
 
 /** What goes into the hybrid model: the groups, the four learners, and every item with its definition. */
 export function ModelInputsView(): JSX.Element {
-  const inputs = useApi<ModelInputs>(["model-inputs"], "/factors/model-inputs");
+  const inputs = useApi<ModelInputs>(["model-inputs"], "/factors/model-inputs", undefined, untilVerified);
   const [group, setGroup] = useState<Group | "all">("all");
   const data = inputs.data?.data;
   return (

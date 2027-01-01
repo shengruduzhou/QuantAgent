@@ -7,12 +7,14 @@ import json
 from pathlib import Path
 import re
 import shutil
+import time
 
 import numpy as np
 import pandas as pd
 
 from scripts.build_u0_full_universe_gold import FEATURE_COLUMNS, build_features
 
+from services.quant_api.adapters import model_inputs
 from services.quant_api.adapters.model_inputs import BASE_FORMULAS, CATALOGUE, LIBRARY, MINUTE_BARS, NOTES, OWN_COLUMNS, TAKES_PART, ModelInputsAdapter
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -143,7 +145,7 @@ def test_the_published_table_needs_its_passed_manifest_and_every_array(empty_qua
     folder.mkdir()
     for name in ("size.npy", "turn.npy"):
         (folder / name).write_bytes(b"array")
-    manifest = {"quality_status": "unknown", "extra": {"file_sha256": {"size.npy": "a", "turn.npy": "b"}}}
+    manifest = {"quality_status": "unknown", "extra": {"file_sha256": {"size.npy": _sha(b"array"), "turn.npy": _sha(b"array")}}}
     (folder / "manifest.unchecked.json").write_text(json.dumps(manifest))
     assert _tables(settings)["published"]["state"] == "awaitingGates"
     (folder / "checks.json").write_text(json.dumps({"P1": {"passed": False}}))
@@ -211,17 +213,132 @@ def test_flows_are_as_far_as_their_worst_table_and_a_checks_file_of_another_shap
     assert (tables["holders"]["state"], tables["intraday"]["state"]) == ("unchecked", "otherVersion")
 
 
-def test_the_panel_needs_its_certificate(empty_quant_ui_settings) -> None:
-    folder = empty_quant_ui_settings.runtime_root / "data/gold/full_universe_r33"
+def test_a_certificate_alone_checks_neither_the_panel_nor_the_factor_files(empty_quant_ui_settings) -> None:
+    data = empty_quant_ui_settings.runtime_root / "data"
+    folder = data / "gold/full_universe_r33"
     folder.mkdir(parents=True)
-    for name in ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_gtja191.parquet", "execution_panel.parquet"):
-        (folder / name).write_bytes(b"x")
-    states = lambda: {_tables(empty_quant_ui_settings)[name]["state"] for name in ("library", "panel")}  # noqa: E731
-    assert states() == {"built"}
+    names = ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_gtja191.parquet")
+    for name in (*names, "execution_panel.parquet"):
+        (folder / name).write_bytes(name.encode())
+    states = lambda: tuple(_tables(empty_quant_ui_settings)[name]["state"] for name in ("library", "panel"))  # noqa: E731
+    assert states() == ("built", "built")
     (folder / "quality_certificate.json").write_text(json.dumps({"granted": True}))
-    assert states() == {"checked"}
+    assert states() == ("built", "built"), "the certificate names no factor file"
+    proof = data / "u0/library_cut_days_v1/proof.json"
+    proof.parent.mkdir(parents=True)
+    said = {"passed": True, "days": ["2016-08-31"], "columns": {"alpha001": {}}, "outputs": {f"gold/full_universe_r33/{name}": _sha(name.encode()) for name in names}}
+    proof.write_text(json.dumps(said))
+    library = _tables(empty_quant_ui_settings)["library"]
+    assert (library["state"], library["proofDays"], library["proofFactors"]) == ("cutChecked", 1, 1)
+    (folder / "factors_gtja191.parquet").write_bytes(b"")
+    assert states()[0] == "otherVersion"
+    proof.write_text(json.dumps(said | {"passed": False}))
+    assert states()[0] == "failed"
     (folder / "quality_certificate.json").write_text(json.dumps({"granted": False}))
-    assert states() == {"failed"}
+    assert states() == ("failed", "failed")
+
+
+def test_no_column_takes_part_while_its_table_has_not_passed(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    count = lambda: ModelInputsAdapter(settings).view()[0]["count"]  # noqa: E731
+    assert count()["in"] == 0, "an empty runtime takes nothing in"
+    _company(settings, "r1", {"table_sha256": _sha(b"company"), "C1": {"passed": False}})
+    checks = {"passed": False, "tables": {"minute bars": _sha(b"m")}}
+    _table(settings, MINUTE, "intraday.parquet", "intraday_manifest.json", checks, b"m")
+    data = ModelInputsAdapter(settings).view()[0]
+    assert data["count"]["in"] == 0 and data["groups"]["C"]["taking"] == 0 and data["groups"]["A"]["taking"] == 0
+    (settings.runtime_root / MINUTE / "checks.json").write_text(json.dumps(checks | {"passed": True}))
+    data = ModelInputsAdapter(settings).view()[0]
+    assert data["count"]["in"] == data["groups"]["C"]["taking"] == data["groups"]["C"]["columns"] > 0
+    assert sum(data["count"][key] for key in ("in", "coverage", "waiting", "out", "unknown")) == data["count"]["designed"]
+
+
+def test_published_arrays_are_read_and_a_newer_failed_build_is_said(empty_quant_ui_settings, monkeypatch) -> None:
+    settings = empty_quant_ui_settings
+    folder = settings.runtime_root / PUBLISHED
+    folder.mkdir(parents=True)
+    (folder / "size.npy").write_bytes(b"array")
+    (folder / "manifest.json").write_text(json.dumps({"quality_status": "passed", "extra": {"file_sha256": {"size.npy": _sha(b"array")}}}))
+    _gates(settings, PUBLISHED, "manifest.json")
+    assert _tables(settings)["published"]["state"] == "checked"
+    (folder / "size.npy").write_bytes(b"arraz")
+    assert _tables(settings)["published"]["state"] == "otherVersion", "the same size is not the same file"
+    (folder / "size.npy").write_bytes(b"array")
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 0)
+    monkeypatch.setattr(model_inputs, "_HASHES", {})
+    assert _tables(settings)["published"]["state"] == "verifying"
+    for _ in range(100):
+        if _tables(settings)["published"]["state"] == "checked":
+            break
+        time.sleep(0.05)
+    assert _tables(settings)["published"]["state"] == "checked"
+    monkeypatch.setattr(model_inputs, "_AT_ONCE", 1 << 28)
+
+    newer = folder.with_name("published_items_v3")
+    newer.mkdir()
+    (newer / "manifest.unchecked.json").write_text(json.dumps({"extra": {"file_sha256": {"size.npy": "a"}}}))
+    (newer / "size.npy").write_bytes(b"x")
+    assert _tables(settings)["published"]["newer"] == "building"
+    (newer / "checks.json").write_text(json.dumps({"P1": {"passed": False}}))
+    shown = _tables(settings)["published"]
+    assert (shown["newer"], shown["state"]) == ("failed", "checked") and shown["path"].endswith("v2")
+
+
+def test_values_of_another_form_are_no_server_error(empty_quant_ui_settings, monkeypatch) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+
+    def write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    write(settings.project_root / TAKES_PART, json.dumps({"items": {"inquiry": {"on": []}}}))
+    write(settings.runtime_root / "data/u0/notice_index/v1/gates.json", json.dumps({"verdict": [], "status": []}))
+    write(settings.project_root / "configs/quarantined_windows.json", json.dumps({"windows": [{"start": 5}, {"start": "2025-09-01"}]}))
+    (settings.runtime_root / COMPANY / "r\u00b2").mkdir(parents=True)
+    write(settings.project_root / LIBRARY, "BASE_FEATURES = [][0]\n")
+    monkeypatch.setattr(model_inputs, "NOTES", settings.project_root / "no_notes.json")
+    answer = _view(settings)
+    assert answer["data"]["blindFrom"] == "2025-09-01"
+    assert {issue["path"] for issue in answer["issues"]} == {"no_notes.json", LIBRARY.as_posix()}
+
+
+def test_a_list_of_columns_cut_at_a_line_end_is_not_read(empty_quant_ui_settings) -> None:
+    settings = empty_quant_ui_settings
+    _project(settings, CATALOGUE, OWN_COLUMNS, LIBRARY)
+    lines = (ROOT / OWN_COLUMNS).read_text(encoding="utf-8").splitlines(keepends=True)
+    for kept in (len(lines) - 1, len(lines) - 2, 60):
+        (settings.project_root / OWN_COLUMNS).write_text("".join(lines[:kept]), encoding="utf-8")
+        assert [issue["path"] for issue in ModelInputsAdapter(settings).view()[1]] == [OWN_COLUMNS.as_posix()], kept
+
+
+#: sha256 of all the plain sentences, both languages. A sentence turned round or with a "not" too few reads well and no
+#: test can judge it: whoever changes one reads it against its formula and then writes the new value here.
+SENTENCES = "00cfaf33e139223989429f45319a41aec958a4584e6c7b8c36f239b8d8745643"
+
+
+def test_a_plain_sentence_does_not_change_without_being_read_again() -> None:
+    notes = json.loads(NOTES.read_text(encoding="utf-8"))
+    said = json.dumps({part: notes[part] for part in ("items", "own", "reasons", "rows")}, ensure_ascii=False, sort_keys=True)
+    assert _sha(said.encode()) == SENTENCES, _sha(said.encode())
+
+
+def test_the_sentence_of_a_merged_line_names_the_line_that_holds_its_column(empty_quant_ui_settings) -> None:
+    """Catches sentences put on the wrong line."""
+    with (ROOT / CATALOGUE).open(encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    held = {column: row for row in rows if row["verdict"] == "in" for column in row["columns"].split()}
+    sentences = json.loads(NOTES.read_text(encoding="utf-8"))["rows"]
+    checked = 0
+    for row in rows:
+        text = sentences.get(f"{row['list']}:{row['no']}")
+        if row["verdict"] != "same" or not text:
+            continue
+        targets = {held[column]["no"] for column in row["columns"].split() if column in held}
+        assert targets and any(number in text[0] for number in targets) and any(number in text[1] for number in targets), (row["list"], row["no"], targets, text)
+        checked += 1
+    assert checked > 30
 
 
 def test_a_file_of_the_design_that_is_not_in_its_form_gives_no_number(empty_quant_ui_settings) -> None:
@@ -311,7 +428,7 @@ def test_the_build_that_counts_is_the_newest_one_whose_checks_passed(empty_quant
         folder.mkdir(parents=True)
         (folder / "size.npy").write_bytes(b"array")
         name = "manifest.json" if passed else "manifest.unchecked.json"
-        (folder / name).write_text(json.dumps({"quality_status": "passed", "extra": {"file_sha256": {"size.npy": "a"}}}))
+        (folder / name).write_text(json.dumps({"quality_status": "passed", "extra": {"file_sha256": {"size.npy": _sha(b"array")}}}))
         if passed:
             _gates(settings, f"data/u0/{version}", name)
     assert _tables(settings)["published"]["path"].endswith("published_items_v2")
@@ -327,12 +444,12 @@ def test_before_the_last_word_the_gates_of_the_notices_can_refuse_and_never_pass
         return _tables(settings)["notices"]
 
     notices = say("BLOCKED")
-    assert (notices["state"], notices["failedChecks"], notices["newer"]) == ("blocked", ["2c_vendor", "3_delisted"], False)
+    assert (notices["state"], notices["failedChecks"], notices["newer"]) == ("blocked", ["2c_vendor", "3_delisted"], "")
     assert say("PASS")["state"] == "awaitingGates"
     say("BLOCKED")
     (folder.with_name("v2")).mkdir()
     newer = _tables(settings)["notices"]
-    assert (newer["state"], newer["newer"]) == ("blocked", True) and newer["path"].endswith("v1")
+    assert (newer["state"], newer["newer"]) == ("blocked", "building") and newer["path"].endswith("v1")
 
 
 def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -> None:
@@ -346,7 +463,7 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     data, items = view()
     count = data["count"]
     assert count["designed"] == sum(data["groups"][group]["columns"] for group in data["groups"]) == sum(count[key] for key in ("in", "coverage", "waiting", "out", "unknown"))
-    assert (count["waiting"], count["out"], count["unknown"], count["coverage"], count["unchecked"]) == (7, 0, 1, 0, ["A", "B"])
+    assert (count["in"], count["out"], count["unknown"], count["coverage"]) == (0, 0, 1, 0), "no table is there"
     assert items["own:value_per_holder"]["now"] == "waiting" and items["own:industry_attention"]["now"] == "unknown"
 
     holders = settings.runtime_root / HOLDERS
@@ -369,4 +486,3 @@ def test_what_takes_part_today_is_read_from_the_files(empty_quant_ui_settings) -
     data, items = view()
     assert items["HQZ:B.2.1.5"]["now"] == "coverage" and items["HQZ:B.2.1.5"]["gone"] == ["sue"]
     assert data["count"]["coverage"] == 1 and data["groups"]["A"]["taking"] == data["groups"]["A"]["columns"] - 1
-    assert data["count"]["unchecked"] == ["B"]

@@ -14,6 +14,7 @@ import io
 import json
 from pathlib import Path
 import re
+import threading
 from typing import Any
 
 from services.quant_api.adapters.utils import read_json
@@ -30,6 +31,13 @@ _LETTERS = {"甲": "A", "乙": "B", "丙": "C", "丁": "D", "戊": "E", "己": "
 #: The groups that configs/alpha_c37_own_columns.csv lists; its other rows describe two of the learners.
 _OWN_GROUPS = ("C", "D", "F")
 _PANEL = "data/gold/full_universe_r33"
+#: The one check that names the three factor files of the library by their sha256: rebuilt values of a few days, compared.
+_LIBRARY_PROOF = "data/u0/library_cut_days_v1/proof.json"
+_LIBRARY_FILES = ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_gtja191.parquet")
+#: Which table a group's columns are read from. The items of group D that have checks of their own are named further below.
+_TABLE_OF = {"A": "company", "B": "published", "C": "intraday", "D": "flows", "E": "library", "F": "panel"}
+#: The states of a table whose checks have passed on the very files that are there.
+_PASSED = ("checked", "noticesPass", "cutChecked")
 #: What the two tables of configs/ must hold to be read at all. A file cut short or edited by hand gives no number.
 _CATALOGUE_HEADER = ("list", "no", "name", "name_zh", "verdict", "columns", "group", "formula", "changed", "reason")
 _OWN_HEADER = ("group", "column", "name_zh", "formula", "missing_when", "compared_with")
@@ -70,8 +78,11 @@ class ModelInputsAdapter:
 
     def view(self) -> tuple[dict[str, Any], list[dict[str, str]]]:
         """The items, the number of columns of every group (None where its file is missing) and the data tables."""
-        notes = read_json(NOTES, {})
         issues: list[dict[str, str]] = []
+        notes = read_json(NOTES, None)
+        if not isinstance(notes, dict):
+            notes = {}
+            issues.append({"code": "input_table_unreadable", "path": NOTES.name, "message": "读不到这个文件"})
         catalogue = self._table(CATALOGUE, _CATALOGUE_HEADER, _catalogue_holds, issues)
         own = self._table(OWN_COLUMNS, _OWN_HEADER, _own_holds, issues)
         library = self._library()
@@ -93,11 +104,9 @@ class ModelInputsAdapter:
         count = None
         if all(found is not None for files in needs.values() for found in files):
             every = list(state.values())
-            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "out", "unknown")},
-                     # Groups whose table has no passed checks: what their coverage takes out is not yet known.
-                     "unchecked": [group for group in ("A", "B") if any(table["state"] != "checked" for table in tables[group])]}
+            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "out", "unknown")}}
         states = [table["state"] for group in groups.values() for table in group["tables"]]
-        ready = sum(state in ("checked", "noticesPass") for state in states)
+        ready = sum(state in _PASSED for state in states)
         progress = {"ready": ready, "open": len(states) - ready,
                     "program": (self.settings.project_root / PROGRAM).is_file(), "settings": (self.settings.project_root / SETTINGS).is_file()}
         return {"items": items, "groups": groups, "count": count, "progress": progress, "absent": notes.get("absent", []), "blindFrom": self._blind_from(),
@@ -135,7 +144,7 @@ class ModelInputsAdapter:
     def _blind_from(self) -> str | None:
         """The first day that is kept back for the blinded test."""
         windows = _json(self.settings.project_root / BLIND).get("windows")
-        starts = [window["start"] for window in windows if isinstance(window, dict) and window.get("start")] if isinstance(windows, list) else []
+        starts = [window["start"] for window in windows if isinstance(window, dict) and isinstance(window.get("start"), str) and window["start"]] if isinstance(windows, list) else []
         return min(starts, default=None)
 
     def _library(self) -> dict[str, list[str]] | None:
@@ -147,9 +156,10 @@ class ModelInputsAdapter:
                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in _LIBRARY_LISTS:
                     code = compile(ast.Expression(node.value), str(LIBRARY), "eval")
                     found[node.targets[0].id] = eval(code, {"__builtins__": {"range": range}})  # noqa: S307 - literals of our own source
-        except (OSError, ValueError, SyntaxError, NameError, TypeError):
+        except Exception:  # noqa: BLE001 - whatever another form of the script raises, the library is not read
             return None
-        return found if len(found) == len(_LIBRARY_LISTS) else None
+        named = all(isinstance(names, list) and all(isinstance(name, str) for name in names) for names in found.values())
+        return found if named and len(found) == len(_LIBRARY_LISTS) else None
 
     # ------------------------------------------------------- what takes part
 
@@ -158,10 +168,10 @@ class ModelInputsAdapter:
         u0 = self.settings.runtime_root / "data/u0"
         recorded = _json(self.settings.project_root / TAKES_PART).get("items")
         recorded = recorded if isinstance(recorded, dict) else {}
-        on = {name: one.get("on") for name, one in recorded.items() if isinstance(one, dict)}
+        on = {name: one["on"] for name, one in recorded.items() if isinstance(one, dict) and isinstance(one.get("on"), bool)}
         holders = _holder_items(u0 / "alpha_c37/holder_items_gates.json", u0 / "fundamentals/holders_v5/holders.parquet")
         notices = next((table for table in tables["D"] if table["id"] == "notices"), {})
-        gone = {column for found in tables.values() for table in found for column in table["dropped"]}
+        by_id = {table["id"]: table for found in tables.values() for table in found}
         columns: dict[tuple[str, str], str] = {}
         for item in items:
             if item["verdict"] != "in":
@@ -174,11 +184,14 @@ class ModelInputsAdapter:
             elif name in _NEWS_ITEMS:
                 now = {True: "in", False: "out"}.get(on.get(name), "unknown")
             else:
-                now = "in"
-            item["gone"] = [column for column in item["columns"] if column in gone]
-            item["now"] = "coverage" if now == "in" and item["columns"] and len(item["gone"]) == len(item["columns"]) else now
+                table = by_id.get(_TABLE_OF.get(item["group"], ""), {})
+                # A table without a check of its own says nothing either way; any other that has not passed is waited for.
+                now = "in" if table.get("state") in _PASSED else "unknown" if table.get("state") == "built" else "waiting"
+            dropped = by_id.get(_TABLE_OF.get(item["group"], ""), {}).get("dropped", []) if now == "in" else []
+            item["gone"] = [column for column in item["columns"] if column in dropped]
+            item["now"] = "coverage" if item["columns"] and len(item["gone"]) == len(item["columns"]) else now
             for column in item["columns"]:
-                columns[item["group"], column] = "coverage" if now == "in" and column in gone else now
+                columns[item["group"], column] = "coverage" if column in item["gone"] else now
         for table in tables["D"]:
             if table["id"] == "holders":
                 table["passedItems"] = sum(holders.get(name) is True for name in _HOLDER_ITEMS)
@@ -194,7 +207,7 @@ class ModelInputsAdapter:
             ends = [_end(folder / manifest) for manifest in manifests]
             through = min(ends) if ends and all(ends) and state != "absent" else None
             return {"id": name, "path": project_relative(self.settings, folder), "state": state, "through": through, "dropped": [], "leftOutYears": [],
-                    "columns": None, "least": None, "failedChecks": [], "newer": False, "passedItems": None, **more}
+                    "columns": None, "least": None, "failedChecks": [], "newer": "", "proofDays": None, "proofFactors": None, "passedItems": None, **more}
 
         if group == "A":
             # Every build has its own folder r<N>; what lies beside them is superseded.
@@ -220,13 +233,16 @@ class ModelInputsAdapter:
                     table("holders", holders, _checked(holders, "holders.parquet", "holders.manifest.json", _holder_checks), ("holders.manifest.json",)),
                     _notice_table(table, notices)]
         folder = root / _PANEL
-        names = ("scoring_panel.parquet", "factors_alpha101.parquet", "factors_gtja191.parquet") if group == "E" else ("execution_panel.parquet",)
-        manifest = "manifest.json" if group == "E" else "execution_panel_manifest.json"
-        return [table("library" if group == "E" else "panel", folder, _certified(folder, names), (manifest,))]
+        if group == "E":
+            state, more = _library_state(folder, root / _LIBRARY_PROOF)
+            return [table("library", folder, state, ("manifest.json",), **more)]
+        # No check names the daily panel by its hash: a certificate over other files is not one of this table.
+        state = _certified(folder, ("execution_panel.parquet",))
+        return [table("panel", folder, "built" if state == "checked" else state, ("execution_panel_manifest.json",))]
 
 
 # A group with several parts is as far as its least finished one.
-_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "otherVersion", "building", "blocked", "awaitingGates", "unchecked", "built", "checked"]
+_WORST_FIRST = ["absent", "noticesFail", "failed", "unreadable", "otherVersion", "building", "blocked", "awaitingGates", "verifying", "unchecked", "built", "checked"]
 
 
 def _json(path: Path) -> dict:
@@ -237,19 +253,80 @@ def _json(path: Path) -> dict:
 
 def _numbered(folder: Path, prefix: str) -> list[Path]:
     """The folders ``<prefix><N>``, the largest N first. Trials and other names do not count."""
-    found = [(int(path.name[len(prefix):]), path) for path in folder.glob(f"{prefix}*") if path.is_dir() and path.name[len(prefix):].isdigit()]
+    found = [(int(path.name[len(prefix):]), path) for path in folder.glob(f"{prefix}*") if path.is_dir() and re.fullmatch("[0-9]+", path.name[len(prefix):])]
     return [path for _, path in sorted(found, reverse=True)]
 
 
 def _chosen(folders: list[Path], judge) -> tuple[Path, str, dict[str, Any]] | None:
-    """The newest build whose own checks passed; while there is none, the newest build and how far it is."""
-    first = None
+    """The newest build whose own checks passed, saying what became of a newer one that is not shown; while there is none,
+    the newest build and how far it is."""
+    first, skipped = None, []
     for folder in folders:
         state, more = judge(folder)
-        if state == "checked":
-            return folder, state, more
+        if state in ("checked", "verifying"):
+            newer = "failed" if {"failed", "otherVersion", "unreadable"} & set(skipped) else "building" if skipped else ""
+            return folder, state, {**more, "newer": newer}
         first = first or (folder, state, more)
+        skipped.append(state)
     return first
+
+
+#: Files above this size together are read in the background; until then their table is "verifying".
+_AT_ONCE = 256 * 1024 * 1024
+_HASHES: dict[tuple[Path, int, int], str] = {}
+_READING: set[tuple[Path, int, int]] = set()
+
+
+def _digests(paths: list[Path]) -> list[str | None] | None:
+    """sha256 of every file, None for one that cannot be read; None for the whole while large files are still being read."""
+    keys: list[tuple[Path, int, int] | None] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            keys.append((path, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            keys.append(None)
+    missing = [key for key in keys if key is not None and key not in _HASHES]
+    if sum(size for _, _, size in missing) <= _AT_ONCE:
+        _hash_all(missing)
+    else:
+        begin = [key for key in missing if key not in _READING]
+        if begin:
+            _READING.update(begin)
+            threading.Thread(target=_hash_all, args=(begin,), daemon=True).start()
+        return None
+    return [_HASHES.get(key) if key else None for key in keys]
+
+
+def _hash_all(keys: list[tuple[Path, int, int]]) -> None:
+    for key in keys:
+        try:
+            with key[0].open("rb") as handle:
+                _HASHES[key] = hashlib.file_digest(handle, "sha256").hexdigest()
+        except OSError:
+            _HASHES[key] = ""
+        _READING.discard(key)
+
+
+def _library_state(folder: Path, proof: Path) -> tuple[str, dict[str, Any]]:
+    """The certificate of the panel never names the factor files. Only the comparison of rebuilt days names them by their
+    sha256, and it shows one thing: that the factors of those days do not look ahead."""
+    state = _certified(folder, _LIBRARY_FILES)
+    if state in ("absent", "failed"):
+        return state, {}
+    said = _json(proof)
+    outputs, days, factors = said.get("outputs"), said.get("days"), said.get("columns")
+    if not (isinstance(outputs, dict) and isinstance(days, list) and days and isinstance(factors, dict) and factors):
+        return "built", {}
+    if said.get("passed") is not True:
+        return "failed", {}
+    named = {Path(name).name: digest for name, digest in outputs.items()}
+    found = _digests([folder / name for name in _LIBRARY_FILES])
+    if found is None:
+        return "verifying", {}
+    if found != [named.get(name) for name in _LIBRARY_FILES]:
+        return "otherVersion", {}
+    return "cutChecked", {"proofDays": len(days), "proofFactors": len(factors)}
 
 
 def _holder_items(evidence: Path, table: Path) -> dict[str, bool]:
@@ -371,9 +448,14 @@ def _published(folder: Path) -> tuple[str, dict[str, Any]]:
     of_this_table = "table_sha256" not in checks or checks["table_sha256"] == extra["file_sha256"]
     said = _verdict(folder, name)
     if said:
-        if said[0] == "checked" and (name != "manifest.json" or manifest.get("quality_status") != "passed" or not of_this_table):
+        if said[0] != "checked":
+            return said
+        if name != "manifest.json" or manifest.get("quality_status") != "passed" or not of_this_table:
             return "otherVersion", {}
-        return said
+        found = _digests([folder / file for file in files])
+        if found is None:
+            return "verifying", said[1]
+        return said if found == list(files.values()) else ("otherVersion", {})
     return ("failed" if of_this_table and _a_check_failed(checks) else "awaitingGates"), {}
 
 
@@ -382,7 +464,8 @@ def _notice_said(build: Path) -> tuple[str, list[str]] | None:
     verdict.json is the builder's last word. Before it there is gates.json, which can refuse a table and never pass it."""
     final = _json(build / "verdict.json")
     said = final or _json(build / "gates.json")
-    state = {"PASS": "noticesPass" if final else "awaitingGates", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(said.get("verdict"))
+    verdict = said.get("verdict")
+    state = {"PASS": "noticesPass" if final else "awaitingGates", "BLOCKED": "blocked", "FAIL": "noticesFail"}.get(verdict if isinstance(verdict, str) else "")
     if state is None:
         return ("awaitingGates", []) if final else None
     status = said.get("status")
@@ -401,7 +484,7 @@ def _notice_table(table, folder: Path) -> dict[str, Any]:
         whole = (build / "notices.parquet").is_file() and recorded == _digest(build / "notices.parquet")
         gates = _json(build / "verdict.json").get("gates_sha256")
         state = state if whole and (gates is None or gates == _digest(build / "gates.json")) else "otherVersion"
-    return table("notices", build, state, failedChecks=failed, newer=build != builds[0])
+    return table("notices", build, state, failedChecks=failed, newer="" if build == builds[0] else "building")
 
 
 def _certified(folder: Path, files: tuple[str, ...]) -> str:
@@ -455,7 +538,8 @@ def _own_holds(rows: list[dict[str, str]]) -> bool:
     """Columns of the three groups that are computed here, each once; the groups of the catalogue have no line in this file."""
     columns = [row["column"] for row in rows]
     groups = {row["group"] for row in rows} - _LEARNER_ROWS
-    return len(set(columns)) == len(columns) and all(columns) and groups == {name for name, letter in _LETTERS.items() if letter in _OWN_GROUPS}
+    # The rows of the two learners end the file: a file cut at a line end lacks the last of them.
+    return len(set(columns)) == len(columns) and all(columns) and _LEARNER_ROWS <= {row["group"] for row in rows} and groups == {name for name, letter in _LETTERS.items() if letter in _OWN_GROUPS}
 
 
 def _describe(items: list[dict[str, Any]], notes: dict, daily: dict[str, str]) -> None:

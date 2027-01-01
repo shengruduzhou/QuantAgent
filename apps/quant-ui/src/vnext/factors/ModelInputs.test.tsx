@@ -109,7 +109,7 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 });
 
 test("the total says what the design takes in and what takes part today, and why not the rest", async () => {
-  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, out: 1, unknown: 0, unchecked: [] } } });
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, out: 1, unknown: 0 } } });
   expect(await screen.findByText("设计里最多 12 列：3 列来自两份公开目录，9 列是我们自己的。")).toBeTruthy();
   expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票日太少退出；2 列在等数据核对；1 列不再使用。");
 });
@@ -134,7 +134,7 @@ test("the tables say how many of their measures take part and what the notices w
   const notices = INPUTS.groups.D!.tables[1];
   open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups,
     A: { columns: 59, taking: 52, tables: [{ ...company, state: "checked", columns: 60, least: 0.6, dropped: ["sue", "turn_20", "turn_120"] }] },
-    D: { columns: 30, taking: 25, tables: [{ ...notices, state: "blocked", failedChecks: ["3_delisted", "99_new"], newer: true }, { ...INPUTS.groups.D!.tables[0], passedItems: 3 }] },
+    D: { columns: 30, taking: 25, tables: [{ ...notices, state: "blocked", failedChecks: ["3_delisted", "99_new"], newer: "failed" }, { ...INPUTS.groups.D!.tables[0], passedItems: 3 }] },
   } } });
   const groups = await screen.findByRole("table", { name: "六组信息" });
   const company_ = within(groups).getByRole("row", { name: /公司财报/ }).textContent;
@@ -143,7 +143,7 @@ test("the tables say how many of their measures take part and what the notices w
   expect(company_).toContain("有数的股票日不到 60%、退出的列：sue、换手率均值（2 列）");
   const flows = within(groups).getByRole("row", { name: /资金、持有人、公告/ }).textContent;
   expect(flows).toContain("没通过或还没做的核对：退市公司是否齐全、另一项核对");
-  expect(flows).toContain("更新的一版正在建");
+  expect(flows).toContain("更新的一版没有通过核对，这里显示的是旧的一版");
   expect(flows).toContain("3 个通过了它们自己的核对");
   expect(flows).not.toContain("99_new");
 });
@@ -182,7 +182,7 @@ test("the progress line says in one sentence how far the work is and leads to th
   open();
   const line = (await screen.findByText("进度：")).closest("p")!;
   await screen.findByText("准备中");
-  expect(line.textContent).toContain("数据表 7 张：2 张完成，5 张还没完；模型程序还不在这份代码里；还没有用任何收益检验过。");
+  expect(line.textContent).toContain("数据表 7 张：2 张通过了自己的检查，5 张还没有；模型程序还不在这份代码里；还没有用任何收益检验过。");
   expect(within(line).getByRole("link").getAttribute("href")).toBe("/runs?question=ALPHA_C37#ALPHA_C37");
 });
 
@@ -211,7 +211,16 @@ test("a study that did not run is no verdict", async () => {
 test("the start page says in three lines how far the model is and leads to its inputs", async () => {
   open({ path: "/" });
   expect(await screen.findByText("还没有用任何收益检验过")).toBeTruthy();
-  expect(screen.getByText("数据表 7 张：2 张完成，5 张还没完")).toBeTruthy();
+  expect(screen.getByText("数据表 7 张：2 张通过了自己的检查，5 张还没有")).toBeTruthy();
   expect(screen.getByText("模型程序还不在这份代码里")).toBeTruthy();
   expect(screen.getByRole("link", { name: /模型的输入/ }).getAttribute("href")).toBe("/factors?view=model");
+});
+
+test("the library says exactly what its one check shows, and a table being read is no passed table", async () => {
+  const [library] = INPUTS.groups.E!.tables;
+  open({ inputs: { ...INPUTS, groups: { ...INPUTS.groups, E: { columns: 2, taking: 0, tables: [{ ...library, state: "cutChecked", proofDays: 4, proofFactors: 158 }] },
+    B: { columns: 3, taking: 0, tables: [{ ...INPUTS.groups.B!.tables[0], state: "verifying" }] } } } });
+  const groups = await screen.findByRole("table", { name: "六组信息" });
+  expect(within(groups).getByRole("row", { name: /自己的因子/ }).textContent).toContain("抽查了 4 天：158 个因子重算后和存档逐位相同。只说明没有偷看未来");
+  expect(within(groups).getByRole("row", { name: /公开研究里/ }).textContent).toContain("正在核对文件指纹");
 });
