@@ -420,11 +420,34 @@ def test_one_contradiction_stops_all_exchanges_and_ends_the_rule(market, publish
     _refused(market, "ENG_ST36 ended")                                        # for good, whatever is read later
 
 
-def test_a_register_that_lost_changes_is_no_register(market):
+def test_a_register_that_lost_changes_is_no_register_and_stops_only_the_day_on_which_it_was_read(market):
     _two_days(market)
     market.alone("20261223", "2026-12-22T21:05:00+00:00", [("000001", "2026-12-22", "ST平安", "平安")])
     market.alone("20261224", "2026-12-23T21:05:00+00:00", [VANKE])
-    _refused(market, "lacks 1 changes of earlier reads")
+    _refused(market, "read today without cninfo lacks 1 changes of earlier reads")
+    for day, morning in (("2026-12-24", "2026-12-25"), ("2026-12-25", "2026-12-28")):       # Shenzhen silent since
+        market.capture(day, NEW)
+        market.morning(morning, NEW, as_of=day)
+        assert market.publish() == 0
+        status = market.status()
+        assert status["incomplete_shenzhen_reads"] == ["szse_register_20261224.parquet"]
+        # the newest one that lacks nothing is that of 12-23, which vouches for 12-22
+        assert status["shenzhen_register"].endswith("szse_register_20261223.parquet")
+        assert status["shenzhen_from_the_register"] == ["2026-12-22"]
+    assert [market.st("000002.SZ", d) for d in ("2026-12-22", "2026-12-23", "2026-12-25")] == [False, True, True]
+
+
+def test_without_any_complete_register_the_later_days_are_the_lists_own(market):
+    _two_days(market)
+    lost = market.cache / "szse_name_history_20261222.parquet"                # an earlier read knew one change more
+    known = pd.read_parquet(lost)
+    pd.concat([known, known.iloc[:1].assign(code="000004", change_date=pd.Timestamp("2026-12-01"))]).to_parquet(lost)
+    market.alone("20261224", "2026-12-23T21:05:00+00:00", [VANKE])
+    _refused(market, "read today without cninfo lacks 1 changes")
+    market.capture("2026-12-24", NEW)
+    market.morning("2026-12-25", NEW)
+    assert market.publish() == 0 and "shenzhen_register" not in market.status()
+    assert set(market.journal()["source"]) == {rule.SOURCE}
 
 
 def test_a_register_older_than_the_last_complete_read_is_not_used(market):

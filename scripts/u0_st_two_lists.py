@@ -84,11 +84,22 @@ def read_lists(sessions, calendar) -> tuple[dict, dict, dict]:
     return both, morning, seen
 
 
-def shenzhen_alone(main: dict) -> dict | None:
-    """The newest register read without cninfo, if it is newer than the last complete read."""
+def shenzhen_alone(main: dict, now, facts: dict) -> dict | None:
+    """The newest register read without cninfo that lacks no change, if newer than the last complete read.
+
+    One that lacks a change stops everything on the day it was read, and is passed over after that.
+    """
     reads = sorted((st31.ST30_CACHE / st30.SZSE_ALONE).glob("szse_register_*.parquet"))
     newer = [p for p in reads if pd.Timestamp(pd.read_parquet(p, columns=["retrieved_at"]).iloc[0, 0]) > main["read_at"]]
-    return daily.newest_of([*sorted(st31.ST30_CACHE.glob("szse_register_*.parquet")), *newer]) if newer else None
+    ordinary = sorted(st31.ST30_CACHE.glob("szse_register_*.parquet"))
+    for last in range(len(newer), 0, -1):
+        read = daily.newest_of([*ordinary, *newer[:last]])
+        if not read["lost"]:
+            return read
+        if backup.china_time(read["read_at"]).date() == backup.china_time(now).date():
+            raise daily.Refused(f"the Shenzhen register read today without cninfo lacks {read['lost']} changes of earlier reads")
+        facts.setdefault("incomplete_shenzhen_reads", []).append(Path(read["path"]).name)
+    return None
 
 
 def _end(facts: dict, gap, truth: pd.DataFrame, settled, wrong: pd.DataFrame) -> None:
@@ -106,12 +117,10 @@ def _end(facts: dict, gap, truth: pd.DataFrame, settled, wrong: pd.DataFrame) ->
 
 def _by_the_register(facts: dict, gap, out: pd.DataFrame) -> pd.DataFrame:
     """``out`` with Shenzhen from a register read without cninfo, as far as that read vouches for it."""
-    read = shenzhen_alone(gap.read)
+    read = shenzhen_alone(gap.read, gap.now, facts)
     if read is None:
         return out
     facts |= {"shenzhen_register": read["path"], "shenzhen_register_read_at": read["read_at"].isoformat()}
-    if read["lost"]:
-        raise daily.Refused(f"the Shenzhen register read without cninfo lacks {read['lost']} changes of earlier reads")
     settled = backup.settled_session(read["read_at"], gap.calendar)
     known = gap.sessions[gap.sessions <= settled]
     if not len(known):
