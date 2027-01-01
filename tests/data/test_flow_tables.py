@@ -388,18 +388,24 @@ def test_the_record_is_there_when_the_first_question_of_an_evening_is_asked(scri
     assert found and all(one == ["inputs"] for one in found)
 
 
-def test_the_lock_is_one_for_every_checkout_and_every_temporary_folder(tmp_path):
-    path = Path(__file__).resolve().parents[2] / "scripts" / "u0_flow_tables.py"
-    spec = importlib.util.spec_from_file_location("u0_flow_tables_lock", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def test_the_lock_is_one_for_every_checkout_and_every_temporary_folder(tmp_path, monkeypatch):
+    """Of the checkout that holds the data and of a worktree of it: both are beside the tables of the first."""
     main, tree = tmp_path / "main", tmp_path / "tree"
     (main / ".git/worktrees/tree").mkdir(parents=True)
-    tree.mkdir()
-    (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
-    assert module.main_checkout(tree) == module.main_checkout(main) == main
-    flows = module.main_checkout(module.REPO) / "runtime/data/u0/flows"
-    assert module.HOST_LOCK.parent == module.PRESENT.parent == flows and module.HOST_LOCK.name.endswith("eastmoney.com.lock")
+    places = set()
+    for repo in (main, tree):
+        (repo / "scripts").mkdir(parents=True)
+        source = Path(__file__).resolve().parents[2] / "scripts/u0_flow_tables.py"
+        (repo / "scripts/u0_flow_tables.py").write_bytes(source.read_bytes())
+        if repo == tree:
+            (tree / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        spec = importlib.util.spec_from_file_location("u0_flow_tables_somewhere", repo / "scripts/u0_flow_tables.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        places.add((module.HOST_LOCK, module.PRESENT))
+    flows = main / "runtime/data/u0/flows"
+    assert places == {(flows / ".datacenter-web.eastmoney.com.lock", flows / "_raw_present")}
 
 
 def _notice(day, code="600519", **more):
@@ -690,6 +696,22 @@ def test_the_evening_ends_at_a_quarter_past_nine_of_the_next_session(tonight, se
         assert all(not one["sessions"][LAST]["published"] and one["sessions"][_before(LAST)]["published"] for name, one in said["tables"].items() if name != "margin")
 
 
+@pytest.mark.parametrize(("at", "settled"), [("2024-10-15 09:14:59", True), ("2024-10-15 09:15:00", False)])
+def test_a_table_that_needs_one_reading_needs_it_in_time(second, tonight, at, settled):
+    said = tonight(_all_rows(NEXT), at, NEXT)[1]["tables"]
+    assert all(said[name]["complete"] and said[name]["settled"] is settled for name in ("holders", "margin"))
+
+
+def test_a_session_that_was_refused_measures_nothing_on_the_evening_after(second):
+    def half(rows):
+        rows["margin"] = [row for row in rows["margin"] if _less(MANY[:80], LAST, NEXT)(row)]
+    for day, lacking in ((NEXT, {LAST}), ("2024-10-15", {LAST, NEXT})):
+        for at in ("22:00:00", "22:31:00"):
+            one = second(half, at, day)[1]["tables"]["margin"]
+        assert not one["complete"] and {d for d, x in one["sessions"].items() if not x["published"]} == lacking
+    assert {x["why"] for x in one["sessions"].values() if x["why"]} == {f"SH has 80 rows, {_before(LAST)} 160"}
+
+
 def test_what_was_settled_in_time_stays_so_and_the_next_evening_reads_the_day_again(second, tonight):
     rows = _all_rows(NEXT)
     code, said, vendor = tonight(rows, f"{NEXT} 11:00:00", LAST)
@@ -728,6 +750,7 @@ def test_margin_is_measured_by_the_session_before():
     assert lacking((50, 100), (50, 100), **{three: (100, 100)}) == {"SH"} and lacking((98, 98), (99, 99), **{three: (100, 100)}) == set()
     assert lacking((98, 98), (100, 100), **{three: (90, 90)}) == set() and lacking((97, 100), (100, 100), **{three: (90, 90)}) == {"SH"}
     assert lacking((99, 99), (50, 100), **{two: (100, 100)}) == set() and lacking((50, 100), (50, 100), **{two: (100, 100)}) == {"SH"}       # what is stored of it, not the bad reading
+    assert lacking((89, 99), (50, 100), **{two: (90, 100), three: (100, 100)}) == set()
     assert lacking((50, 100), **{last: (50, 100)}) == set() and lacking((50, 100), **{last: (51, 100), two: (100, 100)}) == {"SH"}
 
 
@@ -1020,6 +1043,13 @@ def test_a_folder_of_answers_that_does_not_exist_is_refused(script, tmp_path, ca
     assert refused.value.code == 2 and not vendor.asked and not (tmp_path / "out").exists() and "nowhere" in capsys.readouterr().err
 
 
+def test_a_check_is_held_against_the_newest_of_several_judged_answers(check):
+    def priced(at, price):
+        said = check(lambda row: {**row, "RZYE": price} if (row["SCODE"], row["DATE"][:10]) == ("600003", LAST) else row, at=f"{NEXT} {at}")[1]
+        return [one["RZYE"] for one in said["sessions"][LAST]["changed"]]
+    assert [priced("10:00:00", 2.0), priced("11:00:00", 3.0), priced("12:00:00", 3.0)] == [[[1.0, 2.0]], [[2.0, 3.0]], []]
+
+
 def test_what_a_check_found_goes_on_with_the_next_evening_and_only_once(check, tonight):
     _evening(tonight, _all_rows())
     _, _, _, margin, days = check(lambda row: {**row, "RZYE": 2.0} if row["DATE"][:10] == "2024-09-02" else row)
@@ -1093,7 +1123,7 @@ def test_a_check_asks_for_the_reason_from_its_first_day_on(script, check, monkey
     asked = []
     monkeypatch.setattr(script, "check_window", lambda start, end: asked.append((start, end)))
     check()
-    assert asked == [(SINCE, LAST)]
+    assert asked == [(_before(SINCE, 5), LAST)]                                       # the sessions that may measure the first one included
 
 
 def test_an_evening_without_a_check_does_not_speak_of_one(tonight):

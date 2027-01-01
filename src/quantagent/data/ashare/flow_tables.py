@@ -239,7 +239,7 @@ def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, i
     newest = None
     for day in sorted(day for day in {*runs, *stood} if day < until):
         rows = runs[day][-1]["rows"] if runs.get(day) else None
-        if rows and (rows == stood.get(day) or (newest and not _too_few(rows, newest[1]))):
+        if rows and newest and not _too_few(rows, newest[1]):
             newest = day, rows
         elif day in stood:
             newest = day, stood[day]

@@ -89,6 +89,7 @@ HOST_LOCK = FLOWS / ".datacenter-web.eastmoney.com.lock"
 #: how an access for collecting is marked: answers or inputs are stored, nothing is evaluated
 INPUTS_ONLY = "input_collection_no_evaluation"
 ACCESS = "access_log.jsonl"
+MEASURED_FROM = 5                                # sessions before the 70 days of a check, of which the newest stored one measures the first
 ASKED_AGAIN = 20                                 # sessions of margin that ``again`` asks for
 AHEAD = pd.Timedelta(days=15)                    # notices that are public on an evening may be dated so much later: no row of them is used, only when it was entered
 
@@ -470,7 +471,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
     def held(d: str) -> Path | None:
         return judged.get(d) or next((path for path in [answer_path(raw, "margin", (d, d))] if path.exists()), None)
     days = [f"{d.date()}" for d in sessions[(sessions >= day - LOOK_BACK) & (sessions < day)] if f"{d.date()}" not in table.gaps]
-    before = next((d for d in (f"{d.date()}" for d in reversed(sessions[sessions < pd.Timestamp(days[0])][-5:])) if held(d)), None)
+    before = next((d for d in (f"{d.date()}" for d in reversed(sessions[sessions < pd.Timestamp(days[0])][-MEASURED_FROM:])) if held(d)), None)
     stood, runs, said, broken, again_from, ended = {before: rows_of_session(held(before), before)} if before else {}, {}, {}, "", None, now
     for d in days:
         old, why = held(d), ""
@@ -618,7 +619,8 @@ def main() -> int:
     if of_a_day:
         if day not in sessions:
             parser.error(f"{end} is no session")
-        start, end = (f"{d.date()}" for d in ((first_day(sessions, day), day + AHEAD) if args.what == "evening" else (day - LOOK_BACK, sessions[sessions.get_loc(day) - 1])))
+        start, end = (f"{d.date()}" for d in ((first_day(sessions, day), day + AHEAD) if args.what == "evening" else (
+            sessions[max(0, sessions.searchsorted(day - LOOK_BACK) - MEASURED_FROM)], sessions[sessions.get_loc(day) - 1])))
     hit, reason = check_window(start, end), (args.allow_quarantined or "").strip()
     if hit and not reason:
         parser.error(violation_message(start, end, hit))
