@@ -467,19 +467,27 @@ def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study
     assert set(found["already on the newer one"]["holder_counts"]) == set(found["already on the newer one"]["reports"]) and len(found["already on the newer one"]["reports"]) == 121
 
 
-def test_what_the_scores_of_a_day_are_held_against(study):
-    """Another year has another model, the last session of the data has no score, and a stock that the evening left out is told and not passed over."""
+def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):
+    """Another year has another model, the last session of the data has no score, a stock that the evening left out is told and not passed over, and of the list the names that differ are counted."""
     args, store = SimpleNamespace(first=study.first, study=study.study), model.Plain(study.first / "store", study.study / "store")
     first_, last = store.windows[2019].test
     with np.load(study.study / "sealed/scores/2019.npz") as own:
         scores = {name: own[name][:, 5] for name in own.files}
     there = np.asarray(store["universe"][:, first_ + 5])
-    table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
-    found = program.against_the_study(args, 2019, store.sessions[first_ + 5], table)
-    assert all(one["different"] == 0 and one["stocks"] == there.sum() for one in found.values())
+    table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], "place": 1, **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
+    day = {"symbols": store.symbols.to_numpy(dtype=str), "eligible": there, "industry": store["industry"][:, first_ + 5], "market_cap": store["market_cap"][:, first_ + 5], "beta": np.ones(len(there))}
+
+    def held(when=first_ + 5, table=table):
+        return program.against_the_study(args, 2019, store.sessions[when], table, day)
+
+    found = held()
+    assert all(one["different"] == 0 and one["stocks"] == there.sum() for one in found.values()) and found["score"]["names of the 250 that differ"] is None        # no 250 among 90 stocks
+    real = program.lists.the_list
+    monkeypatch.setattr(program.lists, "the_list", lambda day, table, held: real(day, table, held, names=30))
+    assert held()["score"]["names of the 250 that differ"] == 0 and held(table=table.assign(score=-table["score"]))["score"]["names of the 250 that differ"] > 5
     with pytest.raises(SystemExit, match="1 stocks were scored by only one"):
-        program.against_the_study(args, 2019, store.sessions[first_ + 5], table.iloc[1:])
-    assert "another model: it lies in 2018, and this is the model of the test year 2019" in program.against_the_study(args, 2019, store.sessions[first_ - 1], table)
+        held(table=table.iloc[1:])
+    assert "another model: it lies in 2018, and this is the model of the test year 2019" in held(first_ - 1)
 
 
 @pytest.mark.parametrize("what", ["nothing", "day", "values", "code", "code that is gone", "no code", "raw files"])

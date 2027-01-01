@@ -503,7 +503,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         table.to_parquet(work / SCORES, index=False)
         parts.to_parquet(work / "contributions.parquet", index=False)
         write_json(work / "score.json", {"day": said["day"], "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
-                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table) if args.study else None, "model": about["files"], "inputs": said["files"], "rule 3": found.as_dict(), "reference figures": hash_file(args.reference),
+                                         "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table, day) if args.study else None, "model": about["files"], "inputs": said["files"], "rule 3": found.as_dict(), "reference figures": hash_file(args.reference),
                                          **runner.machine(args.device), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
     held = read_json(args.out / "score.json")["against the study"]
@@ -568,7 +568,7 @@ def too_far(one: Mapping) -> bool:
     return one["stocks on another place"] > MOVED * one["stocks"] or one["furthest move in places"] > FURTHEST
 
 
-def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, table: pd.DataFrame) -> dict | str:
+def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, table: pd.DataFrame, day: Mapping[str, np.ndarray]) -> dict | str:
     """The scores of the day alone against those of the study, which come from arrays of the whole year."""
     sessions, symbols = (pd.read_parquet(args.first / f"store/{name}.parquet").iloc[:, 0] for name in ("sessions", "symbols"))
     plan = model.Plain(args.first / "store", args.study / "store").windows[year].test
@@ -586,8 +586,19 @@ def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, t
     for name in theirs:
         a, b = mine[name], theirs[name]
         places = a.rank(ascending=False, method="first") - b.rank(ascending=False, method="first")
+        if name == "score":
+            same_day = [_names(day, table.assign(score=table["symbol"].map(x))) for x in (a, b)]
         out[name] = {"stocks": len(a), "different": int((a.to_numpy() != b.to_numpy()).sum()), "largest": float(np.abs(a - b).max()), "stocks on another place": int((places != 0).sum()), "furthest move in places": int(places.abs().max())}
+    out["score"]["names of the 250 that differ"] = None if None in same_day else len(same_day[0] - same_day[1])
     return out
+
+
+def _names(day: Mapping[str, np.ndarray], table: pd.DataFrame) -> set[str] | None:
+    """Who would be listed from nothing held; None when no list meets the limits."""
+    try:
+        return set(lists.the_list(day, table, [])["symbol"])
+    except lists.NoList:
+        return None
 
 
 def main(argv: list[str] | None = None) -> None:
