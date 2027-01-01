@@ -27,6 +27,10 @@ CLOSED = pd.Timedelta(hours=15, minutes=30)
 LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
 #: rule (7): from which difference on a previous close has moved, how near the terms must come to it, and after how many sessions a page that still shows nothing is an answer
 MOVED, NEAR, SESSIONS_TO_ANSWER = 0.005, 0.05, 5
+#: second supplement, point (1): rows of A shares by exchange on the day of the study that had fewest; below it a day counts as not published until it is read again on the fifth session after
+LOWEST = {"block_trades": {"SH": 0, "SZ": 3}, "unusual": {"SH": 7, "SZ": 17}, "institutions": {"SH": 0, "SZ": 2}}
+#: of so many sessions an event table says which it lacks; a zero that the study has is believed from this hour of the next day on
+LACKING_OF, BELIEVED = 60, pd.Timedelta("1 days 07:30:00")
 #: shares of the closing capture and of the table that differ by less are the same number, rounded
 SHARES_ROUNDED = 0.5
 
@@ -90,6 +94,40 @@ def without(rows: pd.DataFrame, there: pd.DataFrame, keys: Sequence[str]) -> tup
     keys = list(keys)
     had = pd.MultiIndex.from_frame(rows[keys]).isin(pd.MultiIndex.from_frame(there[keys]))
     return rows[~had].reset_index(drop=True), int(had.sum())
+
+
+# -- events: a day that its source has not published ----------------------------------------------------------
+
+def days_read(dates: pd.Series, read: pd.DatetimeIndex, since: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Series:
+    """Whether each date lies in one of the sessions ``read`` and not before ``since``, the first day that was asked for. A notice of a weekend belongs to the session after it."""
+    at = sessions.searchsorted(pd.DatetimeIndex(dates.dt.normalize()))
+    return pd.Series(pd.DatetimeIndex(sessions[np.minimum(at, len(sessions) - 1)]).isin(read) & dates.ge(since).to_numpy(), index=dates.index)
+
+
+def renewed(stored: pd.DataFrame, now: pd.DataFrame, keys: Sequence[str], apart: Sequence[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(rows to write, names of the stored rows that they replace or that the source no longer has), for the sessions that both hold: the source counts as it is now.
+
+    A row that is the same in every column but ``apart`` stays as it was first read. The rest goes by its content, because a vendor numbers the same block trades anew on another day.
+    """
+    a, b = (pd.util.hash_pandas_object(f[[c for c in now if c not in apart]], index=False) for f in (stored, now))
+    return now[~b.isin(a)].reset_index(drop=True), stored.loc[~a.isin(b), list(keys)].reset_index(drop=True)
+
+
+def lacking(before: Sequence[pd.Timestamp], answered: pd.Timestamp, published: Mapping[pd.Timestamp, bool], last: pd.Timestamp, sessions: pd.DatetimeIndex, end: pd.Timestamp) -> list[pd.Timestamp]:
+    """The sessions up to ``last`` of which an event table holds nothing or not all: those of the evening before that are still not there, and those since ``answered`` that were not published or not read."""
+    window = sessions[(sessions <= last)][-LACKING_OF:]
+    return [d for d in window[window > end] if not published.get(d, d <= answered and d not in set(before))]
+
+
+def not_published(name: str, rows: pd.Series, read: pd.Timestamp, sessions: pd.DatetimeIndex) -> list[pd.Timestamp]:
+    """Of stored answers, which say nothing of it themselves, the sessions that had too few rows when they were read. ``rows``: how many by (session, exchange); ``sessions``: those that were asked for."""
+    out = []
+    for n, day in enumerate(sessions):
+        counts = {place: int(rows.get((day, place), 0)) for place in ("SH", "SZ")}
+        few = any(counts[place] < least or (least == 0 == counts[place] and read < day + BELIEVED) for place, least in LOWEST[name].items())
+        if few and len(sessions) - 1 - n < SESSIONS_TO_ANSWER:
+            out.append(day)
+    return out
 
 
 def compare(ours: pd.DataFrame, theirs: pd.DataFrame, keys: Sequence[str], apart: Sequence[str] = ()) -> dict:
@@ -478,5 +516,5 @@ def share_questions(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timesta
     return sorted(s for s, row in found.items() if list(answered.get(s, [None, None]))[:2] != row[:2]), found
 
 
-__all__ = ["Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "OWN", "PROVIDER", "Reading", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "closed_otherwise", "compare", "conform", "industry_after", "known_stocks", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "published_during_a_halt", "read_twice", "references", "share_questions", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+__all__ = ["Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "OWN", "PROVIDER", "Reading", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "published_during_a_halt", "read_twice", "references", "renewed", "share_questions", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]

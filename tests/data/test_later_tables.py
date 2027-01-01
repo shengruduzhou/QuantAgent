@@ -177,6 +177,43 @@ def test_what_the_capture_does_not_say_stays_unknown():
     assert states["delisting_periods"]["symbol"].tolist() == ["b"]
 
 
+# -- events ---------------------------------------------------------------------------------------------------
+
+DAYS = pd.bdate_range("2025-06-02", "2025-06-13")
+
+
+def test_a_weekends_notice_belongs_to_the_session_after_it():
+    dates = pd.Series(pd.to_datetime(["2025-06-05", "2025-06-06", "2025-06-07", "2025-06-09", "2025-06-10"]))
+    assert later.days_read(dates, pd.DatetimeIndex(["2025-06-05", "2025-06-09"]), D("2025-06-05"), DAYS).tolist() == [True, False, True, True, False]
+    assert later.days_read(dates, pd.DatetimeIndex(["2025-06-09"]), D("2025-06-08"), DAYS).tolist() == [False, False, False, True, False]                      # the Saturday was not asked for
+
+
+def test_what_a_table_lacks_is_carried_from_evening_to_evening():
+    end, last = D("2025-06-03"), D("2025-06-11")
+    told = {D("2025-06-05"): True, D("2025-06-10"): False, D("2025-06-11"): True}
+    assert later.lacking([D("2025-06-04"), D("2025-06-05")], D("2025-06-06"), told, last, DAYS, end) == [D("2025-06-04"), D("2025-06-09"), D("2025-06-10")]             # still, never read, not published; the fifth was found
+    far = pd.bdate_range("2025-01-01", "2025-12-31")
+    assert later.lacking(list(far[:10]), far[-62], {}, far[-1], far, end) == list(far[-60:])                            # older than sixty sessions: no longer named
+    assert later.lacking([D("2025-06-02")], D("2025-06-02"), dict.fromkeys(DAYS, True), last, DAYS, end) == []                                                  # the study's own days are whole
+
+
+def test_few_rows_are_not_published_until_the_fifth_session_after():
+    def rows(**counts) -> pd.Series:
+        return pd.Series({(d, place): n for d in DAYS for place, n in ({"SH": 7, "SZ": 17} | counts).items()})
+
+    late = D("2025-06-14 09:00")
+    assert later.not_published("unusual", rows(), late, DAYS) == [] and later.not_published("unusual", rows(SH=6), late, DAYS) == later.not_published("unusual", rows(SZ=16), late, DAYS) == list(DAYS[-5:])
+    assert later.not_published("block_trades", rows(SH=0, SZ=3), late, DAYS) == [] and later.not_published("block_trades", rows(SH=0, SZ=3), D("2025-06-14 07:29"), DAYS) == [DAYS[-1]]
+    assert later.not_published("institutions", rows(SZ=1), late, DAYS) == list(DAYS[-5:]) and later.not_published("institutions", pd.Series(dtype=int), late, DAYS[:2]) == list(DAYS[:2])
+
+
+def test_rows_go_by_what_they_say():
+    stored = pd.DataFrame({"k": [1, 2, 3], "v": [1.0, np.nan, 3.0], "read": "then"})
+    now = pd.DataFrame({"k": [1, 2, 4, 5], "v": [1.0, np.nan, 3.0, 9.0], "read": "now"})
+    fresh, old = later.renewed(stored, now, ["k"], ["read"])
+    assert fresh["k"].tolist() == [4, 5] and old["k"].tolist() == [3]
+
+
 # -- ex-days --------------------------------------------------------------------------------------------------
 
 PREVIOUS = D("2025-06-05")

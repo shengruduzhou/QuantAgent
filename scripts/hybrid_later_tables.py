@@ -63,7 +63,7 @@ from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
-from quantagent.research.hybrid_evening_tables import END, TABLES, Raw, Refused, check, may_read, read_more  # noqa: E402
+from quantagent.research.hybrid_evening_tables import END, TABLES, Raw, Refused, a_time, check, may_read, read_more  # noqa: E402
 
 DATA = Path(os.environ.get("QUANTAGENT_DATA_ROOT", REPO / "runtime/data"))
 DECISION = REPO / "configs/hybrid_evening.json"
@@ -142,15 +142,17 @@ class Folder:
         self.sources.setdefault(str(path), hash_file(path))
         return path
 
-    def add(self, name: str, frame: pd.DataFrame | None, up_to: pd.Timestamp, before: Sequence[dict] = (), **said) -> None:
-        """One table: its new rows, if it has any, behind the files of the evenings before. ``up_to``: the time in China before which everything that was published has been read."""
+    def add(self, name: str, frame: pd.DataFrame | None, up_to: pd.Timestamp, before: Sequence[dict] = (), *, lacks: Sequence[pd.Timestamp] = (), checked: pd.Timestamp | None = None, **said) -> None:
+        """One table: its new rows, if it has any, behind the files of the evenings before. ``up_to``: the time in China before which everything that was published has been read. ``lacks``: the sessions whose
+        rows an event table does not hold; ``checked``: when the last 70 days of the margin numbers were last held against a new reading."""
         files = list(before)
         if frame is not None and len(frame):
             path = self.at / f"{name}.parquet"
             pq.write_table(later.conform(frame, pq.read_schema(self.raw.path(name))), path, compression="zstd")
             files.append({"path": str(path), "sha256": hash_file(path)})
-        self.more[name] = {"files": files, "fetched up to": in_china(up_to)}
-        self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": in_china(up_to), **said}
+        besides = {"missing sessions": [str(d.date()) for d in lacks]} if name in tables.EVENT_FIELDS else {"checked whole": in_china(checked or up_to)} if name == "margin" else {}
+        self.more[name] = {"files": files, "fetched up to": in_china(up_to), **besides}
+        self.said[name] = {"new rows": 0 if frame is None else len(frame), "fetched up to": in_china(up_to), **besides, **said}
 
     def without_rows(self, name: str, files: Sequence[dict], gone: pd.DataFrame) -> list[dict]:
         """The files of earlier evenings without the rows that ``gone`` names, which a new version replaces. A file that holds one stays as it is and is no longer named: its other rows go into a file of this evening."""
@@ -539,10 +541,24 @@ def base_flows(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> 
             keys = TABLES[name].keys
             there = later.after(own, "available_at", end, to)
             rows, had = later.without(later.after(built, "available_at", end, to), own, keys)
+            whole = together(there, rows)
+            lacks, checked = unpublished(name, built, raw.sessions[(raw.sessions > end) & (raw.sessions <= to)], to), None
+            if name == "margin" and len(built):
+                checked = min(begun(built.loc[built["trade_date"] > to - later.LOOK_BACK, "retrieved_at"]), end_of(to))
             lost = [str(d.date()) for d in pd.date_range(end + pd.Timedelta(days=1), pd.Timestamp(begin) - pd.Timedelta(days=1))] if name == "holders" else []
-            folder.add(name, pd.concat([x for x in (there, rows) if len(x)], ignore_index=True), end_of(to),
+            folder.add(name, whole, end_of(to), lacks=lacks, checked=checked,
                        of_the_registered_file=len(there), in_both=had, days_nobody_asked_for=lost)
     shutil.rmtree(work)
+
+
+def unpublished(name: str, built: pd.DataFrame, asked: pd.DatetimeIndex, to: pd.Timestamp) -> list[pd.Timestamp]:
+    """Of the answers behind a base: which of its last sessions had not been published when they were read. The first evening reads them all again and says it better."""
+    if name not in tables.EVENT_FIELDS or not len(built) or not len(asked):
+        return []
+    read = begun(pd.Series([built["retrieved_at"].max()]))
+    if name == "holders":
+        return [asked[-1]] if not built["vendor_entry"].max() >= asked[-1] else []
+    return later.not_published(name, built.groupby(["trade_date", built["symbol"].str[-2:]]).size(), read, asked)
 
 
 def base_minutes(folder: Folder, src: Sources, to: pd.Timestamp, workers: int) -> None:
@@ -1030,7 +1046,16 @@ def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp
 
 
 def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, args) -> None:
-    """The five tables of trading events: the answers of this evening, which hold the sessions before once more, without the rows that are there."""
+    """The four event tables and the margin numbers from the answers of this evening, which hold the last weeks once more.
+
+    What a reading is worth is said by the command that made it, in its status file, for each of the tables::
+
+        {"complete": true, "began": "2027-01-07T22:31:00+08:00", "from": "2026-10-29", "files": ["2027-01-07/2027-01-07_unusual_....json.gz"], "gone": ["600001.SH 2026-12-30 ..."],
+         "sessions": {"2027-01-07": {"published": false, "why": "SZ has 12 rows"}, ...}}
+
+    ``complete``: no error, as many rows as the vendor says, and what was stored of the last weeks is still there; ``began``: when the first of the readings that count did; ``files``: the answers that count, in the
+    folder of the answers, which hold every day since ``from``; ``checked whole``, of margin alone and only when it is so: when its last 70 days were last read again. The rows of every session that was published take the place of those that are stored.
+    """
     raw = folder.raw
     with folder.timed("flows"):
         store = args.flow_store or args.out.parent / "flow_answers"
@@ -1039,33 +1064,49 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
         found = sorted(store.glob(f"*/{day.date()}_status_*.json"))
         if not found:
             raise Refused(f"no answers of {day.date()} in {store}")
-        status = json.loads(folder.source(found[-1]).read_text(encoding="utf-8"))
-        stamp = found[-1].name.removesuffix(".json").rsplit("_", 1)[1]
-        asked_at = pd.to_datetime(f"{found[-1].parent.name} {stamp}", format="%Y-%m-%d %H%M%S")                # the program names its folder and its files by the time in China at which it began
-        if silent := [name for name in FLOWS if not isinstance((status["tables"].get(name) or {}).get("complete"), bool)]:
-            raise Refused(f"{found[-1].name} does not say whether it read all of {', '.join(silent)}: \"complete\" of each table, true when nothing failed, the vendor's own count was reached and every row of the last "
-                          "70 days that was stored is still there")
+        status = json.loads(folder.source(found[-1]).read_text(encoding="utf-8"))["tables"]
+        if silent := {name: what for name in FLOWS if (what := not_said(status.get(name) or {}, None if name == "margin" else day))}:
+            raise Refused(f"{found[-1].name} does not say of its tables what they are worth: {silent}")
         for name in FLOWS:
-            keys, one = list(TABLES[name].keys), status["tables"][name]
+            keys, one, schema = list(TABLES[name].keys), status[name], pq.read_schema(raw.path(name))
+            sessions = {pd.Timestamp(d): bool(x["published"]) for d, x in one["sessions"].items()}
+            prior, answered = raw.more[name], raw.answers_for(name)
+            said = {"gone": list(one.get("gone", [])), "not published": {d: x.get("why") for d, x in one["sessions"].items() if not x["published"]}, "status": str(found[-1])}
+            if not one["complete"]:                              # nothing of it is used: the table stays what it was
+                folder.add(name, None, prior.up_to, files[name], lacks=prior.missing, checked=prior.checked, **folder.read(name, later.Reading(pd.DataFrame(), one.get("why not") or "the command that asked says so")), **said)
+                continue
             parts = []
-            for path in sorted(found[-1].parent.glob(f"{day.date()}_{name}_*_{stamp}.json.gz")):
+            for path in (store / p for p in one["files"]):
                 answer = json.loads(gzip.decompress(folder.source(path).read_bytes()))
                 if answer["columns"] != list(FLOW_TABLES[name].columns):
                     raise Refused(f"{path} answers another question")
                 parts.append(normalise(FLOW_TABLES[name], [dict(zip(answer["columns"], row)) for row in answer["rows"]], raw.sessions, answer["retrieved_at"]))
-            rows = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=pq.read_schema(raw.path(name)).names)
-            there = [pd.read_parquet(raw.path(name)).pipe(lambda f: f[f["available_at"] <= raw.end + later.LATEST]), *(pd.read_parquet(p) for p in raw.rest(name))]
-            there = pd.concat([x for x in there if len(x)], ignore_index=True)
-            fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys) if len(rows) else (rows, 0)
-            seen = there[pd.MultiIndex.from_frame(there[keys]).isin(pd.MultiIndex.from_frame(rows[keys]))] if len(rows) else there.iloc[:0]
-            moved = later.compare(rows, seen, keys, [c for c in ORIGIN if c in seen and c not in keys])["different"] if len(seen) else 0
-            needed = [pd.Timestamp(d) for d in one.get("sessions needed", [])]
-            joins = bool(needed) and raw.answers_for(name) >= raw.sessions[raw.sessions < needed[0]][-1]
-            reading = later.Reading(fresh, "" if one["complete"] else "the command that asked says so", tuple(one.get("gone", ())))
-            up_to = asked_at if one["complete"] and one["published"] and joins else raw.more[name].up_to
-            dated = "trade_date" if "trade_date" in fresh else "notice_date"
-            folder.add(name, fresh, up_to, files[name], **folder.read(name, reading), **{"published": bool(one["published"]), "lacking": one.get("lacking"), "provisional": bool(one.get("provisional")),
-                                                           "in the table already": had, "of them changed since": moved, "rows of earlier sessions that came late": int((fresh[dated] < (needed[-1] if needed else day)).sum()) if len(fresh) else 0})
+            whole, dated = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=schema.names), TABLES[name].late
+            read = pd.DatetimeIndex([d for d, there in sessions.items() if there]).sort_values()
+            now, stored = (later.conform(f, schema).to_pandas() for f in (later.after(whole, "available_at", raw.end, day) if len(whole) else whole, pd.concat([pd.read_parquet(p) for p in raw.rest(name)] or [pd.DataFrame(columns=schema.names)])))
+            now, stored = (f[later.days_read(f[dated], read, pd.Timestamp(one["from"]), raw.sessions)] for f in (now, stored))
+            fresh, old = later.renewed(stored, now, keys, [c for c in ORIGIN if c not in keys])
+            came = len(later.without(fresh, stored, keys)[0])
+            if name == "margin":
+                wanted = raw.sessions[(raw.sessions > answered) & (raw.sessions < day)]
+                up_to, lacks = a_time(one["began"]) if all(sessions.get(d) for d in wanted) else prior.up_to, ()
+            else:
+                up_to, lacks = a_time(one["began"]), later.lacking(prior.missing, answered, sessions, day, raw.sessions, raw.end)
+            checked = max([prior.checked, *([a_time(one["checked whole"])] if "checked whole" in one else [])]) if name == "margin" else None
+            folder.add(name, fresh, up_to, folder.without_rows(name, files[name], old), lacks=lacks, checked=checked, **{"complete": True, **said, "already there": len(now) - len(fresh), "new": came,
+                       "changed or no longer there": len(old), "of earlier sessions": int((fresh[dated] < (wanted[-1] if name == "margin" and len(wanted) else day)).sum())})
+
+
+def not_said(one: dict, day: pd.Timestamp | None) -> str:
+    """What a status file leaves open about one table. ``day``: the session that an event table must speak of."""
+    sessions = one.get("sessions")
+    if not isinstance(one.get("complete"), bool):
+        return "whether the reading is complete"
+    if not isinstance(sessions, dict) or not sessions or not all(isinstance(x, dict) and isinstance(x.get("published"), bool) for x in sessions.values()) or (one["complete"] and day is not None and str(day.date()) not in sessions):
+        return "which sessions were published"
+    if a_time(one.get("began")) is None or ("checked whole" in one and a_time(one["checked whole"]) is None):
+        return "at what time in China it began"
+    return "" if isinstance(one.get("files"), list) and (not one["complete"] or (one["files"] and tables._a_day(one.get("from")))) else "which answers count, and since which day they go"
 
 
 def evening_minutes(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, args) -> None:
@@ -1080,12 +1121,11 @@ def evening_minutes(folder: Folder, src: Sources, files: dict, day: pd.Timestamp
         captures = sorted(p for p in place.iterdir() if p.is_dir())[-3:]
         present(src, "u0_minute_bars.py", "days", "--source", "capture", *(x for c in captures for x in ("--raw", c)), "--data", raw.data, "--daily", daily, "--evening", day.date(), "--out", work, "--workers", args.workers, *reason(raw, day), allowed=(0, 4))
         said = json.loads((work / "intraday_manifest.json").read_text())["extra"]["evening"]
-        rows = pd.read_parquet(work / "intraday.parquet")
-        keys = list(TABLES["intraday"].keys)
+        rows, missing = pd.read_parquet(work / "intraday.parquet"), pd.DatetimeIndex(said["missing"])
+        rows, keys = rows[~rows["trade_date"].isin(missing)], list(TABLES["intraday"].keys)                            # of such a session too few stocks: it is not handed on, and the evening's program sees that it is missing
         there = public(raw, "intraday", day)[keys]
         fresh, had = later.without(later.after(rows, "available_at", raw.end, day), there, keys)
-        hole = str(day.date()) in said["missing"] or raw.answers_for("intraday") < raw.sessions[raw.sessions < pd.Timestamp(said["sessions"][0])][-1]
-        reached = raw.more["intraday"].up_to if hole else begun(rows.loc[rows["trade_date"].eq(day), "retrieved_at"])
+        reached = raw.more["intraday"].up_to if day in missing else begun(rows.loc[rows["trade_date"].eq(day), "retrieved_at"])
         folder.add("intraday", fresh, reached, files["intraday"], **{"evening": said, "in the table already": had})
         daily.unlink()
         shutil.rmtree(work)

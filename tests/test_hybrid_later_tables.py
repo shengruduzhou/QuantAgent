@@ -109,7 +109,7 @@ def world(tmp_path):
               "measured_turnover": events.assign(amount=1.0, confirmed_by="minutes").iloc[:1], "shares": share_rows(*((s, "2020-01-01", 1e8) for s in STOCKS)), "industry": industry_rows(*((s, "2020-01-01", None) for s in STOCKS)),
               "reports": late, "readings": late, "holder_counts": late.assign(holders=5), "rests": late.assign(field="revenue", printed=1.0, value=2.0, how="x").iloc[:1],
               "block_trades": events.assign(rank_of_day=1.0), "unusual": events.assign(reason_code="1"), "institutions": events.assign(reason="1"), "margin": events.assign(loan_balance=1.0),
-              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="up", shares=1.0), "intraday": events.assign(twap=np.float32(1))}
+              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="up", shares=1.0, vendor_entry=days + pd.Timedelta(hours=20)), "intraday": events.assign(twap=np.float32(1))}
     assert set(frames) == set(TABLES)
     for name, frame in frames.items():
         put(data / (f"u0/flows/v1/{Path(TABLES[name].file).name}" if TABLES[name].file.startswith("flows/") else TABLES[name].file), frame)
@@ -563,47 +563,133 @@ def test_the_second_source_is_asked_slowly_and_not_while_another_program_has_its
 
 # -- the two commands of the other program -----------------------------------------------------------------------
 
-def test_the_events_of_an_evening_are_those_that_are_not_there_yet(world, monkeypatch):
-    store = world.out / "answers"
-    (store / "2025-06-05").mkdir(parents=True)
-    columns = list(FLOW_TABLES["block_trades"].columns)
-    frames = {name: pd.DataFrame({"symbol": [OPEN, CHAIN], "trade_date": [END, FIRST], "available_at": [END + pd.Timedelta(hours=21), FIRST + pd.Timedelta(hours=21)], **ORIGIN,
-                                  **{k: v for k, v in (("rank_of_day", 1.0), ("reason_code", "1"), ("reason", "1"), ("loan_balance", 1.0))}}) for name in program.FLOWS}
-    frames["holders"] = frames["holders"].rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="up", shares=1.0)
-    frames = {name: f[[c for c in pd.read_parquet(world.data / f"u0/flows/v1/{name}.parquet").columns]] for name, f in frames.items()}
-    monkeypatch.setattr(program, "normalise", lambda table, rows, sessions, read: frames[next(n for n, t in FLOW_TABLES.items() if t is table)])
-    asked = {"published": True, "complete": True, "sessions needed": ["2025-06-05"]}
-    for name in program.FLOWS:
-        answer = {"columns": list(FLOW_TABLES[name].columns), "rows": [], "retrieved_at": "2025-06-05T12:00:00+00:00"}
-        (store / f"2025-06-05/2025-06-05_{name}_w_220400.json.gz").write_bytes(gzip.compress(json.dumps(answer).encode()))
-    status = {"tables": {name: asked for name in program.FLOWS} | {"unusual": {"published": False, "complete": True, "sessions needed": ["2025-06-05"], "lacking": "the day"}, "margin": {"published": True, "complete": True, "sessions needed": ["2025-06-06"]}, "holders": asked | {"complete": False}, "institutions": asked | {"gone": ["600001.SH 2025-06-02"]}}}
-    put_json(store / "2025-06-05/2025-06-05_status_220400.json", status)
+EVENTS = ["block_trades", "unusual", "institutions", "holders"]
+
+
+@pytest.fixture()
+def answers(world, monkeypatch):
+    """A folder of answers and how to put one evening into it: rows per table as [(stock, day, amount)], and what the status says of a table."""
+    store, kept = world.out / "answers", {}
+    shape = {name: pd.read_parquet(world.data / f"u0/flows/v1/{name}.parquet") for name in program.FLOWS}
+    amount = {"margin": "loan_balance", "block_trades": "rank_of_day", "unusual": "reason_code", "institutions": "reason", "holders": "shares"}
+
+    def told(table, rows, sessions, read):                                          # what normalise makes of the answer: here the test says it
+        name = next(n for n, t in FLOW_TABLES.items() if t is table)
+        given = kept[str(dict(rows[0])["SCODE" if name == "margin" else "SECURITY_CODE"])][name] if rows else []
+        frame = pd.DataFrame(given, columns=["symbol", "day", "value"]).astype({"day": "datetime64[ns]"})
+        late = {FIRST: SECOND, END: FIRST, SECOND: THIRD}
+        at = frame["day"].map(late) + pd.Timedelta(hours=9) if name == "margin" else frame["day"] + pd.Timedelta(hours=21)
+        out = shape[name].iloc[:0].reindex(range(len(frame))).assign(**ORIGIN).assign(retrieved_at=read, available_at=at, symbol=frame["symbol"], **{TABLES[name].late: frame["day"]})
+        return out.assign(**{amount[name]: frame["value"].astype(str if name in ("unusual", "institutions") else float)}, **({"holder": "h", "direction": "up"} if name == "holders" else {}))
+
+    def put_evening(day: pd.Timestamp, rows: dict, stamp: str = "223100", **said) -> dict:
+        folder = store / str(day.date())
+        folder.mkdir(parents=True, exist_ok=True)
+        token, tables_said = f"{day.date()} {stamp}", {}
+        kept[token] = {name: rows.get(name, [(OPEN, day, 1)] if name != "margin" else [(OPEN, END if day == FIRST else FIRST, 1)]) for name in program.FLOWS}
+        days = [d for d in SESSIONS if END <= d <= day]
+        for name in program.FLOWS:
+            columns = list(FLOW_TABLES[name].columns)
+            line = [token if c in ("SCODE", "SECURITY_CODE") else None for c in columns]
+            path = folder / f"{day.date()}_{name}_w_{stamp}.json.gz"
+            path.write_bytes(gzip.compress(json.dumps({"columns": columns, "rows": [line], "retrieved_at": f"{day.date()}T14:31:30+00:00"}).encode()))
+            tables_said[name] = {"complete": True, "began": f"{day.date()}T{stamp[:2]}:{stamp[2:4]}:00+08:00", "from": str(END.date()), "files": [f"{day.date()}/{path.name}"], "sessions": {str(d.date()): {"published": True} for d in days if name != "margin" or d < day}} | said.get(name, {})
+        put_json(folder / f"{day.date()}_status_{stamp}.json", {"tables": tables_said})
+        return tables_said
+
+    monkeypatch.setattr(program, "normalise", told)
     monkeypatch.setattr(program, "present", lambda *a, **k: pytest.fail("nobody is asked without --allow-network"))
-    base = start(world)
-    _, first, said = evening(world, FIRST, base, present=Path("x"), flow_store=store, without=["intraday"])
-    assert rows(first, "block_trades").index.tolist() == [CHAIN] and said["tables"]["block_trades"]["rows of earlier sessions that came late"] == 0
+    return SimpleNamespace(store=store, put=put_evening, how={"present": Path("x"), "flow_store": store, "without": ["intraday"]})
+
+
+def handed_on(out: Path, name: str, value: str) -> list:
+    """(stock, day, value) of all files of one table."""
+    files = json.loads((out / "more.json").read_text())[name]["files"]
+    rows = pd.concat([pd.read_parquet(f["path"]) for f in files]) if files else pd.DataFrame(columns=["symbol", TABLES[name].late, value])
+    assert not rows.duplicated(list(TABLES[name].keys)).any()
+    return sorted((s, str(d.date()), v) for s, d, v in zip(rows["symbol"], rows[TABLES[name].late], rows[value]))
+
+
+def not_there(out: Path) -> dict:
+    return {name: one["missing sessions"] for name, one in json.loads((out / "more.json").read_text()).items() if "missing sessions" in one}
+
+
+def test_a_day_that_one_table_lacks_is_named_and_the_days_after_it_go_on(world, answers):
+    """Second supplement: no row of such a day is handed on, the time goes on, and the day leaves the list when a later evening finds it."""
+    lacks = {"sessions": {"2025-06-04": {"published": True}, "2025-06-05": {"published": False, "why": "SZ has 12 rows"}}}
+    answers.put(FIRST, {"unusual": [(OPEN, FIRST, 1)]}, unusual=lacks)
+    _, first, said = evening(world, FIRST, start(world), **answers.how)
+    assert not_there(first) == {"block_trades": [], "unusual": ["2025-06-05"], "institutions": [], "holders": []} and handed_on(first, "unusual", "reason_code") == []
     more = json.loads((first / "more.json").read_text())
-    begun, older = "2025-06-05T22:04:00+08:00", "2025-06-05T00:00:00+08:00"
-    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == {"margin": older, "block_trades": begun, "unusual": older, "institutions": begun, "holders": older}      # not published, with a hole before it, or not read completely
-    assert said["not read completely"] == {"holders": "the command that asked says so"} and said["tables"]["institutions"]["the source no longer has"] == ["600001.SH 2025-06-02"]
-    (store / "2025-06-06").mkdir()
-    for path in list((store / "2025-06-05").iterdir()):
-        (store / "2025-06-06" / path.name.replace("2025-06-05_", "2025-06-06_")).write_bytes(path.read_bytes())
-    put_json(store / "2025-06-06/2025-06-06_status_220400.json", {"tables": {name: {"published": True, "complete": True, "sessions needed": ["2025-06-06"]} for name in program.FLOWS}})
-    _, second, said = evening(world, SECOND, first, present=Path("x"), flow_store=store, without=["intraday"])
-    more = json.loads((second / "more.json").read_text())
-    assert said["tables"]["block_trades"]["in the table already"] == 1 and not (second / "block_trades.parquet").exists()                    # the same row, served again
-    assert more["block_trades"]["fetched up to"] == "2025-06-06T22:04:00+08:00" and more["unusual"]["fetched up to"] == older                       # the day that was never answered stays a hole
-    for silent in ({}, {"complete": "yes"}):
-        put_json(store / "2025-06-05/2025-06-05_status_220400.json", {"tables": status["tables"] | {"block_trades": {"published": True, "sessions needed": ["2025-06-05"]} | silent}})
-        with pytest.raises(Refused, match="does not say whether it read all of block_trades"):
-            evening(world, FIRST, base, name="silent", present=Path("x"), flow_store=store, without=["intraday"])
-    put_json(store / "2025-06-05/2025-06-05_status_220400.json", status)
-    (store / "2025-06-05/2025-06-05_block_trades_w_220400.json.gz").write_bytes(gzip.compress(json.dumps({"columns": columns[1:], "rows": [], "retrieved_at": "x"}).encode()))
-    with pytest.raises(Refused, match="another question"):
-        evening(world, FIRST, base, name="other", present=Path("x"), flow_store=store, without=["intraday"])
+    assert {n: more[n]["fetched up to"] for n in program.FLOWS} == dict.fromkeys(program.FLOWS, "2025-06-05T22:31:00+08:00") and said["tables"]["unusual"]["not published"] == {"2025-06-05": "SZ has 12 rows"}
+    assert not said["not read completely"] and handed_on(first, "block_trades", "rank_of_day") == [(OPEN, "2025-06-05", 1.0)]
+    lacks["sessions"]["2025-06-06"] = {"published": True}
+    answers.put(SECOND, {"unusual": [(OPEN, FIRST, 1), (CHAIN, SECOND, 1)]}, unusual=lacks)
+    _, second, _ = evening(world, SECOND, first, **answers.how)
+    assert not_there(second)["unusual"] == ["2025-06-05"] and handed_on(second, "unusual", "reason_code") == [(CHAIN, "2025-06-06", "1")] and json.loads((second / "more.json").read_text())["unusual"]["fetched up to"] == "2025-06-06T22:31:00+08:00"
+    answers.put(THIRD, {"unusual": [(OPEN, FIRST, 1), (CHAIN, SECOND, 1), (OPEN, THIRD, 1)]})
+    _, third, said = evening(world, THIRD, second, **answers.how)
+    assert not_there(third)["unusual"] == [] and handed_on(third, "unusual", "reason_code") == [(OPEN, "2025-06-05", "1"), (OPEN, "2025-06-09", "1"), (CHAIN, "2025-06-06", "1")] and said["tables"]["unusual"]["of earlier sessions"] == 1
+
+
+def test_an_evening_that_was_not_read_leaves_the_table_where_it_was(world, answers):
+    answers.put(FIRST, {}, holders={"complete": False, "why not": "HTTP 502"}, institutions={"gone": ["600001.SH 2025-06-02"]})
+    code, first, said = evening(world, FIRST, start(world), **answers.how)
+    more = json.loads((first / "more.json").read_text())
+    assert code == 4 and said["not read completely"] == {"holders": "HTTP 502"} and more["holders"] == {"files": [], "fetched up to": "2025-06-05T00:00:00+08:00", "missing sessions": []}
+    assert said["tables"]["institutions"]["gone"] == ["600001.SH 2025-06-02"] and said["tables"]["institutions"]["complete"]
+    answers.put(SECOND, {"holders": [(OPEN, FIRST, 1), (OPEN, SECOND, 1)]}, block_trades={"sessions": {"2025-06-06": {"published": True}}, "from": "2025-06-06"}, holders={"sessions": {"2025-06-06": {"published": True}}})
+    _, second, _ = evening(world, SECOND, first, **answers.how)
+    assert not_there(second) == {"block_trades": [], "unusual": [], "institutions": [], "holders": ["2025-06-05"]}                     # a day that nobody has read is as unknown as one that was not published
+    assert handed_on(second, "holders", "shares") == [(OPEN, "2025-06-06", 1.0)] and len(handed_on(second, "block_trades", "rank_of_day")) == 2
+
+
+def test_the_source_counts_as_it_is_now_row_by_row(world, answers):
+    """A deal with a new number is the same deal, a row that came late is added, one that is gone is taken away; a row that is the same keeps the time at which it was first read."""
+    answers.put(FIRST, {"block_trades": [(OPEN, FIRST, 1), (CHAIN, FIRST, 2)], "holders": [(OPEN, FIRST, 1), (CHAIN, FIRST, 2)]})
+    _, first, _ = evening(world, FIRST, start(world), **answers.how)
+    before = {p: hash_file(p) for p in first.iterdir()}
+    answers.put(SECOND, {"block_trades": [(OPEN, FIRST, 1), (CHAIN, FIRST, 7), (OPEN, SECOND, 1)], "holders": [(OPEN, FIRST, 1), (QUIET, FIRST, 3)]})
+    _, second, said = evening(world, SECOND, first, **answers.how)
+    assert handed_on(second, "block_trades", "rank_of_day") == [(OPEN, "2025-06-05", 1.0), (OPEN, "2025-06-06", 1.0), (CHAIN, "2025-06-05", 7.0)]
+    assert handed_on(second, "holders", "shares") == [(QUIET, "2025-06-05", 3.0), (OPEN, "2025-06-05", 1.0)] and said["tables"]["holders"]["changed or no longer there"] == 1
+    files = [f["path"] for f in json.loads((second / "more.json").read_text())["holders"]["files"]]
+    kept = pd.concat([pd.read_parquet(p) for p in files]).set_index("symbol")["retrieved_at"]
+    assert kept[OPEN] == "2025-06-05T14:31:30+00:00" and kept[QUIET] == "2025-06-06T14:31:30+00:00" and str(first / "holders.parquet") in said["files of earlier evenings that this one replaces"]["holders"]
+    assert before == {p: hash_file(p) for p in first.iterdir()}
+
+
+def test_the_margin_numbers_stop_at_a_hole_and_say_when_they_were_checked(world, answers):
+    answers.put(FIRST, {}, margin={"sessions": {"2025-06-04": {"published": False, "why": "SH has 90 % of the day before"}}})
+    base = start(world)
+    _, first, _ = evening(world, FIRST, base, **answers.how)
+    more = json.loads((first / "more.json").read_text())
+    older = json.loads((base / "more.json").read_text())["margin"]
+    assert more["margin"] == {"files": [], "fetched up to": older["fetched up to"], "checked whole": older["checked whole"]} and "missing sessions" not in more["margin"]
+    answers.put(SECOND, {"margin": [(OPEN, FIRST, 1)]}, margin={"sessions": {"2025-06-05": {"published": True}}, "from": "2025-06-05"})
+    _, second, _ = evening(world, SECOND, first, **answers.how)
+    assert json.loads((second / "more.json").read_text())["margin"]["fetched up to"] == older["fetched up to"]                          # the numbers of the fourth are still not there
+    answers.put(SECOND, {"margin": [(OPEN, END, 1), (OPEN, FIRST, 1)]}, stamp="233000", margin={"checked whole": "2025-06-06T23:30:00+08:00"})
+    _, again, _ = evening(world, SECOND, first, name="again", **answers.how)
+    margin = json.loads((again / "more.json").read_text())["margin"]
+    assert margin["fetched up to"] == margin["checked whole"] == "2025-06-06T23:30:00+08:00" and handed_on(again, "margin", "loan_balance") == [(OPEN, "2025-06-04", 1.0), (OPEN, "2025-06-05", 1.0)]
+
+
+@pytest.mark.parametrize("change, left_open", [({"complete": "yes"}, "whether the reading is complete"), ({"sessions": {}}, "which sessions were published"), ({"sessions": {"2025-06-04": {"published": True}}}, "which sessions"),
+                                               ({"sessions": {"2025-06-05": {"published": None}}}, "which sessions"), ({"began": "2025-06-05"}, "at what time in China"), ({"files": []}, "which answers count"), ({"from": None}, "since which day")])
+def test_a_status_that_leaves_something_open_is_refused(world, answers, change, left_open):
+    answers.put(FIRST, {}, unusual=change)
+    with pytest.raises(Refused, match=f"does not say of its tables what they are worth.*unusual.*{left_open}"):
+        evening(world, FIRST, start(world), **answers.how)
+
+
+def test_answers_to_another_question_or_of_no_evening_are_refused(world, answers):
     with pytest.raises(Refused, match="no answers of 2025-06-05"):
-        evening(world, FIRST, base, name="none", present=Path("x"), flow_store=world.out / "empty", without=["intraday"])
+        evening(world, FIRST, start(world), **answers.how)
+    path = answers.store / answers.put(FIRST, {})["block_trades"]["files"][0]
+    path.write_bytes(gzip.compress(json.dumps({"columns": list(FLOW_TABLES["block_trades"].columns)[1:], "rows": [], "retrieved_at": "x"}).encode()))
+    with pytest.raises(Refused, match="another question"):
+        evening(world, FIRST, world.out / "base", **answers.how)
 
 
 @pytest.mark.parametrize("missing, reached", [([], "2025-06-05T17:20:00+08:00"), (["2025-06-05"], "2025-06-05T00:00:00+08:00")])
@@ -779,6 +865,17 @@ def test_a_turnover_needs_two_sources_that_agree():
     assert program.same_turnover(table).tolist() == [True, False, False, False, False, False]
 
 
+def in_china_of(read: str, day: pd.Timestamp) -> str:
+    """When a row was read, and no later than the end of ``day``."""
+    return program.in_china(min(pd.Timestamp(read).tz_convert("Asia/Shanghai").tz_localize(None), day + pd.Timedelta(days=1)))
+
+
+def test_a_day_of_holders_counts_once_something_was_entered_on_it():
+    built = pd.DataFrame({"vendor_entry": [pd.Timestamp("2025-06-05 20:00"), pd.NaT], "retrieved_at": "2025-06-06T17:00:00+00:00", "trade_date": FIRST, "symbol": OPEN})
+    asked = SESSIONS[(SESSIONS >= FIRST) & (SESSIONS <= SECOND)]
+    assert program.unpublished("holders", built, asked[:1], FIRST) == [] and program.unpublished("holders", built, asked, SECOND) == [SECOND] and program.unpublished("margin", built, asked, SECOND) == []
+
+
 def test_the_events_since_the_end_are_built_by_the_other_program(world, monkeypatch):
     folder, src = folder_of(world)
     src = program.replace(src, flows_from="2025-06-09")
@@ -795,6 +892,8 @@ def test_the_events_since_the_end_are_built_by_the_other_program(world, monkeypa
     program.base_flows(folder, src, SECOND, 1)
     assert rows(folder.at, "block_trades")["trade_date"].tolist() == [FIRST, SECOND] and not (folder.at / "_flows").exists()
     assert {folder.more[n]["fetched up to"] for n in program.FLOWS} == {"2025-06-07T00:00:00+08:00"}           # the margin of a session is published on the next one
+    assert {n: one.get("missing sessions") for n, one in folder.more.items()} == {"margin": None, "holders": [], **dict.fromkeys(("block_trades", "unusual", "institutions"), ["2025-06-05", "2025-06-06"])}      # one stock is too few
+    assert folder.more["margin"]["checked whole"] == in_china_of(ORIGIN["retrieved_at"], SECOND)
     assert folder.said["holders"]["days_nobody_asked_for"] == ["2025-06-05", "2025-06-06", "2025-06-07", "2025-06-08"]
     assert called[0][:2] == ("u0_flow_tables.py", "build") and "--allow-quarantined" not in called[0][2]
 
