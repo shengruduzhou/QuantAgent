@@ -144,14 +144,58 @@ def test_a_known_time_after_the_documents_date_and_an_unlisted_filler_fail(tmp_p
     assert got["unlisted_heaps"][0]["time"] == "18:00:05"
 
 
+def delisted_case(notices, codes, listed, windows=("sz_201812", "sz_201901")):
+    """notices: (code, master symbol, company id, date); codes: (symbol, delisting date); listed: master rows."""
+    index = pd.DataFrame(notices, columns=["sec_code", "master_symbol", "org_id", "dated"])
+    index["dated"] = pd.to_datetime(index["dated"])
+    delisted = pd.DataFrame(codes, columns=["symbol", "delisting_date"])
+    delisted["delisting_date"] = pd.to_datetime(delisted["delisting_date"])
+    master = pd.DataFrame(listed, columns=["symbol", "listing_date", "delisting_date"])
+    for column in ("listing_date", "delisting_date"):
+        master[column] = pd.to_datetime(master[column])
+    return ni.gate_delisted(index, delisted, dict.fromkeys(windows, {}), master)
+
+
 def test_delisted_companies_need_a_notice_in_their_last_month():
-    index = pd.DataFrame({"master_symbol": ["000001.SZ", "000002.SZ"],
-                          "dated": pd.to_datetime(["2019-01-20", "2018-10-01"])})
-    delisted = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "000003.SZ"],
-                             "delisting_date": pd.to_datetime(["2019-01-25", "2019-01-25", "2020-05-01"])})
-    got = ni.gate_delisted(index, delisted, {"sz_201812": {}, "sz_201901": {}})
+    got = delisted_case([("000001", "000001.SZ", "a", "2019-01-20"), ("000002", "000002.SZ", "b", "2018-10-01")],
+                        [("000001.SZ", "2019-01-25"), ("000002.SZ", "2019-01-25"), ("000003.SZ", "2020-05-01")],
+                        [("000001.SZ", "1991-01-01", "2019-01-25"), ("000002.SZ", "1991-01-01", "2019-01-25"),
+                         ("000003.SZ", "1991-01-01", "2020-05-01")])
     assert got["status"] == "FAIL" and got["judged"] == 2 and got["months_not_yet_downloaded"] == 1
-    assert [x["symbol"] for x in got["not_covered"]] == ["000002.SZ"]
+    assert [x["codes"] for x in got["not_covered"]] == [["000002.SZ"]]
+
+
+def test_two_delisted_codes_of_one_company_are_one_company():
+    got = delisted_case([("000018", "000018.SZ", "a", "2019-01-20"), ("200018", "200018.SZ", "a", "2018-10-01")],
+                        [("000018.SZ", "2019-01-25"), ("200018.SZ", "2019-01-25")],
+                        [("000018.SZ", "1992-01-01", "2019-01-25"), ("200018.SZ", "1992-01-01", "2019-01-25")])
+    assert (got["status"], got["companies"], got["judged"]) == ("PASS", 1, 1)
+    assert got["by_code"]["judged"] == 2 and got["by_code"]["covered_share"] == 0.5
+
+
+def test_a_changed_code_and_a_b_share_whose_a_share_goes_on_are_not_delisted():
+    got = delisted_case(
+        [("000022", "000022.SZ", "c", "2018-12-01"), ("001872", "001872.SZ", "c", "2019-01-20"),
+         ("200002", "200002.SZ", "v", "2018-10-01"), ("000002", "000002.SZ", "v", "2019-01-20"),
+         ("000005", "000005.SZ", "z", "2019-01-24")],
+        [("000022.SZ", "2018-12-25"), ("200002.SZ", "2019-01-25"), ("000005.SZ", "2019-01-25")],
+        [("000022.SZ", "1993-01-01", "2018-12-25"), ("001872.SZ", "2018-12-26", None),
+         ("200002.SZ", "1993-01-01", "2019-01-25"), ("000002.SZ", "1991-01-01", None),
+         ("000005.SZ", "1991-01-01", "2019-01-25")])
+    assert [x["codes"] for x in got["not_delisted_as_companies"]] == [["000022.SZ"], ["200002.SZ"]]
+    assert (got["status"], got["companies"], got["judged"]) == ("PASS", 3, 1)
+    assert got["by_code"]["not_covered"][0]["symbol"] == "200002.SZ"
+
+
+def test_a_relisting_years_later_does_not_undo_a_delisting():
+    got = delisted_case([("600087", "600087.SH", "d", "2018-10-01"), ("601975", "601975.SH", "d", "2019-01-20")],
+                        [("600087.SH", "2019-01-10")],
+                        [("600087.SH", "1997-01-01", "2019-01-10"), ("601975.SH", "2024-01-08", None)],
+                        windows=("sh_201812", "sh_201901"))
+    assert (got["judged"], got["not_delisted_as_companies"]) == (1, [])
+    assert got["relisted_later_and_counted"][0]["listed_later"] == ["601975.SH"]
+    # the notice under the later code, after the delisting, does not cover the company
+    assert got["not_covered"] == [{"codes": ["600087.SH"], "delisted": "2019-01-10", "last_notice": "2018-10-01"}]
 
 
 def test_title_stem_drops_the_company_and_numbers():
