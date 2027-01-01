@@ -1,6 +1,7 @@
 """The title rules: kinds, classes and the usual traps; and the check against a second vendor."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -354,3 +355,64 @@ def test_two_runs_at_once_are_refused(tmp_path):
         with pytest.raises(vc.Stopped, match="another comparison"):
             vc.run(table, master, built, tmp_path / "v", SCOPE, session=session, downloaded=downloaded)
     assert session.asked == []
+
+
+def test_vendor_requests_are_a_second_apart():
+    now, sent_at = [0.0], []
+
+    class Times(Session):
+        def get(self, url, params=None, **_):
+            sent_at.append(now[0])
+            return super().get(url, params=params)
+
+    vendor = vc.Vendor(Times({}), sleep=lambda seconds: now.__setitem__(0, now[0] + seconds), clock=lambda: now[0])
+    for month in ("201901", "201902", "201903"):
+        vendor.company_month("000001", month)
+    assert [b - a for a, b in zip(sent_at, sent_at[1:])] == [1.0, 1.0]
+    assert vc.MIN_INTERVAL == 1.0
+
+
+def test_the_seed_of_the_last_draw():
+    assert (vc.SEED, vc.SAMPLE) == (20270108, 200)
+    master, table, built = many()
+    months = vc.company_months(table, master, built)
+    assert vc.draw_sha256(vc.draw(months, seed=20270103)) != DRAWN
+
+
+class Status(Answer):
+    def __init__(self, status):
+        super().__init__([])
+        self.status_code = status
+
+
+class StopsAt(Session):
+    """Answers ``after`` requests, then with ``status``."""
+
+    def __init__(self, after, status):
+        super().__init__({})
+        self.after, self.status = after, status
+
+    def get(self, url, params=None, **_):
+        answer = super().get(url, params=params)
+        return Status(self.status) if len(self.asked) > self.after else answer
+
+
+@pytest.mark.parametrize("status, requests_of_it", [(403, 1), (429, 1), (555, 1), (500, 5)])
+def test_a_failed_month_is_not_stored_and_the_stop_is_written_down(tmp_path, status, requests_of_it):
+    master, table, built = many()
+    folder = tmp_path / "v"
+    folder.mkdir()
+    how = {"downloaded": built, "sleep": lambda _: None, "clock": lambda: 0.0}
+    session = StopsAt(2, status)
+    with pytest.raises(vc.Stopped, match="by hand"):
+        vc.run(table, master, built, folder, SCOPE, session=session, **how)
+    assert len(session.asked) == 2 + requests_of_it
+    assert len(vc.read_store(folder / "vendor_answers.jsonl.gz")[0]) == 2
+    marker = json.loads((folder / "vendor_REFUSED.json").read_text())
+    assert marker["host"] == "np-anotice-stock.eastmoney.com" and marker["at"] and str(status) in marker["status"]
+    again = Session({})
+    with pytest.raises(vc.Stopped, match="Nothing asked"):
+        vc.run(table, master, built, folder, SCOPE, session=again, **how)
+    assert again.asked == []
+    (folder / "vendor_REFUSED.json").unlink()        # looked at and removed by hand
+    assert vc.run(table, master, built, folder, SCOPE, session=again, **how)["requests"] == 398

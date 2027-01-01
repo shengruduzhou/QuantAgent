@@ -17,6 +17,7 @@ next draw is on the full table with a new seed.
 """
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import gzip
 import hashlib
@@ -27,6 +28,7 @@ import time
 import unicodedata
 import zlib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 import pandas as pd
@@ -49,7 +51,7 @@ DAYS_APART = 1
 
 
 class Stopped(RuntimeError):
-    """The vendor refused (403/429) or five requests failed in a row."""
+    """The vendor refused (403/429/555) or five requests failed in a row."""
 
 
 class Scope:
@@ -208,7 +210,7 @@ class Vendor:
             self.requests += 1
             try:
                 answer = self.session.get(URL, params=params, headers=HEADERS, timeout=30, allow_redirects=False)
-                if answer.status_code in (403, 429):
+                if answer.status_code in (403, 429, 555):
                     raise Stopped(f"HTTP {answer.status_code}")
                 if answer.status_code != 200:
                     raise ValueError(f"HTTP {answer.status_code}")
@@ -337,11 +339,20 @@ def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], 
         vendor = Vendor(session or requests.Session(), **how)
         rows_of = dict(tuple(table.groupby("master_symbol")))
         empty = table.iloc[:0]
-        results = []
+        results, marker = [], folder / "vendor_REFUSED.json"
         for row in sample.itertuples():
             key = (row.symbol[:6], row.month)
             if key not in held:
-                held[key] = vendor.company_month(*key)
+                if marker.exists():
+                    raise Stopped(f"{marker} records an earlier stop; look at it and remove it by hand. Nothing asked")
+                try:
+                    held[key] = vendor.company_month(*key)
+                except Stopped as exc:
+                    marker.write_text(json.dumps(
+                        {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                         "host": urlsplit(URL).netloc, "status": str(exc)}))
+                    raise Stopped(f"{exc}. Written to {marker}: look at it and remove it by hand "
+                                  "before asking again") from exc
                 keep_answer(store, *key, held[key])
             first = pd.Timestamp(f"{row.month}01")
             mine = rows_of.get(row.symbol, empty)

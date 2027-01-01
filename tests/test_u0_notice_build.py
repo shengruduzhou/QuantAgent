@@ -319,6 +319,12 @@ def test_the_result_names_what_was_left_out_and_compare_takes_the_same(tmp_path,
     result = json.loads((tmp_path / "v2/vendor_check.json").read_text())
     assert result["exclude_tags"] == ["trial_1", "trial_4"] and asked["expect_draw"] == "abc"
     assert (result["table_sha256"], result["relation_sha256"]) == ("n", "r")
+    # a result that stands is neither asked for again nor written over
+    asked.clear()
+    stands = (tmp_path / "v2/vendor_check.json").read_bytes()
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        build.cmd_vendor_check(args)
+    assert not asked and (tmp_path / "v2/vendor_check.json").read_bytes() == stands
 
     for tag in ("v2", "v3"):
         (tmp_path / tag).mkdir(exist_ok=True)

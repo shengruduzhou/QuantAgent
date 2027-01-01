@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -114,7 +115,8 @@ def test_an_answer_without_the_control_is_not_complete(script, hidden, tmp_path)
     ng.write_pairs(pairs, ng.gap_pairs(tmp_path / "raw", {"sz_201904": [DAY]}, tmp_path / "old.parquet",
                                        dict(listed)))
     silent = FakeSite([n for n in rows if n["secCode"] != "300000"], listed=listed)
-    assert script.gap_fetch(site_of(script, silent, tmp_path), tmp_path, pairs) == 1
+    with pytest.raises(script.Refused, match="not answered in full.*by hand"):
+        script.gap_fetch(site_of(script, silent, tmp_path), tmp_path, pairs)
     with pytest.raises(FileNotFoundError):
         ng.gap_parts(tmp_path / "raw_gap", ng.read_pairs(pairs))
     assert len(list((tmp_path / "raw_gap").glob("*.jsonl.gz"))) == 1          # kept all the same
@@ -162,3 +164,91 @@ def test_a_failed_draw_is_not_repaired_by_later_rows(tmp_path, held_before, stat
     got = ng.carry_vendor(result, tmp_path / "vendor_answers.jsonl.gz", old, new, {("sz", "201901")}, scope)
     assert got["groups_as_drawn"]["status"] == got["groups_by_the_new_table"]["status"] == "PASS"
     assert got["reproduces_the_old_result"] and got["status"] == status
+
+
+def two_days(tmp_path):
+    """A pairs file of two days, one hidden company and a control on each."""
+    rows = [{"window": "sz_201904", "plate": "sz", "day": day, "code": HIDDEN, "org_id": "gssz105",
+             "ids_in_the_old_lists": "gssz105 gssz9999", "asked_with_own_id": "no", "day_stated": 6300,
+             "control_code": "300000", "control_org": "gssz0", "control_rows": 90}
+            for day in (DAY, "2019-04-30")]
+    ng.write_pairs(tmp_path / "pairs.csv", rows)
+    (tmp_path / "raw").mkdir()
+    return tmp_path / "pairs.csv"
+
+
+@pytest.mark.parametrize("answers", ["stated and not served", "empty"])
+def test_the_first_day_not_answered_ends_the_run_and_the_next_start(script, tmp_path, answers):
+    pairs = two_days(tmp_path)
+    control = [n for n in stamped(notices(DAY, 6300, 70)) if n["secCode"] == "300000"]
+    fake = FakeSite([] if answers == "empty" else control)
+    if answers != "empty":
+        real = fake.request
+
+        def request(method, url, data=None, **how):
+            answer = real(method, url, data=data, **how)
+            answer.body["announcements"] = None
+            return answer
+
+        fake.request = request
+    with pytest.raises(script.Refused, match="by hand"):
+        script.gap_fetch(site_of(script, fake, tmp_path), tmp_path, pairs)
+    assert {q["seDate"] for q in fake.sent} == {f"{DAY}~{DAY}"}
+    assert json.loads((tmp_path / "raw_gap/REFUSED.marker").read_text())["host"] == "www.cninfo.com.cn"
+    again = FakeSite(control)
+    with pytest.raises(script.Refused, match="Nothing asked"):
+        script.gap_fetch(site_of(script, again, tmp_path), tmp_path, pairs)
+    assert again.sent == []
+
+
+def test_a_refused_gap_fetch_does_not_start_again_unseen(script, tmp_path):
+    from tests.test_u0_notice_index import Fails
+
+    pairs = two_days(tmp_path)
+    site = script.OneTry(Fails("down"), per_second=1, marker=tmp_path / "HOST_REFUSED.json", gate=lambda: None,
+                         sleep=lambda _: None)
+    with pytest.raises(script.Refused, match="by hand"):
+        script.gap_fetch(site, tmp_path, pairs)
+    assert "no answer" in json.loads((tmp_path / "raw_gap/REFUSED.marker").read_text())["status"]
+    assert not (tmp_path / "HOST_REFUSED.json").exists()
+    again = FakeSite([])
+    with pytest.raises(script.Refused, match="Nothing asked"):
+        script.gap_fetch(site_of(script, again, tmp_path), tmp_path, pairs)
+    assert again.sent == []
+
+
+def test_the_gap_fetch_reads_every_page_one_second_apart(script, tmp_path):
+    pairs = two_days(tmp_path)
+    rows = [n for day in (DAY, "2019-04-30") for n in stamped(notices(day, 6300, 70)) if n["secCode"] == "300000"]
+    rows += [dict(n, secCode=HIDDEN, orgId="gssz105", announcementId="h" + n["announcementId"]) for n in rows]
+    now, sent_at = [0.0], []
+    fake = FakeSite(rows)
+    real = fake.request
+
+    def request(*args, **how):
+        sent_at.append(now[0])
+        return real(*args, **how)
+
+    fake.request = request
+    site = script.OneTry(fake, per_second=1, marker=tmp_path / "HOST_REFUSED.json", gate=lambda: None,
+                         sleep=lambda seconds: now.__setitem__(0, now[0] + seconds), clock=lambda: now[0])
+    assert script.gap_fetch(site, tmp_path, pairs) == 0
+    assert [int(q["pageNum"]) for q in fake.sent] == [1, 2, 3, 4, 5, 6] * 2
+    assert min(b - a for a, b in zip(sent_at, sent_at[1:])) >= 1
+    for path in (tmp_path / "raw_gap").glob("*.json"):
+        assert json.loads(path.read_text())["listed_rows"] == 90
+
+
+def test_a_later_answer_adds_no_row_the_window_holds(script, hidden, tmp_path):
+    rows, listed = hidden
+    build_table(tmp_path, tmp_path / "old.parquet")
+    pairs = tmp_path / "pairs.csv"
+    ng.write_pairs(pairs, ng.gap_pairs(tmp_path / "raw", {"sz_201904": [DAY]}, tmp_path / "old.parquet",
+                                       dict(listed)))
+    assert script.gap_fetch(site_of(script, FakeSite(rows, listed=listed), tmp_path), tmp_path, pairs) == 0
+    gap = ng.gap_parts(tmp_path / "raw_gap", ng.read_pairs(pairs))
+    gap[0]["codes"] = {HIDDEN, "300000"}             # the control's rows are in the answer and in the table
+    stats, _ = build_table(tmp_path, tmp_path / "new.parquet", gap)
+    assert stats["gap_rows"] == {f"sz_201904 {DAY}": 30}
+    new = pq.read_table(tmp_path / "new.parquet", columns=["announcement_id", "sec_code"]).to_pandas()
+    assert not new.duplicated().any()

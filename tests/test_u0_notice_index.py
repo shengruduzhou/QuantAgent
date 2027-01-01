@@ -353,3 +353,16 @@ def test_the_gap_fetch_stops_at_the_first_refusal(ni, tmp_path, what, marked):
     with pytest.raises(ni.Refused):
         site.call("POST", "u", "totalAnnouncement", {})
     assert fake.sent == 1 and (tmp_path / "HOST_REFUSED.json").exists() == marked
+
+
+@pytest.mark.parametrize("status", [201, 302, 500, 555])
+def test_the_gap_fetch_takes_nothing_but_a_200(ni, tmp_path, status):
+    """The body looks like an answer; the status is not one."""
+    class Looks:
+        def request(self, *_, **__):
+            return Answer({"totalAnnouncement": 0, "announcements": None}, status)
+
+    site = ni.OneTry(Looks(), per_second=1, marker=tmp_path / "HOST_REFUSED.json", gate=lambda: None,
+                     sleep=lambda _: None)
+    with pytest.raises(ni.Refused, match=str(status)):
+        site.call("POST", "u", "totalAnnouncement", {})

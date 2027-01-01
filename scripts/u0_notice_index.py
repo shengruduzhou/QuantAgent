@@ -45,6 +45,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -486,7 +487,11 @@ def gap_day(site: Site, folder: Path, window: str, day: str, group: dict) -> dic
 
 
 def gap_fetch(site: Site, root: Path, pairs: Path) -> int:
-    """Number of listed days still without a complete answer."""
+    """Number of listed days still without a complete answer.
+
+    The first day that is not answered in full ends the run, like a refusal: raw_gap/REFUSED.marker
+    is written, and while it is there nothing is asked.
+    """
     groups = notice_gap.read_pairs(pairs)
     folder = root / "raw_gap"
     folder.mkdir(parents=True, exist_ok=True)
@@ -494,11 +499,23 @@ def gap_fetch(site: Site, root: Path, pairs: Path) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)       # one process, the download's lock
         done = notice_gap.gap_files(folder, groups)
         say(f"START gap days={len(groups)} to_do={len(set(groups) - set(done))}")
+        marker = folder / "REFUSED.marker"          # not *.json: those are the days' records
+        by_hand = f"look at it and remove it by hand before asking again: {marker}"
         for key in sorted(set(groups) - set(done)):
-            record = gap_day(site, folder, *key, groups[key])
-            say(f"GAP {key[0]} {key[1]} stated={record['stated']} unique={record['unique_ids']} "
-                f"listed_rows={record['listed_rows']} control={record['control_rows']} "
-                f"complete={record['complete']} requests={record['requests']}")
+            if marker.exists():
+                raise Refused(f"an earlier run stopped ({marker.read_text()}); {by_hand}. Nothing asked")
+            try:
+                record = gap_day(site, folder, *key, groups[key])
+                say(f"GAP {key[0]} {key[1]} stated={record['stated']} unique={record['unique_ids']} "
+                    f"listed_rows={record['listed_rows']} control={record['control_rows']} "
+                    f"complete={record['complete']} requests={record['requests']}")
+                if not record["complete"]:
+                    raise Refused(f"{key[0]} {key[1]} not answered in full: {record['unique_ids']} of "
+                                  f"{record['stated']}, control rows {record['control_rows']}")
+            except RuntimeError as exc:             # a refusal, a short day, a list the site ignored
+                marker.write_text(json.dumps({"at": utc_now(), "host": urlsplit(QUERY_URL).netloc,
+                                              "status": str(exc)}))
+                raise Refused(f"{exc}; {by_hand}") from exc
         left = len(set(groups) - set(notice_gap.gap_files(folder, groups)))
         say(f"DONE requests={site.requests} days_without_a_complete_answer={left}")
     return left
