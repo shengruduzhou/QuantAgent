@@ -18,7 +18,7 @@ type Published = Extract<Result, { state: "published" }>;
 
 /** What each of the five models leaves out, in the order of the registration. */
 const WITHOUT: Record<string, string> = {
-  no_company: t("公司财报"), no_published: t("公开研究里的价量与风险指标"), no_flows: t("日内成交与资金、持有人、公告"),
+  no_company: t("公司财报"), no_published: t("公开研究里的价量与风险指标"), no_flows: t("日内成交、资金流与持有人"),
   no_own: t("自己的因子"), no_nets: t("两种神经网络（前馈网络和 GRU）"),
 };
 const STYLES: Record<string, string> = {
@@ -42,7 +42,7 @@ const CAME_TO: Record<string, string> = {
 };
 const cameTo = (word: string): string => CAME_TO[word] ?? t("{0}（本页不认识这个词）", word);
 
-/** Sections 1 and 7 of the registration: what follows from each verdict. Nothing here is for the reader to do. */
+/** Sections 1 and 7 of the registration: what follows from each verdict. What only the owner can decide stands on the start page. */
 function nextStep(result: Published): string {
   const rules = result.conditions.filter(({ id }) => !["lower_end_95_above_0", "growth_10_above"].includes(id));
   const step = result.verdict === "PASS" || (result.verdict === "EFFECTIVE" && rules.length > 0 && rules.every(({ passed }) => passed === true))
@@ -50,7 +50,7 @@ function nextStep(result: Published): string {
     : result.verdict === "EFFECTIVE" ? t("下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。")
       : result.inconclusive ? t("下一步：不冻结（不定为候选）、不交易；方向保持开放，研究按事先排好的顺序继续。")
         : t("下一步：不冻结、不交易；同样的配置不再重跑。");
-  return `${step}${gap}${t("你现在不用做什么。")}`;
+  return `${step}${gap}${t("需要你决定的事会出现在首页的“等你决定”里。")}`;
 }
 
 const signed = (value: number): string => points(Math.round(value * 100) / 100);
@@ -178,9 +178,10 @@ function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element 
   if (!found) return <p><strong>{t("股价调整的更正还没有算，这个结论先不要单独引用。")}</strong></p>;
   if (found.state === "unreadable") return <p><strong>{t("股价调整更正的记录读不了或被改过，上面的结论不能单独引用。")}</strong></p>;
   if (found.correction === null) return <p><strong>{t("股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。")}</strong></p>;
+  const change = Math.abs(found.correction) < 0.005 ? t("不到 0.01") : signed(found.correction); // rounded it would read "0", which is another claim
   return found.worse ? (
-    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", signed(found.correction), cameTo(found.worse))}</strong></p>
-  ) : <p>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", signed(found.correction))}</p>;
+    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", change, cameTo(found.worse))}</strong></p>
+  ) : <p>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", change)}</p>;
 }
 
 function Judged({ result, question, goal }: { result: Published; question: ResearchQuestion | undefined; goal: number | null }): JSX.Element {

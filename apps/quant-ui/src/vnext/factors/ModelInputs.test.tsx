@@ -339,7 +339,7 @@ const ALWAYS = ["这不是独立的证实：检验用的这些年份，以前的
 
 test("an effective result is read whole: the goal first, both books, the period, the interval, every part with its interval", async () => {
   const text = await section(JUDGED);
-  for (const said of [...ALWAYS, "目标：没有达到。", "达到目标要满足 16 项条件：达到 13 项，没有达到 3 项。", "模型 18.10%，可交易股票的等权组合 11.60%。", "扣除成本后比对照高 6.50 个百分点（这个差没有算区间）。", "目标要求高出 10 个百分点。", "下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。", "你现在不用做什么。",
+  for (const said of [...ALWAYS, "目标：没有达到。", "达到目标要满足 16 项条件：达到 13 项，没有达到 3 项。", "模型 18.10%，可交易股票的等权组合 11.60%。", "扣除成本后比对照高 6.50 个百分点（这个差没有算区间）。", "目标要求高出 10 个百分点。", "下一步：不冻结、不交易；登记一本只记录的纸面账，从登记之后的日子开始记。", "需要你决定的事会出现在首页的“等你决定”里。",
     "每年 +7 个百分点，95% 区间 +2 到 +12。", "模型 41.20%，等权组合 46.80%。", "31.40%，上限 30%，没有达到", "目标里的 10 个百分点按两个年化增长率之差判断。", "界线 +3", "3 是事先写下的界线：只有下限不高于 0、而且整条区间都在它左边，才能说“不值得做”；点落在哪一边不说明什么。",
     "−4 到 +0.50区间含零：看不出有没有", "+1 到 +5", "收益从哪里来（风格和市值）还没有算出来。", "有效，但没有全部达标。"]) expect(text).toContain(said);
   expect(screen.getByRole("figure").textContent).not.toContain("目标");
@@ -348,7 +348,7 @@ test("an effective result is read whole: the goal first, both books, the period,
   expect(conditions).toHaveLength(16);
   expect(conditions.slice(0, 3)).toEqual(["增长多 10：没有达到（差得远）", "条件13：没有达到（差得远）", "条件14：没有达到（差得远）"]);
   expect(text).not.toContain("这里区间的下限不高于 0");
-  expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交与资金、持有人、公告", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);
+  expect(named(screen.getByRole("table", { name: "每一部分多带来了多少" }))).toEqual(["公司财报", "公开研究里的价量与风险指标", "日内成交、资金流与持有人", "自己的因子", "两种神经网络（前馈网络和 GRU）"]);
   expect(screen.getByRole("link", { name: /在回测页看完整记录/ }).getAttribute("href")).toBe("/backtests?run=backtest-1");
   expect(text).not.toContain("还没有用任何收益检验过它");
 });
@@ -363,7 +363,7 @@ test.each([
   ["closed", { verdict: "FAIL", standing: "failed" as const, excess: { point: -1, low: -4, high: 2 } }, ["每年 −1 个百分点，95% 区间 −4 到 +2。", "下一步：不冻结、不交易；同样的配置不再重跑。"]],
 ])("the verdict %s is said for what it is, with what comes next", async (_name, change, said) => {
   const text = await section({ ...JUDGED, ...change } as ModelResult);
-  for (const one of [...ALWAYS.filter((line) => !line.startsWith("“有效”")), ...said, "你现在不用做什么。"]) expect(text).toContain(one);
+  for (const one of [...ALWAYS.filter((line) => !line.startsWith("“有效”")), ...said, "需要你决定的事会出现在首页的“等你决定”里。"]) expect(text).toContain(one);
   if (!said[0].startsWith("目标：达到")) expect(text).not.toContain("目标：达到。");
 });
 
@@ -397,6 +397,7 @@ test.each([
   [{ state: "checked" as const, correction: null, worse: null }, "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。"],
   [{ state: "checked" as const, correction: -3, worse: "CANNOT TELL" as const }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 −3 个百分点，结论会变成较差的“无法判定”。上面的结论不能单独引用。"],
   [{ state: "checked" as const, correction: 0.4, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 +0.40 个百分点；结论不会因此变差。"],
+  [{ state: "checked" as const, correction: -0.0001, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 不到 0.01 个百分点；结论不会因此变差。"],
 ])("the correction for the price steps stands beside the verdict: %j", async (priceSteps, said) => {
   open({ status: "effective", result: { ...JUDGED, priceSteps } as ModelResult });
   expect(await screen.findByText(said)).toBeTruthy();
