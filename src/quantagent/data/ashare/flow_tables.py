@@ -41,7 +41,8 @@ class Table:
     where: str = ""                    # restriction to A shares
     by_session: bool = False           # one session at a time instead of one month, and none may be empty
     scale: dict[str, float] = field(default_factory=dict)
-    least: dict[str, int] = field(default_factory=lambda: {"SH": 1, "SZ": 1})     # rows of A shares that a whole session has at least
+    least: dict[str, int] = field(default_factory=dict)      # fewest rows of A shares on any day of the study, by exchange: fewer mean "not published"
+    same: tuple[str, ...] = ()         # vendor columns by which a row is known again when it is read another day; default: ``key``
     gaps: tuple[str, ...] = ()         # sessions of which the vendor holds nothing; any other empty session is a failure
 
 
@@ -62,23 +63,24 @@ TABLES: dict[str, Table] = {
         {"SECURITY_CODE": "symbol", "TRADE_DATE": "trade_date", "DAILY_RANK": "rank_of_day", "DEAL_PRICE": "price",
          "DEAL_VOLUME": "volume", "DEAL_AMT": "amount", "CLOSE_PRICE": "close", "BUYER_NAME": "buyer",
          "SELLER_NAME": "seller"},
-        where='(SECURITY_TYPE_WEB="1")', least={"SH": 2, "SZ": 2}),                # lowest sessions 2020-01 to 2025-08: 3 and 3
+        where='(SECURITY_TYPE_WEB="1")', least={"SH": 0, "SZ": 3},
+        same=("SECURITY_CODE", "TRADE_DATE", "DEAL_PRICE", "DEAL_VOLUME", "DEAL_AMT", "BUYER_NAME", "SELLER_NAME")),      # DAILY_RANK is given anew
     "unusual": Table(
         "RPT_DAILYBILLBOARD_DETAILSNEW", "TRADE_DATE", ("TRADE_DATE", "SECURITY_CODE", "CHANGE_TYPE"),
         {"SECURITY_CODE": "symbol", "TRADE_DATE": "trade_date", "CHANGE_TYPE": "reason_code", "EXPLANATION": "reason",
          "BILLBOARD_BUY_AMT": "seats_bought", "BILLBOARD_SELL_AMT": "seats_sold", "ACCUM_AMOUNT": "amount"},
-        where='(SECURITY_TYPE_CODE="058001001")', least={"SH": 8, "SZ": 16}),      # lowest sessions 2020-01 to 2025-08: 9 and 17
+        where='(SECURITY_TYPE_CODE="058001001")', least={"SH": 7, "SZ": 17}),
     "institutions": Table(
         "RPT_ORGANIZATION_TRADE_DETAILS", "TRADE_DATE", ("TRADE_DATE", "SECURITY_CODE", "EXPLANATION"),
         {"SECURITY_CODE": "symbol", "TRADE_DATE": "trade_date", "EXPLANATION": "reason", "BUY_TIMES": "seats_buying",
-         "SELL_TIMES": "seats_selling", "BUY_AMT": "bought", "SELL_AMT": "sold", "ACCUM_AMOUNT": "amount"}),
+         "SELL_TIMES": "seats_selling", "BUY_AMT": "bought", "SELL_AMT": "sold", "ACCUM_AMOUNT": "amount"}, least={"SH": 0, "SZ": 2}),
     "holders": Table(
         "RPT_SHARE_HOLDER_INCREASE", "NOTICE_DATE",
         ("NOTICE_DATE", "SECURITY_CODE", "HOLDER_NAME", "START_DATE", "END_DATE", "CHANGE_NUM"),
         {"SECURITY_CODE": "symbol", "NOTICE_DATE": "notice_date", "START_DATE": "first_trade", "END_DATE": "last_trade",
          "HOLDER_NAME": "holder", "DIRECTION": "direction", "CHANGE_NUM": "shares", "CHANGE_FREE_RATIO": "percent_of_float",
          "HOLD_RATIO": "percent_held_after", "MARKET": "way", "EITIME": "vendor_entry"},
-        scale={"CHANGE_NUM": 1e4}),
+        scale={"CHANGE_NUM": 1e4}, same=("SECURITY_CODE", "DIRECTION", "NOTICE_DATE")),      # company, kind and date
 }
 _TEXT = {"symbol", "reason_code", "reason", "buyer", "seller", "holder", "direction", "way"}
 _DATES = {"trade_date", "notice_date", "first_trade", "last_trade", "vendor_entry"}
@@ -179,47 +181,111 @@ def fill_gap(margin: pd.DataFrame, day: pd.Timestamp, shanghai: pd.DataFrame, se
     return rows.assign(trade_date=day, available_at=sessions[here + 1] + pd.Timedelta(hours=9), quality_status=RETRY_OK).reindex(columns=margin.columns)
 
 
-#: margin: an exchange with fewer rows than this share of the session before has not finished publishing. In the 1,373 sessions
-#: 2020-01 to 2025-08 the lowest share was 0.991 (Shenzhen) and 0.994 (Shanghai)
-WHOLE = 0.98
-#: notices of large holders: share of a year's rows that the vendor entered after 21:00 of the notice day, from its own entry
-#: times in the answers of 2026-12-24; 2025 to August 0.090. Most rows of 2012 to 2019 were entered afterwards and say nothing
-ENTERED_LATE = {2020: 0.052, 2021: 0.081, 2022: 0.142, 2023: 0.144, 2024: 0.079}
+#: The rules by which a day counts as published and a reading as whole: ALPHA_C37 section 12, supplements 1 (point 5) and 2 (1 to 3)
+WHOLE = 0.98                                     # margin: rows of a session, of those of the session before, by exchange
+EVENING_FROM = pd.Timedelta(hours=22)            # a reading counts for the evening of a day from this hour on, in Beijing
+APART = pd.Timedelta(minutes=30)                 # between two readings that stand for each other
+NEXT_MORNING = pd.Timedelta(days=1, hours=7, minutes=30)      # from then on "no row in Shanghai" can be believed
+BEFORE_OPEN = pd.Timedelta(hours=9, minutes=15)  # of the next session: until then a reading belongs to the evening
+SETTLED_AFTER = 5                                # sessions after which an unusually small day is what the source says it is
+LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
+JUDGED = 60                                      # sessions that an evening says something about
+TWICE = ("block_trades", "unusual", "institutions")
+PLACES = ("SH", "SZ")
 _A_SHARE = re.compile(r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ")
 
 
-def published(table: Table, rows: list[dict[str, Any]], asked: pd.DatetimeIndex, now: pd.Timestamp) -> dict[str, Any]:
-    """Whether the source holds every session an evening needs: all of ``asked``, of margin all but the last, whose figures
-    come the next morning, and the first, which is only what the second is measured by.
+def china(day: pd.Timestamp, after: pd.Timedelta = pd.Timedelta(0)) -> pd.Timestamp:
+    return (pd.Timestamp(day) + after).tz_localize("Asia/Shanghai")
 
-    Only then does the absence of a stock mean that it had no event. ``now`` is when the rows were read. Of event tables it
-    must be 21:00 in Beijing or later, the hour from which history counts a day's rows as known. Notices of large holders
-    have no number that a whole day must reach: they are read and stay provisional, with the share that came later.
-    """
-    provisional = table.report == "RPT_SHARE_HOLDER_INCREASE"
-    needed = asked[1:-1] if table.by_session else asked
-    first, seen = next(iter(table.columns)), collections.Counter()
+
+def rows_by_day(table: Table, rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Rows of each day by exchange: of the event tables those of A shares, of margin all."""
+    seen = collections.defaultdict(lambda: dict.fromkeys(PLACES, 0))
     for row in rows:
-        symbol = _symbol(row[first]) or "?"
-        if table.by_session or _A_SHARE.fullmatch(symbol):
-            seen[str(row[table.date])[:10], symbol[-2:]] += 1
-    days = {f"{day.date()}": {place: seen[f"{day.date()}", place] for place in ("SH", "SZ")} for day in asked}
-    lacking = {}
-    for day in needed:
-        counts, before = days[f"{day.date()}"], days[f"{asked[asked.get_loc(day) - 1].date()}"] if table.by_session else None
-        if provisional:
-            continue
-        few = [f"{place} has {counts[place]} rows" for place in ("SH", "SZ") if counts[place] < table.least[place]
-               or (before is not None and (not before[place] or counts[place] < WHOLE * before[place]))]
-        if few:
-            lacking[f"{day.date()}"] = " and ".join(few) + (f", the session before {before}" if before else f", at least {table.least} are wanted")
-    known_from = (asked[-1] + pd.Timedelta(hours=21)).tz_localize("Asia/Shanghai")
-    if not table.by_session and now < known_from:
-        lacking[f"{asked[-1].date()}"] = f"read before {known_from:%Y-%m-%d %H:%M} in Beijing: rows may still come"
-    said = {"published": not lacking, "sessions needed": [f"{day.date()}" for day in needed], "lacking": lacking, "rows of A shares" if not table.by_session else "rows": days}
-    if provisional:
-        said |= {"provisional": True, "share entered after 21:00 of the notice day": ENTERED_LATE}
-    return said
+        symbol = _symbol(row[next(iter(table.columns))]) or "?"
+        if symbol[-2:] in PLACES and (table.by_session or _A_SHARE.fullmatch(symbol)):
+            seen[str(row[table.date])[:10]][symbol[-2:]] += 1
+    return dict(seen)
+
+
+def add_reading(runs: list[dict[str, Any]], rows: dict[str, int], began: pd.Timestamp, ended: pd.Timestamp) -> None:
+    """Writes one reading of a day down. Readings one after the other with the same rows are one entry with the first and the last of them."""
+    if runs and runs[-1]["rows"] == rows:
+        runs[-1] |= {"last began": began.isoformat(), "last ended": ended.isoformat(), "readings": runs[-1]["readings"] + 1}
+    else:
+        runs.append({"rows": dict(rows), "first began": began.isoformat(), "first ended": ended.isoformat(),
+                     "last began": began.isoformat(), "last ended": ended.isoformat(), "readings": 1})
+
+
+def apart(run: dict[str, Any]) -> bool:
+    """Whether the day had the same rows in two readings that lie half an hour apart."""
+    return pd.Timestamp(run["last began"]) >= pd.Timestamp(run["first ended"]) + APART
+
+
+def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], session: pd.Timestamp, day: pd.Timestamp, sessions: pd.DatetimeIndex,
+          newest_entry: pd.Timestamp | None = None) -> dict[str, str]:
+    """Why the source has not published ``session`` of a table, by exchange; empty when it has. Judged on the evening of ``day``.
+
+    ``readings``: of every table, by day, its entries of ``add_reading`` in the order of time. ``newest_entry``: the newest time at
+    which the vendor entered a row of ``holders``, notices dated later than ``day`` included."""
+    table, here = TABLES[name], sessions.get_loc(session)
+    runs = readings.get(name, {}).get(f"{session.date()}", [])
+    if not runs:
+        return dict.fromkeys(PLACES, "not read")
+    last = runs[-1]
+    if name == "holders":
+        known = newest_entry is not None and newest_entry >= session
+        return {} if known else dict.fromkeys(PLACES, f"the newest entry of the table is of {newest_entry}")
+    if table.by_session:
+        before = readings[name].get(f"{sessions[here - 1].date()}", [])
+        if not before:
+            return dict.fromkeys(PLACES, "the session before, by which it is measured, was not read")
+        before = before[-1]["rows"]
+        return {place: f"{place} has {last['rows'][place]} rows, the session before {before[place]}" for place in PLACES
+                if not before[place] or last["rows"][place] < WHOLE * before[place]}
+    its_evening = session == day or pd.Timestamp(runs[0]["first began"]) < china(sessions[here + 1], BEFORE_OPEN)
+    if its_evening and not apart(last):          # of an earlier day that nobody read on its evening the number of rows is enough
+        return dict.fromkeys(PLACES, f"no two readings {APART.seconds // 60} minutes apart have the same rows")
+    old = sessions.get_loc(day) >= here + SETTLED_AFTER and (len(runs) == 1 or last["readings"] > 1)
+    out = {place: f"{place} has {last['rows'][place]} rows, no day of the study has fewer than {least}"
+           for place, least in table.least.items() if last["rows"][place] < least and not old}
+    if not last["rows"]["SH"] and not table.least["SH"]:      # on some days nothing happens there
+        if pd.Timestamp(last["last began"]) < china(session, NEXT_MORNING):
+            out["SH"] = f"SH has no rows: believed from a reading of {session + NEXT_MORNING:%Y-%m-%d %H:%M} on"
+        elif "SZ" in out:
+            out["SH"] = "SH has no rows, and SZ is not published"
+        elif name == "institutions" and (why := lacks("unusual", readings, session, day, sessions).get("SH")):
+            out["SH"] = f"SH has no rows, and its unusual list is not published: {why}"
+    return out
+
+
+def matched(table: Table, before: list[dict[str, Any]], now: list[dict[str, Any]]) -> tuple[list[dict], list[tuple[dict, dict]], int]:
+    """(rows of ``before`` that ``now`` lacks, rows that are there with other content, how many came). A row with the same content is
+    the same row, whatever number the vendor gives it; the rest are known again by ``table.same``."""
+    known, content = table.same or table.key, [name for name in table.columns if name != "DAILY_RANK"]
+
+    def by(rows: list[dict[str, Any]], names: Any) -> dict[tuple, list[dict[str, Any]]]:
+        out = collections.defaultdict(list)
+        for row in rows:
+            out[tuple(row[name] for name in names)].append(row)
+        return out
+    there, other = by(now, content), []
+    for row in before:
+        same = there.get(tuple(row[name] for name in content))
+        same.pop() if same else other.append(row)
+    left, gone, changed = by([row for rows in there.values() for row in rows], known), [], []
+    for row in other:
+        same = left.get(tuple(row[name] for name in known))
+        changed.append((row, same.pop(0))) if same else gone.append(row)
+    return gone, changed, sum(map(len, left.values()))
+
+
+def named(table: Table, row: dict[str, Any]) -> str:
+    """One line that names a row: stock, day and what else it is known by."""
+    first = next(iter(table.columns))
+    rest = [str(row[name]) for name in table.same or table.key if name not in (first, table.date)]
+    return " ".join([_symbol(row[first]) or str(row[first]), str(row[table.date])[:10], *rest])
 
 
 def difference(table: Table, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
@@ -255,5 +321,6 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["ENTERED_LATE", "SHANGHAI_FILE", "TABLES", "WHOLE", "Table", "days_outside", "difference", "fetch", "fill_gap",
-           "final_from", "normalise", "published", "shanghai_rows", "windows"]
+__all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "WHOLE",
+           "Table", "add_reading", "apart", "china", "days_outside", "difference", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
+           "normalise", "rows_by_day", "shanghai_rows", "windows"]
