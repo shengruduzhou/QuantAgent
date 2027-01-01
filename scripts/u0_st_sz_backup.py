@@ -372,16 +372,20 @@ def put_in_force(facts: dict, gap: Interruption, out: pd.DataFrame, *, source: s
     os.replace(staged, EVIDENCE)
 
 
-def _forward_truth(read: dict) -> pd.DataFrame:
-    """Shanghai and Beijing states ENG_ST31 published with this read; empty if it withheld them."""
+def _forward_truth(read: dict, *, unknown: bool = False) -> pd.DataFrame:
+    """Shanghai and Beijing states ENG_ST31 published with this read; empty if it withheld them.
+
+    Its UNKNOWN rows are left out, or with ``unknown`` kept without a truth.
+    """
     manifest = json.loads(MANIFEST.read_text())
     forward = pd.read_parquet(st31.CACHE / "forward_rows.parquet")
     if manifest["eng_st31"]["status"] != "PUBLISHED" or manifest["szse_register"] != read["path"] \
             or "sz_backup" in manifest:
         forward = forward.iloc[:0]
-    forward = forward[~forward["symbol"].str.endswith(".SZ") & forward["state"].ne(STATE_UNKNOWN)]
+    forward = forward[~forward["symbol"].str.endswith(".SZ") & (unknown | forward["state"].ne(STATE_UNKNOWN))]
+    truth = forward["state"].eq(STATE_TRUE)
     return pd.DataFrame({"symbol": forward["symbol"], "trade_date": forward["trade_date"],
-                         "truth": forward["state"].eq(STATE_TRUE),
+                         "truth": truth.astype("boolean").mask(forward["state"].eq(STATE_UNKNOWN)) if unknown else truth,
                          "source": f"ENG_ST31 forward register of {manifest['eng_st31']['as_of']}"})
 
 

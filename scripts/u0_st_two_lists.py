@@ -92,20 +92,28 @@ def _truth(read: dict, calendar, sessions) -> pd.DataFrame:
     listed = {s: backup.covered_securities(master, s) for s in sessions}
     shenzhen = daily._truth(read["register"], set().union(*listed.values()), calendar, sessions[0], sessions[-1])
     shenzhen = shenzhen[[symbol in listed[day] for symbol, day in zip(shenzhen["symbol"], shenzhen["trade_date"])]]
-    others = daily._forward_truth(read)
+    others = daily._forward_truth(read, unknown=True)
     others = others[others["trade_date"].isin(sessions)]
     if others.empty:
         raise SystemExit("ENG_ST31 has published nothing with the last register read; Shanghai and Beijing cannot be judged")
     return pd.concat([shenzhen, others[shenzhen.columns]], ignore_index=True)
 
 
-def _in_the_price_table(rows: list[list[str]], first) -> list[list[str]]:
-    """Those of ``rows`` whose security and day the price table holds; no state or price is read."""
-    from catchup_panel_chunked import PANEL
+def _demanded(sessions) -> dict[pd.Timestamp, set[str]]:
+    """Per session, the stocks the catch-up would need a state for, by its own list."""
+    import catchup_panel_chunked as cu
 
-    held = pd.read_parquet(PANEL, columns=backup.KEYS, filters=[("trade_date", ">=", first)])
-    held = set(zip(held["symbol"], pd.to_datetime(held["trade_date"]).dt.strftime("%Y-%m-%d")))
-    return [row for row in rows if (row[0], row[1]) in held]
+    panel = pd.read_parquet(cu.PANEL, columns=backup.KEYS, filters=[("trade_date", "<", cu.COHORT_START)])
+    master, gone = pd.read_parquet(cu.MASTER), cu.load_delisting_evidence(cu.DELISTINGS)
+    dated = set(pd.read_parquet(daily.EVIDENCE, columns=["symbol"])["symbol"])      # others it leaves out by name
+    return {s: dated & set(cu.seed_universe(panel, master, gone, s, s)[0]) for s in sessions}
+
+
+def _halted(sessions) -> dict[pd.Timestamp, set[str]]:
+    """Per session, the stocks that the halt registers of Shanghai and Shenzhen name."""
+    halts = pd.read_parquet(daily.PIT / "suspension_exchange/suspension_intervals.parquet")
+    first, last = (pd.to_datetime(halts[c]).dt.normalize() for c in ("effective_start", "effective_end"))
+    return {s: set(halts.loc[first.le(s) & last.ge(s), "symbol"]) for s in sessions}
 
 
 def cmd_replay(_args) -> int:
@@ -124,9 +132,9 @@ def cmd_replay(_args) -> int:
     before = calendar.sessions[calendar.sessions < sessions[0]][-1:]
     both, morning, seen = read_lists(sessions, calendar)
     truth = _truth(read, calendar, before.append(sessions))
-    parts = {"both_lists": rule.score(truth, both), "morning_list": rule.score(truth, morning)}
-    for part in parts.values():
-        part["without_row_in_price_table"] = _in_the_price_table(part["without_row"], sessions[0])
+    needed, resting = _demanded(sessions), _halted(sessions)
+    parts = {"both_lists": rule.score(truth, both, needed, resting),
+             "morning_list": rule.score(truth, morning, needed, resting)}
     report = {"registration": rule.REGISTRATION, "verdict": rule.verdict(parts),
               "at": daily._now().isoformat(timespec="seconds"), "code_commit": st31._git("rev-parse", "HEAD"),
               "register_read": read["path"], "sessions": [str(s.date()) for s in sessions],

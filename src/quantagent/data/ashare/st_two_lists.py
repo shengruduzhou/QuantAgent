@@ -26,7 +26,9 @@ LIST_FROM, LIST_BY = pd.Timedelta(hours=5), pd.Timedelta(hours=6)
 REPLAY_FROM = pd.Timestamp("2026-11-24")
 #: §5: with less than this the replay cannot tell.
 ENOUGH = {"both_lists": {"sessions": 3, "changes": 1}, "morning_list": {"sessions": 15, "changes": 10}}
-MAX_NO_ROW, MAX_CHANGES_WITHOUT_ROW = 0.005, 0.1
+MAX_CHANGES_WITHOUT_ROW = 0.1
+#: Sessions on which a stock that the catch-up needs may lack a row: one such stock stops the prices of all.
+MAX_SESSIONS_SHORT = {"both_lists": 0, "morning_list": 1}
 _BEFORE_THE_MARK, _MARK = re.compile(r"^(?:XD|XR|DR|N|C)(?=S?\*?ST)"), re.compile(r"S?\*?ST")
 
 
@@ -82,33 +84,52 @@ def covered_on(table: pd.DataFrame, settled) -> set[str]:
 
 # --- the replay (§5) ---------------------------------------------------------
 
-def score(truth: pd.DataFrame, marks: dict) -> dict:
-    """``marks`` against ``truth`` (``symbol, trade_date, truth``, from the session before the first on)."""
-    ordered = truth.sort_values(backup.KEYS)
-    before = ordered.groupby("symbol")["truth"].shift(1)
-    judged = ordered.assign(changed=before.notna() & ordered["truth"].ne(before))
+def score(truth: pd.DataFrame, marks: dict, demanded: dict, halted: dict) -> dict:
+    """``marks`` against ``truth`` (``symbol, trade_date, truth``, from the session before the first on).
+
+    ``truth`` is missing where the register has no state: such a row is counted, never judged, and
+    a change whose day it hides is counted apart. ``demanded`` and ``halted``: per session, the
+    stocks without which the catch-up stops, and those that did not trade.
+    """
+    ordered = truth.sort_values(backup.KEYS).astype({"truth": "boolean"}).reset_index(drop=True)
+    last = ordered.groupby("symbol")["truth"].ffill().groupby(ordered["symbol"]).shift(1)
+    known, dated = ordered["truth"].notna(), ordered["truth"].groupby(ordered["symbol"]).shift(1).notna()
+    changed = (known & last.notna() & ordered["truth"].ne(last)).fillna(False).astype(bool)
+    hidden = int((changed & ~dated).sum())                  # between two states lie sessions without one
+    judged = ordered.assign(last=last, known=known, changes=changed & dated)
     judged = judged[judged["trade_date"].isin(list(marks))]
     rows = state_rows(sorted(marks), judged["symbol"].unique(), marks)
     judged = judged.merge(rows, on=backup.KEYS, how="left")
-    none = judged["state"].eq(STATE_UNKNOWN)
-    wrong = ~none & judged["state"].ne(judged["truth"].map(backup._BOOL_STATE))
-    flags = judged.assign(rows=True, no_row=none, wrong=wrong, changes=judged["changed"],
-                          changes_without_row=judged["changed"] & none, exchange=judged["symbol"].str[-2:])
-    counts = ["rows", "wrong", "no_row", "changes", "changes_without_row"]
+    none, known = judged["state"].eq(STATE_UNKNOWN), judged["known"]
+    wrong = known & ~none & judged["state"].ne(judged["truth"].map(backup._BOOL_STATE, na_action="ignore"))
+    moved = ~known & ~none & judged["last"].notna() & judged["state"].ne(
+        judged["last"].map(backup._BOOL_STATE, na_action="ignore"))
+    flags = judged.assign(rows=known, no_row=known & none, wrong=wrong, changes_without_row=judged["changes"] & none,
+                          unknown=~known, unknown_with_row=~known & ~none, exchange=judged["symbol"].str[-2:])
+    counts = ["rows", "wrong", "no_row", "changes", "changes_without_row", "unknown", "unknown_with_row"]
+    resting = [symbol in halted.get(day, ()) for symbol, day in zip(judged["symbol"], judged["trade_date"])]
+
+    def totals(which) -> dict:
+        return {c: int(which[c].sum()) for c in counts}
 
     def named(which) -> list[list[str]]:
         return [[r.symbol, str(r.trade_date.date()), r.state] for r in judged[which].itertuples()]
-    return {"sessions": len(marks), **{c: int(flags[c].sum()) for c in counts},
-            "by_exchange": flags.groupby("exchange")[counts].sum().astype(int).to_dict("index"),
-            "wrong_rows": named(wrong), "change_rows": named(judged["changed"]), "without_row": named(none)}
+    return {"sessions": len(marks), **totals(flags), "changes_without_a_day": hidden + int(moved.sum()),
+            "by_exchange": {name: totals(own) for name, own in flags.groupby("exchange")}, "halted": totals(flags[resting]),
+            "demanded": {str(s.date()): len(demanded[s]) for s in sorted(marks)},
+            "demanded_without_row": {str(s.date()): short for s in sorted(marks)
+                                     if (short := sorted(demanded[s] - set(marks[s].index)))},
+            "wrong_rows": named(wrong), "change_rows": named(judged["changes"]), "without_row": named(flags["no_row"]),
+            "unknown_rows": named(~known)}
 
 
 def verdict(parts: dict) -> str:
     """PASS, FAIL or CANNOT_TELL by T1 to T3; one wrong row fails however little was seen."""
     if any(part["wrong"] for part in parts.values()):
         return "FAIL"
-    if any(parts[name][what] < least for name, needs in ENOUGH.items() for what, least in needs.items()):
+    if any(parts[name][what] < least for name, needs in ENOUGH.items() for what, least in needs.items()) \
+            or any(part["changes_without_a_day"] for part in parts.values()):
         return "CANNOT_TELL"
-    good = all(part["no_row"] <= MAX_NO_ROW * part["rows"]
-               and part["changes_without_row"] <= MAX_CHANGES_WITHOUT_ROW * part["changes"] for part in parts.values())
+    good = all(len(part["demanded_without_row"]) <= MAX_SESSIONS_SHORT[name]
+               and part["changes_without_row"] <= MAX_CHANGES_WITHOUT_ROW * part["changes"] for name, part in parts.items())
     return "PASS" if good else "FAIL"

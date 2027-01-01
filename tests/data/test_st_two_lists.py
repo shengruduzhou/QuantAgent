@@ -321,20 +321,49 @@ def _marks(*states, symbol="1.SZ") -> dict:
     return {d: pd.Series({symbol: s} if s is not None else {}, dtype=object) for d, s in zip(days, states)}
 
 
+def _score(truth, marks, demanded=(), halted=()) -> dict:
+    return rule.score(truth, marks, {s: set(demanded) for s in marks}, {s: set(halted) for s in marks})
+
+
 @pytest.mark.parametrize(("marks", "wrong", "no_row", "changes", "late"), [
     ((False, True, True), 0, 0, 1, 0),
     ((False, False, True), 1, 0, 1, 0),              # both a day late
     ((False, None, True), 0, 1, 1, 1),
     ((True, True, True), 1, 0, 1, 0)])               # both a day early
 def test_the_replay_counts_wrong_rows_gaps_and_changes(marks, wrong, no_row, changes, late):
-    got = rule.score(_truth(False, False, True, True), _marks(*marks))
+    got = _score(_truth(False, False, True, True), _marks(*marks))
     assert (got["sessions"], got["rows"]) == (3, 3)
     assert (got["wrong"], got["no_row"], got["changes"], got["changes_without_row"]) == (wrong, no_row, changes, late)
     assert got["by_exchange"]["SZ"]["wrong"] == wrong == len(got["wrong_rows"])
 
 
+def test_a_day_on_which_a_stock_that_the_catch_up_needs_has_no_row_is_counted_whatever_the_table_holds():
+    """One needed stock stops the prices of all; the register need not even know it."""
+    got = _score(_truth(False, False, False, False), _marks(False, None, False), demanded=["1.SZ", "2.SH"])
+    assert got["demanded_without_row"] == {"2026-12-22": ["2.SH"], "2026-12-23": ["1.SZ", "2.SH"], "2026-12-24": ["2.SH"]}
+    got = _score(_truth(False, False, False, False), _marks(False, None, False), demanded=["1.SZ"], halted=["1.SZ"])
+    assert got["demanded_without_row"] == {"2026-12-23": ["1.SZ"]} and got["demanded"]["2026-12-22"] == 1
+    assert (got["halted"]["rows"], got["halted"]["no_row"]) == (3, 1)
+    assert _score(_truth(False, False, False, False), _marks(False, None, False))["halted"]["rows"] == 0
+
+
+@pytest.mark.parametrize(("truth", "marks", "unknown", "with_row", "changes", "without_a_day"), [
+    ((False, None, False, False), (False, False, False), 1, 1, 0, 0),
+    ((False, None, False, False), (None, False, False), 1, 0, 0, 0),
+    ((False, None, True, True), (True, True, True), 1, 1, 0, 2),    # it changed on 12-22 or 12-23: nobody can say
+    ((False, None, True, True), (None, True, True), 1, 0, 0, 1),
+    ((False, False, True, None), (False, True, True), 1, 1, 1, 0),
+    ((False, False, None, None), (False, True, True), 2, 2, 0, 2),  # a change that only the lists show
+    ((None, None, True, True), (True, True, True), 1, 1, 0, 0)])    # no state before: no change is known
+def test_a_row_without_a_state_in_the_register_is_counted_and_not_judged(truth, marks, unknown, with_row, changes, without_a_day):
+    got = _score(_truth(*truth), _marks(*marks))
+    assert (got["unknown"], got["unknown_with_row"]) == (unknown, with_row) and len(got["unknown_rows"]) == unknown
+    assert (got["changes"], got["changes_without_a_day"]) == (changes, without_a_day)
+    assert got["wrong"] == 0 and got["rows"] == 3 - unknown
+
+
 def _parts(both=None, morning=None) -> dict:
-    good = {"wrong": 0, "no_row": 0, "changes_without_row": 0}
+    good = {"wrong": 0, "changes_without_a_day": 0, "demanded_without_row": {}, "changes_without_row": 0}
     return {"both_lists": good | {"sessions": 4, "rows": 1000, "changes": 3} | (both or {}),
             "morning_list": good | {"sessions": 24, "rows": 6000, "changes": 12} | (morning or {})}
 
@@ -344,7 +373,10 @@ def _parts(both=None, morning=None) -> dict:
     ({"wrong": 1, "sessions": 1}, {"sessions": 1}, "FAIL"),                   # an error is an error, however few days
     ({"sessions": 2}, {}, "CANNOT_TELL"), ({"changes": 0}, {}, "CANNOT_TELL"),
     ({}, {"sessions": 14}, "CANNOT_TELL"), ({}, {"changes": 9}, "CANNOT_TELL"),
-    ({"no_row": 5}, {"no_row": 30}, "PASS"), ({"no_row": 6}, {}, "FAIL"), ({}, {"no_row": 31}, "FAIL"),
+    ({}, {"demanded_without_row": {"a": ["1"] * 30}}, "PASS"), ({}, {"demanded_without_row": {"a": ["1"], "b": ["1"]}}, "FAIL"),
+    ({"demanded_without_row": {"a": ["1"]}}, {}, "FAIL"),                     # one stock on one day
+    ({"no_row": 900}, {"no_row": 900}, "PASS"),                               # stocks that the catch-up does not need
+    ({}, {"changes_without_a_day": 1}, "CANNOT_TELL"), ({"wrong": 1}, {"changes_without_a_day": 1}, "FAIL"),
     ({"changes_without_row": 1}, {}, "FAIL"), ({}, {"changes_without_row": 1}, "PASS"),
     ({}, {"changes_without_row": 2}, "FAIL")])
 def test_the_verdict(both, morning, said):
@@ -354,9 +386,14 @@ def test_the_verdict(both, morning, said):
 def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be_published(market, monkeypatch, tmp_path):
     """Dry run on invented lists: 12-22 to 12-24, one change on 12-23, one list that is late with it."""
     cu = importlib.import_module("catchup_panel_chunked")
-    panel = tmp_path / "panel.parquet"
-    pd.DataFrame({"symbol": ["600001.SH"], "trade_date": [pd.Timestamp("2026-12-23")]}).to_parquet(panel)
-    monkeypatch.setattr(cu, "PANEL", panel)
+    panel = tmp_path / "panel.parquet"                                        # the catch-up's stocks: three of the six
+    pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "600001.SH", "000009.SZ"],
+                  "trade_date": pd.Timestamp("2026-05-18")}).to_parquet(panel)
+    for name, value in {"PANEL": panel, "MASTER": market.pit.parent / "security_master.parquet", "DELISTINGS": []}.items():
+        monkeypatch.setattr(cu, name, value)
+    (market.pit / "suspension_exchange").mkdir()
+    pd.DataFrame({"symbol": ["600002.SH"], "effective_start": [DAY], "effective_end": [pd.Timestamp("2026-12-23")]}).to_parquet(
+        market.pit / "suspension_exchange/suspension_intervals.parquet")
     monkeypatch.setattr(rule, "REPLAY_FROM", DAY)
     monkeypatch.setattr(market.st31, "_git", lambda *args: "")
     new = {"000002.SZ": "ST万科"}
@@ -382,7 +419,9 @@ def test_the_replay_runs_once_after_the_review_and_judges_the_rows_that_would_be
     both, morning = report["parts"]["both_lists"], report["parts"]["morning_list"]
     assert report["verdict"] == "CANNOT_TELL" and report["sessions"] == ["2026-12-22", "2026-12-23", "2026-12-24"]
     assert (both["sessions"], both["rows"], both["wrong"], both["changes"]) == (2, 12, 0, 1)
-    assert both["without_row"] == both["without_row_in_price_table"] == [["600001.SH", "2026-12-23", "UNKNOWN"]]
+    assert both["without_row"] == [["600001.SH", "2026-12-23", "UNKNOWN"]]
+    assert both["demanded"] == {"2026-12-22": 3, "2026-12-23": 3} and both["demanded_without_row"] == {"2026-12-23": ["600001.SH"]}
+    assert morning["demanded_without_row"] == {} and (both["halted"]["rows"], morning["halted"]["rows"]) == (2, 2)
     assert (morning["sessions"], morning["rows"], morning["wrong"], morning["no_row"]) == (3, 18, 0, 0)
     with pytest.raises(SystemExit, match="runs once"):
         market.names.cmd_replay(None)
