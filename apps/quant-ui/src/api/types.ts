@@ -898,7 +898,7 @@ export interface InputItem {
   daily: string;
 }
 export type TableState = "checked" | "built" | "cutChecked" | "verifying" | "cannotRead" | "unchecked" | "failed" | "otherVersion" | "unreadable" | "awaitingGates" | "building" | "absent" | "noticesFail";
-export type InputNow = "in" | "coverage" | "waiting" | "verifying" | "out" | "unknown";
+export type InputNow = "in" | "coverage" | "unchecked" | "waiting" | "verifying" | "out" | "unknown";
 export interface InputTable {
   id: string;
   path: string;
@@ -956,7 +956,7 @@ export interface ModelInputs {
   count: (Record<InputNow | "designed", number>) | null;
   items: InputItem[];
   /** By group, A to F. `columns` is null where a table that names them is missing. */
-  groups: Record<string, { columns: number | null; taking: number | null; tables: InputTable[] }>;
+  groups: Record<string, { columns: number | null; taking: number | null; unchecked?: number; tables: InputTable[] }>;
   /** Tables done and not yet done, and whether the model's program and its settings are in this checkout. */
   progress: { noticeOut: number; unused: number; ready: number; sampled: number; open: number; program: boolean; settings: boolean };
   /** Words for things that are in neither list, and what to answer. */

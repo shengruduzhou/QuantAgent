@@ -97,16 +97,17 @@ class ModelInputsAdapter:
         # A group is counted only when every file that names columns of it was read.
         needs = {"A": [catalogue], "B": [catalogue], "C": [own], "D": [catalogue, own], "E": [library], "F": [own]}
         tables = {group: self._tables(group) for group in needs}
-        state = self._now(items, tables)
+        left, checked = self._left_out({column for item in items for column in item["columns"]}, issues)
+        state = self._now(items, tables, left, checked)
         groups = {}
         for group, files in needs.items():
             unread = any(found is None for found in files)
             mine = [now for (of, _), now in state.items() if of == group]
-            groups[group] = {"columns": None if unread else len(mine), "taking": None if unread else mine.count("in"), "tables": tables[group]}
+            groups[group] = {"columns": None if unread else len(mine), "taking": None if unread else mine.count("in"), "unchecked": mine.count("unchecked"), "tables": tables[group]}
         count = None
         if all(found is not None for files in needs.values() for found in files):
             every = list(state.values())
-            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "waiting", "verifying", "out", "unknown")}}
+            count = {"designed": len(every), **{name: every.count(name) for name in ("in", "coverage", "unchecked", "waiting", "verifying", "out", "unknown")}}
         states = [table["state"] for group in groups.values() for table in group["tables"]]
         sampled = states.count("cutChecked")
         ready = sum(state in _PASSED for state in states) - sampled
@@ -177,7 +178,21 @@ class ModelInputsAdapter:
         return {name: (one["on"] if isinstance(one.get("on"), bool) else None, *(one[key] if isinstance(one.get(key), str) else "" for key in ("evidence", "why")))
                 for name, one in (recorded.items() if isinstance(recorded, dict) else []) if isinstance(one, dict)}
 
-    def _now(self, items: list[dict[str, Any]], tables: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], str]:
+    def _left_out(self, known: set[str], issues: list[dict[str, str]]) -> tuple[set[str], bool]:
+        """The columns that the calibration leaves out for coverage, and whether its list can be relied on for the groups whose tables
+        say nothing about coverage: no file, a file of another form or a name that no column of the page has, and it cannot."""
+        path = self.settings.project_root / SETTINGS
+        if not path.is_file():
+            return set(), False
+        left = _json(path).get("left out")
+        if not isinstance(left, list) or not all(isinstance(name, str) for name in left):
+            issues.append(_issue("input_table_unreadable", SETTINGS, "读不到这个文件"))
+            return set(), False
+        if unknown := sorted(set(left) - known):
+            issues.append({**_issue("left_out_unknown", SETTINGS, "定参结果里有本页不认识的列名"), "names": unknown})
+        return set(left) & known, not unknown
+
+    def _now(self, items: list[dict[str, Any]], tables: dict[str, list[dict[str, Any]]], left: set[str], checked: bool) -> dict[tuple[str, str], str]:
         """Marks every item of the design with where it stands today; the same per column, as (group, column)."""
         u0 = self.settings.runtime_root / "data/u0"
         switches = self._switches()
@@ -207,7 +222,10 @@ class ModelInputsAdapter:
                 other = "unknown" if table.get("id") == "panel" else "waiting"
                 now = {"built": "unknown", "verifying": "verifying"}.get(table.get("state"), "in" if table.get("state") in _PASSED else other)
             dropped = by_id.get(_TABLE_OF.get(item["group"], ""), {}).get("dropped", []) if now == "in" else []
-            item["gone"] = [column for column in item["columns"] if column in dropped]
+            item["gone"] = [column for column in item["columns"] if column in dropped or (column in left and now != "out")]
+            # The tables of the companies and of the published measures record their own coverage; those of C and D do not.
+            if now == "in" and item["group"] in ("C", "D") and not checked:
+                now = "unchecked"
             item["now"] = "coverage" if item["columns"] and len(item["gone"]) == len(item["columns"]) else now
             for column in item["columns"]:
                 columns[item["group"], column] = "coverage" if column in item["gone"] else now

@@ -2511,5 +2511,9 @@
  "检验结论见“检验结果”": "its answer is under “The one real test”",
  "：": ": ",
  "无法判定": "cannot tell",
- "95% 区间": "95% interval"
+ "95% 区间": "95% interval",
+ "覆盖还没核对": "Coverage not checked yet",
+ "{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进": "the coverage of {0} columns (the groups of intraday trading and money flows) is only checked at the calibration, so they are not counted yet",
+ "{0} 列覆盖还没核对": "coverage of {0} {0:column|columns} not checked yet",
+ "定参结果里有本页不认识的列名，日内成交和资金两组的覆盖按没有核对算：{0}": "The calibration result names columns this page does not know, so the coverage of the intraday and money-flow groups counts as not checked: {0}"
 }

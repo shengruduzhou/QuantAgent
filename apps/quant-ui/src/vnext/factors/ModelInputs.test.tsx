@@ -111,7 +111,7 @@ test("a file that cannot be read is named and nothing is made up for it", async 
 });
 
 test("the total says what the design takes in and what takes part today, and why not the rest", async () => {
-  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, waiting: 2, verifying: 0, out: 1, unknown: 0 } } });
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 4, unchecked: 0, waiting: 2, verifying: 0, out: 1, unknown: 0 } } });
   expect(await screen.findByText("设计里最多 12 列：3 列来自两份公开目录，9 列是我们自己的。")).toBeTruthy();
   expect(screen.getByText("按现在的文件，5 列参加。").closest("p")!.textContent).toBe("按现在的文件，5 列参加。 另外：4 列因为有数的股票×交易日太少退出；2 列在等数据核对；1 列本轮不用。");
 });
@@ -258,14 +258,14 @@ test("the signs of a formula are said in Chinese", async () => {
 });
 
 test("columns whose files are being checked are counted apart", async () => {
-  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, waiting: 0, verifying: 7, out: 0, unknown: 0 } } });
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, unchecked: 0, waiting: 0, verifying: 7, out: 0, unknown: 0 } } });
   expect((await screen.findByText("按现在的文件，5 列参加。")).closest("p")!.textContent).toContain("7 列的文件还在核对指纹");
 });
 
 test("notice items that are out leave nothing waiting: two sentences at the table, their reason in the list", async () => {
   const notices = { ...INPUTS.groups.D!.tables[1], state: "noticesFail" as const };
   const [size, ...rest] = INPUTS.items;
-  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, waiting: 0, verifying: 0, out: 4, unknown: 0 },
+  open({ inputs: { ...INPUTS, count: { designed: 12, in: 5, coverage: 0, unchecked: 0, waiting: 0, verifying: 0, out: 4, unknown: 0 },
     items: [{ ...size, now: "out", whyZh: "事先的规则去掉了它。", whyEn: "The rule dropped it." }, ...rest],
     progress: { ...INPUTS.progress, program: true, settings: false, ready: 5, sampled: 1, open: 1, unused: 1, noticeOut: 4 },
     groups: { ...INPUTS.groups, D: { columns: 30, taking: 25, tables: [notices] } } } });

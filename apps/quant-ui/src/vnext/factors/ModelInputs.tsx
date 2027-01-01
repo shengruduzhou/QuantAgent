@@ -90,7 +90,7 @@ const VERDICTS = { in: { label: t("进模型"), tone: "success" }, same: { label
 
 /** An item that goes in by design but not today says which of these holds it back. */
 const NOW: Record<InputNow, { label: string; tone: Tone }> = {
-  in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
+  in: VERDICTS.in, coverage: { label: t("覆盖不足，不进"), tone: "neutral" }, unchecked: { label: t("覆盖还没核对"), tone: "warning" }, waiting: { label: t("在等它的数据核对"), tone: "warning" },
   verifying: { label: t("正在核对文件指纹"), tone: "neutral" }, out: { label: t("本轮不用"), tone: "neutral" }, unknown: { label: t("还不能说它参加"), tone: "warning" },
 };
 const verdictOf = ({ verdict, now }: InputItem): { label: string; tone: Tone } => (verdict === "in" && now ? NOW[now] : VERDICTS[verdict]);
@@ -120,6 +120,7 @@ function Total({ data }: { data: ModelInputs }): JSX.Element | null {
   const listed = new Set(items.filter(({ list, verdict }) => verdict === "in" && list !== "own").flatMap(({ columns }) => columns)).size;
   const apart = [
     count.coverage ? t("{0} 列因为有数的股票×交易日太少退出", count.coverage) : "",
+    count.unchecked ? t("{0} 列（日内成交和资金两组）的覆盖要到定参时才核对，现在不算进", count.unchecked) : "",
     count.waiting ? t("{0} 列在等数据核对", count.waiting) : "",
     count.verifying ? t("{0} 列的文件还在核对指纹", count.verifying) : "",
     count.out ? t("{0} 列本轮不用", count.out) : "",
@@ -223,8 +224,8 @@ function Groups({ data, chosen, onSelect }: { data: ModelInputs; chosen: Group |
         columns={[
           { header: t("组"), cell: (group) => `${group} ${GROUPS[group].name}` },
           { header: t("列数"), numeric: true, fact: true, cell: (group) => {
-            const { columns = null, taking = null } = groups[group] ?? {};
-            return <>{counted(columns)}{taking !== null && taking !== columns ? <small>{t("现在 {0}", taking)}</small> : null}</>;
+            const { columns = null, taking = null, unchecked = 0 } = groups[group] ?? {};
+            return <>{counted(columns)}{taking !== null && taking !== columns && (taking > 0 || !unchecked) ? <small>{t("现在 {0}", taking)}</small> : null}{unchecked ? <small>{t("{0} 列覆盖还没核对", unchecked)}</small> : null}</>;
           } },
           { header: t("从哪里来"), cell: (group) => <>{GROUPS[group].from}{group === "D" && news === "out" ? <small>{t("新闻联播文字稿原来也在这一组，现在不再使用。")}</small> : null}{GROUPS[group].note ? <small>{GROUPS[group].note}</small> : null}{group === "E" && sum ? <small>{sum}</small> : null}</> },
           { header: t("谁读"), minor: true, cell: (group) => GROUPS[group].learners },
@@ -334,7 +335,7 @@ function Items({ items, absent, group, onGroup }: { items: InputItem[]; absent: 
             { header: t("指标"), cell: (item) => <>{title(item)}{item.factors.length ? <><small>{t("这一套里用了 {0} 个，各算一列", item.factors.length)}</small><small><Link className="ops-link" to="/factors">{t("在单因子读数里看")}</Link></small></> : item.columns.length ? <small><Path>{item.columns.join(" ")}</Path></small> : null}</> },
             { header: t("它量什么，或为什么不用"), cell: (item) => <Meaning item={item} known={known} /> },
             { header: t("出处"), cell: (item) => <>{LISTS[item.list].label}{item.number ? <small>{[...new Set([item.number, item.code].filter(Boolean))].join(" · ")}</small> : null}</> },
-            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item).tone}>{verdictOf(item).label}</span>{item.now === "in" && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
+            { header: t("进不进"), short: true, cell: (item) => <><span className="atlas-chip" data-tone={verdictOf(item).tone}>{verdictOf(item).label}</span>{(item.now === "in" || item.now === "unchecked") && item.gone.length ? <small>{t("其中 {0} 列覆盖不足，不进", item.gone.length)}</small> : null}{item.group ? <small>{t("{0} 组", item.group)}</small> : null}</> },
           ]}
         />
       ) : <div className="atlas-surface-body"><p className="atlas-note">{t("没有匹配的项。")}</p></div>}
@@ -355,8 +356,11 @@ export function ModelInputsView(): JSX.Element {
         : !data ? <StateView state="loading" detail={t("正在读取定义表和数据表的状态。")} />
           : (
             <>
-              {inputs.data?.issues.length ? (
-                <TruthNotice tone="warning">{t("有文件读不到，下面缺的部分写作未知，不是零：")}{inputs.data.issues.map(({ path }) => <span key={path}>{" "}<Path>{path ?? ""}</Path></span>)}</TruthNotice>
+              {inputs.data?.issues.filter(({ code }) => code === "left_out_unknown").map((issue) => (
+                <TruthNotice key={issue.code} tone="warning">{t("定参结果里有本页不认识的列名，日内成交和资金两组的覆盖按没有核对算：{0}", (issue as { names?: string[] }).names?.join(t("、")) ?? "")}</TruthNotice>
+              ))}
+              {inputs.data?.issues.some(({ code }) => code !== "left_out_unknown") ? (
+                <TruthNotice tone="warning">{t("有文件读不到，下面缺的部分写作未知，不是零：")}{inputs.data.issues.filter(({ code }) => code !== "left_out_unknown").map(({ path }) => <span key={path}>{" "}<Path>{path ?? ""}</Path></span>)}</TruthNotice>
               ) : null}
               <Groups data={data} chosen={group === "all" ? undefined : group} onSelect={setGroup} />
               <Learners noStates={data.groups.F?.taking === 0} />
