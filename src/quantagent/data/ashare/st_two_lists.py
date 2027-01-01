@@ -27,6 +27,7 @@ CLOSE = pd.Timedelta(hours=15)
 #: A morning list is one taken from 05:00 to before 06:00 China time: a later one may already show that day's names.
 LIST_FROM, LIST_BY = pd.Timedelta(hours=5), pd.Timedelta(hours=6)
 REPLAY_FROM = pd.Timestamp("2026-11-24")
+LAST_SESSION = pd.Timestamp("2027-03-31")      # longer only by a dated amendment (§3.3)
 #: §5: with less than this the replay cannot tell.
 ENOUGH = {"both_lists": {"sessions": 3, "changes": 1}, "morning_list": {"sessions": 15, "changes": 10}}
 MAX_CHANGES_WITHOUT_ROW = 0.1

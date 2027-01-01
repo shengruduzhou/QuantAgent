@@ -228,7 +228,7 @@ def st_register_check(now=None) -> dict:
     """
     title, fail, warn, facts = "Shenzhen ST register", [], [], {}
     try:
-        from quantagent.data.ashare import st_sz_backup as rule
+        from quantagent.data.ashare import st_sz_backup as rule, st_two_lists
         from quantagent.data.ashare.calendar_notices import sessions_behind
         from quantagent.data.ashare.st_announcements import Calendar
 
@@ -264,6 +264,8 @@ def st_register_check(now=None) -> dict:
             if enabled and not len(rule.wrong_rows(journal, rule.REGISTRATION)):
                 usable = days.sessions[days.sessions > settled][:rule.MAX_SESSIONS]
                 facts["backup_ends"] = str(min(usable[-1], rule.LAST_SESSION).date())
+        if two_lists and (behind or len(present)):
+            facts["backup_ends"] = str(st_two_lists.LAST_SESSION.date())
         if len(late):
             fail.append(f"ST_BACKUP_NOT_COMPARED {len(late)} rows up to {late['trade_date'].max().date()}, "
                         "which the last register read settles")

@@ -134,6 +134,8 @@ def _publish(facts: dict) -> None:
     result = json.loads(result_path().read_text())["verdict"] if result_path().exists() else "NOT_RUN"
     if result != "PASS":
         reasons.append(f"the replay of {rule.REGISTRATION} did not pass: {result}")
+    if gap.sessions[-1] > rule.LAST_SESSION:
+        reasons.append(f"{rule.REGISTRATION} covers sessions up to {rule.LAST_SESSION.date()}")
     if reasons:
         raise daily.Refused(*reasons)
     both, _, seen = read_lists(gap.sessions, gap.calendar)

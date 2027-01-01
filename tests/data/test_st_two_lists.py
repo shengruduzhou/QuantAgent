@@ -241,6 +241,15 @@ def test_the_shipped_switch_is_off():
     assert config == {"registration": "ENG_ST36", "enabled": False, "decision": ""}
 
 
+def test_the_last_session_of_the_rule_is_the_31st_of_march(market, monkeypatch):
+    assert rule.LAST_SESSION == pd.Timestamp("2027-03-31")
+    _two_days(market)
+    monkeypatch.setattr(rule, "LAST_SESSION", pd.Timestamp("2026-12-23"))
+    assert market.publish() == 0
+    monkeypatch.setattr(rule, "LAST_SESSION", DAY)
+    _refused(market, "covers sessions up to 2026-12-22")
+
+
 def test_a_damaged_capture_and_a_session_without_lists_refuse(market):
     market.morning("2026-12-23")
     _refused(market, "no session after the last complete read has both")
@@ -313,7 +322,7 @@ def test_the_health_record_says_that_it_is_in_use_and_names_no_limit(market, mon
     assert market.publish() == 0
     seen = health.st_register_check(pd.Timestamp("2026-12-23 08:00", tz="Asia/Shanghai"))
     assert seen["status"] == "WARN" and "ST_TWO_LISTS_IN_USE 1 sessions" in seen["detail"]
-    assert seen["evidence"]["limit"] is None and "backup_ends" not in seen["evidence"]
+    assert seen["evidence"]["limit"] is None and seen["evidence"]["backup_ends"] == "2027-03-31"
 
 
 # --- the Shenzhen register without cninfo (§3.3) -------------------------------------
