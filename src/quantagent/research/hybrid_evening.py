@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
-from functools import cached_property
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +25,8 @@ from quantagent.research import hybrid_inputs as inputs
 from quantagent.research import hybrid_model as model
 from quantagent.research import hybrid_nets as nets
 from quantagent.research import hybrid_sources as files
-from quantagent.research.alpha_steps import FIRST_DAY, LAST_DAY, TEST_YEARS, TRAINING_FROM, Store, Window
+from quantagent.research.alpha_steps import FIRST_DAY, TEST_YEARS, TRAINING_FROM, Store, Window
+from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, Raw, Refused, may_read
 
 GROUPS = (inputs.COMPANY, inputs.PUBLISHED, inputs.INTRADAY, inputs.FLOWS, inputs.OWN, inputs.MARKET, inputs.FLAGS)
 PATH, SAME = "the price path of sixty days", "the same for every stock"
@@ -43,99 +42,36 @@ MEANING = {
 }
 
 
-class Refused(Exception):
-    """Something that nobody has agreed to yet."""
-
-
 def digest(names: Sequence[str]) -> str:
     """Of the columns in their order."""
     return hashlib.sha256("\n".join(names).encode()).hexdigest()
 
 
-# -- which days may be read ------------------------------------------------------------------------------
-
-def _a_day(x: object) -> pd.Timestamp | None:
-    """A calendar day written as 2026-12-31, and nothing else."""
-    try:
-        return pd.Timestamp(x) if isinstance(x, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", x) else None
-    except ValueError:
-        return None
-
-
-def may_read(day: pd.Timestamp, said: Mapping) -> None:
-    """``said``: configs/hybrid_evening.json. Days up to the end of the study are free. A later one needs the owner's decision: the word "yes", a name in ``decided_by``, the days ``decided_on`` and ``up_to``
-    written as 2026-12-31; and it lies within ``up_to``. Anything else is no decision."""
-    if day <= pd.Timestamp(LAST_DAY):
-        return
-    who, until = said.get("decided_by"), _a_day(said.get("up_to"))
-    if not (said.get("decision") == "yes" and isinstance(who, str) and who.strip() and _a_day(said.get("decided_on")) is not None and until is not None):
-        raise Refused(f"{day.date()} lies after {LAST_DAY}: the owner has not decided that the hybrid may be given such a day")
-    if day > until:
-        raise Refused(f"{day.date()} lies after {until.date()}, the last day of the owner's decision")
-
-
-# -- the raw tables of an evening ------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class Raw:
-    """The raw tables of the study and, in ``more`` by the same names, files that go on where they end. Nothing in ``more`` is opened while the owner has not decided."""
-    data: Path
-    flows: Path
-    calendar: Path
-    decision: Mapping
-    more: Mapping[str, Sequence[Path]] = field(default_factory=dict)
-
-    def rest(self, name: str) -> list[Path]:
-        out = list(self.more.get(name, ()))
-        if out:
-            may_read(pd.Timestamp(LAST_DAY) + pd.Timedelta(days=1), self.decision)
-        return out
-
-    def known(self, name: str, path: Path, day: pd.Timestamp, columns: Sequence[str] | None = None) -> pd.DataFrame:
-        """The rows of a table that were public at 22:00 of ``day``."""
-        may_read(day, self.decision)
-        return _joined([pd.read_parquet(p, columns=columns, filters=[("available_at", "<=", day + fields.DECISION)]) for p in (path, *self.rest(name))])
-
-    def panel(self, first: str, day: pd.Timestamp, columns: Sequence[str]) -> pd.DataFrame:
-        """The rows of the certified panels up to ``day``, by the registered reader, which refuses the quarantined windows, and behind them those of later panels."""
-        may_read(day, self.decision)
-        end = pd.Timestamp(LAST_DAY)
-        parts = [fields.panel_rows(self.data, first, str(min(day, end).date()), list(columns))]
-        parts += [pd.read_parquet(p, columns=list(columns), filters=[("trade_date", ">", end), ("trade_date", "<=", day)]) for p in self.rest("panel")]
-        return _joined([parts[0], *(x[x["symbol"].str.fullmatch(fields.A_SHARE)] for x in parts[1:])])
-
-    @cached_property
-    def membership(self) -> pd.DataFrame:
-        return _joined([pd.read_parquet(p) for p in (self.data / "u0/pit/industry_sw/industry_sw.parquet", *self.rest("industry"))])
-
-    @cached_property
-    def listed(self) -> pd.Series:
-        master = _joined([pd.read_parquet(p, columns=["symbol", "listing_date"]) for p in (self.data / "u0/security_master.parquet", *self.rest("master"))]).drop_duplicates("symbol")
-        return pd.to_datetime(master.set_index("symbol")["listing_date"])
-
-    @cached_property
-    def sessions(self) -> pd.DatetimeIndex:
-        return pd.DatetimeIndex(pd.read_parquet(self.calendar, columns=["trade_date", "is_open"]).query("is_open")["trade_date"]).sort_values().unique()
-
-    def shares(self, day: pd.Timestamp) -> pd.DataFrame:
-        return self.known("shares", self.data / "u0/pit/share_capital/share_capital.parquet", day)
-
-
-def _joined(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:
-    return parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True)
-
+# -- the inputs as they were on the evening ---------------------------------------------------------------
 
 def fields_on(raw: Raw, day: pd.Timestamp) -> Fields:
     """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening.
-    An industry that ended stays in force until the next one is known, as in the whole table that the study read (``members_known``)."""
+    An industry that ended stays in force until the next one is known, as in the whole table that the study read (``members_known``). Where the source of an event table has not answered for a
+    session, its fields are missing there and not 0."""
     evening, whole = day + fields.DECISION, raw.membership
     membership = members_known(whole, day, raw.sessions)
-    flows = {name: raw.known(name, raw.flows / f"{name}.parquet", day) for name in files.FLOWS} | {"intraday": raw.known("intraday", raw.data / fields.MINUTES, day)}
+    flows = {name: raw.known(name, day) for name in (*files.FLOWS, "intraday")}
     out = fields.build(raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS), raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
     if out.sessions[-1] != day:
         raise ValueError(f"the panels have no row on {day.date()}")
     code = np.append(names_of(whole).get_indexer(names_of(membership)), -1)
-    return replace(out, industry=code[out.industry].astype(out.industry.dtype))
+    silent = {name: where for table, where in raw.without_answer(out.sessions).items() if where.any() for name in EVENT_FIELDS[table]}
+    return replace(out, industry=code[out.industry].astype(out.industry.dtype), values={name: np.where(silent[name], np.float32(np.nan), x) if name in silent else x for name, x in out.values.items()})
+
+
+def sources_on(raw: Raw, whole: inputs.Sources, day: pd.Timestamp) -> inputs.Sources:
+    """丁 as it was on the evening. ``whole``: what the registered program reads, which ends with the study."""
+    if day > raw.end and (whole.notices is not None or whole.news is not None):
+        raise Refused("the notices and the evening news do not go on in other files yet")
+    known = files.sources_until(replace(whole, listed=raw.listed), min(day, raw.end))
+    if whole.holders is None or day <= raw.end:
+        return known
+    return replace(known, listed=raw.listed[raw.listed <= day + fields.DECISION], holders=pd.concat([known.holders, *raw.later("holder_counts", day, files.HOLDERS)], ignore_index=True))
 
 
 def names_of(membership: pd.DataFrame) -> pd.Index:
@@ -437,4 +373,4 @@ def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tup
     return table.sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True), long
 
 
-__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "taking", "unlike"]
+__all__ = ["GROUPS", "HELD", "HELD_SCORES", "Kept", "MAY_DIFFER", "MEANING", "PATH", "Raw", "Refused", "SAME", "Wanted", "against", "columns_on", "compare", "day_of", "digest", "evening_store", "features_of", "fields_on", "fit", "known_by", "may_read", "names_of", "not_allowed", "not_the_study", "score", "scores_of_year", "sources_on", "taking", "unlike"]

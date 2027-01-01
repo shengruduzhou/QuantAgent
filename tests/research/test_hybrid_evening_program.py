@@ -32,27 +32,19 @@ keep_json, hash_file = program.first.keep_json, program.hash_file
 NOBODY = {"decision": None}
 
 
+def _raw(data, **more):
+    return evening.Raw(data, data / "flows", data / program.published.CALENDAR, NOBODY, **more)
+
+
 # -- the builders ----------------------------------------------------------------------------------------
 
 def test_the_library_of_a_day_is_that_of_the_stored_files(ready, tmp_path):  # noqa: F811
     day = pd.Timestamp("2025-03-31")
-    found = program.library_part(ready / "u0", day, tmp_path)
+    found = program.library_part(_raw(ready), day, tmp_path)
     assert list(found) == ["symbol", "trade_date", *(n for some in program.cuts.FACTORS.values() for n in some)] and len(found) == 14 and list(tmp_path.iterdir()) == []
     for file, names in program.cuts.FACTORS.items():
         stored = pd.read_parquet(ready / program.cuts.PANEL / f"{file}.parquet", columns=["symbol", *names], filters=[("trade_date", "==", day)]).set_index("symbol")
         pd.testing.assert_frame_equal(found.set_index("symbol")[names], stored.loc[found["symbol"]], check_exact=True)
-
-
-def test_bars_that_go_on_in_another_file_give_the_same_library(ready, tmp_path):  # noqa: F811
-    day, name = pd.Timestamp("2025-03-31"), program.cuts.gold.INPUT_FILES["panel"]
-    whole = pd.read_parquet(ready / "u0" / name)
-    shutil.copytree(ready / "u0", tmp_path / "u0")
-    (tmp_path / "work").mkdir()
-    whole[whole["trade_date"] <= "2025-01-31"].to_parquet(tmp_path / "u0" / name, index=False)
-    whole[whole["trade_date"] > "2025-01-31"].to_parquet(tmp_path / "later.parquet", index=False)
-    found = program.library_part(tmp_path / "u0", day, tmp_path / "work", [tmp_path / "later.parquet"])
-    (tmp_path / "again").mkdir()
-    pd.testing.assert_frame_equal(found, program.library_part(ready / "u0", day, tmp_path / "again"), check_exact=True)
 
 
 def test_only_the_files_behind_the_values_must_be_the_registered_ones(ready, tmp_path, monkeypatch):  # noqa: F811
@@ -77,7 +69,7 @@ def test_the_company_figures_of_a_day_are_those_of_the_table(world_of_companies,
     daily, _, (reports, readings, panel, shares, member, listed) = world_of_companies
     when, script = pd.Timestamp(day), program.company
     monkeypatch.setattr(script, "accounts", lambda data: {"reports": reports, "readings": readings, "shares": shares, "splits": companies._splits(panel), "per_share_from": program.ci.SPLITS_KNOWN})
-    raw = SimpleNamespace(data=None, rest=lambda name: [], shares=lambda d: shares[shares["available_at"] <= d + program.cuts.DECISION], membership=member, listed=listed, sessions=companies.CALENDAR,
+    raw = SimpleNamespace(data=None, end=program.tables.END, splits=lambda d: companies._splits(panel), later=lambda *a: [], shares=lambda d: shares[shares["available_at"] <= d + program.cuts.DECISION], membership=member, listed=listed, sessions=companies.CALENDAR,
                           panel=lambda a, b, columns: panel.loc[panel["trade_date"].between(a, b), columns])
     found = program.company_part(raw, when).set_index("symbol")
     at = daily.prices.sessions.get_loc(when)
@@ -98,7 +90,7 @@ def test_the_measures_of_a_day_are_those_of_the_table(world_of_measures, tmp_pat
     w, (p, items) = world_of_measures
     at = measures.files.__wrapped__(tmp_path, w, monkeypatch)
     monkeypatch.setattr(program, "WORKERS", 1)
-    raw = evening.Raw(at.data, at.data, at.data / program.published.CALENDAR, NOBODY)
+    raw = _raw(at.data)
     found = program.published_part(raw, pd.Timestamp(day)).set_index("symbol")
     column = measures.SESSIONS[measures.FIRST:].get_loc(day)
     for name, x in items.items():
@@ -143,7 +135,7 @@ def evening_of(study, monkeypatch):
         x.to_parquet(work / f"{name}.parquet", index=False)
     for name in program.PARTS:
         keep_json(work / f"{name}.json", {"day": str(day.date()), "sha256": hash_file(work / f"{name}.parquet"), "inputs": {"raw": name}, "code": {"scripts/hybrid_evening.py": hash_file(Path(program.__file__))}})
-    monkeypatch.setattr(program, "PARTS", {name: (None, lambda raw, name=name: {"raw": name}) for name in program.PARTS})
+    monkeypatch.setattr(program, "PARTS", {name: (None, lambda raw, name=name: {"raw": name}, ()) for name in program.PARTS})
     raw, stored = s.tmp / "a raw file", s.tmp / "stored 乙"
     raw.write_text("x")
     stored.mkdir()
@@ -152,7 +144,7 @@ def evening_of(study, monkeypatch):
     store.symbols.to_frame(index=False, name="symbol").to_parquet(stored / program.published.STOCKS, index=False)
     store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
     for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
-                                (program.runner, "sources", lambda: whole), (program.runner.files, "sources_until", lambda of, d: world.known(of, d)),
+                                (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
                                 (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
     s.day, s.out, s.stored = str(day.date()), s.tmp / "day", stored
@@ -351,7 +343,7 @@ def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evenin
 
 def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypatch):
     hashes = iter([{"a": "1"}, {"a": "2"}])
-    monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes))})
+    monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes), ())})
     with pytest.raises(SystemExit, match="an input changed during the run"):
         program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path)])
     assert [p.name for p in tmp_path.iterdir()] == []

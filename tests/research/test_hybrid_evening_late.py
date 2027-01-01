@@ -139,7 +139,7 @@ def test_the_library_does_not_see_a_row_of_the_next_day(ready, tmp_path, table):
         pd.concat([whole[~its], *more], ignore_index=True).to_parquet(path, index=False)
         work = tmp_path / "work"
         work.mkdir()
-        found = program.library_part(tmp_path / "u0", LIBRARY_DAY, work)
+        found = program.library_part(evening.Raw(tmp_path, tmp_path, tmp_path, {}), LIBRARY_DAY, work)
         work.rmdir()
         return found
 
@@ -160,7 +160,7 @@ def of_companies():
 def _company(w, patch, day, **other) -> pd.DataFrame:
     w = SimpleNamespace(**{**vars(w), **other})
     patch.setattr(program.company, "accounts", lambda data: {"reports": w.reports, "readings": w.readings, "shares": w.shares, "splits": w.splits, "per_share_from": program.ci.SPLITS_KNOWN})
-    raw = SimpleNamespace(data=None, end=pd.Timestamp("2025-08-29"), rest=lambda name: [], shares=lambda d: w.shares[w.shares["available_at"] <= d + program.cuts.DECISION], membership=w.member, listed=w.listed,
+    raw = SimpleNamespace(data=None, end=program.tables.END, splits=lambda d: w.splits, later=lambda *a: [], shares=lambda d: w.shares[w.shares["available_at"] <= d + program.cuts.DECISION], membership=w.member, listed=w.listed,
                           sessions=companies.CALENDAR, panel=lambda a, b, columns: w.panel.loc[w.panel["trade_date"].between(a, b), columns])
     return program.company_part(raw, day)
 

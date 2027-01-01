@@ -5,9 +5,10 @@
            the four learners of the main model of that year, fitted once more from the study's own inputs by the registered functions, in plain files; before the manifest is written they are
            read back, score every day of the year, and are held against the study's own scores. Unless every score is the study's, bit for bit, there is no manifest.json but a
            manifest.refused.json with what differs, the program ends with 1, and nothing scores with that model
-  inputs   --day 2025-08-29 (--model KEPT | --study FOLDER --year 2025) --out NEW
+  inputs   --day 2025-08-29 (--model KEPT | --study FOLDER --year 2025) --out NEW [--more FILE]
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
-           the other, each in a process of its own; one that has finished is not run again after a stop if its raw files and its code are still the same
+           the other, each in a process of its own; one that has finished is not run again after a stop if its raw files and its code are still the same. For a day after the end
+           of the registered files --more names what goes on with each raw table (``hybrid_evening_tables``); the day is refused if a table is not named or does not reach it
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
            when something differs or is absent that rule 1 (ALPHA_C37 section 12) does not allow
@@ -29,6 +30,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -44,6 +46,7 @@ from quantagent.data.manifest import hash_file, utc_now_iso  # noqa: E402
 from quantagent.factors import company_items as ci  # noqa: E402
 from quantagent.factors import published_items as pi  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research import hybrid_inputs as inputs  # noqa: E402
 from quantagent.research import hybrid_model as model  # noqa: E402
 from quantagent.research.alpha_steps import TRAINING_FROM  # noqa: E402
@@ -58,8 +61,14 @@ SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.j
 REFUSED = "manifest.refused.json"
 
 
-def raw_tables(more: Mapping[str, Sequence[Path]] | None = None) -> evening.Raw:
-    return evening.Raw(first.DATA, first.FLOWS, first.CALENDAR, read_json(DECISION), more or {})
+def raw_tables(day: pd.Timestamp, more: Path | None = None) -> evening.Raw:
+    """The registered tables and, for a day after their end alone, those that go on; refused unless they all reach the day."""
+    raw = evening.Raw(first.DATA, first.FLOWS, first.CALENDAR, read_json(DECISION))
+    evening.may_read(day, raw.decision)
+    if day > raw.end and more:
+        raw = replace(raw, more=tables.read_more(read_json(more)))
+    tables.check(raw, day)
+    return raw
 
 
 @contextmanager
@@ -83,13 +92,20 @@ def alone(out: Path) -> Iterator[None]:
 
 # -- the builders of one evening ---------------------------------------------------------------------------
 
-def cut_bars(sources: Sequence[Path], target: Path, moment: pd.Timestamp) -> None:
-    """The rows of one table, kept in one or more files, that were known at ``moment``."""
-    target.unlink()
-    with pq.ParquetWriter(target, pq.ParquetFile(sources[0]).schema_arrow) as writer:
-        for source in sources:
+def append(target: Path, more: Sequence[Path], moment: pd.Timestamp) -> None:
+    """Behind the rows of one table those of the files that go on with it, as far as they were known at ``moment``."""
+    if not more:
+        return
+    whole = target.with_suffix(".whole")
+    with pq.ParquetWriter(whole, pq.ParquetFile(target).schema_arrow) as writer:
+        for source in (target, *more):
             for batch in pq.ParquetFile(source).iter_batches(1 << 20, columns=writer.schema.names):
                 writer.write_batch(batch.filter(pa.array(cuts.known(batch.column("available_at"), moment))).cast(writer.schema))
+    os.replace(whole, target)
+
+
+#: the files of the panel builder from which values come, by their names there, with the tables that go on
+OF_THE_LIBRARY = {"panel": "bars", "adjust_factors": "adjust_factors", "measured_turnover": "measured_turnover", "security_master": "master"}
 
 
 def bars_as_registered(u0: Path) -> dict[str, str]:
@@ -101,13 +117,17 @@ def bars_as_registered(u0: Path) -> dict[str, str]:
     return {f"u0/{cuts.gold.INPUT_FILES[name]}": digest for name, digest in found.items()}
 
 
-def library_part(u0: Path, day: pd.Timestamp, work: Path, more: Sequence[Path] = ()) -> pd.DataFrame:
+def library_part(raw: evening.Raw, day: pd.Timestamp, work: Path) -> pd.DataFrame:
     """The 158 factors of every stock with a row on ``day``, by their builders, from raw bars, turnovers, factors and master that hold only what was known at 22:00 of it.
     Whole histories, as the builders want them; of the values only those of the day are kept, so the disk never holds the two families."""
-    cuts.cut_inputs(u0, work / "u0", day)
-    if more:
-        name = cuts.gold.INPUT_FILES["panel"]
-        cut_bars([u0 / name, *more], work / "u0" / name, day + cuts.DECISION)
+    cuts.cut_inputs(raw.data / "u0", work / "u0", min(day, raw.end))
+    if day > raw.end:
+        for name, table in OF_THE_LIBRARY.items():
+            append(work / "u0" / cuts.gold.INPUT_FILES[name], raw.rest(table), day + cuts.DECISION)
+        path = work / "u0" / cuts.gold.INPUT_FILES["security_master"]
+        master = pd.read_parquet(path)           # a stock that was delisted after the end comes once more, and that row counts
+        master["delisting_date"] = master["delisting_date"].where(master["delisting_date"] <= day)
+        master.drop_duplicates("symbol", keep="last").to_parquet(path, index=False)
     cuts.scoring_panel(work / "u0", path := work / "scoring_panel.parquet")
     shutil.rmtree(work / "u0")
     base = pd.read_parquet(path, columns=["symbol", "trade_date", *cuts.BASE_FEATURES], filters=[("trade_date", "==", day)])
@@ -131,10 +151,12 @@ def library_part(u0: Path, day: pd.Timestamp, work: Path, more: Sequence[Path] =
 
 def company_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     """甲: the event table and the items of the day, by their builder, from what was known that evening (``u0_company_items.truncated``); and the quarter of the newest report."""
-    with instead(company, LAST_DAY=max(company.LAST_DAY, day)):
+    with instead(company, LAST_DAY=raw.end):
         frames = company.accounts(raw.data)
-    for name in ("reports", "readings", "splits"):
-        frames[name] = pd.concat([frames[name], *(pd.read_parquet(p, columns=list(frames[name])) for p in raw.rest(name))], ignore_index=True)
+    reports, readings = (raw.later(name, day, list(frames[name])) for name in ("reports", "readings"))
+    if readings:
+        readings = [company.with_rests(pd.concat(readings, ignore_index=True), pd.concat([pd.read_parquet(raw.path("rests")).iloc[:0], *raw.later("rests", day)], ignore_index=True))]
+    frames |= {"reports": pd.concat([frames["reports"], *reports], ignore_index=True), "readings": pd.concat([frames["readings"], *readings], ignore_index=True), "splits": raw.splits(day)}
     frames["shares"] = raw.shares(day)[list(frames["shares"])]
     table = ci.events(**{k: f[f[company.PUBLIC[k]] <= day + cuts.DECISION] if k in company.PUBLIC else f for k, f in frames.items()})
     years = [(str(max(ci.FIRST_DAY, pd.Timestamp(y, 1, 1)).date()), min(day, pd.Timestamp(y, 12, 31))) for y in range(ci.FIRST_DAY.year, day.year + 1)]
@@ -151,7 +173,7 @@ def company_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
 def published_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     """乙: the 64 measures of the day by their builder (``u0_published_items.from_truncated_files``), which computes that one session."""
     world = dict(panel=raw.panel(published.HISTORY, day, [*pi.COLUMNS, "available_at"]), shares=raw.shares(day), membership=raw.membership, listed=raw.listed, calendar=raw.sessions,
-                 dividends=pd.concat([pd.read_parquet(p, columns=["symbol", "ex_date", "cash_dividend_per_share"]) for p in (raw.data / published.DIVIDENDS, *raw.rest("dividends"))], ignore_index=True))
+                 dividends=raw.known("dividends", day, ["symbol", "ex_date", "cash_dividend_per_share"]))
     world = published.until(world, day)
     p = pi.trading(**world)
     if p.sessions[-1] != day:
@@ -160,22 +182,28 @@ def published_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
 
 
 QUARTER, WORKERS = "quarter of the newest report", 6
-#: of each part its builder, and what says that the raw files are the registered ones
-PARTS: dict[str, tuple[Callable, Callable]] = {
-    "library": (lambda raw, day, work: library_part(raw.data / "u0", day, work, raw.rest("bars")), lambda raw: bars_as_registered(raw.data / "u0")),
-    "company": (lambda raw, day, work: company_part(raw, day), lambda raw: company.inputs(raw.data)),
-    "published": (lambda raw, day, work: published_part(raw, day), lambda raw: published.pinned(raw.data))}
+#: of each part its builder, what says that the registered files are still these, and the tables it reads
+PARTS: dict[str, tuple[Callable, Callable, tuple[str, ...]]] = {
+    "library": (library_part, lambda raw: bars_as_registered(raw.data / "u0"), tuple(OF_THE_LIBRARY.values())),
+    "company": (lambda raw, day, work: company_part(raw, day), lambda raw: company.inputs(raw.data), ("panel", "reports", "readings", "rests", "shares", "industry", "master")),
+    "published": (lambda raw, day, work: published_part(raw, day), lambda raw: published.pinned(raw.data), ("panel", "shares", "industry", "master", "dividends"))}
+OF_THE_FIELDS = ("panel", "shares", "industry", "master", *runner.files.FLOWS, "intraday", "holder_counts")
+
+
+def read_by(name: str, raw: evening.Raw, day: pd.Timestamp) -> dict[str, str]:
+    """sha256 of every file that a part is made from."""
+    _, registered, names = PARTS[name]
+    return registered(raw) | tables.hashes(raw, names, day)
 
 
 def cmd_part(args: argparse.Namespace) -> None:
     """One builder, in a process of its own, which gives its memory back. Its raw files and its code are looked at before and after."""
-    started, raw, day = time.perf_counter(), raw_tables(), pd.Timestamp(args.day)
-    evening.may_read(day, raw.decision)
-    build, registered = PARTS[args.name]
-    before, code = registered(raw), code_files()
+    started, day = time.perf_counter(), pd.Timestamp(args.day)
+    raw = raw_tables(day, args.more)
+    before, code = read_by(args.name, raw, day), code_files()
     with aside(args.out / f"work_{args.name}") as work:
-        found = build(raw, day, work)
-    code = unchanged(before, lambda: registered(raw), code)
+        found = PARTS[args.name][0](raw, day, work)
+    code = unchanged(before, lambda: read_by(args.name, raw, day), code)
     found.to_parquet(args.out / f"{args.name}.parquet", index=False)
     write_json(args.out / f"{args.name}.json", {"day": str(day.date()), "stocks": len(found), "columns": len(found.columns) - 2, "sha256": hash_file(args.out / f"{args.name}.parquet"), "inputs": before, "code": code,
                                                 "runtime": usage(started)})
@@ -190,7 +218,7 @@ def may_be_taken_over(work: Path, name: str, raw: evening.Raw, day: pd.Timestamp
     code = said.get("code") or {}
     wrong = [what for what, same in (("day", said.get("day") == str(day.date())), ("values", said.get("sha256") == hash_file(work / f"{name}.parquet")),
                                      ("code", bool(code) and all((REPO / file).is_file() and hash_file(REPO / file) == digest for file, digest in code.items())),
-                                     ("raw files", bool(said.get("inputs")) and said["inputs"] == PARTS[name][1](raw))) if not same]
+                                     ("raw files", bool(said.get("inputs")) and said["inputs"] == read_by(name, raw, day))) if not same]
     if wrong:
         print(f"the finished part {name} in {work} is made anew: {', '.join(wrong)} not those of now", flush=True)
     return not wrong
@@ -223,8 +251,8 @@ def library_names() -> tuple[str, ...]:
 
 def cmd_inputs(args: argparse.Namespace) -> None:
     """The parts first, each in a process of its own, then the fields, and from all of them the inputs of the day."""
-    started, raw, day, wanted = time.perf_counter(), raw_tables(), pd.Timestamp(args.day), wanted_by(args)
-    evening.may_read(day, raw.decision)
+    started, day = time.perf_counter(), pd.Timestamp(args.day)
+    raw, wanted = raw_tables(day, args.more), wanted_by(args)
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
     work = args.out.with_name(f"{args.out.name}.unfinished")
@@ -232,19 +260,20 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     for name in PARTS:
         if not may_be_taken_over(work, name, raw, day):
             (work / f"{name}.json").unlink(missing_ok=True)
-            subprocess.run([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work)], check=True)
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work), *(["--more", str(args.more)] if args.more else [])], check=True)
     parts = {name: read_json(work / f"{name}.json") for name in PARTS}
     if other := [name for name, one in parts.items() if one["day"] != str(day.date()) or one["sha256"] != hash_file(work / f"{name}.parquet")]:
         raise SystemExit(f"these parts in {work} are of another day, or not as their builder left them: {other}")
     read = {name: path for name, path in runner.features(proofs=False).items() if path not in first.LIBRARY}
-    hashes = {name: hash_file(path) for name, path in read.items()}
+    hashes = {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day)
     known = evening.fields_on(raw, day)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), runner.files.sources_until(runner.sources(), day), runner.switches(), wanted, args.device)
-    if hashes != {name: hash_file(path) for name, path in read.items()}:
+    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
+    if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day):
         raise SystemExit("an input changed meanwhile; nothing was written")
     np.savez(work / DAY, **given)
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
+                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()},
                                  "files": {p.name: hash_file(p) for p in sorted(work.glob("*.parquet")) + [work / DAY]}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
     os.replace(work, args.out)
     print(f"{args.out}: {len(known.symbols)} stocks, {int(given['universe'].sum())} of them in the universe, {len(wanted.names)} columns", usage(started), flush=True)
@@ -409,6 +438,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--model", type=Path)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
     parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")

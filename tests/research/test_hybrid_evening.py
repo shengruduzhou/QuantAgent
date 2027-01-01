@@ -85,6 +85,13 @@ def test_only_plain_files_are_kept(made):
     assert said["formulas"] == TEXTS and said["sha256 of the names in order"] == evening.digest(said["names in order"]) and len(said["groups in order"]) == len(said["names in order"])
 
 
+def test_scores_are_the_same_or_they_are_not():
+    """There is no tolerance: the next number that a double can hold is another one."""
+    one, there = np.array([[0.25, -0.25]]), np.ones((1, 2), bool)
+    found = evening.against({"main": np.nextafter(one, 1)}, {"main": one}, there)["main"]
+    assert found["different"] == 2 and 0 < found["largest"] < 1e-15 and evening.against({"main": one.copy()}, {"main": one}, there)["main"]["different"] == 0
+
+
 def test_a_model_whose_columns_moved_is_refused(made, tmp_path):
     shutil.copytree(made[3] / "kept", tmp_path / "kept")
     said = json.loads((tmp_path / "kept/columns.json").read_text())
@@ -169,8 +176,8 @@ def raw(tmp_path_factory):
     return folder
 
 
-def _raw(folder, decision=None, **more):
-    return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", decision or json.loads(CONFIG.read_text()), more)
+def _raw(folder):
+    return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", json.loads(CONFIG.read_text()))
 
 
 def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
@@ -194,34 +201,11 @@ def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
         evening.may_read(pd.Timestamp("2031-01-02"), AGREED)
 
 
-def test_files_that_go_on_after_the_study_are_not_even_opened(raw):
-    with pytest.raises(evening.Refused):                                                                # the file is not there: who opened it would say so
-        evening.fields_on(_raw(raw, panel=[raw / "no such file"]), DAYS[60])
-
-
 @pytest.mark.parametrize("t", [25, 60, 119])
 def test_the_fields_are_those_of_the_registered_reader(raw, t):
     mine, theirs = evening.fields_on(_raw(raw), DAYS[t]), files.fields_until(raw, raw / "flows", raw / "calendar.parquet", DAYS[t])
     assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
     assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
-
-
-def test_tables_that_go_on_in_other_files_give_the_same_fields(raw, tmp_path, monkeypatch):
-    """A later order hands over what comes after the study: with the owner's word the day is that of one table."""
-    whole, last, day = evening.fields_on(_raw(raw), DAYS[110]), DAYS[80], DAYS[110]
-    w = _world()
-    before, after = ({**w, "panel": w["panel"][on(w["panel"]["trade_date"])], "flows": {name: x[on(x["trade_date"] if "trade_date" in x else x["notice_date"])] for name, x in w["flows"].items()}}
-                     for on in (lambda d: d <= last, lambda d: d > last))
-    _write(tmp_path / "before", before)
-    _write(tmp_path / "after", after)
-    monkeypatch.setattr(evening, "LAST_DAY", str(last.date()))
-    more = {"panel": [tmp_path / "after" / F.PANELS["2016-01-04"]], "intraday": [tmp_path / "after" / F.MINUTES], **{name: [tmp_path / f"after/flows/{name}.parquet"] for name in files.FLOWS}}
-    found = evening.fields_on(_raw(tmp_path / "before", AGREED, **more), day)
-    assert found.sessions.equals(whole.sessions) and all(np.array_equal(x, whole.values[name], equal_nan=True) for name, x in found.values.items()) and np.array_equal(found.universe, whole.universe)
-    with pytest.raises(evening.Refused):
-        evening.fields_on(_raw(tmp_path / "before", **more), day)
-    with pytest.raises(ValueError, match="no row on"):
-        evening.fields_on(_raw(tmp_path / "before", AGREED), day)
 
 
 # -- the score -----------------------------------------------------------------------------------------------

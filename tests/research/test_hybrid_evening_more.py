@@ -1,0 +1,311 @@
+"""Raw tables that go on in other files: two parts give the day that the whole table gives, and a day is refused, with the name of the table, when one of them does not reach it."""
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("lightgbm")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import hybrid_evening as program  # noqa: E402
+
+from quantagent.data.manifest import hash_file  # noqa: E402
+from quantagent.factors import fields as F  # noqa: E402
+from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
+from tests.data.test_panel_build import store  # noqa: E402, F401
+from tests.factors import test_company_items as companies  # noqa: E402
+from tests.factors import test_published_items as measures  # noqa: E402
+from tests.factors.test_fields import DAYS, NAMES, _world  # noqa: E402
+from tests.factors.test_library_cuts import data, ready  # noqa: E402, F401
+from tests.research import hybrid_cut  # noqa: E402
+from tests.research.test_hybrid_sources import _write  # noqa: E402
+
+AGREED = {"decision": "yes", "decided_by": "the owner", "decided_on": "2030-01-01", "up_to": "2030-12-31"}
+
+
+def _put(folder: Path, frames: dict[str, pd.DataFrame]) -> Path:
+    for name, frame in frames.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(folder / name, index=False)
+    return folder
+
+
+def _parts(whole: tables.Raw, out: Path, end, last, names) -> tables.Raw:
+    """The same tables in two parts each, cut on ``end``."""
+    raw, more = hybrid_cut.cut(whole, out, end, last, names)
+    assert all(more[name]["files"] for name in names), [name for name in names if not more[name]["files"]]
+    return replace(raw, more=tables.read_more(more))
+
+
+# -- each builder from two parts ----------------------------------------------------------------------------------
+
+def test_the_fields_of_two_parts_are_those_of_the_whole(tmp_path):
+    w = _world()
+    old = w["membership"].assign(end_date=w["membership"]["end_date"].mask(w["membership"]["symbol"].eq("600004.SH"), DAYS[99]))
+    w["membership"] = pd.concat([old, pd.DataFrame({"symbol": ["600004.SH"], "industry": "Z", "start_date": DAYS[100], "end_date": pd.NaT, "available_at": DAYS[101]})], ignore_index=True)
+    w["shares"] = pd.concat([w["shares"], w["shares"].iloc[[0]].assign(effective_date=DAYS[95], notice_date=DAYS[95], available_at=DAYS[95], listed_a_shares=3e7)], ignore_index=True)
+    w["panel"] = w["panel"].assign(ca_basis="")
+    flows = {name: pd.concat([x, x.tail(2).assign(**{c: DAYS[98] for c in ("trade_date", "notice_date") if c in x}, available_at=DAYS[98] + pd.Timedelta(hours=21))], ignore_index=True) if name not in ("margin", "intraday") else x for name, x in w["flows"].items()}
+    w["listed"] = pd.concat([w["listed"], pd.Series({"688007.SH": DAYS[90]})])
+    _write(tmp_path / "whole", {**w, "flows": flows})
+    master = tmp_path / "whole/u0/security_master.parquet"
+    pd.read_parquet(master).assign(delisting_date=pd.NaT).to_parquet(master)
+    whole, day = tables.Raw(tmp_path / "whole", tmp_path / "whole/flows", tmp_path / "whole/calendar.parquet", {}), DAYS[110]
+    names = ("panel", "shares", "industry", "master", *evening.files.FLOWS, "intraday")
+    raw, theirs = _parts(whole, tmp_path, DAYS[80], DAYS[115], names), evening.fields_on(whole, day)
+    for t in (80, 81, 99, 100, 101, 110):
+        mine, theirs = evening.fields_on(raw, DAYS[t]), evening.fields_on(whole, DAYS[t])
+        assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
+        assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
+    for name in names[4:]:                       # the source of this one answered up to the session before: what it would say is missing, whatever its file holds
+        late = evening.fields_on(replace(raw, more={**raw.more, name: replace(raw.more[name], up_to=DAYS[109])}), day)
+        silent = [field for field in tables.EVENT_FIELDS.get(name, ())]
+        for field, x in late.values.items():
+            if field in silent:
+                assert np.isnan(x[:, -1]).all() and np.array_equal(x[:, :-1], evening.fields_on(whole, day).values[field][:, :-1], equal_nan=True) and np.isfinite(x[:, -2]).any()
+            else:
+                assert np.array_equal(x, theirs.values[field], equal_nan=True)
+
+
+def test_the_measures_of_two_parts_are_those_of_the_whole(tmp_path, monkeypatch):
+    w = measures._world()
+    w["listed"] = pd.concat([w["listed"], pd.Series({"688999.SH": pd.Timestamp("2016-06-01")})])
+    folder = measures.files.__wrapped__(tmp_path, w, monkeypatch).data
+    monkeypatch.setattr(program, "WORKERS", 1)
+    _put(folder, {"u0/security_master.parquet": pd.read_parquet(folder / "u0/security_master.parquet").assign(delisting_date=pd.NaT)})
+    whole = tables.Raw(folder, folder, folder / program.published.CALENDAR, {})
+    end, day = pd.Timestamp("2016-02-26"), pd.Timestamp("2016-10-20")
+    raw = _parts(whole, tmp_path / "cut", end, pd.Timestamp("2016-10-31"), ("panel", "shares", "industry", "master", "dividends"))
+    assert hybrid_cut.same(program.published_part(raw, day), program.published_part(whole, day))
+    with pytest.raises(ValueError, match="another dividend than the table has"):
+        program.published_part(replace(raw, more={name: one for name, one in raw.more.items() if name != "dividends"}), day)
+
+
+def test_the_company_figures_of_two_parts_are_those_of_the_whole(tmp_path, monkeypatch):
+    reports, readings, panel, shares, member, listed = companies._world()
+    readings, rests = readings.assign(announcementId=np.arange(len(readings)).astype(str)), []
+    for n in (readings.index[readings["available_at"] > "2019-05-01"][:3]):          # three figures of which the first reading took a part
+        rests.append({"announcementId": str(n), "field": "total_assets", "printed": 1.0, "value": 12345.0 + n, "available_at": readings.loc[n, "available_at"], "quality_status": "OK"})
+        readings.loc[n, "total_assets"] = 1.0
+    early, rests = panel["trade_date"] < "2016-01-01", pd.DataFrame(rests)
+    member.loc[member["symbol"].eq("600009.SH"), "end_date"] = pd.Timestamp("2019-05-05")
+    member = pd.concat([member, member[member["symbol"].eq("600009.SH")].assign(industry="SW2014:C", start_date=pd.Timestamp("2019-05-06"), end_date=pd.NaT, available_at=pd.Timestamp("2019-05-06"))], ignore_index=True)
+    more = companies._splits(panel).iloc[[0]].assign(symbol="600010.SH", trade_date=companies.SESSIONS[companies.SESSIONS.searchsorted(pd.Timestamp("2019-05-15"))])
+    at = panel["symbol"].eq("600010.SH") & panel["trade_date"].eq(more["trade_date"].iloc[0])
+    panel.loc[at, ["ca_share_ratio", "ca_basis"]] = [1.0, "corporate_action"]
+    listed = pd.concat([listed, pd.Series({"688999.SH": pd.Timestamp("2019-05-20")})])
+    shares = pd.concat([shares, shares.tail(1).assign(effective_date=pd.Timestamp("2019-05-22"), notice_date=pd.Timestamp("2019-05-22"), available_at=pd.Timestamp("2019-05-22"), total_shares=5e8)], ignore_index=True)
+    folder = _put(tmp_path / "whole", {F.PANELS["2012-01-04"]: panel[early].drop(columns="buy_excluded"), F.PANELS["2016-01-04"]: panel[~early], "u0/pit/share_capital/share_capital.parquet": shares, "u0/pit/industry_sw/industry_sw.parquet": member,
+                                       "u0/security_master.parquet": listed.rename("listing_date").rename_axis("symbol").reset_index().assign(delisting_date=pd.NaT),
+                                       tables.TABLES["reports"].file: reports, tables.TABLES["readings"].file: readings, tables.TABLES["rests"].file: rests,
+                                       "calendar.parquet": pd.DataFrame({"trade_date": companies.CALENDAR, "is_open": True})})
+
+    def accounts(data):                          # as the registered loader: up to its last day, and each reading with what was found later
+        on = [("available_at", "<=", program.company.LAST_DAY)]
+        frames = {name: pd.read_parquet(data / tables.TABLES[name].file, filters=on) for name in ("reports", "readings")}
+        frames["readings"] = program.company.with_rests(frames["readings"], pd.read_parquet(data / tables.TABLES["rests"].file))
+        return {**frames, "shares": shares.iloc[:0], "splits": None, "per_share_from": program.ci.SPLITS_KNOWN}
+
+    monkeypatch.setattr(program.company, "accounts", accounts)
+    whole = tables.Raw(folder, folder, folder / "calendar.parquet", {})
+    end, day, names = pd.Timestamp("2019-04-30"), pd.Timestamp("2019-09-30"), ("panel", "shares", "industry", "master", "reports", "readings", "rests")
+    raw = _parts(whole, tmp_path, end, pd.Timestamp("2019-10-31"), names)
+    theirs = program.company_part(whole, day)
+    assert hybrid_cut.same(program.company_part(raw, day), theirs)
+    for name in ("reports", "readings", "rests", "shares", "industry"):
+        assert not hybrid_cut.same(program.company_part(replace(raw, more={n: one for n, one in raw.more.items() if n != name}), day), theirs), name
+
+
+def test_the_library_of_two_parts_is_that_of_the_whole(ready, tmp_path, monkeypatch):  # noqa: F811
+    day, end = pd.Timestamp("2025-03-31"), pd.Timestamp("2025-01-27")
+    folder = tmp_path / "whole"
+    program.shutil.copytree(ready / "u0", folder / "u0")
+    names = program.cuts.gold.INPUT_FILES
+    factors = pd.read_parquet(folder / "u0" / names["adjust_factors"])
+    step = factors.iloc[[0]].assign(symbol="600002.SH", effective_date=pd.Timestamp("2025-03-03"), hfq_factor=4.0, available_at="2025-03-03")
+    master = pd.read_parquet(folder / "u0" / names["security_master"])
+    gone = master["symbol"].eq("600003.SH")
+    master.loc[gone, "delisting_date"] = pd.Timestamp("2025-03-10")
+    _put(folder / "u0", {names["adjust_factors"]: pd.concat([factors, step], ignore_index=True), names["security_master"]: master})
+    whole = tables.Raw(folder, folder, folder, {})
+    raw = _parts(whole, tmp_path, end, pd.Timestamp("2025-04-30"), tuple(program.OF_THE_LIBRARY.values()))
+    for name, file in names.items():
+        if name not in program.cuts.CUT_FILES and (folder / "u0" / file).exists():
+            (raw.data / "u0" / file).parent.mkdir(parents=True, exist_ok=True)
+            (raw.data / "u0" / file).symlink_to(folder / "u0" / file)
+    evidence = Path(names["st_evidence_sse"]).with_name("st_evidence_sse.manifest.json")
+    (raw.data / "u0" / evidence).symlink_to(folder / "u0" / evidence)
+    found = []
+    for n, of in enumerate((raw, whole, replace(raw, more={name: one for name, one in raw.more.items() if name != "adjust_factors"}))):
+        (tmp_path / f"work{n}").mkdir()
+        with monkeypatch.context() as patch:
+            seen = []
+            patch.setattr(program.cuts, "scoring_panel", lambda u0, path, was=program.cuts.scoring_panel: (seen.append(pd.read_parquet(u0 / names["security_master"]).sort_values("symbol", ignore_index=True)), was(u0, path)))
+            found.append((program.library_part(of, day, tmp_path / f"work{n}"), seen[0]))
+    assert hybrid_cut.same(found[0][0], found[1][0]) and not hybrid_cut.same(found[2][0], found[1][0])
+    pd.testing.assert_frame_equal(found[0][1], found[1][1])                                                     # the master as the builder reads it, with the stock that was delisted meanwhile
+
+
+def test_the_shareholder_counts_go_on_too(tmp_path):
+    day = pd.Timestamp("2025-06-13")
+    counts = pd.DataFrame({name: pd.Series(dtype=object) for name in evening.files.HOLDERS})
+    rows = pd.DataFrame({"symbol": "a", "report_period": pd.to_datetime(["2024-12-31", "2025-03-31", "2025-06-30"]), "available_at": pd.to_datetime(["2025-04-01", "2025-05-06", "2025-08-01"]), "holders": [1, 2, 3], "quality_status": "OK"}).reindex(columns=list(counts))
+    _put(tmp_path, {"u0/security_master.parquet": pd.DataFrame({"symbol": ["a", "b", "c"], "listing_date": pd.to_datetime(["2000-01-04", "2025-06-13", "2025-06-16"])}), tables.TABLES["holder_counts"].file: rows[:1], "second.parquet": rows[1:]})
+    raw = tables.Raw(tmp_path, tmp_path, tmp_path, {}, {"holder_counts": tables.Later({tmp_path / "second.parquet": ""}, day)}, pd.Timestamp("2025-04-30"))
+    whole = evening.inputs.Sources(raw.listed, holders=rows)                                                    # the registered loader has read more than counts here
+    found = evening.sources_on(raw, whole, day)
+    assert found.holders["holders"].tolist() == [1, 2] and list(found.listed.index) == ["a", "b"]
+    assert evening.sources_on(raw, whole, pd.Timestamp("2025-04-30")).holders["holders"].tolist() == [1]
+    with pytest.raises(evening.Refused, match="do not go on"):
+        evening.sources_on(raw, replace(whole, notices=rows), day)
+
+
+def test_the_cut_never_writes_into_the_tables_it_cuts(tmp_path):
+    """A table that is also named as one to be linked: its link is refused and the file stays as it was."""
+    folder = _put(tmp_path / "whole", {tables.TABLES["shares"].file: pd.DataFrame({"symbol": ["a", "a"], "effective_date": DAYS[[1, 9]], "available_at": DAYS[[1, 9]]})})
+    path = folder / tables.TABLES["shares"].file
+    was, whole = hash_file(path), tables.Raw(folder, folder, folder, {})
+    with pytest.raises(FileExistsError):
+        hybrid_cut.cut(whole, tmp_path / "out", DAYS[5], DAYS[9], ("shares",), beside=(tables.TABLES["shares"].file,))
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked/first").symlink_to(folder)
+    with pytest.raises(FileExistsError):
+        hybrid_cut.cut(whole, tmp_path / "linked", DAYS[5], DAYS[9], ("shares",))
+    assert hash_file(path) == was
+
+
+# -- is everything there ----------------------------------------------------------------------------------------
+
+CUT, LAST = DAYS[80], DAYS[90]
+
+
+@pytest.fixture(scope="module")
+def complete(tmp_path_factory):
+    """Every table in miniature, with rows before the cut and after it."""
+    folder = tmp_path_factory.mktemp("complete") / "whole"
+    days = DAYS[70:95]
+    grid = pd.MultiIndex.from_product([NAMES, days], names=["symbol", "trade_date"]).to_frame(index=False)
+    events = pd.DataFrame({"symbol": NAMES[0], "trade_date": days, "available_at": days + pd.Timedelta(hours=21)})
+    dated = pd.DataFrame({"symbol": NAMES[0], "available_at": days, "x": 1.0})
+    frames = {"panel": grid.assign(adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, available_at=grid["trade_date"].astype(str)),
+              "adjust_factors": dated.assign(effective_date=days, available_at=days.astype(str)), "measured_turnover": events.assign(amount=1.0),
+              "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [DAYS[0]] * 6 + [DAYS[85]], "delisting_date": [DAYS[84]] + [pd.NaT] * 6, "available_at": [DAYS[0]] * 6 + [DAYS[85]]}),
+              "shares": dated.assign(effective_date=days), "industry": dated.assign(start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
+              "reports": dated.assign(report_period=days), "readings": dated.assign(report_period=days), "rests": dated.assign(announcementId=days.astype(str), field="revenue"),
+              "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": events.assign(reason_code="1"), "institutions": events.assign(reason="1"),
+              "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
+              "holder_counts": dated.assign(report_period=days)}
+    assert set(frames) == set(tables.TABLES)
+    _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": pd.bdate_range("2019-01-01", "2020-12-31"), "is_open": True})})
+    return hybrid_cut.cut(tables.Raw(folder, folder / "flows", folder / "calendar.parquet", {}), folder.parent, CUT, LAST)
+
+
+def _asked(complete, change=None, day=LAST, **other) -> tables.Raw:
+    raw, more = complete
+    more = json.loads(json.dumps(more))
+    if change:
+        change(more)
+    raw = replace(raw, more=tables.read_more(more), **other)
+    tables.check(raw, day)
+    return raw
+
+
+def test_a_day_is_made_when_every_table_goes_on_to_it(complete):
+    raw = _asked(complete)
+    assert raw.behind(LAST) == {} and set(tables.hashes(raw, ("panel", "bars"), LAST)) == {f"later {name}, {path}" for name in ("panel", "bars") for path in raw.rest(name)}
+    assert tables.hashes(raw, ("panel",), CUT) == {} and _asked(complete, day=CUT).later("panel", CUT) == []
+    _asked(complete, lambda more: more["shares"].update(files=[]))                                               # a source that was asked and had nothing new
+
+
+@pytest.mark.parametrize("name", tables.TABLES)
+def test_a_table_that_is_left_out_is_named(complete, name):
+    with pytest.raises(tables.Refused, match=f"nobody names what goes on with: {name}$"):
+        _asked(complete, lambda more: more.pop(name))
+
+
+@pytest.mark.parametrize("name", tables.TABLES)
+def test_a_table_that_does_not_reach_the_day_stops_it_or_is_told(complete, name):
+    def behind(more):
+        more[name]["fetched up to"] = str(DAYS[89].date())
+
+    table = tables.TABLES[name]
+    if table.late:
+        assert _asked(complete, behind).behind(LAST) == {name: DAYS[89]}
+    elif table.sessions:                         # the rows say it, not the note
+        _asked(complete, behind)
+        with pytest.raises(tables.Refused, match=f"{name}: no row of 1 sessions, the last of them {DAYS[91].date()}"):
+            _asked(complete, day=DAYS[91])
+    else:
+        with pytest.raises(tables.Refused, match=f"{name}: fetched only up to {DAYS[89].date()}"):
+            _asked(complete, behind)
+
+
+def _other(complete, tmp_path, name, change, match):
+    """The file of a table, changed, with its own sha256."""
+    path = tmp_path / "other.parquet"
+    frame = pd.read_parquet(complete[1][name]["files"][0]["path"])
+    change(frame).to_parquet(path, index=False)
+    with pytest.raises(tables.Refused, match=match):
+        _asked(complete, lambda more: more[name].update(files=[{"path": str(path), "sha256": hash_file(path)}]))
+
+
+@pytest.mark.parametrize(("name", "change", "match"), [
+    ("panel", lambda f: f[f["trade_date"] != DAYS[85]], f"panel: no row of 1 sessions, the last of them {DAYS[85].date()}"),
+    ("margin", lambda f: f.drop(columns="quality_status", errors="ignore").assign(more=1), "margin .*other columns or types"),
+    ("shares", lambda f: f.assign(x=1), "shares .*other columns or types"),
+    ("shares", lambda f: f.assign(available_at=f["available_at"].mask(f.index == 0, DAYS[70])), "shares .*1 rows from before the registered file ends"),
+    ("dividends", lambda f: f.assign(ex_date=f["ex_date"].mask(f.index == 0, CUT)), "dividends .*1 rows from before"),
+    ("bars", lambda f: f.assign(available_at=f["available_at"].mask(f.index == 0)), "bars .*a row without a time"),
+    ("bars", lambda f: f.assign(available_at=str(CUT.date())), "bars .*known before its day"),
+    ("unusual", lambda f: pd.concat([f, f.head(1)]), "unusual: two rows of 1 names"),
+    ("reports", lambda f: f.assign(report_period=f["report_period"].mask(f.index == 0, DAYS[75])), "reports: 1 rows that the registered file has already"),
+    ("master", lambda f: f.assign(listing_date=DAYS[0], delisting_date=pd.NaT), "master .*rows from before"),
+    ("panel", lambda f: f.assign(adjust_factor=f["adjust_factor"].where(f["symbol"] != NAMES[2], 2.0)), f"panel: the adjustment factor of 1 stocks moves without a reason where the files meet.*{NAMES[2]}"),
+])
+def test_a_file_that_cannot_go_on_is_refused(complete, tmp_path, name, change, match):
+    _other(complete, tmp_path, name, change, match)
+
+
+def test_a_file_must_be_the_one_that_is_named(complete, tmp_path):
+    with pytest.raises(tables.Refused, match="shares .*not the file whose sha256 is named"):
+        _asked(complete, lambda more: more["shares"]["files"][0].update(sha256="0" * 64))
+    with pytest.raises(tables.Refused, match="shares .*no such file"):
+        _asked(complete, lambda more: more["shares"]["files"][0].update(path=str(tmp_path / "gone.parquet")))
+    with pytest.raises(tables.Refused, match="no session of the calendar"):
+        _asked(complete, day=DAYS[80] + pd.Timedelta(days=(5 - DAYS[80].dayofweek)))
+
+
+@pytest.mark.parametrize("more", [{"panels": {"files": [], "fetched up to": "2026-01-05"}}, {"panel": ["a"]}, {"panel": {"files": []}}, {"panel": {"files": [], "fetched up to": "soon"}}, {"panel": {"files": ["a"], "fetched up to": "2026-01-05"}},
+                                  {"panel": {"files": [{"path": "a", "sha256": "1"}], "fetched up to": "2026-01-05"}}, {"panel": {"files": [{"path": "a", "sha256": "0" * 64}] * 2, "fetched up to": "2026-01-05"}}])
+def test_the_file_of_later_tables_has_one_form(more):
+    with pytest.raises(tables.Refused, match="cannot be used"):
+        tables.read_more(more)
+
+
+def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):
+    """The files are not there: who opened one would say so."""
+    raw = replace(complete[0], end=tables.END, more={name: tables.Later({tmp_path / "gone": "0" * 64}, pd.Timestamp("2026-01-05")) for name in tables.TABLES})
+    for ask in (lambda: tables.check(raw, pd.Timestamp("2026-01-05")), lambda: raw.later("shares", pd.Timestamp("2026-01-05")), lambda: raw.rest("panel"), lambda: raw.known("shares", pd.Timestamp("2026-01-05"))):
+        with pytest.raises(tables.Refused, match="has not decided"):
+            ask()
+    with pytest.raises(FileNotFoundError):
+        replace(raw, decision=AGREED).later("shares", pd.Timestamp("2026-01-05"))
+
+
+def test_the_program_reads_the_file_for_a_later_day_only(complete, tmp_path, monkeypatch):
+    raw, more = complete
+    path = hybrid_cut.write_more(tmp_path / "more.json", more)
+    for name, value in (("DATA", raw.data), ("FLOWS", raw.flows), ("CALENDAR", raw.calendar)):
+        monkeypatch.setattr(program.first, name, value)
+    monkeypatch.setattr(program.evening, "Raw", lambda *a: tables.Raw(*a, end=CUT))
+    assert set(program.raw_tables(LAST, path).more) == set(tables.TABLES) and program.raw_tables(CUT, path).more == {}
+    with pytest.raises(tables.Refused, match="nobody names what goes on with: panel, bars"):
+        program.raw_tables(LAST)
