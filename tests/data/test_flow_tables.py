@@ -310,7 +310,7 @@ def test_a_check_says_which_tables_and_panels_it_was_made_with(script, tmp_path,
 def test_an_answer_comes_from_the_host_that_was_asked_and_has_a_limit(script, monkeypatch):
     asked = {}
     monkeypatch.setattr(script, "HttpClient", lambda **how: asked.update(how) or Vendor([], lambda answer, n: {"message": "refused", "result": None}))
-    assert script.fetch_all(["holders"], {"holders": [("2024-09-02", "2024-09-30")]}, Path("/nowhere"), []) == 4
+    assert script.fetch_all(["holders"], {"holders": [("2024-09-02", "2024-09-30")]}, Path("/nowhere"), [], script.Vendor()) == 4
     assert asked["follow_redirects"] is False and asked["max_bytes"] == 8 << 20
 
 
@@ -419,7 +419,7 @@ def test_a_check_inside_a_quarantined_window_takes_its_prices_from_the_named_tab
         script.run("check", *period, "--panel", str(panel), "--panel", str(panel))
 
 
-@pytest.mark.parametrize(("error", "asked"), [("HTTP 401", 1), ("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 501", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
+@pytest.mark.parametrize(("error", "asked"), [("HTTP 302", 1), ("HTTP 401", 1), ("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 501", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
 def test_a_refusal_ends_the_run_at_once_and_other_failures_after_three(script, error, asked):
     class Refusing(Vendor):
         def get_json(self, url, params=None):
@@ -465,7 +465,7 @@ def test_of_margin_the_same_twenty_sessions_are_asked_again(script, monkeypatch,
     vendor = Vendor([row for day in days for row in _margin(CODES[:1], day)])
     monkeypatch.setattr(script, "HttpClient", lambda **how: vendor)
     (tmp_path / "later").mkdir()
-    assert script.again(["margin"], "2024-01-05", "2024-12-31", tmp_path / "raw", tmp_path / "later") == 0
+    assert script.again(["margin"], "2024-01-05", "2024-12-31", tmp_path / "raw", tmp_path / "later", script.Vendor()) == 0
     asked = [re.search(r"'([\d-]+)'", one["filter"]).group(1) for one in vendor.asked]
     assert len(asked) == 20 == len(set(asked)) and min(asked) >= "2024-01-05" and set(asked) <= set(days)
 
@@ -623,7 +623,7 @@ def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
             asked.append(params)
             return FetchOutcome(ok=False, endpoint=url, retry_class="RATE_LIMITED", error="HTTP 429")
     monkeypatch.setattr(script, "HttpClient", lambda **how: Refusing())
-    assert script.evening(list(TABLES), EVENING, pd.Timestamp(LAST), tmp_path / "out") == 4 and len(asked) == 1
+    assert script.evening(list(TABLES), EVENING, pd.Timestamp(LAST), tmp_path / "out", script.Vendor()) == 4 and len(asked) == 1
     said = json.loads(next((tmp_path / "out").rglob("*_status_*.json")).read_text())
     assert not any(one["published"] for one in said["tables"].values())
 
@@ -653,6 +653,16 @@ def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeyp
             script.run(what, "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-10", "--out", str(tmp_path / "x"), vendor=vendor)
         assert refused.value.code == 2 and not vendor.asked
     assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09", vendor=vendor) == 0
+    margin = Vendor([row for day in ("2024-10-08", "2024-10-09") for row in _margin(CODES[:1], day)])
+    words = ("fetch", "--allow-network", "--table", "margin", "--start", "2024-10-08", "--end")
+    for end, at in (("2024-10-10", "2024-10-11 08:59"), ("2024-10-11", "2024-10-13 12:00")):      # the next session's morning, and a weekend between
+        clock.now = staticmethod(lambda tz=None, at=at: pd.Timestamp(at, tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))
+        with pytest.raises(SystemExit) as refused:
+            script.run(*words, end, vendor=margin)
+        assert refused.value.code == 2 and not margin.asked
+    clock.now = staticmethod(lambda tz=None: pd.Timestamp("2024-10-10 09:00", tz="Asia/Shanghai").tz_convert(tz or "Asia/Tokyo"))
+    monkeypatch.setattr(script, "fetch_shanghai", lambda *what: 0)
+    assert script.run(*words, "2024-10-09", vendor=margin) == 0 and margin.asked
 
 
 @pytest.mark.parametrize(("name", "row", "retrieved", "good"), [
@@ -709,3 +719,18 @@ def test_a_value_that_became_empty_or_appeared_is_a_change():
     for before, after in ((1.0, None), (None, 1.0)):
         said = flow_tables.difference(table, [({"rows": [{**old, name: before}]}, {"rows": [{**old, name: after}]})])
         assert said["changed"] == 1 and said["changed by column"] == {name: 1} and not said["added"] and not said["removed"]
+
+
+def test_a_slower_pace_and_an_earlier_stop_can_be_asked_for_but_no_faster_one(script, monkeypatch):
+    class Refusing(Vendor):
+        def get_json(self, url, params=None):
+            self.asked.append(params)
+            return FetchOutcome(ok=False, endpoint=url, retry_class="TRANSIENT", error="ReadTimeout")
+    monkeypatch.setitem(script.http.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
+    words, vendor = ("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09"), Refusing([])
+    assert script.run(*words, "--pace", "3", "--failures", "2", vendor=vendor) == 4
+    assert len(vendor.asked) == 2 and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 3
+    for wrong in (("--pace", "0.9"), ("--pace", "nan"), ("--failures", "4"), ("--failures", "0")):
+        with pytest.raises(SystemExit) as refused:
+            script.run(*words, *wrong, vendor=vendor)
+        assert refused.value.code == 2 and len(vendor.asked) == 2

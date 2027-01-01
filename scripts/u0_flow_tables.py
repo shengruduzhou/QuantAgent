@@ -59,7 +59,7 @@ CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.
 MAX_FAILURES = 3
-REFUSED = re.compile(r"HTTP (401|403|429|501|555)\b")      # an answer that means: go away
+REFUSED = re.compile(r"HTTP (3\d\d|401|403|429|501|555)\b")      # answers that mean: go away, or: ask elsewhere
 PACE, AFTER_A_FAILURE = 1.0, 5.0                 # seconds between two requests to the vendor, and before the same question again
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
 #: one process at a time asks the vendor, whatever folder it writes to
@@ -130,10 +130,11 @@ class Stopped(DatacenterError):
 
 
 class Vendor:
-    """Asks a question again when the connection failed; stops at a refusal and at the third failure in a row."""
+    """Asks a question again when the connection failed; stops at a refusal and at the last of ``most`` failures in a row."""
 
-    def __init__(self) -> None:
-        http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = PACE
+    def __init__(self, pace: float = PACE, most: int = MAX_FAILURES) -> None:
+        http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = pace
+        self.most = most
         self.client = HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
         self.failures = 0
 
@@ -144,7 +145,7 @@ class Vendor:
             except DatacenterError as exc:
                 self.failures += 1
                 print(f"{name} {window[0]}: {exc}", flush=True)
-                if REFUSED.search(str(exc)) or self.failures >= MAX_FAILURES:
+                if REFUSED.search(str(exc)) or self.failures >= self.most:
                     raise Stopped(f"stopped after {self.failures} failures in a row, the last one: {exc}") from exc
                 if RETRY_TRANSIENT not in str(exc):          # an answer, but not a whole one: another run may ask again
                     raise
@@ -154,8 +155,8 @@ class Vendor:
                 return rows
 
 
-def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: Path, shanghai: list[pd.Timestamp]) -> int:
-    vendor, lost = Vendor(), 0
+def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: Path, shanghai: list[pd.Timestamp], vendor: Vendor) -> int:
+    lost = 0
     for name in names:
         missing = [w for w in wanted[name] if not answer_path(raw, name, w).exists()]
         print(f"{name}: {len(missing)} answers to fetch", flush=True)
@@ -176,7 +177,7 @@ def fetch_all(names: list[str], wanted: dict[str, list[tuple[str, str]]], raw: P
     return 4 if lost else 0
 
 
-def again(names: list[str], start: str, end: str, raw: Path, out: Path) -> int:
+def again(names: list[str], start: str, end: str, raw: Path, out: Path, vendor: Vendor) -> int:
     """Asks what ``raw`` holds of the period once more and compares the two answers row by row."""
     wanted = {}
     for name in names:
@@ -185,7 +186,7 @@ def again(names: list[str], start: str, end: str, raw: Path, out: Path) -> int:
         if TABLES[name].by_session:
             held = [held[i] for i in np.sort(np.random.default_rng(COMPARED_SEED).choice(len(held), min(ASKED_AGAIN, len(held)), replace=False))]
         wanted[name] = held
-    code = fetch_all(names, wanted, out, [])
+    code = fetch_all(names, wanted, out, [], vendor)
     said = {name: difference(TABLES[name], [(stored(answer_path(raw, name, w), name), stored(answer_path(out, name, w), name))
                                             for w in wanted[name] if answer_path(out, name, w).exists()]) for name in names}
     (out / f"differences_{utc_now().replace(':', '')[:17]}.json").write_text(json.dumps(said, indent=1, ensure_ascii=False))
@@ -194,14 +195,14 @@ def again(names: list[str], start: str, end: str, raw: Path, out: Path) -> int:
     return code
 
 
-def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path) -> int:
+def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, vendor: Vendor) -> int:
     """Everything a list of the evening of ``day`` needs from these tables, and for each whether it is there.
 
     Of margin one session more is asked for, by which the first is measured, and only the day itself may be empty."""
     here = sessions.get_loc(day)
     now = pd.Timestamp.now(tz="Asia/Shanghai")
     last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
-    vendor, said, begun, stopped = Vendor(), {}, time.monotonic(), False
+    said, begun, stopped = {}, time.monotonic(), False
     for name in names:
         table, rows, lost = TABLES[name], [], []
         asked = sessions[here - LATE - table.by_session:here + 1]
@@ -307,6 +308,8 @@ def main() -> int:
     parser.add_argument("--end", help="last day, for all but evening")
     parser.add_argument("--day", help="evening: the session")
     parser.add_argument("--allow-network", action="store_true")
+    parser.add_argument("--pace", type=float, default=PACE, help="seconds between two requests to the vendor, at least 1")
+    parser.add_argument("--failures", type=int, choices=range(1, MAX_FAILURES + 1), default=MAX_FAILURES, help="failures in a row that end the run")
     parser.add_argument("--raw", type=Path, help=f"folder of the answers; default: {RAW.relative_to(REPO)}, never for days of a quarantined window")
     parser.add_argument("--calendar", type=Path, default=CALENDAR)
     parser.add_argument("--out", type=Path, help="new folder for the built tables, or the folder for the answers of again and evening")
@@ -316,6 +319,8 @@ def main() -> int:
     parser.add_argument("--allow-quarantined", metavar="REASON", help="fetch or build days of a quarantined window "
                         f"(configs/quarantined_windows.json); needs a reason, kept in {ACCESS} beside what is written. Inputs only, nothing is evaluated")
     args = parser.parse_args()
+    if not args.pace >= PACE:
+        parser.error(f"--pace is at least {PACE:.0f} second")
     if (args.day is None) == (args.what == "evening") or (args.what != "evening" and None in (args.start, args.end)):
         parser.error("evening goes with --day, the others with --start and --end")
     start, end = (f"{pd.Timestamp(day).date()}" for day in ((args.day, args.day) if args.day else (args.start, args.end)))
@@ -331,8 +336,11 @@ def main() -> int:
     if hit and args.raw is None and args.what != "evening":
         parser.error("days of a quarantined window need --raw: the default folder is the input of a registered study")
     args.raw = args.raw or RAW
-    if args.what in ("fetch", "again") and pd.Timestamp(end) >= pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize():
-        parser.error(f"{end} is not over: an answer that is stored is taken as final")
+    if args.what in ("fetch", "again"):          # an answer that is stored is taken as final
+        for name in names:
+            last = max(windows(TABLES[name], sessions, start, end), default=(None, end))[1]
+            if pd.Timestamp.now(tz="Asia/Shanghai") < (known := final_from(TABLES[name], last, sessions)):
+                parser.error(f"{name}: {last} is not final before {known:%Y-%m-%d %H:%M} in Beijing; ask for an earlier --end")
     if args.what in ("fetch", "again", "evening") and not args.allow_network:
         parser.error("refusing to touch the network without --allow-network")
     if args.what in ("again", "evening") and args.out is None:
@@ -374,12 +382,13 @@ def main() -> int:
             print("another run is asking the vendor")
             return 73
         written_down(target)
+        vendor = Vendor(args.pace, args.failures)
         if args.what == "evening":
-            return evening(names, sessions, pd.Timestamp(end), args.out)
+            return evening(names, sessions, pd.Timestamp(end), args.out, vendor)
         if args.what == "again":
-            return again(names, start, end, args.raw, args.out)
+            return again(names, start, end, args.raw, args.out, vendor)
         fill, compare = shanghai_days(sessions, start, end)
-        return fetch_all(names, {name: windows(TABLES[name], sessions, start, end) for name in names}, args.raw, fill + compare)
+        return fetch_all(names, {name: windows(TABLES[name], sessions, start, end) for name in names}, args.raw, fill + compare, vendor)
 
 
 if __name__ == "__main__":
