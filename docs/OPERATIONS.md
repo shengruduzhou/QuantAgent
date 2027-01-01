@@ -110,7 +110,7 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 - 结果与拒绝原因写 `runtime/data/u0/pit/_st_sz_backup/status.json`。同目录的 `journal.parquet`、`last_read/`、`notices_seen.json` 不得手工删除：缺台账或公告记录即拒绝。
 - 登记恢复后自动逐行核对（`NOT_COMPARED` 表示有行没有可比状态，先查明再继续）。有不同：证据表已按登记更正；面板用 `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
 
-**两份当日名单（ENG_ST36，草案，未启用）**：开关 `configs/st_two_lists.json`，格式与上面相同，只有项目所有者可以同意打开；`u0_st_two_lists.py publish` 另外要求 `replay` 的结果为 PASS，并要求 EXPERIMENT_LEDGER.md 里有填好日期的 D-F11，且两处列出第二结果的编号条目都写上了它（按代号找，改写措辞不影响）。深交所登记与两份名单的深市行有一行相反，它就写下 `_st_sz_backup/ended_ENG_ST36.json` 并停用，这个文件不得删除。打开后，06:00 链在刷新以 77 结束、或以 75 用完重试后调用它，
+**两份当日名单（ENG_ST36，检验已通过，未启用）**：开关 `configs/st_two_lists.json`，格式与上面相同，只有项目所有者可以同意打开；`u0_st_two_lists.py publish` 另外要求 `replay` 的结果为 PASS，并要求 EXPERIMENT_LEDGER.md 里有填好日期的 D-F11，且两处列出第二结果的编号条目都写上了它（按代号找，改写措辞不影响）。深交所登记与两份名单的深市行有一行相反，它就写下 `_st_sz_backup/ended_ENG_ST36.json` 并停用，这个文件不得删除。打开后，06:00 链在刷新以 77 结束、或以 75 用完重试后调用它，
 不再调用 ENG_ST33 的后备。它离不开每个交易日当晚的收盘快照和次日早上的名单（06:00 之前至多试三次）：漏一份，行情就停在前一天，直到登记恢复。
 `status.json` 的 `needed_without_a_state` 列出补数程序还缺哪只股票、哪一天的状态；有日期的退市股票从退市日起不再需要。撤回、状态文件、核对与更正同上。
 
