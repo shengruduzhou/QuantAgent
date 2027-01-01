@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Backup rows while the Shenzhen ST register at www.szse.cn does not answer (ENG_ST33).
 
+The journal, the table of the last complete read, the comparison and the correction also serve
+the rows of ENG_ST36 (u0_st_two_lists.py), which takes over `publish` while it is switched on.
+
   enabled        exit 0 if configs/st_sz_backup.json turns the backup on, else 1
   begin          before a refresh asks cninfo or the register: put the table of the last
                  complete read back in force if backup rows are in it, and keep a list of
@@ -24,6 +27,7 @@ import shutil
 import signal
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -40,6 +44,7 @@ from quantagent.data.ashare.st_announcements import (  # noqa: E402
     STATE_EVENTS,
     STATE_TRUE,
     STATE_UNKNOWN,
+    Calendar,
     classify_title,
 )
 from quantagent.data.ashare.panel_version import sha256_file  # noqa: E402
@@ -81,13 +86,17 @@ def _write_status(state: str, **fields) -> dict:
 
 def decision() -> str:
     """The owner's decision that turns the backup on for the registration this code implements; empty while it is off."""
+    return decision_in(CONFIG, rule.REGISTRATION)
+
+
+def decision_in(path: Path, registration: str) -> str:
     try:
-        config = json.loads(CONFIG.read_text())
+        config = json.loads(path.read_text())
     except (OSError, ValueError):
         return ""
     if not isinstance(config, dict) or not isinstance(config.get("decision"), str):
         return ""
-    on = config.get("enabled") is True and config.get("registration") == rule.REGISTRATION
+    on = config.get("enabled") is True and config.get("registration") == registration
     return config["decision"].strip() if on else ""
 
 
@@ -198,17 +207,22 @@ class Refused(Exception):
 
 
 def cmd_publish(_args) -> int:
+    return attempt(_publish, decision(), CONFIG, registration=rule.REGISTRATION, limit=rule.MAX_SESSIONS)
+
+
+def attempt(publish, allowed: str, switch: Path, **about) -> int:
+    """Run ``publish(facts)``; whatever stops it, the table of the last complete read is in force."""
     def stopped(signum, _frame):
         raise SystemExit(f"stopped by signal {signum}")
     previous = signal.signal(signal.SIGTERM, stopped)      # `timeout` in the 06:00 job sends it
-    facts: dict = {"decision": decision(), "limit": rule.MAX_SESSIONS}
+    facts: dict = {**about, "decision": allowed}
     reasons: list[str] = []
     try:
         _put_back()
         if not facts["decision"]:
-            print(f"{rule.REGISTRATION} is switched off ({CONFIG})")
+            print(f"{about['registration']} is switched off ({switch})")
             return EXIT_REFUSED
-        _publish(facts)
+        publish(facts)
         _write_status("IN_USE", **facts)
         return 0
     except Refused as exc:
@@ -226,7 +240,23 @@ def cmd_publish(_args) -> int:
     return EXIT_REFUSED
 
 
-def _publish(facts: dict) -> None:
+class Interruption(NamedTuple):
+    """The sessions after the last complete read, and the files every backup row is added to."""
+    now: pd.Timestamp
+    calendar: Calendar
+    as_of: pd.Timestamp
+    read: dict
+    settled: pd.Timestamp
+    sessions: pd.DatetimeIndex
+    book: pd.DataFrame
+    pending: pd.DataFrame                # published rows that nothing has been compared with yet
+    table: pd.DataFrame
+    manifest: dict
+    problems: list[str]
+
+
+def interruption(facts: dict) -> Interruption:
+    """What every backup needs first, whatever its rows come from; the same conditions for all."""
     now, calendar = _now(), st31._calendar()
     as_of = pd.Timestamp(st31._default_as_of())
     read = last_read()
@@ -236,19 +266,32 @@ def _publish(facts: dict) -> None:
               "settled_through": str(settled.date()), "as_of": str(as_of.date()),
               "sessions": [str(s.date()) for s in sessions]}
     book = journal()
-    if len(rule.wrong_rows(book)):
-        raise Refused(f"{rule.REGISTRATION} ended: {len(rule.wrong_rows(book))} published rows were wrong")
+    wrong = rule.wrong_rows(book, facts["registration"])
+    if len(wrong):
+        raise Refused(f"{facts['registration']} ended: {len(wrong)} published rows were wrong")
     if not len(sessions):
         raise Refused("the last complete read already covers every session up to the as-of date")
     pending = rule.with_status(book, rule.UNCOMPARED)
     if len(pending) and pending["trade_date"].min() <= settled:
         raise Refused("rows of an earlier interruption were never compared; see `reconcile`")
     table, manifest = pd.read_parquet(EVIDENCE), json.loads(MANIFEST.read_text())
-    reasons = [f"the last read lacks {read['lost']} changes of earlier reads"] if read["lost"] else []
+    problems = [f"the last read lacks {read['lost']} changes of earlier reads"] if read["lost"] else []
     if manifest["szse_register"] != read["path"]:
-        reasons.append(f"the table in force is from {manifest['szse_register']}, not from the last read")
+        problems.append(f"the table in force is from {manifest['szse_register']}, not from the last read")
     if manifest["eng_st31"]["status"] != "PUBLISHED":
-        reasons.append(f"ENG_ST31 at the last read: {manifest['eng_st31']['status']}")
+        problems.append(f"ENG_ST31 at the last read: {manifest['eng_st31']['status']}")
+    return Interruption(now, calendar, as_of, read, settled, sessions, book, pending, table, manifest, problems)
+
+
+def not_reproduced(pending: pd.DataFrame, rows: pd.DataFrame) -> list[str]:
+    gone = rule.withdrawn(pending, rows) if len(pending) else pending
+    return [f"{r.symbol} {r.trade_date.date()} was published as {'ST' if r.is_st else 'not ST'}, "
+            f"today it is {r.state}" for r in gone.itertuples()]
+
+
+def _publish(facts: dict) -> None:
+    gap = interruption(facts)
+    now, calendar, as_of, read, settled, sessions, _, pending, table, manifest, reasons = gap
     files = st31._snapshot_files()
     lists = st31._snapshots([f for f in files if f.name >= f"instruments_{sessions[0]:%Y%m%d}"])
     lists["taken"] = [rule.china_time(t) for t in lists["retrieved_at"]]
@@ -269,37 +312,51 @@ def _publish(facts: dict) -> None:
     covered = rule.covered_securities(st31._master(), settled)
     rows = rows[rows["symbol"].isin(covered) | ~rows["symbol"].str.endswith(".SZ")]
     truth = _truth(read["register"], covered, calendar, rule.FIRST_SESSION, as_of)
-    gone = rule.withdrawn(pending, rows) if len(pending) else pending
     reasons = rule.agreement_problems(rows, truth, settled)
     reasons += rule.monitor_problems(rows, truth, settled, calendar, st31.MONITORED)
     reasons += rule.changed_history(table, rows, calendar, as_of=manifest["eng_st31"]["as_of"])
-    reasons += [f"{r.symbol} {r.trade_date.date()} was published as {'ST' if r.is_st else 'not ST'}, "
-                f"today it is {r.state}" for r in gone.itertuples()]
+    reasons += not_reproduced(pending, rows)
     if reasons:
         raise Refused(*reasons)
 
     out = rule.backup_rows(rows, sessions, covered, lists, calendar, pending)
+    facts["name_list"] = files[-1].name
+    put_in_force(facts, gap, out, source=rule.SOURCE, evidence_id=rule.EVIDENCE_ID,
+                 endpoint=f"tickflow.exchanges.get_instruments; {st31.QUERY_URL}",
+                 seen=dict.fromkeys(sessions, (str(taken_at), files[-1].name)))
+
+
+def put_in_force(facts: dict, gap: Interruption, out: pd.DataFrame, *, source: str, evidence_id: str,
+                 endpoint: str, seen: dict) -> None:
+    """Record the new rows of ``out``, then put it in force after the table of the last complete read.
+
+    ``seen``: per session when the names were read, and which file or files say so.
+    """
+    calendar, as_of, table, manifest = gap.calendar, gap.as_of, gap.table, gap.manifest
     new = out[out["state"].ne(STATE_UNKNOWN)]
-    if len(pending):
-        seen = pd.MultiIndex.from_frame(pending[rule.KEYS])
-        new = new[~pd.MultiIndex.from_frame(new[rule.KEYS]).isin(seen)]
+    if len(gap.pending):
+        known = pd.MultiIndex.from_frame(gap.pending[rule.KEYS])
+        new = new[~pd.MultiIndex.from_frame(new[rule.KEYS]).isin(known)]
     entries = pd.DataFrame({
         "symbol": new["symbol"], "trade_date": new["trade_date"], "is_st": new["state"].eq(STATE_TRUE),
-        "source": rule.SOURCE, "source_endpoint": f"tickflow.exchanges.get_instruments; {st31.QUERY_URL}",
-        "retrieved_at": str(taken_at),
+        "source": source, "source_endpoint": endpoint,
+        "retrieved_at": new["trade_date"].map(lambda day: seen[day][0]),
         "available_at": new["trade_date"].dt.strftime("%Y-%m-%dT00:00:00+08:00"),
         "quality_status": rule.UNCOMPARED, "register_is_st": pd.Series(pd.NA, index=new.index, dtype="boolean"),
-        "compared_with": "", "registration": rule.REGISTRATION, "published_at": now.isoformat(timespec="seconds"),
-        "name_list": files[-1].name, "register_read": Path(read["path"]).name})
-    extended = pd.concat([book, entries], ignore_index=True)
+        "compared_with": "", "registration": facts["registration"],
+        "published_at": gap.now.isoformat(timespec="seconds"),
+        "name_list": new["trade_date"].map(lambda day: seen[day][1]),
+        "register_read": Path(gap.read["path"]).name})
+    extended = pd.concat([gap.book, entries], ignore_index=True)
     if extended.duplicated(rule.KEYS).any():
         raise Refused("the journal would hold two rows for one security and session")
 
     unknown = out[out["state"].eq(STATE_UNKNOWN)]
-    facts |= {"session_number": len(sessions), "rows": int(len(out) - len(unknown)),
+    facts |= {"session_number": len(gap.sessions), "rows": int(len(out) - len(unknown)),
               "st_rows": int(out["state"].eq(STATE_TRUE).sum()), "unknown_rows": int(len(unknown)),
-              "unknown_securities": sorted(unknown["symbol"].unique())[:20], "name_list": files[-1].name}
-    evidence, staged = rule.splice(table, out, calendar, as_of=as_of), HOME / "next.parquet"
+              "unknown_securities": sorted(unknown["symbol"].unique())[:20]}
+    evidence, staged = rule.splice(
+        table, out, calendar, as_of=as_of, source=source, evidence_id=evidence_id), HOME / "next.parquet"
     _replace(staged, lambda p: evidence.to_parquet(p, index=False))
     load_historical_st_evidence(staged)                    # refuses overlapping or late rows
     facts["seed_coverage"] = st31._seed_coverage(staged, as_of)
@@ -309,7 +366,7 @@ def _publish(facts: dict) -> None:
     for path in (EVIDENCE, MANIFEST):
         _replace(LAST_READ / path.name, lambda p, path=path: shutil.copyfile(path, p))
     manifest["pit_evidence"] |= {"rows": int(len(evidence)), "symbols": int(evidence["symbol"].nunique())}
-    manifest["sz_backup"] = {"registration": rule.REGISTRATION, "state": "IN_USE", **facts, "last_read_sha256": {
+    manifest["sz_backup"] = {"state": "IN_USE", **facts, "last_read_sha256": {
         path.name: sha256_file(LAST_READ / path.name) for path in (EVIDENCE, MANIFEST)}}
     _replace(MANIFEST, lambda p: p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, default=str)))
     os.replace(staged, EVIDENCE)
@@ -331,12 +388,13 @@ def _forward_truth(read: dict) -> pd.DataFrame:
 def cmd_reconcile(_args) -> int:
     book = journal()
     pending = rule.with_status(book, rule.UNCOMPARED)
+    last = {"registration": book["registration"].iloc[-1]} if len(book) else {}
     if not len(pending):
         if STATUS.exists():
-            _write_status("NOT_IN_USE", wrong_rows=int(len(rule.wrong_rows(book))))
+            _write_status("NOT_IN_USE", **last, wrong_rows=int(len(rule.wrong_rows(book))))
         return 0
     calendar, read = st31._calendar(), last_read()
-    facts = {"register_read": read["path"], "register_read_at": read["read_at"].isoformat()}
+    facts = {**last, "register_read": read["path"], "register_read_at": read["read_at"].isoformat()}
     if read["read_at"] <= pd.to_datetime(pending["published_at"]).max():
         print("the register has not been read since the last backup row was published")
         return 0

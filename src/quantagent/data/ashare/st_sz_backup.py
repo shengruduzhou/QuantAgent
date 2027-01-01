@@ -253,14 +253,15 @@ def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str
     return out
 
 
-def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> pd.DataFrame:
+def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of,
+           source: str = SOURCE, evidence_id: str = EVIDENCE_ID) -> pd.DataFrame:
     """The table of the last complete read up to the first backup session, ``rows`` from there on."""
     first, kept = rows["trade_date"].min(), table.copy()
     kept[["start_date", "end_date"]] = kept[["start_date", "end_date"]].apply(pd.to_datetime)
     kept = kept[kept["start_date"].lt(first)]
     kept["end_date"] = kept["end_date"].clip(upper=first - pd.Timedelta(days=1))
-    backup = fwd.rows_to_intervals(rows, calendar, as_of=as_of, source=SOURCE)
-    backup["evidence_id"] = EVIDENCE_ID
+    backup = fwd.rows_to_intervals(rows, calendar, as_of=as_of, source=source)
+    backup["evidence_id"] = evidence_id
     return pd.concat([kept, backup], ignore_index=True)
 
 
@@ -292,10 +293,10 @@ def with_status(journal: pd.DataFrame, status: str) -> pd.DataFrame:
     return journal[journal["quality_status"].eq(status)] if len(journal) else journal
 
 
-def wrong_rows(journal: pd.DataFrame) -> pd.DataFrame:
-    """Contradicted rows of this registration; any of them has ended the backup."""
+def wrong_rows(journal: pd.DataFrame, registration: str | None = None) -> pd.DataFrame:
+    """Contradicted rows, all or those of one registration, whose backup they have ended."""
     wrong = with_status(journal, CONTRADICTED)
-    return wrong[wrong["registration"].eq(REGISTRATION)] if len(wrong) else wrong
+    return wrong[wrong["registration"].eq(registration)] if registration and len(wrong) else wrong
 
 
 def uncorrected(panel_path, wrong: pd.DataFrame) -> pd.DataFrame:
