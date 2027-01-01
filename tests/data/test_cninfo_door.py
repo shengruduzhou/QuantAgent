@@ -566,26 +566,54 @@ THROUGH_AKSHARE = {
     ("src/quantagent/concept/announcements.py", "_titles_cninfo"): "the 17:30 job, which has stopped before the network since 2026-07-02; "
                                                                    "it must pass the door before it is repaired (docs/ROADMAP.md, P2-6)",
 }
-SENDS = {"get", "post", "put", "head", "request", "send", "open", "urlopen", "urlretrieve"}
+SENDS = {"get", "post", "put", "head", "request", "send", "open", "stream", "urlopen", "urlretrieve"}
+CLIENTS = ("requests", "httpx", "aiohttp", "urllib", "akshare")
+COMMANDS = {"curl", "wget"}
 
 
 def sends(source: str) -> tuple[set[str], set[str]]:
-    """The functions that send a request themselves, and those that ask cninfo through akshare."""
+    """The functions that send a request themselves, and those that ask cninfo through akshare. Names are followed
+    within the file: what was imported from a client, under whatever name, and what was made by its Session or Client."""
+    tree, named = ast.parse(source), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            named |= {one.asname or one.name.split(".")[0]: one.name if one.asname else one.name.split(".")[0]
+                      for one in node.names if one.name.split(".")[0] in CLIENTS}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in CLIENTS:
+            named |= {one.asname or one.name: f"{node.module}.{one.name}" for one in node.names}
+
+    def full(node) -> str:
+        """``rq.Session().get`` as ``requests.Session().get``."""
+        first, dot, rest = ast.unparse(node).partition(".")
+        first, bracket, more = first.partition("(")
+        return named.get(first, first) + bracket + more + dot + rest
+
+    makes = ("Session(", "Client(", "build_opener(")
+    for node in ast.walk(tree):
+        made = [(node.value, node.targets[0])] if isinstance(node, ast.Assign) else \
+            [(one.context_expr, one.optional_vars) for one in node.items if one.optional_vars] if isinstance(node, (ast.With, ast.AsyncWith)) else []
+        for value, name in made:
+            if isinstance(name, ast.Name) and full(value).startswith(CLIENTS) and any(word in full(value) for word in makes):
+                named[name.id] = "requests"
     direct, akshare = set(), set()
 
     def walk(node, function: str) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = node.name
         if isinstance(node, ast.Call):
-            name, _, last = ast.unparse(node.func).rpartition(".")
-            if last in SENDS and any(x in name.lower().rpartition(".")[2] for x in ("requests", "session", "httpx", "opener", "urllib")) or last == "urlopen":
+            name, _, last = full(node.func).rpartition(".")
+            holder = name.lower().rpartition(".")[2]
+            if last == "urlopen" or last in SENDS and (name.startswith(CLIENTS) and "headers" not in name or any(x in holder for x in ("requests", "session", "httpx", "opener", "urllib"))):
                 direct.add(function)
-            if last.endswith("_cninfo") and name:
+            words = {word for inner in ast.walk(node) if isinstance(inner, ast.Constant) and isinstance(inner.value, str) for word in inner.value.split()[:1]}
+            if "subprocess" in name and words & COMMANDS:
+                direct.add(function)
+            if last.endswith("_cninfo") and name or last == "getattr" and named.get(ast.unparse(node.args[0])) == "akshare":
                 akshare.add(function)
         for child in ast.iter_child_nodes(node):
             walk(child, function)
 
-    walk(ast.parse(source), "")
+    walk(tree, "")
     return direct, akshare
 
 
@@ -606,8 +634,31 @@ def test_no_program_asks_cninfo_beside_the_door():
     assert akshare == set(THROUGH_AKSHARE)
 
 
-def test_the_walk_sees_a_program_that_goes_past_the_door():
-    assert sends("import requests\ndef f():\n    requests.get(URL)")[0] == {"f"}
-    assert sends("def g(self):\n    return self.session.request('GET', URL)")[0] == {"g"}
-    assert sends("def h():\n    ak.stock_profile_cninfo(symbol='1')")[1] == {"h"}
-    assert sends("def f():\n    cninfo_door.ask(requests.get, URL)\n    session.headers.get('x')\n    {}.get('requests')") == (set(), set())
+@pytest.mark.parametrize("program", [
+    "import requests\ndef f():\n    requests.get(URL)",
+    "def f(self):\n    return self.session.request('GET', URL)",
+    "from requests import get\ndef f():\n    get(URL)",
+    "from requests import post as ask\ndef f():\n    ask(URL)",
+    "import requests as rq\ndef f():\n    rq.get(URL)",
+    "import requests\ndef f():\n    s = requests.Session()\n    s.get(URL)",
+    "import requests\ndef f():\n    with requests.Session() as http:\n        http.get(URL)",
+    "import requests\ndef f():\n    requests.Session().get(URL)",
+    "import requests\ndef f():\n    requests.api.request('GET', URL)",
+    "import httpx\ndef f():\n    client = httpx.Client()\n    client.get(URL)",
+    "import urllib.request\ndef f():\n    return urllib.request.urlopen(URL)",
+    "from urllib.request import urlopen as u\ndef f():\n    return u(URL)",
+    "import subprocess\ndef f():\n    subprocess.run(['curl', '-s', URL])",
+    "import subprocess\ndef f():\n    subprocess.run('curl -s x', shell=True)"])
+def test_the_walk_sees_a_program_that_goes_past_the_door(program):
+    assert sends(program)[0] == {"f"}
+
+
+@pytest.mark.parametrize("program", [
+    "def f():\n    ak.stock_profile_cninfo(symbol='1')", "from akshare import stock_profile_cninfo as s\ndef f():\n    s('1')",
+    "import akshare as ak\ndef f():\n    getattr(ak, 'stock_profile_cninfo')()"])
+def test_the_walk_sees_akshare(program):
+    assert sends(program)[1] == {"f"}
+
+
+def test_the_walk_lets_the_door_and_dictionaries_pass():
+    assert sends("import requests\ndef f():\n    cninfo_door.ask(requests.get, URL)\n    session.headers.get('x')\n    {}.get('requests')") == (set(), set())
