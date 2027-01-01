@@ -970,7 +970,10 @@ def capture_files(args, day: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, 
         return bars, evidence, {str(args.capture / n): hash_file(args.capture / n) for n in ("daily_bars.parquet", "security_evidence.parquet")}
     import u0_eod_snapshot as captures
 
-    bars, evidence = captures.load_published(day)
+    try:
+        bars, evidence = captures.load_published(day)
+    except (SystemExit, OSError) as no:
+        raise Refused(f"no closing capture of {day.date()} ({no}): the chain of evenings ends before it. Only a new `base --to` a later session goes on, and it reaches as far as the stored answers do") from no
     return align_to_tickflow(bars, hours_counted(captures)), evidence, {f"capture of {day.date()}": captures.published_hash(day)}
 
 

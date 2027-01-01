@@ -1463,6 +1463,14 @@ def test_a_stock_without_a_vendor_has_its_step_from_its_notices(monkeypatch):
     assert not len(program.notices_tonight({name: "an empty page"}, past, END, FIRST))
 
 
+def test_without_a_closing_capture_the_chain_ends_and_the_refusal_says_what_goes_on(world, monkeypatch):
+    import u0_eod_snapshot as captures
+
+    monkeypatch.setattr(captures, "_root", lambda: world.out / "none")
+    with pytest.raises(Refused, match=r"no closing capture of 2025-06-05 .*the chain of evenings ends before it\. Only a new `base --to`"):
+        program.capture_files(SimpleNamespace(capture=None), FIRST)
+
+
 def test_the_volumes_of_a_capture_are_counted_as_the_last_reconciled_one():
     def with_ledger(entries, damaged=0):
         return SimpleNamespace(_ledger=lambda: (entries, damaged))
