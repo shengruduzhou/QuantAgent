@@ -117,12 +117,14 @@ BAR, WARNING, LIMIT = "bar", "risk warning", "price limit"
 #: fourth supplement, point (11): the words of each column by which a reader sorts rows or a rule counts. Another word, or none, is one that nobody has looked at: it would be read as "not that", without a sound
 STATES = (TRUE, FALSE, UNKNOWN)
 KINDS = ("annual", "semiannual", "q1", "q3")
+#: Of the steps of the adjustment: one that the vendor does not show yet and the exchange's previous close gives (rule (7)), and one that the vendor has on another day than the exchange, with the vendor's day behind it
+WITH_A_DAY = r"^(VENDOR_DATE) \d{4}-\d{2}-\d{2}$"
 WORDS: dict[str, dict[str, tuple[str, ...]]] = {
     "panel": {"adjustment_method": ("none",), "st_status": STATES, "suspension_status": STATES, "limit_up_status": (*STATES, NOT_TRADED), "limit_down_status": (*STATES, NOT_TRADED),
               "buy_excluded_reason": ("", WARNING_UNKNOWN, "delisting_period", "adjustment_unknown"), "ca_basis": ("", "corporate_action", "factor_value_equivalent")},
-    "bars": {"quality_status": ("OK", "SUSPECT", "CORRECTED")}, "adjust_factors": {"adjustment_method": ("hfq",), "quality_status": ("OK",)}, "measured_turnover": {"quality_status": ("OK",)},
+    "bars": {"quality_status": ("OK", "SUSPECT", "CORRECTED")}, "adjust_factors": {"adjustment_method": ("hfq",), "quality_status": ("OK", "STAND_IN", "VENDOR_DATE")}, "measured_turnover": {"quality_status": ("OK",)},
     "master": {"exchange": ("SSE", "SZSE", "BSE"), "security_type": ("A_share", "B_share"), "status": ("listed", "delisted")},
-    "shares": {"quality_status": ("OK",)}, "industry": {"system": ("SW2014", "SW2021"), "quality_status": ("OK",)}, "dividends": {"action_type": ("dividend",), "quality_status": ("OK",)},
+    "shares": {"quality_status": ("OK", "UNUSABLE")}, "industry": {"system": ("SW2014", "SW2021"), "quality_status": ("OK",)}, "dividends": {"action_type": ("dividend",), "quality_status": ("OK",)},
     "reports": {"report_type": KINDS, "doc_kind": ("full", "abstract"), "quality_status": ("OK", "FIRST_DOC_IS_REVISED")}, "readings": {"report_type": KINDS, "quality_status": ("OK", "PARTIAL", "NO_VALUE")},
     "rests": {"quality_status": ("OK", "LEFT")}, "holder_counts": {"report_type": KINDS, "quality_status": ("OK", "NO_VALUE")},
     **{name: {"quality_status": ("OK", "UNUSABLE")} for name in ("margin", "block_trades", "unusual", "institutions")}, "holders": {"direction": ("增持", "减持"), "quality_status": ("OK", "UNUSABLE")},
@@ -717,7 +719,7 @@ def strangers(raw: Raw, day: pd.Timestamp) -> None:
             continue
         rows = _joined(rows)
         for column, words in columns.items():
-            if len(odd := rows.loc[~rows[column].isin(words), column]):
+            if len(odd := rows.loc[~rows[column].replace(WITH_A_DAY, r"\1", regex=True).isin(words), column]):
                 wrong.append(f"{name}: {len(odd)} rows with another {column} than {', '.join(w or 'none' for w in words)}, as {odd.iloc[0]!r}")
         if numbers:
             old = pd.read_parquet(raw.path(name), columns=list(dict.fromkeys([when, *numbers])), filters=[(when, ">", raw.end - pd.Timedelta(days=366)), (when, "<=", raw.end + fields.DECISION)])
