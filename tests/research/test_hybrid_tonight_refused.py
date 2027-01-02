@@ -146,11 +146,11 @@ def test_a_closing_capture_that_is_not_answered_is_asked_for_again_the_same_even
 
 
 def test_a_closing_capture_that_is_never_answered(world):
-    """Once, and six times more; a new start begins no new count, and nothing else is asked."""
+    """Every half hour, six times, then every hour until half past eleven; a new start begins no new count, and nothing else is asked."""
     world.plan(capture=[captures("RATE_LIMITED HTTP 501")])
     for _ in range(2):
-        assert world.run() == 4 and world.steps == ["capture"] * 7 and world.at_hour("capture")[-1] == "01-07 19:36" and world.status["state"] == "stopped"
-        assert all(x in english(world.status) for x in ("was asked 7 times", "HTTP 501", "cannot be made up", "needs a new base", f"base --to {LIST_DAY}"))
+        assert world.run() == 4 and world.steps == ["capture"] * 10 and world.at_hour("capture")[-4:] == ["01-07 19:36", "01-07 20:37", "01-07 21:38", "01-07 22:39"] and world.status["state"] == "stopped"
+        assert all(x in english(world.status) for x in ("was asked 10 times", "HTTP 501", "cannot be made up", "needs a new base", f"base --to {LIST_DAY}"))
 
 
 def test_after_half_past_eleven_the_closing_capture_is_not_asked_for_again(world):

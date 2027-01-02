@@ -99,7 +99,7 @@ DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day
 CARD_SHUT, CARD_AGAIN = 10 * MINUTE, 12          # when the card could not be opened nothing was computed: the same is asked for once more after that time, so often in one start
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
-CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # how often the closing capture is asked for once more after an answer that means "not now", and until when: it cannot be made up, so it does not wait for the morning
+CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # the closing capture cannot be made up, so after every end that is no plain refusal it is begun again: so often every half hour, then every hour, until then
 SZSE_QUESTIONS, SZSE_A_RUN = 6, 3                # to www.szse.cn on one evening at most, and how many one run of the register may put: it asks twice more when the connection is cut
 VENDOR_KEEPS = 5                                 # sessions of minute bars
 WARN_OF_THE_CALENDAR = pd.Timedelta(days=30)     # before its last session; the flow tables want 15 more days than the evening
@@ -143,6 +143,7 @@ REFUSED_BY = re.compile(r"^REFUSED BY ([^\s:]+): *\S")
 #: what the closing capture says of its questions: a plain refusal, and everything else that is no answer: too fast, a server that is not well, a connection that is cut or silent
 PLAIN = re.compile(r"ENTITLEMENT|HTTP (?:401|403|451)\b")
 NOT_NOW = re.compile(r"HTTP \d{3}\b|RATE_LIMITED|TRANSIENT|\bnot asked\b|no complete answer|Timeout|timed out|Connection")
+CAPTURE_TRIED = "capture, not now"               # the name under which its tries are counted
 CUT = "the connection was cut, asked again in"   # a line of u0_pit_intervals.py for each question that it puts once more
 #: how the others write that somebody has refused, and what tells in such a line who it was; otherwise it was the first one of the step
 REFUSAL = re.compile(r"HTTP (?:3\d\d|401|403|429|451|456|501|555)\b|\b(?:401|403|429|451|456|501|555) (?:Client|Server) Error")
@@ -171,6 +172,14 @@ class Failed(Stop):
         said = [*answer] or ([pair(f"程序的原话：{words}", f"In the program's words: {words}")] if words else [])
         super().__init__(pair(f"程序以退出码 {code} 结束。", f"The program ended with exit code {code}."), *said, step=step)
         self.code, self.words, self.said = code, words, said
+
+
+class TooLong(Stop):
+    """A program was ended at its limit."""
+
+
+class NoRoom(Stop):
+    """Too little of the disk is free to begin a step."""
 
 
 class Spent(Stop):
@@ -431,6 +440,7 @@ class Evening:
         #: a rehearsal of an evening that is over has no end of its own
         self.end = None if args.rehearse and clock.now() >= self.over else self.over
         self.asked_to_end, self.said, self.notes = False, None, []
+        self.lines_of_it: list[str] = []                                      # what the last program has printed
         self.model, self.no_model = named_model(args.model, self.data)
         try:
             self.before = read(self.status_file)                              # what the status said when this command began
@@ -515,7 +525,7 @@ class Evening:
         if not script.is_file():
             raise Stop(pair(f"程序 {program} 不在这个文件夹里。", f"The program {program} is not in this checkout."), step=step)
         if (free := min(map(free_disk, (self.data, self.book, self.place)))) < (least := FREE_FOR_THE_CAPTURE if step == "capture" else FREE_DISK):
-            raise Stop(pair(f"磁盘只剩 {free / 1e9:.1f} GB，至少要有 {least / 1e9:.0f} GB 才能继续。", f"Only {free / 1e9:.1f} GB of the disk are free; at least {least / 1e9:.0f} GB are needed to go on."), step=step)
+            raise NoRoom(pair(f"磁盘只剩 {free / 1e9:.1f} GB，至少要有 {least / 1e9:.0f} GB 才能继续。", f"Only {free / 1e9:.1f} GB of the disk are free; at least {least / 1e9:.0f} GB are needed to go on."), step=step)
         log.parent.mkdir(parents=True, exist_ok=True)
         if answer:
             args = (*args, "--say", answer)
@@ -536,12 +546,13 @@ class Evening:
                     self.check_end(goes_on)
                     if self.clock.steady() - since_then > what.limit.total_seconds():
                         minutes = int(what.limit / MINUTE)
-                        raise Stop(pair(f"这一步超过了 {minutes} 分钟，已经结束它。", f"This step took longer than {minutes} minutes and was ended."), step=step)
+                        raise TooLong(pair(f"这一步超过了 {minutes} 分钟，已经结束它。", f"This step took longer than {minutes} minutes and was ended."), step=step)
                     self.still_there()
                     time.sleep(self.clock.poll)
             finally:
                 end_of(keeper)
                 self.refused_by(step, lines := printed(log, since), code)
+                self.lines_of_it = lines
                 self.end_what_was_left(record)
         if code not in good:
             raise Failed(code, without_paths(lines[-1])[:300] if lines else "", step, of_a_program(read(answer)["against"]) if answer and answer.is_file() else ())
@@ -634,39 +645,36 @@ class Evening:
                 continue
             elif step != "day" and step in HOSTS and REFUSAL.search(line):
                 self.leave_alone(self.who(step, line), step, line)
-        if step == "capture" and code:                                        # of one that has published, what failed first was answered afterwards
-            if plain := [x for x in lines if PLAIN.search(x)]:
-                self.leave_alone(TENCENT, step, plain[-1])
-            elif later := [x for x in lines if NOT_NOW.search(x)]:
-                self.count("capture, not now")
-                self.leave_alone(TENCENT, step, later[-1], 30 * MINUTE)
+        if step == "capture" and code != 0 and (plain := [x for x in lines if PLAIN.search(x)]):           # of one that has published, what failed first was answered afterwards
+            self.leave_alone(TENCENT, step, plain[-1])
 
     def who(self, step: str, line: str) -> str:
         who = WHO.search(line)
         return HOSTS[step][0] if who is None else SSE if who[1] else SZSE
 
-    def leave_alone(self, host: str, step: str, line: str, much: pd.Timedelta | None = None) -> None:
-        """After a refusal until 07:30 of the next morning; with ``much`` it was none, and the site is asked again after that time."""
+    def leave_alone(self, host: str, step: str, line: str, much: pd.Timedelta | None = None, why: Sequence[dict] = ()) -> None:
+        """After a refusal until 07:30 of the next morning; with ``much`` it was none, and the site is asked again after that time. ``why``: what a later start can say of it in both languages."""
         now = self.clock.now()
         until = now + much if much else now.normalize() + MORNING + pd.Timedelta(days=int(now >= now.normalize() + MORNING))
-        entry = {"step": step, "at": told(now), "not before": told(until), "refused": much is None, "words": without_paths(line)[:300]}
+        entry = {"step": step, "at": told(now), "not before": told(until), "refused": much is None, "words": without_paths(line)[:300], **({"why": list(why)} if why else {})}
         put(self.args.work / "refused.json", json.dumps({**self.refusals(), host: entry}, ensure_ascii=False, indent=1))
 
     def refusals(self) -> dict[str, dict]:
         path = self.args.work / "refused.json"
         return read(path) if path.is_file() else {}
 
-    def resting(self, step: str) -> tuple[pd.Timestamp, str, bool] | None:
-        """Of the sites that this step asks the one that is to be left alone longest: until when, its name, and whether it has refused."""
-        found = [(china(one["not before"]), host, one["refused"]) for host, one in self.refusals().items() if host in HOSTS.get(step, ()) or one["step"] == step]
+    def resting(self, step: str) -> tuple[pd.Timestamp, str, bool, str] | None:
+        """Of the sites that this step asks the one that is to be left alone longest: until when, its name, whether it has refused, and the words."""
+        found = [(china(one["not before"]), host, one["refused"], one["words"]) for host, one in self.refusals().items() if host in HOSTS.get(step, ()) or one["step"] == step]
         return max((one for one in found if one[0] > self.clock.now()), default=None)
 
     def rests(self, step: str) -> tuple[pd.Timestamp | None, dict | None]:
         """Until when nobody whom this step asks may be asked, and why."""
         if (found := self.resting(step)) is None:
             return None, None
-        until, host, refused = found
+        until, host, refused, words = found
         return until, (pair(f"{host} 拒绝了这台计算机，{until:%m-%d %H:%M} 以前不再问它。", f"{host} has refused this computer and is not asked again before {until:%H:%M} on {until:%m-%d}.") if refused else
+                       pair(f"收盘快照还没有取成，{until:%m-%d %H:%M} 再取。", f"The closing prices have not been taken yet; next try at {until:%H:%M} on {until:%m-%d}.") if step == "capture" and not NOT_NOW.search(words) else
                        pair(f"{host} 没有正常回答，{until:%m-%d %H:%M} 再问。", f"{host} did not answer as it should; it is asked again at {until:%H:%M} on {until:%m-%d}."))
 
     def let_rest(self, step: str) -> None:
@@ -730,22 +738,28 @@ class Evening:
             when, why = self.rests("capture")
             if when is not None and self.resting("capture")[2]:
                 raise Stop(why, *lost, step="capture")
-            if again := self.runs().get("capture, not now", 0):
-                if again > CAPTURE_AGAIN or (when or self.clock.now()) > last:
-                    words = self.refusals().get(TENCENT, {}).get("words", "")
-                    raise Stop(pair(f"{TENCENT} 已经问了 {again} 次，都没有正常回答；最多再问 {CAPTURE_AGAIN} 次，到 23:30 为止。原话：{words}",
-                                    f"{TENCENT} was asked {again} times and never answered as it should; it is asked again {CAPTURE_AGAIN} times at most, until 23:30. In the program's words: {words}"), *lost, step="capture")
+            if again := self.runs().get(CAPTURE_TRIED, 0):
+                if (when or self.clock.now()) > last:
+                    one = self.refusals().get(TENCENT, {"words": "", "why": []})
+                    raise Stop(pair(f"{TENCENT} 已经问了 {again} 次，都没有正常回答；23:30 以后不再试。", f"{TENCENT} was asked {again} times and never answered as it should; after 23:30 it is not tried again.") if NOT_NOW.search(one["words"]) else
+                               pair(f"收盘快照试了 {again} 次都没有取成；23:30 以后不再试。", f"Taking the closing prices was tried {again} times without success; after 23:30 it is not tried again."), *one.get("why", []), *lost, step="capture")
                 self.let_rest("capture")
             try:
                 self.run("capture", "u0_eod_snapshot.py", "capture", "--allow-network")
-            except Failed as no:
-                if no.code not in (4, 73):
-                    raise
-                if self.rests("capture")[0] is None:                          # the table was refused and not a question, or another capture is running
-                    pause = 30 * MINUTE if no.code == 4 else 10 * MINUTE
-                    if self.clock.now() + pause >= midnight:
+            except (Failed, TooLong, NoRoom) as no:
+                if self.rests("capture")[0] is not None:                      # a plain refusal
+                    continue
+                if isinstance(no, Failed) and no.code == 73:                  # another one is running
+                    if self.clock.now() + 10 * MINUTE >= midnight:
                         raise Stop(*no.why, *lost, step="capture") from None
-                    self.wait(self.clock.now() + pause, step="capture", why=[pair(f"还没有成功，{int(pause / MINUTE)} 分钟后再试。", f"Not done yet; next try in {int(pause / MINUTE)} minutes."), *no.said])
+                    self.wait(self.clock.now() + 10 * MINUTE, step="capture", why=[pair("还没有成功，10 分钟后再试。", "Not done yet; next try in 10 minutes."), *no.said])
+                    continue
+                self.count(CAPTURE_TRIED)
+                words = without_paths(next((x for x in reversed(self.lines_of_it) if NOT_NOW.search(x)), ""))[:300]
+                why = [pair(f"程序的原话：{words}", f"In the program's words: {words}")] if words else no.why
+                self.leave_alone(TENCENT, "capture", words, 30 * MINUTE if self.runs()[CAPTURE_TRIED] <= CAPTURE_AGAIN else HOUR, why)
+                if (rests := self.rests("capture"))[0] <= last:
+                    self.wait(rests[0], step="capture", why=[rests[1], *why])
                 continue
             if not self.captured(self.day):
                 raise Stop(pair("程序说收盘快照已经取好，但没有当天的文件夹。", "The program says that it has taken the closing prices, but there is no folder of the day."), step="capture")

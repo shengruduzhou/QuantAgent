@@ -16,10 +16,10 @@ from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, QUIE
 
 # -- a program does not do what it should -------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("step", ["capture", "register", "flows", "day", "inputs", "ask", "list"])
+@pytest.mark.parametrize("step", ["register", "flows", "day", "inputs", "ask", "list"])
 def test_a_program_that_fails_stops_the_evening_with_its_last_words(world, step):
     """Nothing after it runs; the words have no folder of this computer and no credential. Later it goes on there."""
-    code = {"capture": 5, "day": 1}.get(step, 8)
+    code = {"day": 1}.get(step, 8)
     world.plan(**{step: [{"code": code, "words": f"REFUSED: /home/somebody/runtime/data/x.parquet and ~/y.csv of 2027/01 with {SECRET}"}, {}]})
     assert world.run() == 4
     assert world.steps == QUIET[:QUIET.index(step) + 1]
@@ -28,12 +28,10 @@ def test_a_program_that_fails_stops_the_evening_with_its_last_words(world, step)
     assert last["why"][0]["en"] == f"The program ended with exit code {code}."
     words = "the tables do not reach the day" if step == "inputs" else "no block trades of today" if step == "ask" else "In the program's words: REFUSED: x.parquet and y.csv of 2027/01 with [SOME_API_KEY]"
     assert last["why"][1]["en"] == words                   # where the program has told its reason in both languages, that one
-    if step == "capture":
-        return                                             # that one has an end in the evening of its own, and is tested above
     assert world.run() == 0 and sorted(world.steps) == sorted([*QUIET, step])
 
 
-@pytest.mark.parametrize("step, limit", [("capture", 15), ("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])
+@pytest.mark.parametrize("step, limit", [("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])
 def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     """Meanwhile the status file says every five minutes that somebody is at work: the stand-in looks."""
     if step == "late":
@@ -46,6 +44,35 @@ def test_a_program_that_hangs_is_ended_at_its_limit(world, step, limit):
     assert english(world.status) == f"This step took longer than {limit} minutes and was ended."
     took = pd.Timestamp((world.at / "clock").read_text()) - pd.Timestamp(last["at"])
     assert pd.Timedelta(minutes=limit) < took <= pd.Timedelta(minutes=limit + 10)
+
+
+@pytest.mark.parametrize("how, words", [({"code": 1, "words": "MemoryError"}, "The program ended with exit code 1. In the program's words: MemoryError"), ({"code": 5}, "exit code 5"), ({"code": 137}, "exit code 137"), ({"minutes": 16, "hang": True}, "")])
+def test_a_closing_capture_that_fails_in_any_way_is_begun_again(world, how, words):
+    """Only a plain refusal ends its evening: it cannot be made up."""
+    if "hang" in how:
+        how = {"crawl": 99, "status": str(world.book / "status.json")}
+        words = "This step took longer than 15 minutes and was ended."
+        world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
+    world.plan(capture=[how, {}])
+    seen = world.watch()
+    assert world.run() == 0 and world.steps == ["capture", *QUIET]
+    first, second = map(pd.Timestamp, (one["at"] for one in world.calls[:2]))
+    assert pd.Timedelta(minutes=30) <= second - first <= pd.Timedelta(minutes=55)
+    assert any("The closing prices have not been taken yet; next try at" in english(one) and words in english(one) and one["next try"] for one in seen)
+    assert world.status["why"] == []
+
+
+def test_a_closing_capture_that_never_ends_well(world):
+    """Every half hour, six times; then every hour until half past eleven."""
+    world.plan(capture=[{"code": 1, "words": "MemoryError"}])
+    for _ in range(2):
+        assert world.run() == 4 and world.at_hour("capture") == [f"01-07 {x}" for x in ("16:30", "17:01", "17:32", "18:03", "18:34", "19:05", "19:36", "20:37", "21:38", "22:39")]
+        assert all(x in english(world.status) for x in ("tried 10 times without success", "MemoryError", "cannot be made up", f"base --to {LIST_DAY}"))
+
+
+def test_no_room_on_the_disk_for_the_closing_capture(world):
+    world.monkeypatch.setattr(tonight, "free_disk", lambda path: 20e9 if (world.at / "clock").read_text() >= "2027-01-07T17:45" else 0.5e9)
+    assert world.run() == 0 and world.at_hour("capture") == ["01-07 18:00"]
 
 
 def test_a_computer_that_slept_during_a_step(world):
