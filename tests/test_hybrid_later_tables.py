@@ -1132,10 +1132,10 @@ def test_an_industry_counts_as_the_evening_reads_it(world, lists):
     """Who has one is never named, whatever the list says; an interval that has ended, one that begins tomorrow and one that is not public yet are none; no other exchange and no stock that the capture does not have."""
     lists(*((s[:6], "2020-01-01", "110000", "2020-01-01") for s in (*STOCKS, LEAVES, "301999.SZ")))
     path = world.later / "industry.parquet"
-    without_industry(world, CHAIN, QUIET, HALT)
-    put(path, pd.concat([pd.read_parquet(path), industry_rows((CHAIN, "2025-06-05", "2025-06-05"), (QUIET, "2025-06-05", None), (HALT, "2025-06-05", None)).assign(available_at=[FIRST, SECOND, FIRST])], ignore_index=True))
+    without_industry(world, CHAIN, QUIET, HALT, OPEN)
+    put(path, pd.concat([pd.read_parquet(path), industry_rows((CHAIN, "2025-06-05", "2025-06-05"), (QUIET, "2025-06-05", None), (HALT, "2025-06-05", None), (OPEN, "2025-06-06", None)).assign(available_at=[FIRST, SECOND, FIRST, FIRST + pd.Timedelta("16:00:00")])], ignore_index=True))
     _, first, said = evening(world, FIRST, start(world))
-    assert said[program.LACKING]["industry"] == [QUIET]
+    assert said[program.LACKING]["industry"] == [QUIET, OPEN]
     _, _, said = evening(world, SECOND, first)
     assert said[program.LACKING]["industry"] == [CHAIN]                                                  # its interval held for the first evening and ended with it
 
