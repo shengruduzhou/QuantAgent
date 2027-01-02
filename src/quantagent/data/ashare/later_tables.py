@@ -250,6 +250,10 @@ def known_stocks(master: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
     return master.assign(delisting_date=master["delisting_date"].mask(later), status=master["status"].mask(later, "listed"))
 
 
+#: where the listing day of a row of the master comes from, when no list had one
+FIRST_BAR = "first_bar"
+
+
 def without_a_day(master: pd.DataFrame) -> pd.Series:
     """Rows of stocks that had not been listed when the register was made: no listing day, or a placeholder from before the market opened. Two stocks that have left had been traded before that day in truth."""
     return ~(master["listing_date"] >= MARKET_OPENS) & master["delisting_date"].isna()
@@ -261,6 +265,7 @@ def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Se
     ``listed``: symbol, name, listing_date, source, read_at of the newest list. ``delisted``: day by stock, from the exchanges' registers.
     ``first_bar``: first session with a bar by stock; it dates a listing only where no list does. A code without either, which is an old number of
     a company or a stock to come, is no stock. A registered stock ``without_a_day`` is treated like one that is not registered at all, and by its registered name where no list has it.
+    A day that was taken from the first bar on an evening before gives way to that of the list as soon as it has one. Only one from before ``end``, which the rows that go on cannot hold, is named and not taken.
     """
     master = known_stocks(registered, to)
     days = pd.to_datetime(delisted).groupby(level=0).max()
@@ -272,7 +277,7 @@ def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Se
     dated = set(registered["symbol"]) - set(bare["symbol"])
     unlisted = bare[~bare["symbol"].isin(listed["symbol"])]
     listed = pd.concat([listed, unlisted[["symbol", "name", "source"]].assign(listing_date=pd.NaT, read_at=unlisted["available_at"].astype(str))], ignore_index=True) if len(unlisted) else listed
-    new, guessed, old, apart = [], [], [], []
+    new, guessed, old, others, changed_days = [], [], [], [], []
     for one in listed[~listed["symbol"].isin(dated)].itertuples():
         bar, day = first_bar.get(one.symbol, pd.NaT), one.listing_date
         if pd.isna(bar) or bar > to:                                                                             # no bar yet: nothing to hold
@@ -281,18 +286,25 @@ def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Se
             day = bar
             guessed.append(one.symbol)
         elif day != bar:
-            apart.append({"symbol": one.symbol, "listed": str(day.date()), "first bar": str(bar.date())})
+            others.append({"symbol": one.symbol, "listed": str(day.date()), "first bar": str(bar.date())})
         if day <= end:
             old.append(one.symbol)
             continue
-        new.append(new_stock(one.symbol, day, registered.columns, name=one.name, origin="tickflow_live", source=one.source, read=one.read_at) | (
+        new.append(new_stock(one.symbol, day, registered.columns, name=one.name, origin=FIRST_BAR if pd.isna(one.listing_date) else "tickflow_live", source=one.source, read=one.read_at) | (
             {"delisting_date": days[one.symbol], "status": "delisted"} if one.symbol in days.index else {}))
+    for one in listed[listed["symbol"].isin(registered.loc[registered["origin"].eq(FIRST_BAR), "symbol"]) & (listed["listing_date"] <= to)].itertuples():
+        at, day = master["symbol"].eq(one.symbol), one.listing_date
+        if day != (had := master.loc[at, "listing_date"].iloc[0]):
+            changed_days.append({"symbol": one.symbol, "first bar": str(had.date()), "the list": str(day.date()), "taken": bool(day > end)})
+        if day > end:
+            master.loc[at, ["listing_date", "available_at", "origin", "source", "source_timestamp"]] = [day, day, "tickflow_live", one.source, one.read_at]
     rows = [master[((master["listing_date"] > end) & (master["listing_date"] <= to) | (master["delisting_date"] > end)) & ~master["symbol"].isin([x["symbol"] for x in new])]]
     if new:
         rows.append(pd.DataFrame(new, columns=registered.columns).astype({c: registered[c].dtype for c in registered.columns if c not in ("bse_legacy_code", "current_st")}))
     out = pd.concat([r for r in rows if len(r)], ignore_index=True) if any(map(len, rows)) else registered.iloc[:0]
     unknown = sorted(set(first_bar.index[first_bar <= to]) - dated - set(out["symbol"]))
-    return out, {"listed on the day of their first bar": sorted(guessed), "listed before the end and not in the registered file": sorted(old), "bars without a stock": unknown, "the first bar on another session than the listing day of the list": sorted(apart, key=lambda x: x["symbol"])}
+    return out, {"listed on the day of their first bar": sorted(guessed), "listed before the end and not in the registered file": sorted(old), "bars without a stock": unknown, "the first bar on another session than the listing day of the list": sorted(others, key=lambda x: x["symbol"]),
+                 "a listing day from the first bar for which the list now has another": sorted(changed_days, key=lambda x: x["symbol"])}
 
 
 # -- an evening -------------------------------------------------------------------------------------------
@@ -774,5 +786,5 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
     return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
-__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "MARKET_OPENS", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "codes_in", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "FIRST_BAR", "KEYS", "KNOWN", "LATEST", "MARKET_OPENS", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "codes_in", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
            "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "off_by", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without", "without_a_day"]

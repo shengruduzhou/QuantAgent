@@ -1112,6 +1112,35 @@ def test_a_stock_with_a_placeholder_in_the_register_gets_its_listing_day_and_its
     assert rows(third, "master").loc[NEW, "listing_date"] == listed and rows(third, "panel").loc[NEW, ["ca_cash_per_share", "ca_basis"]].tolist() == [0.5, "corporate_action"] and said["the evening's program refuses"] is None
 
 
+def list_says(world, day) -> None:
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW), day)))
+
+
+NOW = "a listing day from the first bar for which the list now has another"
+
+
+@pytest.mark.parametrize("day, taken", [("2025-06-09", True), ("2025-06-05", True), ("2011-01-04", False)])
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_listing_day_from_the_first_bar_gives_way_to_that_of_the_list(world, registered, day, taken):
+    """The evening goes on whatever the list says, and its manifest names the change, once."""
+    if registered:
+        placeholder(world, NEW)
+    list_says(world, None)
+    _, first, _ = evening(world, FIRST, start(world))
+    _, second, said = evening(world, SECOND, first)
+    assert said["tables"]["master"]["listed on the day of their first bar"] == [NEW] and said["tables"]["master"][NOW] == [] and rows(second, "master").loc[NEW, "listing_date"] == SECOND
+    states = EVENINGS[THIRD] | {NEW: (9.0, 9.1, False)}
+    _, silent, said = evening(world, THIRD, second, name="still no day", states=states)
+    assert said["tables"]["master"]["listed on the day of their first bar"] == said["tables"]["master"][NOW] == [] and rows(silent, "master").loc[NEW, "listing_date"] == SECOND
+    list_says(world, day)
+    _, third, said = evening(world, THIRD, second, states=states)
+    row = rows(third, "master").loc[NEW]
+    assert said["tables"]["master"][NOW] == [{"symbol": NEW, "first bar": str(SECOND.date()), "the list": day, "taken": taken}]
+    assert row["listing_date"] == row["available_at"] == (D(day) if taken else SECOND) and said["tables"]["master"]["listed before the end and not in the registered file"] == []
+    assert list(pd.read_parquet(third / "master.parquet")["symbol"]).count(NEW) == 1
+
+
 def test_behind_an_older_folder_the_first_bar_counts_and_not_tonight(world):
     """A folder that an earlier version made has bars of the stock and no listing day."""
     placeholder(world, NEW)
@@ -2116,8 +2145,8 @@ def test_the_clock_of_a_question_is_that_of_china():
 
 def test_a_turnover_needs_two_sources_that_agree():
     good = {"volume": 1000.0, "low": 9.0, "high": 11.0, "amount_ref": 10000.0, "amount_min": 10000.0, "volume_ref": 1000.0, "volume_min": 1000.0}
-    table = pd.DataFrame([good, good | {"amount_min": 10020.0}, good | {"volume_ref": 1002.0}, good | {"volume_min": 990.0}, good | {"amount_ref": 12000.0, "amount_min": 12000.0}, good | {"amount_min": np.nan}])
-    assert program.same_turnover(table).tolist() == [True, False, False, False, False, False]
+    table = pd.DataFrame([good, good | {"amount_min": 10020.0}, good | {"volume_ref": 1002.0}, good | {"volume_min": 990.0}, good | {"amount_ref": 12000.0, "amount_min": 12000.0}, good | {"amount_min": np.nan}, good | {"amount_ref": 9109.1, "amount_min": 9100.0}])
+    assert program.same_turnover(table).tolist() == [True, False, False, False, False, False, True]                                    # exactly a thousandth, and more in binary
 
 
 def in_china_of(read: str, day: pd.Timestamp) -> str:

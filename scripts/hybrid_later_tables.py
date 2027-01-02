@@ -656,7 +656,7 @@ def base_turnovers(folder: Folder, to: pd.Timestamp) -> None:
 
 def same_turnover(table: pd.DataFrame) -> pd.Series:
     """Rows whose turnover may be taken from the second source: it, the minute bars and the bar say the same of the volume, the first two of the amount, and the average price is one of the day."""
-    near = [(table[a] / table[b] - 1).abs() <= 1e-3 for a, b in (("amount_ref", "amount_min"), ("volume_ref", "volume"), ("volume_min", "volume"))]
+    near = [later.off_by(table[a], table[b]) <= 1e-3 for a, b in (("amount_ref", "amount_min"), ("volume_ref", "volume"), ("volume_min", "volume"))]
     return near[0] & near[1] & near[2] & second_source.units_hold(table[["volume", "low", "high"]].assign(amount=table["amount_ref"]))
 
 

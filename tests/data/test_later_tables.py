@@ -100,7 +100,7 @@ def test_new_stocks_come_from_the_list_and_delistings_from_the_register():
     assert rows.loc["301609.SZ", "available_at"] == rows.loc["301609.SZ", "listing_date"] == D("2025-06-05") and pd.isna(rows.loc["301609.SZ", "total_shares"])
     assert rows.loc["920001.BJ", "listing_date"] == D("2025-06-06")
     assert unsure == {"listed on the day of their first bar": ["920001.BJ"], "listed before the end and not in the registered file": [], "bars without a stock": ["300999.SZ"],
-                      "the first bar on another session than the listing day of the list": []}
+                      "the first bar on another session than the listing day of the list": [], "a listing day from the first bar for which the list now has another": []}
     old = later.master_after(register(), listing(("000009.SZ", "old", D("1995-01-04"))), delisted, END, TO, pd.Series({"000009.SZ": TO}))
     assert old[1]["listed before the end and not in the registered file"] == ["000009.SZ"] and "000009.SZ" not in set(old[0]["symbol"])
 
@@ -119,7 +119,34 @@ def test_a_registered_stock_without_a_listing_day_is_as_good_as_a_new_one(regist
         row, = rows.itertuples()
         assert row.symbol == "301609.SZ" and row.listing_date == row.available_at == day and row.name == ("N" if in_the_list is None else "N of the list") and pd.isna(row.total_shares) and row.status == ("delisted" if len(delisted) else "listed")
         assert unsure == {"listed on the day of their first bar": ["301609.SZ"] * guessed, "listed before the end and not in the registered file": [], "bars without a stock": [],
-                          "the first bar on another session than the listing day of the list": [] if guessed else [{"symbol": "301609.SZ", "listed": "2025-06-05", "first bar": "2025-06-06"}]}
+                          "the first bar on another session than the listing day of the list": [] if guessed else [{"symbol": "301609.SZ", "listed": "2025-06-05", "first bar": "2025-06-06"}],
+                          "a listing day from the first bar for which the list now has another": []}
+
+
+EARLIER = D("2025-06-02")
+
+
+@pytest.mark.parametrize("in_the_list, day, named", [
+    (D("2025-06-03"), D("2025-06-03"), {"the list": "2025-06-03", "taken": True}), (D("2025-06-05"), D("2025-06-05"), {"the list": "2025-06-05", "taken": True}), (D("2011-01-04"), D("2025-06-04"), {"the list": "2011-01-04", "taken": False}),
+    (EARLIER, D("2025-06-04"), {"the list": str(EARLIER.date()), "taken": False}), (D("2025-06-04"), D("2025-06-04"), None), (pd.NaT, D("2025-06-04"), None), (TO + pd.Timedelta(days=3), D("2025-06-04"), None), (None, D("2025-06-04"), None)])
+@pytest.mark.parametrize("left", [False, True])
+def test_a_day_from_the_first_bar_gives_way_as_soon_as_the_list_has_one(in_the_list, day, named, left):
+    """A day that came from a list before stays, as does that of a registered stock."""
+    bar, gone = D("2025-06-04"), pd.Series({"301609.SZ": TO} if left else {}, dtype="datetime64[ns]")
+    before = later.master_after(register(source_timestamp="x"), listing(("301609.SZ", "N", pd.NaT), ("301610.SZ", "M", bar)), pd.Series(dtype="datetime64[ns]"), EARLIER, bar, pd.Series({"301609.SZ": bar, "301610.SZ": bar}))[0]
+    whole, moved = pd.concat([register(source_timestamp="x"), before], ignore_index=True), D("2025-06-05")
+    listed = listing(("301610.SZ", "M", moved), ("600001.SH", "A", moved), *([("301609.SZ", "N", in_the_list)] if in_the_list is not None else [])).assign(read_at="2025-06-06 09:00:00")
+    rows, unsure = later.master_after(whole, listed, gone, EARLIER, TO, pd.Series(dtype="datetime64[ns]"))
+    made = rows.set_index("symbol")
+    assert sorted(rows["symbol"]) == ["301609.SZ", "301610.SZ"] and made.loc["301610.SZ", "listing_date"] == bar
+    assert made.loc["301609.SZ", "listing_date"] == made.loc["301609.SZ", "available_at"] == day and made.loc["301609.SZ", "status"] == ("delisted" if left else "listed")
+    assert unsure["a listing day from the first bar for which the list now has another"] == ([{"symbol": "301609.SZ", "first bar": "2025-06-04"} | named] if named else [])
+    assert not unsure["listed before the end and not in the registered file"] and not unsure["listed on the day of their first bar"] and not unsure["bars without a stock"]
+    from_the_list = pd.notna(in_the_list) and EARLIER < in_the_list <= TO
+    assert made.loc["301609.SZ", ["origin", "source_timestamp"]].tolist() == (["tickflow_live", "2025-06-06 09:00:00"] if from_the_list else [later.FIRST_BAR, before.set_index("symbol").loc["301609.SZ", "source_timestamp"]])
+    assert rows.dtypes.to_dict() == before.dtypes.to_dict()
+    again = later.master_after(pd.concat([whole, rows], ignore_index=True).drop_duplicates("symbol", keep="last"), listed, gone, EARLIER, TO, pd.Series(dtype="datetime64[ns]"))
+    assert not from_the_list or again[1]["a listing day from the first bar for which the list now has another"] == []                     # named on the evening of the change
 
 
 def test_a_stock_without_a_listing_day_in_either_file_is_named():
