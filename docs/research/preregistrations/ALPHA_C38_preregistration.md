@@ -154,3 +154,16 @@
   （戊）重做之前先腾出连续的内存，并在第一分钟内看记录里的显卡名称；仍为空的，在计时开始以前停下，换一个新目录重来，这样的启动不算校准。
   （己）审计人的更换，原句：“2027-01-02 起，本轮的独立统计审计由一位新的审计人（语言模型）接任：原来两位看到了自动显示给他们的、不符合盲审条件的内容，随即停止，他们的报告都在此之前交出，仍然有效；新的审计人没有见过这段内容，也不知道任何一轮的裁决或结果。”原来两位的最后一份报告分别在 05:14:55 与 05:14:36 交出，那段内容在 08:10:52 与 08:16:22 才显示给他们。两人都没有就校准作出决定。
   （庚）上一条（己）的名单加上：本轮程序 `pin`、`check`、`run`、`twice` 的屏幕输出与记录，包括 `runtime/archives/audits/cycle33/last_round/rehearsal.log`。它们会印出伙伴的裁决；预演里的那个裁决是人造的，与任何一轮无关。
+- 2027-01-02，**重做的校准，以这一次为准**，§1–§10 与程序一字不改。照上面“校准须重做一次”的（丁）（戊）做。
+  （甲）检出 `460fbb61dbe4ad226ce089d811b935b18574142c`，新目录，从头做，08:29:39–09:46:04（日本时间）；标签是人造的，没有读真实标签。开始之前先腾出连续的内存；08:30:39 在计时开始以前看过，记录写着显卡 NVIDIA GeForce RTX 3090。24 个步骤的文件另存 sha256 的清单，其 sha256 为 `ded0366356d5bf8651339751ae1d0ba26a735e2ec438835ffa2adae309a47cae`。
+  （乙）计时：主模型一个成员 153.0 秒、6 遍，`no_minutes` 52.3 秒、9 遍；按全部重训的行数推算共 16.83 小时，不超过 24 小时，训练行用每个交易日，与前一次相同。
+  （丙）与前一次逐位比较：24 个步骤、195 个数，除秒数外没有一个不同。
+  （丁）对照 ① 通过：纯噪声 20 次，平均秩相关的 t = −0.85，界限 |t| ≤ 2.5。对照 ② 通过：种入的信号日均秩相关 0.060（第三年 0.059）；五个成员的平均得分与标签的 t = 36.54，与 `price_volume_corr` 的 t = 430.89，与 10:30–11:30 收益的 t = 22.81，界限都是 ≥ 3。
+  （戊）只作核对：全部小时值记为缺失，与 10:30–11:30 收益的秩相关留下 0.1014，减少 0.0343（t = 25.37）；27 个统计量记为缺失，与 `price_volume_corr` 的秩相关留下 0.1975，减少 0.6668（t = 102.52）。两处减少的 t 都不小于 3，没有需要查明的。
+  （己）结果文件收进登记用的检出，`configs/alpha_c38_calibration.json`，sha256 `f00f51fe7b2c898851e7543aa1e63920c94a872d4f6ee820227e563283f055ad`，提交 `b80c9d217df587da559b0945af59ed3445dab40d`。计时的条件从这里起照旧：不再量第三次。
+  （庚）计时文件 `runtime/state/alpha_c38_timings.jsonl` 的全部行照录，共 4 行，两次启动各一行开始、一行结果：
+    `{"at": "2027-01-02 06:48:04.396748", "what": "start", "basis": "afaaf6c89edec2fc7c95015cbfc697b3fc12d1da3fcc90b950fc46245a73cfe2", "out": "/home/shanhefu/QuantAgent/runtime/archives/audits/cycle33/last_round/calibrate"}`
+    `{"at": "2027-01-02 06:52:21.409065", "what": "result", "basis": "afaaf6c89edec2fc7c95015cbfc697b3fc12d1da3fcc90b950fc46245a73cfe2", "out": "/home/shanhefu/QuantAgent/runtime/archives/audits/cycle33/last_round/calibrate", "found": {"main": {"seconds": 155.1, "epochs": 6, "rows fitted": 932518, "rows checked": 360000, "scaling": 3.521283347159624, "scoring": 7.459035070613027, "cells scored": 1309284}, "no_minutes": {"seconds": 54.2, "epochs": 9, "rows fitted": 932518, "rows checked": 360000, "scaling": 0.2774388547986746, "scoring": 1.651096973568201, "cells scored": 1309284}}}`
+    `{"at": "2027-01-02 08:30:45.576603", "what": "start", "basis": "b887c7765d7a6a4a5fd180b4951e73b71ad0b1e4a03e9f335a1440e0e5bac633", "out": "/home/shanhefu/QuantAgent/runtime/archives/audits/cycle33/last_round/calibrate_2"}`
+    `{"at": "2027-01-02 08:34:47.652128", "what": "result", "basis": "b887c7765d7a6a4a5fd180b4951e73b71ad0b1e4a03e9f335a1440e0e5bac633", "out": "/home/shanhefu/QuantAgent/runtime/archives/audits/cycle33/last_round/calibrate_2", "found": {"main": {"seconds": 153.0, "epochs": 6, "rows fitted": 932518, "rows checked": 360000, "scaling": 2.531098272651434, "scoring": 7.436257932335138, "cells scored": 1309284}, "no_minutes": {"seconds": 52.3, "epochs": 9, "rows fitted": 932518, "rows checked": 360000, "scaling": 0.2730699274688959, "scoring": 1.6570626702159643, "cells scored": 1309284}}}`
+  （辛）审计人的原句，所说的（己）是上面“在本轮有裁决之前……也不得看”的那份名单：“（己）的一处偏离，如实写明：2027-01-02，接任的审计人应协调人的要求，为写 ALPHA_C37 §12 的补充（四）读过 ALPHA_F37 草案在裁决之前的文本；其中没有裁决，也没有写明它后来是否启用。此外没有看过（己）所列的任何东西。”
