@@ -840,3 +840,12 @@ test("a void evening says which list the next one takes for the one before, or t
   expect(await screen.findByText("2027-01-12 的名单已作废。", { exact: false })).toBeTruthy();
   expect(text()).not.toContain("不要使用");
 });
+
+test("every heading of the table stands over its own cells, the column ahead of the name too", async () => {
+  open();
+  await table();
+  const [head, row] = [...(await table()).querySelectorAll("tr")];
+  const under = Object.fromEntries([...head.children].map((cell, at) => [cell.textContent, row.children[at]?.textContent]));
+  expect(head.children.length).toBe(row.children.length);
+  expect(under).toEqual({ "名次": "1", "股票名称": "样本0600000.SH", "分数构成": "分数构成", "分数": "0.400", "行业": "电子", "市值档": "小", "岭回归": "前 1%", "LightGBM": "前 20%", "前馈网络": "前 70%", "GRU": "前 50%", "新进": "新进" });
+});
