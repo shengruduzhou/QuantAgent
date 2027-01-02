@@ -368,6 +368,14 @@ test("an older void evening asked for by its address is said to be void, beside 
   await table();
   expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单；最近一份名单是 2027-01-19 的。");
   expect(chooser().value).toBe("2027-01-05");
+  // asked for by its address, not an old list chosen by hand: the next list is still named
+  expect(text()).toContain("下一份名单按计划在 2027-01-19 晚上生成。");
+});
+
+test("of a void evening the command's state is not said beside the notice", () => {
+  const said = line(VOIDED, { state: "stopped", day: "2027-01-12", why: [WHY] });
+  expect(said).not.toContain("程序出错停了");
+  expect(said).not.toContain(WHY.zh);
 });
 
 test("while a list is current, choosing the newest in the chooser leads to the address without a day", async () => {
