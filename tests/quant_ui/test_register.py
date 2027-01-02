@@ -86,7 +86,7 @@ def test_an_answer_names_what_it_costs(real) -> None:
         assert len(chances) == 6 and all(text in sealed for text in (*chances, "草案", "扣除成本后"))
         assert "约 2029-07）各看一次" in roadmap and "最后一次查看约在 2029 年 7 月，在那之前每日流程和这些模型都不能改，13 项检验也要等到那时" in sealed
     if scheduled := effects.get(("evening-capture-schedule", "同意")):
-        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-01-04", "Claude"))
+        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-02-01", "Claude"))
     if corrected := effects.get(("second-source-repair", "同意")):
         assert "完整性检查" in corrected and "255 根日线没有这样的对照" in corrected
         assert "揭盲至少还缺分红数据和评估程序；揭盲之前还要再重算一遍全部分数，重新回放第四个候选策略" in corrected  # ROADMAP P0-4
