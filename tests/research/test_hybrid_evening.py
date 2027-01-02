@@ -55,7 +55,7 @@ def day(made, tmp_path_factory):
     at = store.windows[2019].test[0] + 60
     path = world.values(store, at, tmp_path_factory.mktemp("day") / "library.parquet")
     given = evening.day_of(world.fields(store, at), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(made[3] / "kept", "cpu").wanted)
-    return at, given | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}, path
+    return at, given, path
 
 
 # -- keep --------------------------------------------------------------------------------------------------
@@ -164,7 +164,7 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
         t = world.tables(store, at)
         for name in some:
             t.values[inputs.COMPANY][name][there, -1] = np.nan
-        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted) | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
+        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
 
     torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
     assert torn["torn"][names.index(flag["name"])].sum() == 3 == torn["torn"].sum() and not whole["torn"].any()
@@ -180,7 +180,7 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
     seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
-    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), [], [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
+    assert (seen.universe, seen.minutes, seen.unread) == (there.sum(), [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
     for name in ("bp", "loans", "twap_to_close", "loans_net_20"):
         if name in columns.place:

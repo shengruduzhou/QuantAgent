@@ -104,8 +104,15 @@ EVENT_SESSIONS = 60                             # the second supplement, point (
 EX_DAYS = "ex_days"
 #: no stock of the three exchanges was listed earlier; the master has 1970-01-01 for a stock that had not been listed when it was made
 MARKET_OPENS = pd.Timestamp("1990-12-19")
-#: rule (6) of the supplement, here for every session after the study that stands in the tables: the share of the stocks that should have a bar and may have none. The evening's own session is judged by rule 3 as well
-MAY_LACK = 0.01
+#: point (2) of the fourth supplement: an exchange with fewer stocks under risk warning on a session has not told them, and those of that session are unknown; an unknown stretch of up to so many sessions is
+#: filled when the known days on both sides of it agree
+FEWEST_WARNED, FILLED = 10, 20
+EXCHANGES = ("SH", "SZ")
+#: what the panel says of a state, and why a stock may not be bought; anything else is no state that this program knows
+TRUE, FALSE, UNKNOWN, NOT_TRADED = "TRUE", "FALSE", "UNKNOWN", "NOT_TRADED"
+WARNING_UNKNOWN = "st_unknown"
+#: why a stock counts among those of which something is not known on a session, in the order in which the first counts: no daily bar, or no turnover, and no record of a halt; its risk warning; whether it stands at a price limit
+BAR, WARNING, LIMIT = "bar", "risk warning", "price limit"
 #: the exchanges that had a row on every one of the study's 1,616 days (second supplement, point (1)): without one the session was not published, and must be named as missing
 ALWAYS = {"unusual": ("SH", "SZ"), "block_trades": ("SZ",), "institutions": ("SZ",)}
 #: after more than a quarter these tables have a later row: every listed company reports in it
@@ -245,13 +252,52 @@ class Raw:
         when = TABLES[name].when
         return _joined([pd.read_parquet(self.path(name), columns=columns, filters=[(when, "<=", self.until(day))]), *self.later(name, day, columns)])
 
-    def panel(self, first: str, last: pd.Timestamp, columns: Sequence[str]) -> pd.DataFrame:
-        """The rows of the certified panels from ``first`` to ``last``, by the registered reader, which refuses the quarantined windows, and behind them those of the panel that goes on."""
+    def panel(self, first: str, last: pd.Timestamp, columns: Sequence[str], day: pd.Timestamp | None = None) -> pd.DataFrame:
+        """The rows of the certified panels from ``first`` to ``last``, by the registered reader, which refuses the quarantined windows, and behind them those of the panel that goes on, with the risk warnings
+        that were filled from both sides by ``day``, the evening (``last`` unless it is named). Every reader of an evening goes through here, so none sees another state than the next."""
         may_read(last, self.decision)
         parts = [fields.panel_rows(self.data, first, str(min(last, self.end).date()), list(columns))] if pd.Timestamp(first) <= self.end else []
         for rows in self.later("panel", last, columns):
-            parts.append(rows[rows["symbol"].str.fullmatch(fields.A_SHARE) & (rows["trade_date"] >= first)])
+            rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE) & (rows["trade_date"] >= first)]
+            if asked := [c for c in ("is_st", "buy_excluded") if c in columns]:
+                new = self.warnings(last if day is None else day).changed
+                at = pd.MultiIndex.from_frame(new[["symbol", "trade_date"]]).get_indexer(pd.MultiIndex.from_frame(rows[["symbol", "trade_date"]]))
+                rows = rows.assign(**{c: np.where(at >= 0, new[c].to_numpy()[at], rows[c]).astype(bool) for c in asked}) if len(new) else rows
+            parts.append(rows)
         return _joined(parts)
+
+    @cached_property
+    def _warnings(self) -> dict[pd.Timestamp, Warnings]:
+        return {}
+
+    def warnings(self, day: pd.Timestamp) -> Warnings:
+        """Point (2) of the fourth supplement, for the sessions after the study, from what stands in the tables up to ``day``."""
+        if day not in self._warnings:
+            self._warnings[day] = _warnings_of(self, day)
+        return self._warnings[day]
+
+    def states(self, day: pd.Timestamp) -> dict:
+        """Of whom something that the rules ask for is not known: no daily bar or turnover and no record of a halt, no word on the risk warning, none on the price limit. ``of the day``: the stocks by what is not known, each once, and ``listed``, how many stocks are;
+        ``before``: stock, what, first and last session of each stretch on the sessions between the study and the day; ``by session``: of those sessions that have such stocks, how many of how many listed ones;
+        ``few warned``: exchange, session and number of stocks under risk warning where it is too small to be all; ``filled``: stock, state, first and last session of the risk warnings that were filled from both sides."""
+        sessions = self.sessions[(self.sessions > self.end) & (self.sessions <= day)] if day > self.end else pd.DatetimeIndex([day])
+        lost, should = self.lacking(sessions)
+        code = np.where(lost, 1, 0)                                                                                  # 1: BAR, 2: WARNING, 3: LIMIT; a smaller one counts first
+        if day > self.end:
+            rows = _unknown(self, day)
+            at = sessions.get_indexer(rows["trade_date"]), lost.columns.get_indexer(rows["symbol"])
+            inside = (at[0] >= 0) & (at[1] >= 0)
+            listed = _listed(self.pool, sessions)
+            for number, name in ((3, LIMIT), (2, WARNING), (1, BAR)):
+                here = inside & rows[name].to_numpy()
+                code[at[0][here], at[1][here]] = number
+            code = np.where(listed, code, 0)
+        kinds, before = dict(enumerate((BAR, WARNING, LIMIT), 1)), code[:-1] if day > self.end else code[:0]
+        number = (before > 0).sum(1)
+        said = self.warnings(day) if day > self.end else None
+        return {"of the day": {name: lost.columns[code[-1] == n].tolist() for n, name in kinds.items()}, "listed": int(should.iloc[-1]), "before": _stretches(before, sessions, lost.columns, kinds),
+                "by session": {str(sessions[n].date()): [int(number[n]), int(should.iloc[n])] for n in np.flatnonzero(number)},
+                "few warned": [[name, str(d.date()), n] for name, d, n in said.few] if said else [], "filled": [list(x) for x in said.filled] if said else []}
 
     def splits(self, day: pd.Timestamp) -> pd.DataFrame:
         """The ex-days with bonus or converted shares; the registered reader has those of the panels up to the end of the study."""
@@ -286,8 +332,7 @@ class Raw:
 
     def lacking(self, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.Series]:
         """Sessions x stocks: who is listed, not delisted, and has no row in the panel, whatever other sessions have; and how many should have one. A stock that is halted has a row, which says so."""
-        pool, days = self.pool, sessions.to_numpy()[:, None]
-        should = (pool["listing_date"].to_numpy()[None] <= days) & ~(pool["delisting_date"].to_numpy()[None] <= days)
+        pool, should = self.pool, _listed(self.pool, sessions)
         rows = self.panel(str(sessions[0].date()), sessions[-1], ["symbol", "trade_date"])
         there = np.zeros(should.shape, dtype=bool)
         row, column = sessions.get_indexer(rows["trade_date"]), pool.index.get_indexer(rows["symbol"])
@@ -351,6 +396,83 @@ class Raw:
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
         """Of each event table the sessions for which its source has not answered, or had not published them: there no row means nothing, and a row is not all of them."""
         return {name: np.asarray((sessions > self.end) & ((sessions > self.answers_for(name)) | sessions.isin(self.more[name].missing))) for name in EVENT_FIELDS if name in self.more}
+
+
+# -- what is not known of a stock ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Warnings:
+    """``rows``: symbol, trade_date and ``now``, the risk warning that counts, of every row after the study; ``changed``: the rows whose is_st or buy_excluded is another one for it, with both;
+    ``few``: exchange, session, number; ``filled``: symbol, state, first and last session."""
+    rows: pd.DataFrame
+    changed: pd.DataFrame
+    few: tuple[tuple[str, pd.Timestamp, int], ...]
+    filled: tuple[tuple[str, str, str, str], ...]
+
+
+def _listed(pool: pd.DataFrame, sessions: pd.DatetimeIndex) -> np.ndarray:
+    """Sessions x stocks: who is listed and not delisted."""
+    days = sessions.to_numpy()[:, None]
+    return (pool["listing_date"].to_numpy()[None] <= days) & ~(pool["delisting_date"].to_numpy()[None] <= days)
+
+
+def _stretches(code: np.ndarray, sessions: pd.DatetimeIndex, symbols: pd.Index, kinds: Mapping[int, str]) -> list[list[str]]:
+    """Stock, what, first and last session of each stretch of one number that is not 0. ``code``: sessions x stocks."""
+    out, padded = [], np.pad(code, ((1, 1), (0, 0)))
+    begins, ends = ((padded[1:-1] != padded[:-2]) & (code > 0)), ((padded[1:-1] != padded[2:]) & (code > 0))
+    for stock, (first, last) in zip(np.nonzero(begins.T)[0], zip(np.nonzero(begins.T)[1], np.nonzero(ends.T)[1])):
+        out.append([symbols[stock], kinds[code[first, stock]], str(sessions[first].date()), str(sessions[last].date())])
+    return out
+
+
+def _warnings_of(raw: Raw, day: pd.Timestamp) -> Warnings:
+    """First an exchange that names fewer than ``FEWEST_WARNED`` stocks on a session has not told its risk warnings of that session. Then a stretch of unknown sessions is filled when the nearest known ones before and after it
+    say the same and it is not longer than ``FILLED``; the one before may be of the study, the one after the evening itself. A stock that is not settled stays one that cannot be bought."""
+    columns = ["symbol", "trade_date", "st_status", "is_st", "buy_excluded", "buy_excluded_reason", "delisting_writeoff"]
+    back = raw.sessions[raw.sessions <= raw.end][-FILLED - 1:]
+    old = pd.read_parquet(raw.path("panel"), columns=["symbol", "trade_date", "st_status", "delisting_writeoff"], filters=[("trade_date", ">=", back[0]), ("trade_date", "<=", raw.end)])
+    rows = _joined(raw.later("panel", day, columns))
+    rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE) & ~rows["delisting_writeoff"].fillna(False).astype(bool)].reset_index(drop=True)
+    sessions = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)]
+    warned = rows["st_status"].eq(TRUE).groupby([rows["trade_date"], rows["symbol"].str[-2:]]).sum().unstack(fill_value=0).reindex(index=sessions, columns=list(EXCHANGES), fill_value=0)
+    few = tuple((name, d, int(warned.at[d, name])) for d in sessions for name in EXCHANGES if warned.at[d, name] < FEWEST_WARNED)
+    untold = pd.MultiIndex.from_frame(pd.DataFrame({"trade_date": rows["trade_date"], "of": rows["symbol"].str[-2:]})).isin([(d, name) for name, d, _ in few])
+    both = pd.concat([old.loc[~old["delisting_writeoff"].fillna(False).astype(bool), ["symbol", "trade_date", "st_status"]].assign(own=-1),
+                      rows[["symbol", "trade_date"]].assign(st_status=rows["st_status"].mask(untold, UNKNOWN), own=np.arange(len(rows)))]).sort_values(["symbol", "trade_date"], ignore_index=True)
+    known = both["st_status"].isin([TRUE, FALSE])
+    at = pd.Series(raw.sessions.get_indexer(both["trade_date"]).astype(float))
+    state, place = (x.where(known).groupby(both["symbol"]) for x in (both["st_status"], at))
+    before = state.ffill()
+    fill = ~known & before.notna() & before.eq(state.bfill()) & (place.bfill() - place.ffill() - 1 <= FILLED)
+    mine = both.assign(now=both["st_status"].mask(fill, before), fill=fill)[both["own"] >= 0].set_index("own").sort_index()
+    rows["now"] = mine["now"].to_numpy()
+    unsettled = pd.read_parquet(raw.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated"]).query("treated == @UNRESOLVED").groupby("symbol")["ex_date"].min() if EX_DAYS in raw.more else pd.Series(dtype="datetime64[ns]")
+    other = rows["buy_excluded"].fillna(True).astype(bool) & rows["buy_excluded_reason"].ne(WARNING_UNKNOWN) | (rows["symbol"].map(unsettled) <= rows["trade_date"])
+    new = pd.DataFrame({"symbol": rows["symbol"], "trade_date": rows["trade_date"], "is_st": rows["now"].eq(TRUE), "buy_excluded": other | rows["now"].eq(UNKNOWN)})
+    changed = (rows["now"] != rows["st_status"]).to_numpy()
+    return Warnings(rows[["symbol", "trade_date", "now"]], new[changed].reset_index(drop=True), few, _filled(mine.loc[mine["fill"], ["symbol", "trade_date", "now"]], raw.sessions))
+
+
+def _filled(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[tuple[str, str, str, str], ...]:
+    """Stock, state, first and last session of each stretch. ``rows``: symbol, trade_date, now."""
+    rows = rows.sort_values(["symbol", "trade_date"])
+    at = pd.Series(sessions.get_indexer(rows["trade_date"]), index=rows.index)
+    new = rows["symbol"].ne(rows["symbol"].shift()) | rows["now"].ne(rows["now"].shift()) | at.diff().ne(1)
+    return tuple((one["symbol"].iloc[0], one["now"].iloc[0], str(one["trade_date"].iloc[0].date()), str(one["trade_date"].iloc[-1].date())) for _, one in rows.groupby(new.cumsum()))
+
+
+def _unknown(raw: Raw, day: pd.Timestamp) -> pd.DataFrame:
+    """Every row of the panel after the study up to ``day``, with what is not known of it: a traded stock without a raw bar or a turnover lacks its bar, like one that did not trade and has no record of a halt."""
+    columns = ["symbol", "trade_date", "volume", "suspension_status", "limit_up_status", "limit_down_status", "delisting_writeoff"]
+    rows = _joined(raw.later("panel", day, columns))
+    rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE) & ~rows["delisting_writeoff"].fillna(False).astype(bool)]
+    rows = rows.merge(raw.warnings(day).rows, how="left", on=["symbol", "trade_date"], validate="one_to_one")
+    bars = pd.concat([NO_ROWS.assign(amount=pd.Series(dtype=float)), *raw.later("bars", day, ["symbol", "trade_date", "amount"])], ignore_index=True)
+    measured = pd.concat([NO_ROWS, *raw.later("measured_turnover", day, ["symbol", "trade_date"])], ignore_index=True)
+    rows = rows.merge(bars, how="left", on=["symbol", "trade_date"], indicator="its bar").merge(measured.drop_duplicates(), how="left", on=["symbol", "trade_date"], indicator="its turnover")
+    bare = rows["volume"].gt(0) & (rows["its bar"].eq("left_only") | rows["amount"].isna() & rows["its turnover"].eq("left_only"))
+    return pd.DataFrame({"symbol": rows["symbol"], "trade_date": rows["trade_date"], BAR: bare | rows["suspension_status"].eq(UNKNOWN), WARNING: rows["now"].eq(UNKNOWN),
+                         LIMIT: rows["limit_up_status"].eq(UNKNOWN) | rows["limit_down_status"].eq(UNKNOWN)})
 
 
 # -- is everything there that a day after the end needs ----------------------------------------------------
@@ -457,27 +579,9 @@ def _unsettled(raw: Raw, day: pd.Timestamp) -> list[str]:
 
 
 def _holes(raw: Raw, day: pd.Timestamp) -> list[str]:
-    """Sessions after the study on which too many stocks lack what they should have: a row in the panel; a raw bar where the panel has a trade; the turnover of a trade whose bar has none. And event tables
-    without a row of an exchange that always has some, on a session that is not named as missing."""
-    wanted, out = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)], []
-
-    def told(name: str, lost: pd.Series, of: pd.Series, what: str) -> None:
-        share = (lost / of.clip(lower=1)).fillna(0)
-        if len(bad := share[share > MAY_LACK]):
-            out.append(f"{name}: {len(bad)} sessions on which more than {100 * MAY_LACK:g}% of the stocks {what}, the worst {bad.idxmax().date()} with {100 * bad.max():.1f}%")
-
-    lost, should = raw.lacking(wanted)
-    told("panel", lost.sum(axis=1), should, "that should have a row have none")
-    traded = pd.concat(raw.later("panel", day, ["symbol", "trade_date", "volume"]), ignore_index=True).query("volume > 0")
-    traded = traded[traded["symbol"].str.fullmatch(fields.A_SHARE)]
-    bars = pd.concat(raw.later("bars", day, ["symbol", "trade_date", "amount"]), ignore_index=True)
-    both = traded.merge(bars, how="left", on=["symbol", "trade_date"], indicator="bar")
-    number = both.groupby("trade_date").size()
-    told("bars", both["bar"].eq("left_only").groupby(both["trade_date"]).sum(), number, "that traded have no raw bar")
-    bare = both[both["bar"].eq("both") & both["amount"].isna()]
-    measured = pd.concat([NO_ROWS, *raw.later("measured_turnover", day, ["symbol", "trade_date"])], ignore_index=True)
-    bare = bare.drop(columns="bar").merge(measured, how="left", on=["symbol", "trade_date"], indicator="turnover")
-    told("measured_turnover", bare["turnover"].eq("left_only").groupby(bare["trade_date"]).sum().reindex(number.index, fill_value=0), number, "that traded have no turnover in either table")
+    """Event tables without a row of an exchange that always has some, on a session that is not named as missing; and tables that have said nothing for too long. Which stocks lack a bar or a state is counted in
+    ``Raw.states``, and the rules say how many may."""
+    out = []
     recent = raw.sessions[raw.sessions <= day][-EVENT_SESSIONS:]
     for name, exchanges in ALWAYS.items():
         answered = recent[(recent > raw.end) & (recent <= raw.answers_for(name)) & ~recent.isin(raw.more[name].missing)]

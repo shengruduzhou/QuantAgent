@@ -35,7 +35,7 @@ from tests.research import test_hybrid_evening_more as later  # noqa: E402
 company_world, measure_files, measure_world, measures_built = companies.world, measures.files, measures.world, measures.built
 keep_json, hash_file = program.first.keep_json, program.hash_file
 NOBODY = {"decision": None}
-NOBODY_LACKS = {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
+NOBODY_LACKS = {"of the day": {}, "listed": 90, "before": [], "by session": {}, "few warned": [], "filled": []}
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +85,7 @@ def test_the_company_figures_of_a_day_are_those_of_the_table(world_of_companies,
     when, script = pd.Timestamp(day), program.company
     monkeypatch.setattr(script, "accounts", lambda data: {"reports": reports, "readings": readings, "shares": shares, "splits": companies._splits(panel), "per_share_from": program.ci.SPLITS_KNOWN})
     raw = SimpleNamespace(data=None, end=program.tables.END, splits=lambda d: companies._splits(panel), later=lambda *a: [], shares=lambda d: shares[shares["available_at"] <= d + program.cuts.DECISION], membership=member, listed=listed, sessions=companies.CALENDAR,
-                          panel=lambda a, b, columns: panel.loc[panel["trade_date"].between(a, b), columns])
+                          panel=lambda a, b, columns, day: panel.loc[panel["trade_date"].between(a, b), columns])
     found = program.company_part(raw, when).set_index("symbol")
     at = daily.prices.sessions.get_loc(when)
     for name in program.ci.ITEMS:
@@ -191,7 +191,7 @@ def test_other_pins_than_those_of_the_study_are_refused(either_form):
 def evening_of(study, monkeypatch):
     """A day of the small study as its builders would leave it, and what the commands read beside it. The year's model is not fitted: the columns come from the study."""
     s = study
-    s.without_a_bar = program.evening.without_a_bar
+    s.states = program.tables.Raw.states
     store = s.store = model.Plain(s.first / "store", s.study / "store")
     whole, at = world.sources(store), store.windows[2019].test[0] + 60
     day, work, table = store.sessions[at], s.tmp / "day.unfinished", world.tables(store, at)
@@ -212,7 +212,7 @@ def evening_of(study, monkeypatch):
     store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
     for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
-                                (program.evening, "without_a_bar", lambda raw, d: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
+                                (program.tables.Raw, "states", lambda raw, d: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
     s.reference = s.tmp / "reference.json"
     some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
@@ -1068,7 +1068,8 @@ def after(list_of, monkeypatch):
     monkeypatch.setattr(program, "DAILY", s.tmp / "daily.parquet")
     shutil.copyfile(whole.calendar, program.DAILY)
     monkeypatch.setattr(program.evening, "Raw", lambda *a: program.tables.Raw(*a, end=s.days[10]))
-    monkeypatch.setattr(program.evening, "without_a_bar", s.without_a_bar)
+    monkeypatch.setattr(program.tables.Raw, "states", s.states)
+    monkeypatch.setattr(program.tables, "FEWEST_WARNED", 0)
     keep_json(program.DECISION, later.AGREED)
     builders = {name: (None, lambda raw, name=name: {"raw": name}, names) for name, names in (("library", ("panel",)), ("company", ("shares",)), ("published", ("dividends",)))}
     monkeypatch.setattr(program, "PARTS", builders)
@@ -1112,6 +1113,17 @@ def test_a_whole_run_when_every_table_that_may_has_nothing_new(after):
     assert said["day"] == said["newest session of the later tables"] == s.day and "measured_turnover" in later.MAY_BE_EMPTY and not any(name.startswith("later measured_turnover") for name in said["inputs"])
 
 
+def test_an_evening_of_which_no_state_is_known_is_refused_before_anything_is_computed(after):
+    """30 December 2026: the exchanges' registers were not there, and every stock's risk warning was unknown."""
+    s, more = after, json.loads(json.dumps(after.more))
+    _panel(s, more, lambda f: f.assign(st_status=f["st_status"].mask(f["trade_date"].eq(pd.Timestamp(s.day)), "UNKNOWN")))
+    s.prepare(s.day, more)
+    with pytest.raises(SystemExit) as ended:
+        s.inputs()
+    assert ended.value.code == 4 and "of not one stock the tables hold" in str(ended.value) and not s.evening.exists()
+    assert "of not one stock" in program.lists.Book(s.book).tries(pd.Timestamp(s.day))[-1]["metrics"]["why"]
+
+
 def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     """A source that is behind, missing sessions, ex-days of all four kinds and readings that are some days old: each has its place in the manifest, and from there in the answer."""
     s, more, days, names = after, json.loads(json.dumps(after.more)), after.days, later.NAMES
@@ -1138,8 +1150,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     assert said["share numbers that still differ"] == ["600002.SH"] and said["sizes of ex-days that are disputed"] == [[names[1], str(days[16].date()), 1.25, 1.24]]
     assert panel in said["inputs"].values() and hash_file(program.DAILY) in said["inputs"].values() and said["parts"]["library"]["inputs"]["raw"] == "library" and panel in said["parts"]["library"]["inputs"].values()
     assert program.OURS not in {p.name for p in s.evening.iterdir()}
-    with np.load(s.evening / "inputs.npz") as day:
-        assert day["absent"].tolist() == day["absent_before"].tolist() == []
+    assert said["states that are not known"] == {"of the day": {"bar": [], "risk warning": [], "price limit": []}, "listed": 6, "before": [], "by session": {}, "few warned": [], "filled": []}
     capsys.readouterr()
     with pytest.raises(SystemExit) as ended:                                     # one stock of ninety is more than 1%
         program.main(["ask", "--inputs", str(s.evening), "--rehearse", "--say", str(s.tmp / "say.json")])

@@ -16,6 +16,14 @@ from quantagent.factors.fields import DECISION, PANELS
 from quantagent.research.hybrid_evening_tables import EVENT_FIELDS, EX_COLUMNS, EX_DAYS, TABLES, Raw, moments
 
 
+def stated(panel: pd.DataFrame) -> pd.DataFrame:
+    """A made-up panel that has only the flags, with what the panel says of each state beside them."""
+    said = {"is_st": "st_status", "is_limit_up": "limit_up_status", "is_limit_down": "limit_down_status"}
+    flags = {c: panel.get(c, pd.Series(False, index=panel.index)).astype(bool) for c in (*said, "is_suspended", "delisting_writeoff", "buy_excluded")}
+    words = {word: np.where(flags[c], "TRUE", "FALSE") for c, word in said.items()} | {"suspension_status": np.where(flags["is_suspended"], "TRUE", "FALSE"), "buy_excluded_reason": np.where(flags["buy_excluded"], "delisting_period", "")}
+    return panel.assign(**{c: x for c, x in {**flags, **words}.items() if c not in panel})
+
+
 def _new(path: Path, out: Path) -> Path:
     """A file that is not there yet, in a folder that is really below ``out``: nothing may be written through a link into the tables that are being cut."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +53,8 @@ def cut(whole: Raw, out: Path, end: pd.Timestamp, last: pd.Timestamp, names: tup
     later, until = end + DECISION, last + DECISION
     for name in names:
         when, place, source = TABLES[name].when, first / TABLES[name].file, whole.path(name)
+        if name == "panel" and "st_status" not in pq.read_schema(source).names:
+            stated(pd.read_parquet(source)).to_parquet(source := _new(out / "stated.parquet", out), index=False)
         schema = pq.read_schema(source)
 
         def times(batch, when=when):

@@ -171,13 +171,6 @@ def minutes_there(known: Fields) -> np.ndarray:
     return np.logical_and.reduce(out) & traded.any(0)
 
 
-def without_a_bar(raw: Raw, day: pd.Timestamp) -> dict[str, np.ndarray]:
-    """Rule (6): who should have a daily bar on the day and has none, whatever the session before had; and who lacked one on the sessions before that the columns over five days look at, with the day."""
-    sessions = raw.sessions[raw.sessions <= day][-rules.MINUTE_SESSIONS:]
-    lost, _ = raw.lacking(sessions)
-    return {"absent": np.array(lost.columns[lost.loc[day]], dtype=str), "absent_before": np.array([f"{symbol} ({d.date()})" for d in sessions[:-1] for symbol in lost.columns[lost.loc[d]]], dtype=str)}
-
-
 def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
     """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session."""
     at = len(store.sessions) - 1
@@ -226,7 +219,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **ab
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), day["absent"].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, absent_before=day["absent_before"].tolist(), **about_the_sources)
+    return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

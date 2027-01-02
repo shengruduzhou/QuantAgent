@@ -11,7 +11,7 @@ from quantagent.research import hybrid_evening_rules as rules
 
 DAY = pd.Timestamp("2027-03-31")
 LOWEST = {"bp": 0.97, "sue": 0.40, "loans": 0.99}
-GOOD = rules.Seen(DAY, 5000, [], {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
+GOOD = rules.Seen(DAY, 5000, {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
 
 
 def _say(**other) -> rules.Answer:
@@ -29,9 +29,33 @@ def test_a_column_must_be_below_both_limits_to_stop_the_evening(coverage, score)
     assert found.score == score and (score or "columns have a value for too few stocks" in found.against[0].en)
 
 
-def test_bars_that_were_lacking_on_the_sessions_before_are_named():
-    found = _say(absent_before=["600000.SH (2027-01-05)", "600001.SH (2027-01-06)"])
-    assert found.score and not found.marks and "600000.SH (2027-01-05)、600001.SH (2027-01-06)" in found.told[0].zh and "2 daily bars" in found.told[0].en
+def _before(n, of=5100, day="2027-01-05"):
+    return {"before": [[f"s{k}", "bar", day, day] for k in range(n)], "by session": {day: [n, of]}}
+
+
+@pytest.mark.parametrize(("lacking", "score"), [(153, True), (154, False)])
+def test_on_an_earlier_session_three_stocks_in_a_hundred_may_lack_a_bar_or_a_state(lacking, score):
+    """Point (2) of the fourth supplement: 3% of the 5,100 stocks listed on that session are 153, and up to them every one is named."""
+    found = _say(states=_before(lacking))
+    (one,) = found.told or found.against
+    assert found.score == score == bool(found.told) and not found.marks and "2027-01-05" in one.zh and "2027-01-05" in one.en
+    assert all((f"s{k} (2027-01-05)" in text) == score for k in range(lacking) for text in vars(one).values()) and (score or "154 只，占 3.02%；补齐以前不打分" in one.zh and "No score until they are filled" in one.en)
+
+
+def test_one_session_too_many_is_enough_and_the_worst_is_named():
+    found = _say(states={"before": [], "by session": {"2027-01-05": [300, 5000], "2027-01-06": [400, 5000], "2027-01-07": [5, 5000]}})
+    assert not found.score and "2 个交易日" in found.against[0].zh and "最多的是 2027-01-06，400 只，占 8.00%" in found.against[0].zh and "On 2 sessions" in found.against[0].en
+
+
+def test_who_lacked_something_before_is_named_by_stock_with_its_days():
+    rows = [["600000.SH", "bar", "2027-01-05", "2027-01-07"], ["600000.SH", "bar", "2027-01-11", "2027-01-11"], ["600001.SH", "price limit", "2027-01-06", "2027-01-06"]]
+    (one,) = _say(states={"before": rows, "by session": {"2027-01-06": [2, 5000]}}).told
+    assert "600000.SH (2027-01-05–2027-01-07 2027-01-11)" in one.zh and "不知道是否涨跌停的：600001.SH (2027-01-06)" in one.zh and "共 2 只" in one.zh and "2 stocks" in one.en and "price-limit state: 600001.SH" in one.en
+
+
+def test_an_exchange_that_told_nothing_and_what_was_filled_are_named():
+    found = _say(states={"few warned": [["SH", "2026-12-29", 0]], "filled": [["a", "TRUE", "2026-12-29", "2026-12-30"], ["a", "FALSE", "2027-01-05", "2027-01-05"], ["b", "FALSE", "2026-12-30", "2026-12-30"]]})
+    assert found.score and "沪市 2026-12-29（0）" in found.told[0].zh and "Shanghai 2026-12-29 (0)" in found.told[0].en and "2 只股票，2026-12-29 至 2027-01-05" in found.told[1].zh and "2 stocks" in found.told[1].en
 
 
 @pytest.mark.parametrize(("each", "flags", "score"), [(50, 1, True), (17, 3, False), (16, 3, True)])
@@ -74,10 +98,12 @@ def test_a_column_that_nobody_has_measured_is_an_error():
 
 
 @pytest.mark.parametrize(("absent", "score"), [(50, True), (51, False)])
-def test_daily_bars_may_lack_for_one_stock_in_a_hundred(absent, score):
-    found = _say(absent=[f"s{n}" for n in range(absent)])
+def test_bars_and_states_of_the_day_may_lack_for_one_stock_in_a_hundred(absent, score):
+    """All that is not known of the day counts together, and up to the limit every stock is named."""
+    found = _say(states={"of the day": {"bar": [f"s{n}" for n in range(30)], "risk warning": [f"s{n}" for n in range(30, absent)], "price limit": []}})
     (one,) = found.told or found.against
-    assert found.score == score and bool(found.told) == score and not found.marks and str(absent) in one.zh and all(f"s{absent - 1}" in text for text in (one.zh, one.en))
+    assert found.score == score and bool(found.told) == score and not found.marks and f"有 {absent} 只" in one.zh and one.en.startswith(f"{absent} stocks")
+    assert all((f"s{absent - 1}" in text) == score and "s31" in text for text in (one.zh, one.en)) and "30 without a daily bar" in one.en and "涨跌停" not in one.zh
 
 
 @pytest.mark.parametrize(("minutes", "score", "marks"), [([True] * 5, True, 0), ([False, True, True, True, True], True, 1), ([True, True, True, False, True], True, 1), ([False, True, False, True, True], False, 0), ([True] * 4 + [False], False, 0)])
@@ -153,7 +179,7 @@ def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():
 
 
 def test_every_reason_is_told_at_once_and_in_both_languages():
-    found = _say(absent=["s"] * 100, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": ["s"] * 70}, unread={"reports": 600, "holder_counts": 90})
+    found = _say(states={"of the day": {"bar": ["s"] * 100}}, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": ["s"] * 70}, unread={"reports": 600, "holder_counts": 90})
     assert len(found.against) == 5 and len(found.marks) == 1 and not found.score
     for one in (*found.against, *found.marks):
         assert any("一" <= c <= "鿿" for c in one.zh) and not any("一" <= c <= "鿿" for c in one.en)
