@@ -4,12 +4,12 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { EveningList, ModelResult } from "../../api/types";
 import { FactorCenterPage } from "../../pages/FactorCenterPage";
-import { CONTRIBUTIONS, evening, keptStock, NOTHING, pair, RESULT, stock } from "../../test/evening";
+import { CONTRIBUTIONS, evening, keptStock, NOTHING, pair, RESULT, ROUNDED, stock } from "../../test/evening";
 import { REGISTER } from "../../test/register";
 import { HybridLine } from "../dashboard/HybridLine";
 import { topShare } from "./EveningList";
 import { eveningLine } from "./eveningState";
-import { FOR_ALL, MODEL_AGE, ON_PARTS, topSentence } from "./ruleFour";
+import { FOR_ALL, MODEL_AGE, ON_PARTS, ROUNDING, topSentence } from "./ruleFour";
 
 const say = (verdict: string, inconclusive = false): string => topSentence({ verdict, inconclusive } as Extract<ModelResult, { state: "published" }>) ?? "";
 const [REACHED, EFFECTIVE, CANNOT, CLOSED] = [say("PASS"), say("EFFECTIVE"), say("FAIL", true), say("FAIL")];
@@ -863,4 +863,17 @@ test("the sentence on the model's age stands only beside a list of the model tha
   await table();
   expect(screen.getByText(MODEL_AGE, { selector: ".evening-age" })).toBeTruthy();
   expect(fold("这一晚的说明").textContent).not.toContain(MODEL_AGE);
+});
+
+test("the sentence on the rounding stands once, in how to read the table, and only where the list's own words hold it", async () => {
+  expect(ROUNDED.zh).toBe(ROUNDING);
+  open();
+  await table();
+  expect(fold("怎样读这张表").textContent).toContain(ROUNDING);
+  expect(text().split(ROUNDING).length).toBe(2);
+  cleanup();
+  const data = evening();
+  open({ data: { ...data, list: data.list && { ...data.list, said: data.list.said.filter((one) => one.zh !== ROUNDING) } } });
+  await table();
+  expect(text()).not.toContain(ROUNDING);
 });

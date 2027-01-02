@@ -21,7 +21,9 @@ def pair(zh: str, en: str) -> dict:
 #: What the program writes into the notes of every list: its sentence for all, and the fixed one on the model's age.
 SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
         pair("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。",
-             "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year).")]
+             "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year)."),
+        pair("研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。",
+             "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15.")]
 
 
 KEPT_WHY = pair("除权变动还没有查明。", "Its ex-rights step is not settled yet.")

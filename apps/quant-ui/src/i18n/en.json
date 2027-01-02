@@ -2142,6 +2142,7 @@
  "研究和纸面模拟用的工作站，不会向券商发出真实委托。": "A workstation for research and paper simulation; it does not send real orders to a broker.",
  "研究数据": "Research data",
  "研究方案": "Research plan",
+ "研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。": "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15.",
  "研究检查": "Research checks",
  "研究用的数据": "Research data",
  "研究用的数据从哪里来": "Where the research data come from",

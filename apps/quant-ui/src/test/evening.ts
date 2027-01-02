@@ -10,6 +10,7 @@ export const stock = (at: number, over: Partial<ListedStock> = {}): ListedStock 
 export const keptStock = (at: number): ListedStock => stock(at, { place: null, score: null, ranks: null, isNew: false, kept: { zh: "除权变动还没有查明。", en: "Its ex-rights step is not settled yet." } });
 
 export const pair = (zh: string, en: string): { zh: string; en: string } => ({ zh, en });
+export const ROUNDED = { zh: "研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。", en: "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15." };
 export const NO_ADVICE = pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
   "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners.");
 
@@ -20,7 +21,7 @@ export function evening(over: Partial<EveningList> = {}, status: Partial<Evening
     state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], void: [], voided: null, since: [], newest: { day: "2027-01-12", verdict: "list", holds: true }, calendar: "ok", nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
     list: {
       day: "2027-01-12", before: "2027-01-05", lastTraining: "2024-12-04", scored: 3000, rows: [0, 1, 2, 3].map((at) => stock(at)),
-      said: [NO_ADVICE, pair("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。", "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year)."), pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],
+      said: [NO_ADVICE, pair("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。", "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year)."), ROUNDED, pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],
     },
     ...over, status: { ...STATUS, ...status },
   };

@@ -20,8 +20,18 @@ ENGLISH = [
 ]
 
 
-def words() -> list[str]:
+#: fifth supplement, point (6): not in the document of this branch, so held here word for word, as the program writes it.
+ROUNDING = ("研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。",
+            "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15.")
+
+
+def written() -> list[str]:
     return re.findall(r't\("(.*?)"\)', (PAGE / "vnext/factors/ruleFour.ts").read_text(encoding="utf-8"))
+
+
+def words() -> list[str]:
+    """Those of point (9): every sentence of the file but the one on the rounding."""
+    return [one for one in written() if one != ROUNDING[0]]
 
 
 def of_the_rules() -> list[str]:
@@ -39,6 +49,11 @@ def of_the_rules() -> list[str]:
 
 def test_the_chinese_of_the_page_is_point_nine_word_for_word() -> None:
     assert words() == of_the_rules()
+
+
+def test_the_sentence_on_the_rounding_is_word_for_word_in_both_languages() -> None:
+    english = json.loads((PAGE / "i18n/en.json").read_text(encoding="utf-8"))
+    assert written().count(ROUNDING[0]) == 1 and english[ROUNDING[0]] == ROUNDING[1]
 
 
 def test_the_english_of_the_page_is_the_one_that_was_read() -> None:
