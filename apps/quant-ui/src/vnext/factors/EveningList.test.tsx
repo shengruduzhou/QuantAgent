@@ -17,11 +17,11 @@ afterEach(() => {
 
 const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
 
-function open({ data = evening(), result = RESULT, path = "/factors?view=list", fails = "" }: { data?: EveningList; result?: ModelResult | null; path?: string; fails?: string } = {}): ReturnType<typeof vi.fn> {
+function open({ data = evening(), result = RESULT, path = "/factors?view=list", fails = "", parts = CONTRIBUTIONS }: { data?: EveningList; result?: ModelResult | null; path?: string; fails?: string; parts?: typeof CONTRIBUTIONS } = {}): ReturnType<typeof vi.fn> {
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (fails && url.includes(fails)) return new Response("{}", { status: 503 });
-    const answer = url.includes("/contributions") ? CONTRIBUTIONS : url.includes("/factors/evening-list") ? data : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [...(REGISTER.questions ?? []), { id: "ALPHA_C37", limits: ["限制甲", "限制乙"] }] } : null;
+    const answer = url.includes("/contributions") ? parts : url.includes("/factors/evening-list") ? data : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [...(REGISTER.questions ?? []), { id: "ALPHA_C37", limits: ["限制甲", "限制乙"] }] } : null;
     return new Response(JSON.stringify({ status: "ready", data: answer, issues: [] }), { headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetch);
@@ -50,8 +50,9 @@ test("a list: the verdict and what it did not pass, then the day, the counts, th
   expect(text()).not.toContain("区间下端高于 0：");
   expect(text()).toContain("扣除成本后每年比等权组合多 7.50 个百分点（95% 区间 +1.25 到 +13.50）");
   expect(screen.getByRole("heading", { name: "2027-01-12 晚上的名单" })).toBeTruthy();
-  expect(text()).toContain("4 只股票，其中 2 只是新进的（2027-01-05 的名单上没有）。");
-  expect(text()).toContain("下一份名单在 2027-01-19 晚上生成。");
+  expect(text()).toContain("4 只，其中 2 只是新进的。");
+  expect(text()).toContain("新进：2027-01-05 的名单上没有。");
+  expect(text()).toContain("下一份名单按计划在 2027-01-19 晚上生成。");
   for (const said of ["分钟线不全。", "一项公告缺。", "供应商晚录的增减持未计入。", "当晚打分 3000 只股票。"]) expect(text()).toContain(said);
   // said once, though the program sends it with the list as well
   expect(text().split("不是交易建议").length).toBe(2);
@@ -86,7 +87,7 @@ test("the table: top shares, new ones, a link to the stock, sorting, industry an
   expect(await names()).toEqual(["样本3", "样本1"]);
   fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "600001" } });
   expect(await names()).toEqual(["样本1"]);
-  expect(text()).toContain("显示 1 只，名单共 4 只。");
+  expect(text()).toContain("符合的有 1 只（名单共 4 只）。");
   fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "没有这只" } });
   expect(screen.getByText("没有符合的股票。")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /下单|导出|买入|卖出/ })).toBeNull();
@@ -135,20 +136,22 @@ test("another day is chosen in the address", async () => {
 });
 
 const WHY = pair("来源还没有公布当天的行情。", "The source has not published the day yet.");
+/** One evening after the newest list, as the server tells it. */
+const later = (what: EveningList["since"][number]["what"], day = "2027-01-19", why = [WHY], hadList = false): EveningList["since"][number] => ({ day, what, why: what === "kept" || what === "unrecorded" ? [] : why, hadList });
 const states: Array<[string, Partial<EveningList>, Partial<EveningList["status"]>, string[]]> = [
-  ["nothing yet", NOTHING, { state: "missing", day: null }, ["还没有名单。第一份最早在 2027-01-19 晚上生成。"]],
+  ["nothing yet", NOTHING, { state: "missing", day: null }, ["还没有名单。第一份按计划最早在 2027-01-19 晚上生成。"]],
   ["being collected", {}, { state: "collecting", day: "2027-01-19" }, ["2027-01-19 晚上的名单正在做：在取数据、算模型要的指标。"]],
-  ["data collected on another day", {}, { state: "collecting", day: "2027-01-15", listDay: false }, ["2027-01-15 的数据正在收集；下一份名单在 2027-01-19 晚上生成。"]],
+  ["data collected on another day", {}, { state: "collecting", day: "2027-01-15", listDay: false }, ["2027-01-15 的数据正在收集；下一份名单按计划在 2027-01-19 晚上生成。"]],
   ["refused for now", {}, { state: "refused", day: "2027-01-19", why: [WHY], nextTry: "2027-01-19T22:40:00+08:00" }, ["2027-01-19 晚上暂时不能打分，2027-01-19 22:40（北京时间）再试一次。", WHY.zh]],
-  ["data refused on another day", {}, { state: "refused", day: "2027-01-15", listDay: false, why: [WHY] }, ["2027-01-15 的数据暂时还不能用。", WHY.zh, "下一份名单在 2027-01-19 晚上生成。"]],
-  ["no list that evening", {}, { state: "noList", day: "2027-01-19", why: [WHY] }, ["2027-01-19 晚上没有生成名单，", `原因：${WHY.zh}`, "下一份名单在"]],
+  ["data refused on another day", {}, { state: "refused", day: "2027-01-15", listDay: false, why: [WHY] }, ["2027-01-15 的数据暂时还不能用。", WHY.zh, "下一份名单按计划在 2027-01-19 晚上生成。"]],
+  ["no list that evening", { since: [later("none")] }, { state: "noList", day: "2027-01-19", why: [WHY] }, ["2027-01-19 晚上没有生成名单。", `原因：${WHY.zh}`, "下一份名单按计划在"]],
   ["another day's data not had", {}, { state: "noList", day: "2027-01-15", listDay: false }, ["2027-01-15 的数据没有取全；这一天本来不出名单。这天的数据如果再也取不到，2027-01-19 的名单可能出不来。"]],
-  ["none within the limits", { newest: { day: "2027-01-19", verdict: "kept", holds: true } }, { state: "kept", day: "2027-01-19" }, ["2027-01-19 晚上没有生成名单，", "原因：在限制内排不出名单。", "下一份名单在"]],
-  ["none within the limits, no status", { newest: { day: "2027-01-19", verdict: "kept", holds: true } }, { state: "torn" }, ["2027-01-19 晚上没有生成名单，", "运行状态的记录读不了"]],
+  ["none within the limits", { newest: { day: "2027-01-19", verdict: "kept", holds: true }, since: [later("kept")] }, { state: "kept", day: "2027-01-19" }, ["2027-01-19 晚上没有生成名单。", "原因：在限制内排不出名单。", "下一份名单按计划在"]],
+  ["none within the limits, no status", { newest: { day: "2027-01-19", verdict: "kept", holds: true }, since: [later("kept")] }, { state: "torn" }, ["2027-01-19 晚上没有生成名单。", "运行状态的记录读不了"]],
   ["a kept evening whose files do not hold", { newest: { day: "2027-01-19", verdict: "kept", holds: false } }, { state: "kept", day: "2027-01-19" }, ["2027-01-19 晚上的文件和记录对不上。"]],
   ["stopped", {}, { state: "stopped", day: "2027-01-19", step: pair("取分钟线", "minute bars"), why: [WHY] }, ["2027-01-19 晚上程序出错停了，停在：取分钟线。", WHY.zh]],
   ["stopped on another day", {}, { state: "stopped", day: "2027-01-15", listDay: false, step: pair("取分钟线", "minute bars") }, ["收集 2027-01-15 的数据时程序出错停了，停在：取分钟线。", "这天的数据如果补不上，2027-01-19 的名单可能出不来。"]],
-  ["a torn status", {}, { state: "torn" }, ["运行状态的记录读不了，现在在做什么不知道。", "下一份名单在 2027-01-19 晚上生成。"]],
+  ["a torn status", {}, { state: "torn" }, ["运行状态的记录读不了，现在在做什么不知道。", "下一份名单按计划在 2027-01-19 晚上生成。"]],
   ["an old status", {}, { state: "stale" }, ["运行状态的记录是旧的（写于 2027-01-12 23:00（北京时间）），之后做了什么不知道。"]],
   ["no status beside a list", {}, { state: "missing" }, ["没有运行状态的记录。"]],
   ["the calendar's end", { calendar: "ends", nextListDay: null }, {}, ["交易日历到这里就结束了，之后没有名单日。"]],
@@ -164,14 +167,14 @@ test.each(states)("%s has its own words", async (_name, data, status, words) => 
   expect(await screen.findByText(words[0], { exact: false })).toBeTruthy();
   for (const word of words) expect(text()).toContain(word);
   expect(screen.queryByRole("table", { name: "名单上的股票" }) === null).toBe(data.list === null);
-  if (data.broken === "ledger" || data.state === "noResult") expect(text()).not.toMatch(/还没有名单|下一份名单在/);
+  if (data.broken === "ledger" || data.state === "noResult") expect(text()).not.toMatch(/还没有名单|下一份名单按计划在/);
 });
 
 test.each(states)("the start page says it too: %s", async (_name, data, status, words) => {
   open({ data: evening(data, status), path: "/" });
   expect(await screen.findByRole("link", { name: "看晚间名单" })).toBeTruthy();
   for (const word of words.filter((one) => !one.startsWith("runtime/"))) expect(text()).toContain(word === WHY.zh ? "" : word);
-  const missed = data.newest?.verdict === "kept" || status.state === "noList" && status.listDay !== false;
+  const missed = Boolean(data.since?.length);
   expect(text().includes("最近一份名单：2027-01-12，4 只。")).toBe(data.list !== null && !missed);
 });
 
@@ -179,8 +182,9 @@ test("the first list has nothing to compare with", async () => {
   const data = evening({ days: ["2027-01-12"] });
   open({ data: { ...data, list: data.list && { ...data.list, before: null, marks: [] } } });
   await table();
-  expect(text()).toContain("4 只股票。这是第一份名单，没有上一份可比。");
-  expect(text()).toContain("这份名单没有要特别标明的事。");
+  expect(text()).toContain("4 只，这是第一份名单。");
+  expect(screen.queryByRole("heading", { name: "看这份名单要记住" })).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("combobox", { name: "看哪一天的名单" })).toBeNull();
 });
 
@@ -198,12 +202,12 @@ test("beside broken records or without a result, nothing says that there is no l
 });
 
 test("without an earlier list no sentence speaks of one that stays, and “none yet” is said once", () => {
-  const ended = line(none, { state: "noList", day: "2027-01-19" });
-  const kept = line({ ...none, newest: { day: "2027-01-19", verdict: "kept", holds: true } }, { state: "kept", day: "2027-01-19" });
+  const ended = line({ ...none, since: [later("none")] }, { state: "noList", day: "2027-01-19" });
+  const kept = line({ ...none, since: [later("kept")] }, { state: "kept", day: "2027-01-19" });
   for (const said of [ended, kept]) {
     expect(said).not.toContain("沿用");
     expect(said.split("还没有名单").length).toBe(2);
-    expect(said).toContain("第一份名单最早在 2027-01-19 晚上生成。");
+    expect(said).toContain("第一份名单按计划最早在 2027-01-19 晚上生成。");
   }
 });
 
@@ -234,7 +238,7 @@ test("the page holds exactly these columns, controls and links", async () => {
   open();
   await table();
   await screen.findByText("开发期大于零，未过的闸门如下，不是独立证实。");
-  expect(within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["股票名称", "分数构成", "名次", "分数", "行业", "市值", "岭回归", "LightGBM", "前馈网络", "GRU", "新进"]);
+  expect(within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["股票名称", "分数构成", "名次", "分数", "行业", "市值档", "岭回归", "LightGBM", "前馈网络", "GRU", "新进"]);
   expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label") ?? one.textContent)).toEqual([
     "单因子读数", "混合模型", "晚间名单", "分数构成：样本0", "分数构成：样本1", "分数构成：样本2", "分数构成：样本3",
   ]);
@@ -242,6 +246,7 @@ test("the page holds exactly these columns, controls and links", async () => {
     "/factors?view=model", ...[0, 1, 2, 3].map((at) => `/stock-replay?symbol=60000${at}.SH`),
   ]);
   expect(screen.getAllByRole("combobox").map((one) => one.closest(".atlas-field")?.querySelector("label")?.textContent)).toEqual(["看哪一天的名单", "行业", "排序"]);
+  expect(screen.getAllByRole("checkbox").map((one) => one.closest("label")?.textContent)).toEqual(["只看新进"]);
   expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   expect(within((await table()).querySelector("tbody tr") as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["分数构成", "1", "0.400", "电子", "小", "前 1%", "前 20%", "前 70%", "前 50%", "新进"]);
 });
@@ -281,48 +286,106 @@ test("an older list says so at the top, leads to the newest one, and speaks of n
   open({ data: old(), path: "/factors?view=list&day=2027-01-05" });
   await table();
   expect(text()).toContain("这是 2027-01-05 的旧名单，最新一份是 2027-01-12。");
-  expect(text()).not.toMatch(/下一份名单在|正在做/);
+  expect(text()).not.toMatch(/下一份名单按计划在|正在做/);
   cleanup();
   open({ data: { ...old(), status: evening().status }, path: "/factors?view=list&day=2027-01-05" });
   await table();
-  expect(text()).not.toContain("下一份名单在");
+  expect(text()).not.toContain("下一份名单按计划在");
   fireEvent.click(screen.getByRole("button", { name: "看最新一份" }));
   expect(screen.getByLabelText("地址").textContent).toBe("?view=list");
 });
 
 test.each([
-  ["none within the limits", { newest: { day: "2027-01-19", verdict: "kept" as const, holds: true } }, { state: "kept" as const, day: "2027-01-19" }, "在限制内排不出名单。"],
-  ["ended without one", {}, { state: "noList" as const, day: "2027-01-19", why: [WHY] }, WHY.zh],
+  ["none within the limits", { since: [later("kept")] }, { state: "kept" as const, day: "2027-01-19" }, "在限制内排不出名单。"],
+  ["ended without one", { since: [later("none")] }, { state: "noList" as const, day: "2027-01-19", why: [WHY] }, WHY.zh],
 ])("an evening without a list (%s): said first, with the reason and the next day", async (_name, data, status, reason) => {
   open({ data: evening(data, status) });
   await table();
-  expect(text()).toContain("2027-01-19 晚上没有生成名单，下面是 2027-01-12 的旧名单。");
+  expect(text()).toContain("2027-01-19 晚上没有生成名单。");
+  expect(text()).toContain("下面是 2027-01-12 的旧名单。");
   expect(text()).toContain(`原因：${reason}`);
-  expect(text()).toContain("下一份名单在");
+  expect(text()).toContain("下一份名单按计划在");
   expect(text()).not.toContain("沿用");
 });
 
 test("the start page says the same, with the first reason", async () => {
-  open({ data: evening({}, { state: "noList", day: "2027-01-19", why: [WHY, pair("第二个原因。", "Second.")] }), path: "/" });
-  expect(await screen.findByText("2027-01-19 晚上没有生成名单，最近一份是 2027-01-12 的旧名单。", { exact: false })).toBeTruthy();
+  open({ data: evening({ since: [later("none", "2027-01-19", [WHY, pair("第二个原因。", "Second.")])] }, { state: "noList", day: "2027-01-19" }), path: "/" });
+  expect(await screen.findByText("2027-01-19 晚上没有生成名单。", { exact: false })).toBeTruthy();
+  expect(text()).toContain("最近一份名单是 2027-01-12 的旧名单。");
   expect(text()).toContain(`原因：${WHY.zh}`);
   expect(text()).not.toContain("第二个原因。");
   expect(text()).not.toContain("最近一份名单：");
+  expect(text()).toContain("只看，不下单");
 });
 
+const AGAIN = pair("第二遍的分数不同。", "The second scores differ.");
 const VOIDED: Partial<EveningList> = {
-  days: ["2027-01-05"], void: ["2027-01-12"], voided: { day: "2027-01-12", why: pair("第二遍的分数不同。", "The second scores differ."), hadList: true },
+  days: ["2027-01-05"], void: ["2027-01-12"], since: [later("void", "2027-01-12", [AGAIN], true)],
   newest: { day: "2027-01-12", verdict: "void", holds: true }, list: { ...evening().list!, day: "2027-01-05", before: null },
 };
+const chooser = (): HTMLSelectElement => screen.getByRole("combobox", { name: "看哪一天的名单" }) as HTMLSelectElement;
+const notice = (): string => screen.getByRole("status", { name: "先看这里" }).textContent ?? "";
 
-test("a void evening shows no stock of its own: the reason, the last list that is not void as an old one, and a mark in the chooser", async () => {
+test("a void evening shows no stock of its own: the chooser names the list that is shown, and the void day cannot be chosen", async () => {
   open({ data: evening(VOIDED) });
   await table();
-  expect(text()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。");
-  expect(text()).toContain("下面是 2027-01-05 的旧名单。");
-  const chooser = screen.getByRole("combobox", { name: "看哪一天的名单" }) as HTMLSelectElement;
-  expect([...chooser.options].map((one) => one.textContent)).toEqual(["2027-01-12（已作废）", "2027-01-05"]);
-  expect(chooser.value).toBe("2027-01-12");
+  expect(notice()).toBe("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
+  expect([...chooser().options].map((one) => [one.textContent, one.disabled])).toEqual([["2027-01-12（已作废）", true], ["2027-01-05", false]]);
+  expect(chooser().value).toBe("2027-01-05");
+  expect(screen.getByText("2027-01-05 的旧名单")).toBeTruthy();
+});
+
+test("the notice stays when the older day is chosen by hand, whatever became of the newest evening", async () => {
+  open({ data: evening(VOIDED), path: "/factors?view=list&day=2027-01-05" });
+  await table();
+  expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
+  expect(screen.getByText("2027-01-05 的旧名单")).toBeTruthy();
+});
+
+test("an older list beside a newer one and a later evening without a list: one notice says all three", async () => {
+  open({ data: evening({ since: [later("none")], list: { ...evening().list!, day: "2027-01-05" } }), path: "/factors?view=list&day=2027-01-05" });
+  await table();
+  expect(notice()).toContain(`2027-01-19 晚上没有生成名单。原因：${WHY.zh}下面是 2027-01-05 的旧名单；最近一份名单是 2027-01-12 的。`);
+  expect(screen.getAllByRole("status", { name: "先看这里" })).toHaveLength(1);
+});
+
+test("the newest list, with nothing after it, has neither notice nor strip", async () => {
+  open();
+  await table();
+  expect(screen.queryByRole("status", { name: "先看这里" })).toBeNull();
+  expect(text()).not.toContain("的旧名单");
+});
+
+test("after a void evening, a later one without a list is said first, then the void one", () => {
+  const said = line({ ...VOIDED, since: [later("none"), later("void", "2027-01-12", [AGAIN], true)] }, { state: "noList", day: "2027-01-19" });
+  expect(said.indexOf(`2027-01-19 晚上没有生成名单。原因：${WHY.zh}`)).toBeGreaterThanOrEqual(0);
+  expect(said.indexOf("2027-01-12 的名单已作废。")).toBeGreaterThan(said.indexOf("2027-01-19"));
+  expect(said.split(WHY.zh).length).toBe(2);
+});
+
+test("an older void evening asked for by its address is said to be void, beside the list before it", async () => {
+  open({ data: evening({ days: ["2027-01-19", "2027-01-05"], void: ["2027-01-12"], voided: { day: "2027-01-12", why: AGAIN, hadList: true }, list: { ...evening().list!, day: "2027-01-05" } }), path: "/factors?view=list&day=2027-01-12" });
+  await table();
+  expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单；最近一份名单是 2027-01-19 的。");
+  expect(chooser().value).toBe("2027-01-05");
+});
+
+test("while a list is current, choosing the newest in the chooser leads to the address without a day", async () => {
+  open({ data: evening(VOIDED), path: "/factors?view=list&day=2027-01-12" });
+  await table();
+  fireEvent.change(chooser(), { target: { value: "2027-01-05" } });
+  expect(screen.getByLabelText("地址").textContent).toBe("?view=list");
+});
+
+test("the focus stays on the day chooser while another day is read, and afterwards", async () => {
+  open();
+  await table();
+  chooser().focus();
+  fireEvent.change(chooser(), { target: { value: "2027-01-05" } });
+  expect(document.activeElement).toBe(chooser());
+  expect(chooser().value).toBe("2027-01-05");
+  await table();
+  expect(document.activeElement).toBe(chooser());
 });
 
 test("an open breakdown is a box with the stock's name in its heading, closed by a button at either end", async () => {
@@ -342,7 +405,7 @@ test.each([["desk", 1400], ["phone", 360]])("fifty rows at first, then fifty mor
   const spy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
   open({ data: many(120) });
   const rows = (): number => screen.getAllByRole("link").filter((one) => one.getAttribute("href")?.startsWith("/stock-replay")).length;
-  await screen.findByText("显示 50 只，符合的有 120 只，名单共 120 只。");
+  await screen.findByText("120 只，其中 60 只是新进的；显示前 50 只。");
   expect(rows()).toBe(50);
   fireEvent.click(screen.getByRole("button", { name: "再显示 50 只" }));
   expect(rows()).toBe(100);
@@ -393,12 +456,12 @@ test("a list being computed a second time is said to be made, above it", async (
 test("a command that has stopped is not “at work”", () => {
   const said = line({}, { state: "halted", day: "2027-01-19", at: "2027-01-19T18:00:00+08:00" });
   expect(said).toContain("程序已经停下（2027-01-19 那一晚），最后一次报告在 2027-01-19 18:00（北京时间）；再运行同一条命令即可继续。");
-  expect(said).not.toContain("下一份名单在 2027-01-19");
+  expect(said).not.toContain("下一份名单按计划在 2027-01-19");
 });
 
 test("a long list of codes is cut", async () => {
   const codes = Array.from({ length: 30 }, (_, at) => `${600100 + at}.SH`).join("、");
-  open({ data: evening({}, { state: "noList", day: "2027-01-19", why: [pair(`没有数据的股票：${codes}。`, "x")] }) });
+  open({ data: evening({ since: [later("none", "2027-01-19", [pair(`没有数据的股票：${codes}。`, "x")])] }, { state: "noList", day: "2027-01-19" }) });
   await table();
   expect(text()).toContain("600119.SH 等 30 只。");
   expect(text()).not.toContain("600120.SH");
@@ -425,29 +488,37 @@ test("the result box: the goal first, then the excess, the sentence, the conditi
   open();
   await table();
   await screen.findByText("限制甲");
-  const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", "开发期大于零", "不是交易建议", "最差一年：", "限制甲"].map((one) => text().indexOf(one));
+  const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", "开发期大于零", "最差一年：", "不是交易建议", "限制甲"].map((one) => text().indexOf(one));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
 });
 
 test("a void evening that had no list is said to be void and to have had none", async () => {
-  open({ data: evening({ ...VOIDED, voided: { ...VOIDED.voided!, hadList: false } }) });
+  open({ data: evening({ ...VOIDED, since: [later("void", "2027-01-12", [AGAIN])] }) });
   await table();
   expect(text()).toContain("2027-01-12 晚上已作废；这一晚本来也没有名单。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
 });
 
 test.each([["stale" as const, "2027-01-12"], ["missing" as const, null]])(
   "a list evening that left no record (status %s): no list was made, and no reason is known; not that the status is old", async (state, day) => {
-    open({ data: evening({ unrecorded: "2027-01-19" }, { state, day }) });
+    open({ data: evening({ since: [later("unrecorded")] }, { state, day }) });
     await table();
-    expect(text()).toContain("2027-01-19 晚上没有生成名单，下面是 2027-01-12 的旧名单。记录里没有写原因。");
+    expect(notice()).toBe("2027-01-19 晚上没有生成名单。记录里没有写原因。下面是 2027-01-12 的旧名单。");
     expect(text()).not.toContain("运行状态的记录是旧的");
   });
 
-test("the later of a kept evening and an unrecorded one is the one said", () => {
-  const said = line({ unrecorded: "2027-01-26", newest: { day: "2027-01-19", verdict: "kept", holds: true } }, { state: "stale" });
-  expect(said).toContain("2027-01-26 晚上没有生成名单");
-  expect(said).not.toContain("2027-01-19 晚上没有生成名单");
+test("of several evenings after the list, the newest speaks and every void one after it", () => {
+  const said = line({ since: [later("unrecorded", "2027-02-02"), later("kept", "2027-01-26"), later("void", "2027-01-19", [AGAIN])] }, { state: "stale" });
+  expect(said).toContain("2027-02-02 晚上没有生成名单。记录里没有写原因。");
+  expect(said).not.toContain("2027-01-26 晚上没有生成名单");
+  expect(said).toContain("2027-01-19 晚上已作废；这一晚本来也没有名单。");
+  expect(said).not.toContain("运行状态的记录是旧的");
+});
+
+test("the command's notes of another evening do not stand on a finished one, nor on one chosen by hand", () => {
+  const given = (status: Partial<EveningList["status"]>) => eveningLine(evening({}, { why: [WHY], ...status }), true).also;
+  expect(given({ state: "listed", day: "2027-01-12" })).toEqual([WHY.zh]);
+  expect(given({ state: "listed", day: "2027-01-05" })).toEqual([]);
 });
 
 test("the heading and the controls of the list come before what is to be known of it, and that before the rows", async () => {
@@ -456,7 +527,51 @@ test("the heading and the controls of the list come before what is to be known o
   const title = screen.getByRole("heading", { name: "2027-01-12 晚上的名单" });
   const search = screen.getByRole("searchbox", { name: "查找股票" });
   const marks = screen.getByRole("heading", { name: "看这份名单要记住" });
-  for (const [first, then] of [[title, screen.getByRole("combobox", { name: "看哪一天的名单" })], [search, marks], [marks, rows]]) {
+  const count = screen.getByText("4 只，其中 2 只是新进的。");
+  const notes = screen.getByText("怎样读这张表");
+  for (const [first, then] of [[title, screen.getByRole("combobox", { name: "看哪一天的名单" })], [search, count], [count, marks], [marks, rows], [rows, notes]]) {
     expect(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
+});
+
+test("only the new ones, from a box that stands in the address", async () => {
+  open();
+  await table();
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看新进" }));
+  expect(await names()).toEqual(["样本0", "样本2"]);
+  expect(text()).toContain("符合的有 2 只（名单共 4 只）。");
+  expect(screen.getByLabelText("地址").textContent).toBe("?view=list&new=1");
+});
+
+test("a card gives all four places", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(360);
+  open();
+  expect(await screen.findByText("岭回归 前 1% · LightGBM 前 20% · 前馈网络 前 70% · GRU 前 50%")).toBeTruthy();
+  vi.restoreAllMocks();
+});
+
+const LINES = [
+  "岭回归：推高最多的是公司财报，没有拉低它的组。", "LightGBM：没有推高它的组，拉低最多的是公司财报。",
+  "前馈网络：推高最多的是市场状态，没有拉低它的组。", "GRU：没有推高它的组，拉低最多的是最近 60 天的价量走势。",
+];
+
+test("opened parts: of several groups the largest is named on each side, and a group of zero on none", async () => {
+  const ridge = (groupId: string, contribution: number) => ({ learner: "ridge" as const, groupId, contribution });
+  open({ parts: [ridge("company", 0.01), ridge("published", 0.03), ridge("intraday", -0.02), ridge("flows", -0.05), ridge("own", 0), ridge("same", -0.9)] });
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "分数构成：样本1" }));
+  const box = await screen.findByRole("region", { name: "样本1（600001.SH）的分数构成" });
+  await within(box).findByRole("table");
+  expect(within(box).getAllByRole("listitem").map((one) => one.textContent)).toEqual(["岭回归：推高最多的是公开研究里的价量与风险指标，拉低最多的是资金、持有人、公告。"]);
+});
+
+test("opened parts: one line for each method first, naming no group of zero and never the row for all stocks", async () => {
+  open();
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "分数构成：样本1" }));
+  const box = await screen.findByRole("region", { name: "样本1（600001.SH）的分数构成" });
+  await within(box).findByRole("table");
+  const lines = within(box).getAllByRole("listitem").map((one) => one.textContent ?? "");
+  expect(lines).toEqual(LINES);
+  expect(lines.join("")).not.toContain("对所有股票都一样");
 });

@@ -27,6 +27,8 @@ from services.quant_api.config import ApiSettings
 
 FOLDER = Path("paper/hybrid_evening")
 FAMILY = "hybrid_evening_lists"
+#: The program's record of its tries, in the same ledger. An evening that became void before it had a line among the lists stands here alone.
+TRIES = "hybrid_evening_tries"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 #: A later line of an evening, behind the one of its list or the one that there is none: the second computation gave other bits, so the
 #: evening is void ("不同即作废"). Its metrics hold ``why``, a sentence in two languages, beside the first files' sha256 and what differed.
@@ -132,7 +134,8 @@ class EveningListAdapter:
             lists = self._folder / "lists"
             folders = {path.name for path in lists.iterdir() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.name)} if lists.exists() else set()
             found: dict[str, dict[str, Any]] = {}
-            for row in TrialLedger(self._folder / "ledger.jsonl").read(FAMILY):
+            ledger = TrialLedger(self._folder / "ledger.jsonl")
+            for row in ledger.read(FAMILY):
                 day, verdict = _day(row["window"]["signal"]), row["verdict"]
                 if day in found and found[day]["void"]:
                     raise Broken(f"an entry after the evening of {day} was made void")
@@ -145,11 +148,19 @@ class EveningListAdapter:
                     raise Broken(f"an entry the page does not know: {verdict}")
                 unfinished = not (lists / day).is_dir() and (lists / f".{day}.unfinished").is_dir()
                 found[day] = {"day": day, "verdict": verdict, "sha256": row["metrics"]["sha256"], "unfinished": unfinished, "void": None}
+            if without := folders - set(found):
+                raise Broken(f"an evening without its line in the ledger: {sorted(without)[0]}")
+            for row in ledger.read(TRIES):
+                if row["verdict"] != VOID:
+                    continue
+                day = _day(row["window"]["signal"])
+                entry = found.setdefault(day, {"day": day, "verdict": None, "sha256": {}, "unfinished": False, "void": None})
+                entry["void"] = entry["void"] or _pair(row["metrics"]["why"])
+        except Broken:
+            raise
         except Exception as exc:  # whatever is wrong with the record, no evening is believed
             raise Broken(f"the ledger: {exc}") from exc
-        if without := folders - set(found):
-            raise Broken(f"an evening without its line in the ledger: {sorted(without)[0]}")
-        return list(found.values())
+        return [found[day] for day in sorted(found)]
 
     def _evening(self, entry: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
         """The folder of an evening whose files are, now, exactly those the ledger names, and what its list.json says."""
@@ -260,10 +271,32 @@ class EveningListAdapter:
 
     # -- what the page asks for ------------------------------------------------------------------------------
 
+    def _since(self, entries: list[dict[str, Any]], listed: list[str], said: dict[str, Any], status: dict[str, Any], recorded: set[str],
+               sessions: list[date], days: list[date], now: datetime) -> list[dict[str, Any]]:
+        """Every evening after the newest list that stands, the newest first, and what became of it: void, no list within the limits,
+        ended without one (the command says why), or passed with nothing written of it. The one place that says what is newer than
+        the newest list."""
+        after = listed[0] if listed else ""
+        found: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            if entry["day"] > after:
+                found[entry["day"]] = {"what": "void" if entry["void"] else "kept", "why": [entry["void"]] if entry["void"] else [],
+                                       "hadList": entry["verdict"] == MADE}
+        over = next((one.isoformat() for one in reversed(days) if self._over(one, sessions, now)), None)
+        day, state = status["day"], status["state"]
+        # the command says why no list was made; "stopped" says it too, once the evening is over
+        if day and status["listDay"] and day > after and day not in recorded and (state == "noList" or state == "stopped" and over is not None and day <= over):
+            found[day] = {"what": "none", "why": status["why"], "hadList": False}
+        # the last list evening that is over and of which nothing was written: only evenings since the book, or the command, has been there
+        begun = over is not None and (bool(recorded) and over > max(recorded) or said["day"] is not None and over >= said["day"])
+        if begun and over > after and over not in recorded and over not in found:
+            found[over] = {"what": "unrecorded", "why": [], "hadList": False}
+        return [{"day": one, **found[one]} for one in sorted(found, reverse=True)]
+
     def view(self, day: str | None = None, now: datetime | None = None) -> dict[str, Any]:
         """The list of a day, or the newest one, with what became of the evenings since."""
         now = now or datetime.now(CHINA)
-        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None, "void": [], "voided": None, "unrecorded": None,
+        answer: dict[str, Any] = {"state": "none", "broken": None, "wrong": None, "days": [], "newest": None, "list": None, "void": [], "voided": None, "since": [],
                                   "status": dict(NO_STATUS), "nextListDay": None, "calendar": "ok", "sourcePath": f"runtime/{FOLDER.as_posix()}"}
         if not self._may_show():
             return answer | {"state": "noResult"}
@@ -291,10 +324,9 @@ class EveningListAdapter:
                 except Unreadable as exc:
                     answer["newest"]["holds"], answer["wrong"] = False, str(exc)
         # of a void evening not one stock: what is shown in its place is the last list before it that is not void
-        gone = day if day in void else newest["day"] if day is None and newest and newest["void"] else None
-        if gone:
-            answer["voided"] = {"day": gone, "why": void[gone], "hadList": any(entry["day"] == gone and entry["verdict"] == MADE for entry in entries)}
-            shown = next((one for one in answer["days"] if one < gone), None)
+        if day in void:
+            answer["voided"] = {"day": day, "why": void[day], "hadList": any(entry["day"] == day and entry["verdict"] == MADE for entry in entries)}
+            shown = next((one for one in answer["days"] if one < day), None)
         else:
             shown = day or (answer["days"][0] if listed else None)
         if shown:
@@ -307,12 +339,7 @@ class EveningListAdapter:
         # the evening that is going on, if it has no line yet, and else the next one
         coming = next((one for one in days if one.isoformat() not in made and not self._over(one, sessions, now)), None)
         status = answer["status"] = self._status(said, newest and newest["day"], sessions, days, now)
-        # The last list evening that is over, where nothing was written of it: no line, and no word of the command on why not. Only
-        # evenings since the book, or the command, has been there.
-        past = next((one.isoformat() for one in reversed(days) if self._over(one, sessions, now)), None)
-        begun = bool(recorded) and past is not None and past > max(recorded) or said["day"] is not None and past is not None and past >= said["day"]
-        if begun and past not in recorded and not (status["day"] == past and status["state"] in ("noList", "stopped")):
-            answer["unrecorded"] = past
+        answer["since"] = self._since(entries, answer["days"], said, status, recorded, sessions, days, now)
         answer["nextListDay"] = coming and coming.isoformat()
         answer["calendar"] = "unreadable" if not days else "ends" if coming is None else "ok"
         return answer

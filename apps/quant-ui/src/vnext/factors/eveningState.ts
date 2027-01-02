@@ -13,8 +13,9 @@ const shortened = (text: string): string => text.replace(CODES, (run) => {
 /** A sentence of the evening's files comes in both languages; the page picks one and translates neither. */
 export const said = (sentence: Sentence): string => shortened(sentence[language]);
 
-export const useEveningList = (day?: string) =>
-  useApi<EveningList>(["evening-list", day ?? null], day ? `/factors/evening-list?day=${day}` : "/factors/evening-list", undefined, { refetchInterval: 60_000 });
+/** ``keepPrevious``: while another day is read, the list of the last one stays, and with it the chooser and the focus on it. */
+export const useEveningList = (day?: string, keepPrevious = false) =>
+  useApi<EveningList>(["evening-list", day ?? null], day ? `/factors/evening-list?day=${day}` : "/factors/evening-list", undefined, { refetchInterval: 60_000, keepPrevious });
 
 /** Said where the files of an evening, or the records of all of them, do not hold: then there is not one row. */
 export const brokenLine = (broken: EveningList["broken"]): string | null => (broken === null ? null
@@ -22,35 +23,38 @@ export const brokenLine = (broken: EveningList["broken"]): string | null => (bro
     : broken === "hash" ? t("这一晚的文件和记录的指纹对不上，一行也不显示。")
       : t("这一晚的文件不是应有的样子，一行也不显示。"));
 
-/** The last evening of a list day that ended without a list, where nothing newer has one, and why. */
-function without({ newest, status, state, broken }: EveningList): { day: string; why: string[] } | null {
-  if (state === "noResult" || broken === "ledger") return null;
-  if (status.state === "noList" && status.listDay && status.day && status.day > (newest?.day ?? "")) return { day: status.day, why: status.why.map(said) };
-  return newest?.verdict === "kept" ? { day: newest.day, why: [t("在限制内排不出名单。")] } : null;
+type Later = EveningList["since"][number];
+
+/** The list shown is not the newest evening's: a later list stands, or a later evening came to nothing. */
+export const shownIsOld = ({ list, days, since }: EveningList): boolean => list !== null && (since.length > 0 || list.day !== days[0]);
+
+/** One evening without a list that stands, in its own words. ``all``: every reason, not the first one only. */
+function told({ day, what, why, hadList }: Later, listed: boolean, all: boolean): string[] {
+  if (what === "void") return [hadList ? t("{0} 的名单已作废。", day) : t("{0} 晚上已作废；这一晚本来也没有名单。", day), ...why.map(said)];
+  const reasons = what === "kept" ? [t("在限制内排不出名单。")] : why.map(said);
+  return [
+    listed ? t("{0} 晚上没有生成名单。", day) : t("{0} 晚上没有生成名单，现在还没有名单。", day),
+    reasons.length ? t("原因：{0}", (all ? reasons : reasons.slice(0, 1)).join(gap)) : t("记录里没有写原因。"),
+  ];
 }
 
-/** What has to be read before the list itself: a void evening, or an evening without one. ``below``: the list stands under these words,
- * as on its own page, which gives every reason; elsewhere the first one is enough. */
-function noticeOf(data: EveningList, below: boolean): string[] {
-  const { voided, list, days, unrecorded } = data;
-  if (data.state === "noResult" || data.broken === "ledger") return [];
-  if (voided) {
-    return [
-      voided.hadList ? t("{0} 的名单已作废。", voided.day) : t("{0} 晚上已作废；这一晚本来也没有名单。", voided.day),
-      said(voided.why),
-      list ? (below ? t("下面是 {0} 的旧名单。", list.day) : t("最近一份没有作废的是 {0} 的名单。", list.day)) : t("没有别的名单可看。"),
-      unrecorded && unrecorded > voided.day ? t("{0} 晚上没有生成名单；记录里没有写原因。", unrecorded) : "",
-    ].filter(Boolean);
-  }
-  const told = without(data);
-  // the later of the two speaks: an evening of which nothing was written comes after the one that a record is about
-  const missed = unrecorded && !(told && told.day >= unrecorded) ? { day: unrecorded, why: [] } : told;
-  if (!missed) return [];
-  return [
-    !days.length ? t("{0} 晚上没有生成名单，现在还没有名单。", missed.day)
-      : below && list ? t("{0} 晚上没有生成名单，下面是 {1} 的旧名单。", missed.day, list.day) : t("{0} 晚上没有生成名单，最近一份是 {1} 的旧名单。", missed.day, days[0]),
-    missed.why.length ? t("原因：{0}", (below ? missed.why : missed.why.slice(0, 1)).join(gap)) : t("记录里没有写原因。"),
-  ];
+/** What has to be read before the list itself, the one notice of the page: the newest evening and what became of it, every void one
+ * after the newest list that stands, and which list is shown. ``below``: the list stands under these words, as on its own page, which
+ * gives every reason; elsewhere the first one is enough. */
+function noticeOf({ state, broken, days, list, since, voided }: EveningList, below: boolean): string[] {
+  if (state === "noResult" || broken === "ledger") return [];
+  const shown = list?.day;
+  const newest = days[0];
+  const old = shown !== undefined && newest !== undefined && shown !== newest;
+  if (!since.length && !voided) return old ? [t("这是 {0} 的旧名单，最新一份是 {1}。", shown, newest)] : [];
+  const listed = days.length > 0;
+  const lines = since.filter((one, at) => at === 0 || one.what === "void").flatMap((one) => told(one, listed, below));
+  // a void evening asked for by its address, older than the newest list
+  if (voided && !since.some(({ day }) => day === voided.day)) lines.push(...told({ ...voided, what: "void", why: [voided.why] }, listed, below));
+  const which = !shown ? (since.length && since.every(({ what }) => what !== "void") ? "" : t("没有别的名单可看。"))
+    : old ? t("下面是 {0} 的旧名单；最近一份名单是 {1} 的。", shown, newest)
+      : !since.length ? "" : below ? t("下面是 {0} 的旧名单。", shown) : t("最近一份名单是 {0} 的旧名单。", shown);
+  return [...lines, which].filter(Boolean);
 }
 
 export interface EveningWords {
@@ -69,7 +73,7 @@ export interface EveningWords {
 
 /** What became of the evenings, in a few sentences, and what the program said. Nothing beside broken records. */
 export function eveningLine(data: EveningList, below = false): EveningWords {
-  const { state, broken, status, newest, days, nextListDay, calendar, voided, list } = data;
+  const { state, broken, status, newest, days, nextListDay, calendar, voided, list, since } = data;
   const nothing = { notice: [], now: "", coming: "", line: "", why: [], also: [] };
   if (state === "noResult") {
     const line = t("登记检验的结果现在没有发布、读不了或已作废，所以不显示任何名单。");
@@ -83,9 +87,11 @@ export function eveningLine(data: EveningList, below = false): EveningWords {
   const next = nextListDay ?? "";
   const notice = noticeOf(data, below);
   const holds = newest && !newest.holds ? t("{0} 晚上的文件和记录对不上。", newest.day) : "";
-  const ofVoid = voided?.day === day;
+  const ofVoid = voided?.day === day || since.some((one) => one.day === day && one.what === "void");
   // "the status is old" says less than that the evening passed without a list
-  const outdated = status.state === "stale" && data.unrecorded !== null;
+  const outdated = status.state === "stale" && since.some(({ what }) => what === "unrecorded");
+  // the notice has the reasons of an evening that ended without a list
+  const reasoned = since.some((one) => one.day === day && one.what === "none");
   /** On a session that is no list day the command only gathers that day's data, which the next list stands on. */
   const gathering = !status.listDay && nextListDay !== null;
   const now = ofVoid || outdated ? "" : ((): string => {
@@ -93,7 +99,7 @@ export function eveningLine(data: EveningList, below = false): EveningWords {
       case "collecting":
         if (made) return step ? t("{0} 晚上的名单已生成，正在再算一遍核对；现在这一步：{1}。", day, step) : t("{0} 晚上的名单已生成，正在再算一遍核对。", day);
         if (status.listDay) return t("{0} 晚上的名单正在做：在取数据、算模型要的指标。", day);
-        return gathering ? t("{0} 的数据正在收集；下一份名单在 {1} 晚上生成。", day, next) : t("{0} 的数据正在收集。", day);
+        return gathering ? t("{0} 的数据正在收集；下一份名单按计划在 {1} 晚上生成。", day, next) : t("{0} 的数据正在收集。", day);
       case "refused":
         if (made) return t("{0} 晚上的名单已生成，还没有核对完。", day);
         if (status.listDay) return status.nextTry ? t("{0} 晚上暂时不能打分，{1}再试一次。", day, beijingTime(status.nextTry)) : t("{0} 晚上暂时不能打分。", day);
@@ -119,12 +125,12 @@ export function eveningLine(data: EveningList, below = false): EveningWords {
   const noneSaid = !listed && (notice.length > 0 || status.state === "noList" && status.listDay);
   const coming = named ? "" : calendar === "unreadable" ? t("交易日历读不了，下一份名单是哪天不知道。")
     : calendar === "ends" ? t("交易日历到这里就结束了，之后没有名单日。")
-      : listed ? t("下一份名单在 {0} 晚上生成。", next)
-        : noneSaid ? t("第一份名单最早在 {0} 晚上生成。", next) : t("还没有名单。第一份最早在 {0} 晚上生成。", next);
+      : listed ? t("下一份名单按计划在 {0} 晚上生成。", next)
+        : noneSaid ? t("第一份名单按计划最早在 {0} 晚上生成。", next) : t("还没有名单。第一份按计划最早在 {0} 晚上生成。", next);
   const finished = status.state === "listed" || status.state === "kept";
   // what the list already says of itself is not said again
   const already = new Set([...(list?.marks ?? []), ...(list?.told ?? []), ...(list?.said ?? [])].map((one) => one.zh));
-  const given = ofVoid || (status.state === "noList" && status.listDay) ? [] : status.why;
+  const given = ofVoid || reasoned || (status.state === "noList" && status.listDay) ? [] : status.why;
   return {
     notice, now: [holds, now].filter(Boolean).join(gap), coming,
     line: [...notice, holds, now, coming].filter(Boolean).join(gap),

@@ -139,7 +139,7 @@ export function FactorCenterPage(): JSX.Element {
   if (view === "list") {
     return (
       <div className="page institutional-workbench">
-        <WorkbenchHeader title={t("因子实验室")} description={t("混合模型每隔五个交易日在晚上给出的名单。只看，不下单。")} />
+        <WorkbenchHeader title={t("因子实验室")} description={t("混合模型每隔五个交易日在晚上给出的名单。")} />
         {tabs}
         <EveningListView />
       </div>

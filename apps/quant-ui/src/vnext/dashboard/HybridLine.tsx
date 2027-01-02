@@ -43,6 +43,7 @@ function Evening(): JSX.Element | null {
       {data.list && !notice.length ? <span>{t("最近一份名单：{0}，{1} 只。", data.list.day, data.list.rows.length)}</span> : null}
       <span>{brokenLine(data.broken) ?? line}</span>
       <Link className="ops-link" to="/factors?view=list">{t("看晚间名单")}<ArrowRight size={12} aria-hidden="true" /></Link>
+      <span>{t("只看，不下单")}</span>
     </>
   );
 }

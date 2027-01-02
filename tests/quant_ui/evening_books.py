@@ -78,6 +78,13 @@ def void(runtime: Path, day: str, why: dict | None = None) -> None:
                         {"sha256": first, "again": {**first, "scores.parquet": "0" * 64}, "which differ": ["scores.parquet"], "why": said, "inputs": "made-up", "model": "made-up"}, "VOID", trials=0)
 
 
+def void_among_the_tries(runtime: Path, day: str, why: dict) -> None:
+    """The same for an evening that had no line among the lists yet: the program writes it among its tries."""
+    TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl").record_trial(
+        "hybrid_evening_tries", f"hybrid_evening_tries:{day}:1", "test", "c0ffee", "config", {"signal": day, "China time": f"{day}T23:00:00+08:00"},
+        {"sha256": {}, "again": {}, "which differ": ["scores.parquet"], "why": why}, "VOID", trials=0)
+
+
 def status(runtime: Path, state: str, day: str, *, at: str | None = None, why=(), step=None, next_try: str | None = None, next_day: str | None = None) -> Path:
     path = runtime / "paper/hybrid_evening/status.json"
     path.parent.mkdir(parents=True, exist_ok=True)

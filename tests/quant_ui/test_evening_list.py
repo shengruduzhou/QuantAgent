@@ -387,11 +387,11 @@ def test_a_void_evening_gives_no_stock_and_the_last_list_that_is_not_void(home: 
     books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
     why = books.pair("两遍不同。", "Two computations differ.")
     books.void(home.runtime_root, "2027-01-12", why)
-    for day in (None, "2027-01-12"):
+    gone = {"day": "2027-01-12", "what": "void", "why": [why], "hadList": True}
+    for day, voided in ((None, None), ("2027-01-12", {"day": "2027-01-12", "why": why, "hadList": True}), ("2027-01-05", None)):
         found = view(home, day=day)
-        assert (found["state"], found["days"], found["void"], found["voided"]) == ("listed", ["2027-01-05"], ["2027-01-12"], {"day": "2027-01-12", "why": why, "hadList": True})
+        assert (found["state"], found["days"], found["void"], found["voided"], found["since"]) == ("listed", ["2027-01-05"], ["2027-01-12"], voided, [gone])
         assert found["list"]["day"] == "2027-01-05" and found["newest"]["verdict"] == "void" and found["nextListDay"] == "2027-01-19"
-    assert view(home, day="2027-01-05")["voided"] is None
     one = adapter(home)
     assert one.contributions("2027-01-05", books.symbol(1))
     with pytest.raises(KeyError):
@@ -402,7 +402,7 @@ def test_a_void_first_list_leaves_no_row_at_all(home: ApiSettings) -> None:
     books.evening(home.runtime_root, "2027-01-05")
     books.void(home.runtime_root, "2027-01-05")
     found = view(home, "2027-01-06T12:00")
-    assert (found["state"], found["list"], found["days"], found["voided"]["day"]) == ("none", None, [], "2027-01-05")
+    assert (found["state"], found["list"], found["days"], [one["day"] for one in found["since"]]) == ("none", None, [], ["2027-01-05"])
 
 
 def test_an_older_void_evening_shows_the_list_before_it_not_a_later_one(home: ApiSettings) -> None:
@@ -411,7 +411,7 @@ def test_an_older_void_evening_shows_the_list_before_it_not_a_later_one(home: Ap
     books.void(home.runtime_root, "2027-01-12")
     books.evening(home.runtime_root, "2027-01-19", before="2027-01-05")
     found = view(home, "2027-01-20T12:00", day="2027-01-12")
-    assert (found["list"]["day"], found["voided"]["day"], found["newest"]["day"]) == ("2027-01-05", "2027-01-12", "2027-01-19")
+    assert (found["list"]["day"], found["voided"]["day"], found["newest"]["day"], found["since"]) == ("2027-01-05", "2027-01-12", "2027-01-19", [])
     assert view(home, "2027-01-20T12:00")["voided"] is None
 
 
@@ -420,29 +420,58 @@ def test_an_evening_without_a_list_can_be_void_too(home: ApiSettings) -> None:
     books.evening(home.runtime_root, "2027-01-12", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05")
     books.void(home.runtime_root, "2027-01-12")
     found = view(home)
-    assert (found["voided"]["day"], found["voided"]["hadList"], found["newest"]["verdict"], found["list"]["day"]) == ("2027-01-12", False, "void", "2027-01-05")
-    assert found["void"] == ["2027-01-12"]
+    assert [(one["day"], one["what"], one["hadList"]) for one in found["since"]] == [("2027-01-12", "void", False)]
+    assert (found["newest"]["verdict"], found["list"]["day"], found["void"]) == ("void", "2027-01-05", ["2027-01-12"])
 
 
-@pytest.mark.parametrize("said, day, now, unrecorded", [
-    (None, None, "2027-01-13T12:00", "2027-01-12"),                       # the book is there, the evening of the 12th passed without a line
+@pytest.mark.parametrize("also_a_line", [False, True])
+def test_an_evening_that_became_void_among_the_tries_alone_is_one_void_evening(home: ApiSettings, also_a_line: bool) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    why = books.pair("分数不同。", "The scores differ.")
+    if also_a_line:
+        books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
+        books.void(home.runtime_root, "2027-01-12", why)
+    books.void_among_the_tries(home.runtime_root, "2027-01-12", why)
+    books.status(home.runtime_root, "no list", "2027-01-12", why=[MARK])
+    for now in ("2027-01-13T12:00", "2027-01-18T12:00"):
+        found = view(home, now)
+        assert (found["void"], found["since"]) == (["2027-01-12"], [{"day": "2027-01-12", "what": "void", "why": [why], "hadList": also_a_line}])
+        assert found["list"]["day"] == "2027-01-05" and found["nextListDay"] == "2027-01-19"
+        assert view(home, now, day="2027-01-12")["voided"]["why"] == why
+
+
+def test_what_came_after_the_newest_list_is_told_newest_first(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05")
+    books.void(home.runtime_root, "2027-01-12")
+    books.status(home.runtime_root, "no list", "2027-01-19", why=[MARK])
+    found = view(home, "2027-01-20T12:00")["since"]
+    assert [(one["day"], one["what"]) for one in found] == [("2027-01-19", "none"), ("2027-01-12", "void")] and found[0]["why"] == [MARK]
+    books.evening(home.runtime_root, "2027-01-19", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05")
+    assert [one["what"] for one in view(home, "2027-01-20T12:00")["since"]] == ["kept", "void"]
+    assert [one["what"] for one in view(home, "2027-01-27T12:00")["since"]] == ["unrecorded", "kept", "void"]
+
+
+@pytest.mark.parametrize("said, day, now, told", [
+    (None, None, "2027-01-13T12:00", ("2027-01-12", "unrecorded")),       # the book is there, the evening of the 12th passed without a line
     (None, None, "2027-01-13T09:00", None),                               # it is not over yet
-    ("collecting", "2027-01-12", "2027-01-13T12:00", "2027-01-12"),
-    ("waiting", "2027-01-06", "2027-01-20T12:00", "2027-01-19"),
-    ("no list", "2027-01-12", "2027-01-13T12:00", None),                  # the command says why
-    ("stopped", "2027-01-12", "2027-01-13T12:00", None),
+    ("collecting", "2027-01-12", "2027-01-13T12:00", ("2027-01-12", "unrecorded")),
+    ("waiting", "2027-01-06", "2027-01-20T12:00", ("2027-01-19", "unrecorded")),
+    ("no list", "2027-01-12", "2027-01-12T23:00", ("2027-01-12", "none")),      # the command says why, at once
+    ("stopped", "2027-01-12", "2027-01-13T12:00", ("2027-01-12", "none")),
+    ("stopped", "2027-01-12", "2027-01-12T23:00", None),                  # it may go on while the evening lasts
 ])
-def test_a_list_evening_that_passed_and_left_no_record_is_named(home: ApiSettings, said: str | None, day: str | None, now: str, unrecorded: str | None) -> None:
+def test_a_list_evening_that_passed_without_a_list_is_named(home: ApiSettings, said: str | None, day: str | None, now: str, told: tuple | None) -> None:
     books.evening(home.runtime_root, "2027-01-05")
     if said:
         books.status(home.runtime_root, said, day)
-    assert view(home, now)["unrecorded"] == unrecorded
+    assert [(one["day"], one["what"]) for one in view(home, now)["since"]] == ([told] if told else [])
 
 
 def test_before_the_book_and_the_command_no_past_evening_is_missed(home: ApiSettings) -> None:
-    assert view(home)["unrecorded"] is None
+    assert view(home)["since"] == []
     books.status(home.runtime_root, "collecting", "2027-01-12")
-    assert view(home)["unrecorded"] == "2027-01-12"
+    assert [one["day"] for one in view(home)["since"]] == ["2027-01-12"]
 
 
 @pytest.mark.parametrize("damage", ["no list before", "a list after", "no reason"])

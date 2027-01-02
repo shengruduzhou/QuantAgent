@@ -12,10 +12,10 @@ import { Limits } from "../runs/ResearchQuestions";
 import { DataTable } from "../workbench/DataTable";
 import { Field } from "../workbench/fields";
 import { Path } from "../workbench/parts";
-import { brokenLine, eveningLine, said, useEveningList, type EveningWords } from "./eveningState";
+import { brokenLine, eveningLine, said, shownIsOld, useEveningList, type EveningWords } from "./eveningState";
 import { doNotQuoteAlone, goalLine, moreOrLess } from "./judged";
 import { MODEL, useModelResult } from "./modelState";
-import { FOR_ALL, topSentence } from "./ruleFour";
+import { AT_TOP, FOR_ALL, IN_PARTS, topSentence } from "./ruleFour";
 import { t } from "../../i18n";
 
 type Listed = NonNullable<EveningList["list"]>;
@@ -32,6 +32,8 @@ const GROUP_NAMES: Record<string, string> = {
 };
 const partsId = (symbol: string): string => `evening-parts-${symbol}`;
 const SIZES = { small: t("小"), middle: t("中"), large: t("大") };
+/** The rows that are no group of inputs: never named as what moved a stock. */
+const NO_GROUP = new Set(["same"]);
 
 /** Its place among the scored stocks of that evening, as a share from the top. */
 export const topShare = (rank: number): number => Math.max(1, Math.ceil(Math.round((0.5 - rank) * 10000) / 100));
@@ -39,7 +41,8 @@ const top = (rank: number): string => t("前 {0}%", String(topShare(rank)));
 const industryOf = (row: ListedStock): string => row.industry ?? t("没有记录");
 
 /** The verdict of the one registered test and what holds it back, from where the page of the model and the start page have them; nothing
- * typed a second time. The figures are the test's, whichever model made a list. */
+ * typed a second time. The figures are the test's, whichever model made a list. Short, so that the list is seen under it: the register's
+ * limits are one press away. */
 function Verdict(): JSX.Element {
   const answer = useModelResult();
   const register = useRegister();
@@ -50,27 +53,28 @@ function Verdict(): JSX.Element {
   return (
     <section className="atlas-surface" data-rail="warning" aria-labelledby="evening-verdict-title">
       <header className="atlas-surface-header"><h2 id="evening-verdict-title">{span}</h2></header>
-      {/* on a wide pane the limits stand beside the result, so that the list begins on the first screen */}
-      <div className="evening-result">
-      <div className="atlas-surface-body">
-        {answer.error ? <p><strong>{t("读不到检验结论。")}</strong></p>
-          : answer.data === undefined ? <p>{t("正在读取。")}</p>
-            : !result ? <p><strong>{t("还没有发布的检验结论。")}</strong></p>
-              : result.state === "unreadable" ? <p><strong>{t("发布的结果读不了或被改过，不显示任何数字。")}</strong>{" "}<Path>{result.sourcePath}</Path></p>
-                : (
-                  <>
-                    <p><strong>{goalLine(result.conditions)}</strong></p>
-                    <p><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}
-                      {t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}）。", moreOrLess(result.excess.point), points(result.excess.low), points(result.excess.high))}</p>
-                    <p><strong>{topSentence(result)}</strong></p>
-                  </>
-                )}
-        <p>{FOR_ALL}</p>
-        {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
-        {result?.state === "published" && doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
-        <p><Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link></p>
-      </div>
-      {result?.state === "published" && limits?.length ? <div className="atlas-surface-body"><h3>{t("登记写明的限制")}</h3><Limits limits={limits} /></div> : null}
+      <div className="atlas-surface-body evening-result">
+        <div>
+          {answer.error ? <p><strong>{t("读不到检验结论。")}</strong></p>
+            : answer.data === undefined ? <p>{t("正在读取。")}</p>
+              : !result ? <p><strong>{t("还没有发布的检验结论。")}</strong></p>
+                : result.state === "unreadable" ? <p><strong>{t("发布的结果读不了或被改过，不显示任何数字。")}</strong>{" "}<Path>{result.sourcePath}</Path></p>
+                  : (
+                    <>
+                      <p><strong>{goalLine(result.conditions)}</strong></p>
+                      <p><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}
+                        {t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}）。", moreOrLess(result.excess.point), points(result.excess.low), points(result.excess.high))}</p>
+                      <p><strong>{topSentence(result)}</strong></p>
+                    </>
+                  )}
+        </div>
+        <div>
+          {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
+          {result?.state === "published" && doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
+          <p>{AT_TOP}</p>
+          {result?.state === "published" && limits?.length ? <details><summary>{t("登记写明的限制（{0} 条）", limits.length)}</summary><Limits limits={limits} /></details> : null}
+          <p><Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link></p>
+        </div>
       </div>
     </section>
   );
@@ -80,46 +84,38 @@ function Sentences({ title, sentences }: { title: string; sentences: string[] })
   return sentences.length ? <><h3>{title}</h3><ul className="reason-list">{sentences.map((one) => <li key={one}>{one}</li>)}</ul></> : null;
 }
 
-/** What the list is, before anything about it. */
-function Intro({ data, coming }: { data: EveningList; coming: string }): JSX.Element {
-  const names = data.list?.rows.length;
+/** That nothing comes of it, when the next list is planned, and what the command is doing or finds wrong. */
+function Lead({ data, words, byHand }: { data: EveningList; words: EveningWords; byHand: boolean }): JSX.Element {
+  const broken = brokenLine(data.broken);
   return (
-    <section className="atlas-surface" aria-label={t("这份名单是什么")}>
-      <div className="atlas-surface-body">
-        <p>{names ? t("每五个交易日的晚上，模型给能买的股票打分，选出 {0} 只：各行业和大中小市值的比例贴近全市场，上一份名单上的股票有加分，所以不是分数最高的那些。", names)
-          : t("每五个交易日的晚上，模型给能买的股票打分，选出一批：各行业和大中小市值的比例贴近全市场，上一份名单上的股票有加分，所以不是分数最高的那些。")}</p>
-        <p><strong>{t("这是研究记录，只看，不下单。")}</strong>{coming ? <>{" "}<span>{coming}</span></> : null}</p>
-      </div>
+    <section className="evening-lead" aria-label={t("这份名单是什么")}>
+      <p><strong>{t("这是研究记录：只看，不下单，也不投入资金。")}</strong>{!byHand && words.coming ? <>{" "}<span>{words.coming}</span></> : null}</p>
+      {broken ? <p role="alert"><strong>{broken}</strong>{" "}<Path>{data.sourcePath}</Path></p> : null}
+      {!byHand && words.now ? <p role="status">{words.now}</p> : null}
+      {!byHand && words.why.length ? <ul className="reason-list">{words.why.map((one) => <li key={one}>{one}</li>)}</ul> : null}
     </section>
   );
 }
 
-/** What the owner asks first: how many, how many new, and what has to be marked. */
-function About({ data, words, older }: { data: EveningList; words: EveningWords; older: boolean }): JSX.Element {
+/** Below the table: what the list is, how to read it, what was missing, what else the evening's files say, and where they are. */
+function HowToRead({ data, also }: { data: EveningList; also: string[] }): JSX.Element | null {
   const { list } = data;
-  const broken = brokenLine(data.broken);
-  const fresh = list?.rows.filter(({ isNew }) => isNew).length ?? 0;
-  const inList = new Set(list?.said.map(said));
-  inList.delete(FOR_ALL);
+  if (!list) return null;
+  // the program sends the sentence for all with every list; it stands above already, found by its Chinese words
+  const notes = list.said.filter((one) => t(one.zh) !== FOR_ALL).map(said);
   return (
-    <>
-      {broken ? <p role="alert"><strong>{broken}</strong>{" "}<Path>{data.sourcePath}</Path></p> : null}
-      {list ? (
-        <p><strong>{list.before === null ? t("{0} 只股票。这是第一份名单，没有上一份可比。", list.rows.length) : t("{0} 只股票，其中 {1} 只是新进的（{2} 的名单上没有）。", list.rows.length, fresh, list.before)}</strong></p>
-      ) : null}
-      {!older && words.now ? <p role="status">{words.now}</p> : null}
-      {!older && words.why.length ? <ul className="reason-list">{words.why.map((one) => <li key={one}>{one}</li>)}</ul> : null}
-      {list ? (
-        <>
-          {list.marks.length ? <Sentences title={t("看这份名单要记住")} sentences={list.marks.map(said)} /> : <p>{t("这份名单没有要特别标明的事。")}</p>}
-          <Sentences title={t("缺的数据（不影响这份名单）")} sentences={list.told.map(said)} />
-          <Sentences title={t("其他说明")} sentences={[...inList]} />
-          {older ? null : <Sentences title={t("这一晚还要知道的")} sentences={words.also} />}
-          {list.scored === null ? null : <p className="atlas-note">{t("当晚打分 {0} 只股票。", list.scored)}</p>}
-          <details><summary>{t("这些数字读自哪个文件夹")}</summary><small><Path>{`${data.sourcePath}/lists/${list.day}`}</Path></small></details>
-        </>
-      ) : null}
-    </>
+    <details className="atlas-surface-body evening-notes">
+      <summary>{t("怎样读这张表")}</summary>
+      <p>{t("每五个交易日的晚上，模型给能买的股票打分，选出 {0} 只：各行业和大中小市值的比例贴近全市场，上一份名单上的股票有加分，所以不是分数最高的那些。", list.rows.length)}</p>
+      <p>{t("分数：四种方法给出的名次的平均，在 −0.5 到 0.5 之间，越高，名次越靠前；只能在同一晚的股票之间比较。名次和“前 x%”是在当晚打分的全部股票里排的，前 1% 最靠前。")}</p>
+      <p>{t("市值：小、中、大是把当晚能买的股票按总市值（总股本乘收盘价）从小到大分成三等份。")}</p>
+      {list.before === null ? null : <p>{t("新进：{0} 的名单上没有。", list.before)}</p>}
+      <Sentences title={t("缺的数据（不影响这份名单）")} sentences={list.told.map(said)} />
+      <Sentences title={t("其他说明")} sentences={notes} />
+      <Sentences title={t("这一晚还要知道的")} sentences={also} />
+      {list.scored === null ? null : <p>{t("当晚打分 {0} 只股票。", list.scored)}</p>}
+      <p><small>{t("这些数字读自哪个文件夹")}{t("：")}<Path>{`${data.sourcePath}/lists/${list.day}`}</Path></small></p>
+    </details>
   );
 }
 
@@ -143,9 +139,19 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
     const hit = found.find((one) => one.groupId === groupId && one.learner === learner);
     return hit ? `${hit.contribution > 0 ? "+" : ""}${formatNumber(hit.contribution, 4)}` : "—";
   };
+  /** The group that pushed a method's number up, or down, the most; none where no group did. */
+  const most = (learner: Learner, sign: 1 | -1): string | null => {
+    const hit = found.filter((one) => one.learner === learner && !NO_GROUP.has(one.groupId) && one.contribution * sign > 0).sort((a, b) => (b.contribution - a.contribution) * sign)[0];
+    return hit ? GROUP_NAMES[hit.groupId] ?? hit.groupId : null;
+  };
+  const moved = LEARNERS.filter(({ id }) => found.some(({ learner }) => learner === id)).map(({ id, name: learner }) => {
+    const [up, down] = [most(id, 1), most(id, -1)];
+    return { id, text: t("{0}：{1}，{2}。", learner, up ? t("推高最多的是{0}", up) : t("没有推高它的组"), down ? t("拉低最多的是{0}", down) : t("没有拉低它的组")) };
+  });
   return box(
     <>
       <p>{t("分数 {0}。各方法单独给它的位置：{1}。", formatNumber(row.score, 3), LEARNERS.map(({ id, name: learner }) => t("{0} {1}", learner, top(row.ranks[id]))).join(t("；")))}</p>
+      <ul className="reason-list">{moved.map(({ id, text }) => <li key={id}>{text}</li>)}</ul>
       <DataTable
         label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id} cards={false}
         columns={[
@@ -153,8 +159,11 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
           ...LEARNERS.map(({ id: learner, name: header }) => ({ header, numeric: true, cell: (id: string) => value(id, learner) })),
         ]}
       />
-      <dl className="evening-meanings">{LEARNERS.map(({ id, name: learner, meaning }) => <div key={id}><dt>{learner}</dt><dd>{meaning}</dd></div>)}</dl>
+      {IN_PARTS ? <p>{IN_PARTS}</p> : null}
       <p className="atlas-note">{t("表里是各组输入对每种方法的输出的贡献。“—”表示这种方法不读这一组。每种方法有自己的单位，分数是按名次而不是按这些输出合成的，所以各列不能相加，也不能互相比大小。")}</p>
+      <details><summary>{t("四种方法各是怎么分的")}</summary>
+        <dl className="evening-meanings">{LEARNERS.map(({ id, name: learner, meaning }) => <div key={id}><dt>{learner}</dt><dd>{meaning}</dd></div>)}</dl>
+      </details>
     </>,
   );
 }
@@ -163,7 +172,7 @@ const ORDERS = {
   place: { label: t("名次"), by: (a: ListedStock, b: ListedStock) => a.place - b.place },
   symbol: { label: t("股票代码"), by: (a: ListedStock, b: ListedStock) => a.symbol.localeCompare(b.symbol) },
   industry: { label: t("行业"), by: (a: ListedStock, b: ListedStock) => industryOf(a).localeCompare(industryOf(b)) || a.place - b.place },
-  size: { label: t("市值（小的在前）"), by: (a: ListedStock, b: ListedStock) => sizeAt(a) - sizeAt(b) || a.place - b.place },
+  size: { label: t("小市值组在前"), by: (a: ListedStock, b: ListedStock) => sizeAt(a) - sizeAt(b) || a.place - b.place },
   fresh: { label: t("新进的在前"), by: (a: ListedStock, b: ListedStock) => Number(b.isNew) - Number(a.isNew) || a.place - b.place },
   ...Object.fromEntries(LEARNERS.map(({ id, name }) => [id, { label: name, by: (a: ListedStock, b: ListedStock) => b.ranks[id] - a.ranks[id] || a.place - b.place }])) as Record<Learner, { label: string; by: (a: ListedStock, b: ListedStock) => number }>,
 };
@@ -173,8 +182,8 @@ function sizeAt({ sizeThird }: ListedStock): number { return sizeThird === null 
 const MORE = 50;
 const openId = (symbol: string): string => `evening-open-${symbol}`;
 
-/** The list itself. Its heading and its controls come first, so that they are seen at once; what is to be known of it follows, above the rows. */
-function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; about: ReactNode }): JSX.Element {
+/** The list itself: its heading, its controls, one line of count, its marks, and then at once the stocks. The rest follows the table. */
+function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNode; old: boolean; notes: ReactNode }): JSX.Element {
   // what was sought stands in the address, as the day does, so that Back from a stock brings the same view; no history entry for it
   const [search, setSearch] = useSearchParams();
   const put = (changes: Record<string, string>): void => {
@@ -187,12 +196,20 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
   const asked = search.get("order") ?? "";
   const order = (asked in ORDERS ? asked : "place") as keyof typeof ORDERS;
   const most = Math.max(MORE, Number(search.get("shown")) || MORE);
+  const newOnly = search.get("new") === "1" && list.before !== null;
   const [open, setOpen] = useState<string | null>(null);
+  // another day's list in the same box, so that the chooser keeps the focus: what was typed and opened does not stay
+  const [of, setOf] = useState(list.day);
+  if (of !== list.day) {
+    setOf(list.day);
+    setNeedle(search.get("find") ?? "");
+    setOpen(null);
+  }
   const counts = new Map<string, number>();
   for (const row of list.rows) counts.set(industryOf(row), (counts.get(industryOf(row)) ?? 0) + 1);
   const industries = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const sought = needle.trim().toLowerCase();
-  const found = list.rows.filter((row) => (!industry || industryOf(row) === industry) && (!sought || `${row.symbol} ${row.name ?? ""}`.toLowerCase().includes(sought))).sort(ORDERS[order].by);
+  const found = list.rows.filter((row) => (!newOnly || row.isNew) && (!industry || industryOf(row) === industry) && (!sought || `${row.symbol} ${row.name ?? ""}`.toLowerCase().includes(sought))).sort(ORDERS[order].by);
   const shown = found.slice(0, most);
   const ranked = LEARNERS.map(({ id, name }) => ({ header: name, numeric: true, cell: (row: ListedStock) => top(row.ranks[id]) }));
   const size = ({ sizeThird }: ListedStock): string => (sizeThird ? SIZES[sizeThird] : t("没有记录"));
@@ -206,10 +223,16 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
         onClick={() => setOpen(opened ? null : row.symbol)}>{opened ? t("收起分数构成") : t("分数构成")}</button>
     );
   };
+  const news = list.rows.filter(({ isNew }) => isNew).length;
+  const count = [
+    sought || industry || newOnly ? t("符合的有 {0} 只（名单共 {1} 只）", found.length, list.rows.length)
+      : list.before === null ? t("{0} 只，这是第一份名单", list.rows.length) : t("{0} 只，其中 {1} 只是新进的", list.rows.length, news),
+    shown.length < found.length ? t("显示前 {0} 只", shown.length) : "",
+  ].filter(Boolean).join(t("；"));
   /** From the button at the foot of the box, back to the row it was opened from. */
   const close = (symbol: string): void => { setOpen(null); document.getElementById(openId(symbol))?.focus(); };
   return (
-    <section className="atlas-surface evening-stocks" aria-labelledby="evening-stocks-title">
+    <section className="atlas-surface evening-stocks" data-old={old || undefined} aria-labelledby="evening-stocks-title">
       <header className="atlas-surface-header"><h2 id="evening-stocks-title">{t("{0} 晚上的名单", list.day)}</h2></header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
@@ -217,12 +240,15 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
           <Field label={t("查找股票")}>{(control) => <input {...control} type="search" value={needle} placeholder={t("名字或代码")} onChange={(event) => { setNeedle(event.target.value); put({ find: event.target.value, shown: "" }); }} />}</Field>
           <Field label={t("行业")}>{(control) => <select {...control} value={industry} onChange={(event) => put({ industry: event.target.value, shown: "" })}><option value="">{t("全部行业")}</option>{industries.map(([name, count]) => <option key={name} value={name}>{t("{0}（{1}）", name, count)}</option>)}</select>}</Field>
           <Field label={t("排序")}>{(control) => <select {...control} value={order} onChange={(event) => put({ order: event.target.value === "place" ? "" : event.target.value, shown: "" })}>{Object.entries(ORDERS).map(([id, { label }]) => <option key={id} value={id}>{label}</option>)}</select>}</Field>
+          {list.before === null ? null : (
+            <label className="evening-only-new"><input type="checkbox" checked={newOnly} onChange={(event) => put({ new: event.target.checked ? "1" : "", shown: "" })} />{t("只看新进")}</label>
+          )}
         </div>
-        <p role="status">{shown.length < found.length ? t("显示 {0} 只，符合的有 {1} 只，名单共 {2} 只。", shown.length, found.length, list.rows.length) : t("显示 {0} 只，名单共 {1} 只。", shown.length, list.rows.length)}</p>
-        {about}
-        <p className="atlas-note">{t("分数：四种方法给出的名次的平均，在 −0.5 到 0.5 之间，越高越好；只能在同一晚的股票之间比较。名次和“前 x%”是在当晚打分的全部股票里排的，前 1% 最靠前。")}</p>
-        <p className="atlas-note">{t("市值：小、中、大是把当晚能买的股票按总市值（总股本乘收盘价）从小到大分成三等份。")}</p>
+        <p role="status">{t("{0}。", count)}</p>
+        <Sentences title={t("看这份名单要记住")} sentences={list.marks.map(said)} />
       </div>
+      {/* while the rows are scrolled: that this list is not the newest */}
+      {old ? <p className="evening-old">{t("{0} 的旧名单", list.day)}</p> : null}
       {shown.length ? (
         <DataTable
           label={t("名单上的股票")} rows={shown} rowKey={({ symbol }) => symbol} height="free"
@@ -231,6 +257,7 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
             <div className="evening-card">
               <p>{link(row)} <code>{row.symbol}</code> {row.isNew && list.before !== null ? fresh(row) : null}</p>
               <p>{[t("第 {0} 名", row.place), t("分数 {0}", formatNumber(row.score, 3)), industryOf(row), t("市值{0}", size(row))].join(" · ")}</p>
+              <p className="evening-places">{LEARNERS.map(({ id, name }) => t("{0} {1}", name, top(row.ranks[id]))).join(" · ")}</p>
               {toggle(row)}
             </div>
           )}
@@ -240,7 +267,7 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
             { header: t("名次"), numeric: true, fact: true, cell: ({ place }) => place },
             { header: t("分数"), numeric: true, cell: ({ score }) => formatNumber(score, 3) },
             { header: t("行业"), short: true, cell: industryOf },
-            { header: t("市值"), short: true, cell: size },
+            { header: t("市值档"), short: true, cell: size },
             ...ranked,
             { header: t("新进"), short: true, cell: fresh },
           ]}
@@ -249,6 +276,7 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
       {shown.length < found.length ? (
         <div className="atlas-surface-body"><button type="button" className="atlas-action" onClick={() => put({ shown: String(most + MORE) })}>{t("再显示 {0} 只", Math.min(MORE, found.length - shown.length))}</button></div>
       ) : null}
+      {notes}
     </section>
   );
 }
@@ -257,49 +285,42 @@ function Stocks({ list, chooser, about }: { list: Listed; chooser: ReactNode; ab
 export function EveningListView(): JSX.Element {
   const [search, setSearch] = useSearchParams();
   const day = search.get("day") ?? undefined;
-  const answer = useEveningList(day);
+  const answer = useEveningList(day, true);
   const data = answer.data?.data;
   const latest = (): void => setSearch({ view: "list" });
-  const days = data ? [...data.days, ...data.void].sort().reverse() : [];
   const words = data ? eveningLine(data, true) : null;
-  /** A list of an earlier day, chosen by hand: nothing on the page speaks of tonight then. */
-  const older = Boolean(data?.list && !data.voided && data.days.length && data.list.day !== data.days[0]);
-  const notice = older ? [t("这是 {0} 的旧名单，最新一份是 {1}。", data?.list?.day ?? "", data?.days[0] ?? "")] : words?.notice ?? [];
-  const chooser = data && (days.length > 1 || day && data.broken && days.length) ? (
+  /** A list of an earlier day, chosen by hand: nothing on the page speaks of what the command does tonight then. */
+  const byHand = Boolean(data?.list && !data.voided && data.list.day !== data.days[0]);
+  const entries = data ? [...data.days, ...data.void].sort().reverse() : [];
+  // it names the list that is shown; while another is being read, the one that was asked for
+  const chosen = (answer.isPlaceholderData ? day : data?.list?.day ?? day) ?? data?.days[0];
+  const chooser = data?.days.length && (entries.length > 1 || day && data.broken) ? (
     <Field label={t("看哪一天的名单")}>{(control) => (
-      <select {...control} value={day ?? data.voided?.day ?? data.list?.day ?? days[0]} onChange={(event) => setSearch(event.target.value === days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
-        {days.map((one) => <option key={one} value={one}>{data.void.includes(one) ? t("{0}（已作废）", one) : one}</option>)}
+      <select {...control} value={chosen} onChange={(event) => setSearch(event.target.value === data.days[0] ? { view: "list" } : { view: "list", day: event.target.value })}>
+        {entries.map((one) => <option key={one} value={one} disabled={data.void.includes(one)}>{data.void.includes(one) ? t("{0}（已作废）", one) : one}</option>)}
       </select>
     )}</Field>
   ) : null;
   return (
     <div className="atlas-stack evening-view">
-      {notice.length ? (
+      {words?.notice.length ? (
         <section className="atlas-surface" data-rail="warning" role="status" aria-label={t("先看这里")}>
           <div className="atlas-surface-body">
-            {notice.map((one, at) => <p key={one}>{at === 0 ? <strong>{one}</strong> : one}</p>)}
-            {older ? <p><button type="button" className="atlas-action" onClick={latest}>{t("看最新一份")}</button></p> : null}
+            {words.notice.map((one, at) => <p key={one}>{at === 0 ? <strong>{one}</strong> : one}</p>)}
+            {day && data?.list?.day !== data?.days[0] || day && data?.voided ? <p><button type="button" className="atlas-action" onClick={latest}>{t("看最新一份")}</button></p> : null}
           </div>
         </section>
       ) : null}
-      {data && data.state !== "noResult" && words ? <Intro data={data} coming={older ? "" : words.coming} /> : null}
-      {data?.state === "noResult" ? null : <Verdict />}
+      {data && data.state !== "noResult" && words ? <Lead data={data} words={words} byHand={byHand} /> : null}
+      {data?.state === "noResult" ? <p role="status">{words?.now}</p> : <Verdict />}
       {answer.error ? (
         <>
           <StateView state="error" title={day ? t("读不到 {0} 的名单", day) : t("读不到晚间名单")} detail={answer.error.message} />
           {day ? <button type="button" className="atlas-action" onClick={latest}>{t("看最新一份")}</button> : null}
         </>
-      ) : !data || !words ? <StateView state="loading" /> : (
-        data.list ? <Stocks key={data.list.day} list={data.list} chooser={chooser} about={<About data={data} words={words} older={older} />} /> : (
-          <>
-            {chooser}
-            <section className="atlas-surface" aria-labelledby="evening-summary-title">
-              <header className="atlas-surface-header"><h2 id="evening-summary-title">{t("晚间名单")}</h2></header>
-              <div className="atlas-surface-body"><About data={data} words={words} older={older} /></div>
-            </section>
-          </>
-        )
-      )}
+      ) : !data || !words ? <StateView state="loading" /> : data.list ? (
+        <Stocks list={data.list} chooser={chooser} old={shownIsOld(data)} notes={<HowToRead data={data} also={byHand ? [] : words.also} />} />
+      ) : chooser}
     </div>
   );
 }
