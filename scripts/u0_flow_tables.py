@@ -11,8 +11,9 @@
            Call it at 22:00 in Beijing or later, again half an hour after it ended, and where Shanghai had no rows once more from
            07:30 the next morning: every call adds a reading and asks only for the tables that are not settled. The evening ends at
            09:15 of the next session: what is read later may fill a table, but settles nothing. Each call writes
-           <day>_status_<time>.json, which says by the rules of ALPHA_C37 section 12 (supplements 1 and 2) for each table whether
-           what was read is complete, for each session whether the source had published it, and what the readings were
+           <day>_status_<time>.json, which says by the rules of ALPHA_C37 section 12 (supplements 1, 2 and 4) for each table whether
+           what was read is complete, for each session whether the source had published it, what the readings were, and which
+           rows are gone: three since the last whole evening and ten together pass, more wait for configs/hybrid_evening_corrections.json
   margin   once a month, when the evening of --day is settled: the margin numbers of the last 70 days before it once more, compared with
            what was judged under --out or is stored under --raw: OUT/<Beijing day>/<day>_whole_<time>.json. A session that is stored
            nowhere needs a second call half an hour later. Changed numbers go on with the next evening
