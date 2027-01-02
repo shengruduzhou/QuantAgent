@@ -150,6 +150,16 @@ def live_bars(days: list[dict]) -> pd.DataFrame:
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["timestamp", "close", "volume", "turnover"])
 
 
+def second_bars(rows: pd.DataFrame) -> pd.DataFrame:
+    """Lines of the second collection (date, minute, close in fen, shares, value_fen) as the bars ``sessions`` takes.
+
+    Its publisher withholds turnover that is estimated or does not fit. Such a minute stays without a number, so that the
+    session is incomplete: price times volume would be our estimate, not the source's turnover.
+    """
+    return pd.DataFrame({"timestamp": pd.to_datetime(rows["date"]) + pd.to_timedelta(rows["minute"].astype(int), unit="min"),
+                         "close": rows["close"] / 100, "volume": rows["shares"].astype(float), "turnover": rows["value_fen"] / 100})
+
+
 def _corr(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Row by row; missing where one of the two does not move."""
     moves = (np.ptp(x, axis=1) > 0) & (np.ptp(y, axis=1) > 0)
@@ -240,5 +250,108 @@ def compare(rows: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
         ["NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER"], "OK"), index=rows.index)
 
 
-__all__ = ["BAR", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "hour_bars", "live_bars",
-           "outside_range", "place", "sessions", "statistics", "stock_days"]
+#: largest share of a source's traded stocks, per session and exchange, that the daily table may lack: with more it is cut,
+#: and a share of it says nothing about the market
+MAX_UNLISTED = 0.02
+
+
+def covered(rows: pd.DataFrame, daily: pd.DataFrame, days: pd.DatetimeIndex) -> dict[str, pd.DataFrame]:
+    """Two tables of sessions x exchanges, SH and SZ always: ``accepted``, the share of the daily table's traded stock-days that
+    have an accepted row, and ``unlisted``, the share of the source's that the daily table lacks. Missing: nothing traded."""
+    traded = daily[daily["volume"].gt(0)]
+    accepted = pd.MultiIndex.from_frame(rows.loc[rows["quality_status"].eq("OK"), ["symbol", "trade_date"]])
+    have = pd.Series(pd.MultiIndex.from_frame(traded[["symbol", "trade_date"]]).isin(accepted), index=traded.index)
+    unlisted = rows["quality_status"].eq("NOT_IN_PANEL")
+    return {name: what.groupby([of["trade_date"], of["symbol"].str[-2:]]).mean().unstack().reindex(index=days, columns=["SH", "SZ"])
+            for name, what, of in (("accepted", have, traded), ("unlisted", unlisted, rows))}
+
+
+def sessions_held(shares: dict[str, pd.DataFrame], lowest: float) -> pd.Series:
+    """Which sessions have both exchanges: accepted rows for ``lowest`` of the traded stocks, measured by a daily table that is whole."""
+    return shares["accepted"].ge(lowest).all(axis=1) & shares["unlisted"].le(MAX_UNLISTED).all(axis=1)
+
+
+def look_back(held: pd.Series) -> dict:
+    """The rule of an evening for its last five sessions: scored only with the last one; with one other missing it is marked,
+    with two it is not scored."""
+    missing = [f"{day.date()}" for day in held.index[~held.to_numpy()]]
+    score = len(missing) < 2 and bool(held.iloc[-1])
+    return {"sessions": [f"{day.date()}" for day in held.index], "missing": missing, "score": score, "mark": score and len(missing) == 1,
+            "last_session_held": bool(held.iloc[-1])}
+
+
+#: two sources may stand in for each other when, in every statistic, this share of the stock-days agrees within a hundredth
+#: (or a thousandth of the day's spread, for what passes through zero) and every day's ranks correlate this well (docs/DATA.md)
+MIN_WITHIN, MIN_RANK = 0.99, 0.999
+#: other limits for one statistic, in comparisons from 2027-01-02 on: the live source counts whole lots, so a minute with an odd lot alone looks
+#: quiet (ALPHA_C37 section 12, supplement 4, point 6). The two comparisons made before keep their files and verdicts
+OTHER_LIMITS = {"quiet_minutes": (0.985, 0.998)}
+#: a value missing on both sides is no agreement: with more of them than this a statistic was not compared
+MAX_MISSING = 0.02
+#: stocks a day whose average both sources are measured against: fewer are no market (ALPHA_C37 section 12, supplement 2, point 4)
+MIN_SHARED = 200
+
+
+def among_shared(one: tuple[pd.DataFrame, np.ndarray], other: tuple[pd.DataFrame, np.ndarray]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The rows that both sources accepted, each with its correlation to the average, in its own source, of just these stocks."""
+    tables = [(rows[good].reset_index(drop=True), five[good]) for rows, five in (one, other) for good in [rows["quality_status"].eq("OK").to_numpy()]]
+    keys = [pd.MultiIndex.from_frame(rows[["symbol", "trade_date"]]) for rows, _ in tables]
+    both, out = keys[0].intersection(keys[1]), []
+    for (rows, five), key in zip(tables, keys):
+        here = key.isin(both)
+        rows = rows[here].reset_index(drop=True)
+        out.append(rows.assign(comovement=comovement(rows["trade_date"].to_numpy(), five[here]).astype(np.float32)))
+    return out[0], out[1]
+
+
+def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict], pd.DataFrame, pd.DataFrame]:
+    """Statistic by statistic, two tables of the accepted rows of the same stock-days; how far apart each value is in units of
+    its day's spread (5th to 95th percentile of ``one``), missing where a side is; and where only one side has a value.
+    Differences only, no value."""
+    keys = ["symbol", "trade_date"]
+    both = one.merge(other, on=keys, suffixes=("", "_other"), validate="one_to_one")
+    day, out, apart, lone = both["trade_date"], {}, both[keys].copy(), both[keys].copy()
+    for name in STATISTICS:
+        x, y = both[name].astype(float), both[f"{name}_other"].astype(float)
+        by_day = x.groupby(day)
+        spread = day.map(by_day.quantile(0.95) - by_day.quantile(0.05))
+        gap, neither, either = (x - y).abs(), x.isna() & y.isna(), x.isna() ^ y.isna()
+        relative = (gap / x.abs()).where(gap.ne(0), 0.0)
+        close = neither | relative.le(0.01)
+        within = close | gap.le(1e-3 * spread)
+        ranks = [1.0 if a.equals(b) else float(np.nan_to_num(a.corr(b))) for _, rows in both[~neither & ~either].groupby("trade_date")
+                 for a, b in [(rows[name].rank(), rows[f"{name}_other"].rank())]]     # all alike on one side only: no correlation, 0
+        apart[name], lone[name] = (gap / spread).where(gap.ne(0), 0.0), either
+        measured, zero = ~neither & ~either, x.eq(0) & gap.gt(0)
+        least, rank = OTHER_LIMITS.get(name, (MIN_WITHIN, MIN_RANK))
+        out[name] = {"passed": bool(len(both) and within.mean() >= least and min(ranks, default=0.0) >= rank and neither.mean() <= MAX_MISSING),
+                     "within": float(within.mean()), "within 1 %": float(close.mean()), "missing on one side": int(either.sum()), "missing on both sides": int(neither.sum()),
+                     "equal": float((neither | gap.eq(0)).mean()), "median relative": float(relative[measured].median()),
+                     "largest relative": float(relative[measured & ~zero].max()), "zero in one only": int((zero | (y.eq(0) & gap.gt(0))).sum()), "largest in spreads": float(apart[name].max()),
+                     "largest at": [str(part)[:10] for part in both.loc[apart[name].idxmax(), keys]] if measured.any() else None,
+                     "lowest rank correlation of a day": min(ranks, default=None)}
+    return out, apart, lone
+
+
+def minute_difference(one: pd.DataFrame, other: pd.DataFrame) -> dict:
+    """Where the bars of one stock and day differ between two sources, in counts, labels and ratios."""
+    a, b = (bars.assign(at=bars["timestamp"].dt.strftime("%H:%M")).drop_duplicates("at").set_index("at")[["close", "volume", "turnover"]] for bars in (one, other))
+    a, b = a.align(b, join="outer")
+    lone = a["volume"].isna() ^ b["volume"].isna()
+    volume, money = (a["volume"].fillna(0) - b["volume"].fillna(0)), (a["turnover"].fillna(0) - b["turnover"].fillna(0))
+    traded = a["volume"].gt(0) & b["volume"].gt(0)
+    price = (a["close"] - b["close"]).abs().gt(0.0051) & traded
+    other_volume, other_money = volume.abs().gt(100), money.abs().gt(0.01 * a["turnover"].fillna(0).clip(lower=1e4))
+    said = {"minutes in one only": int(lone.sum()), "minutes with a trade in one only": int((a["volume"].gt(0) ^ b["volume"].gt(0)).sum()),
+            "minutes with another price": int(price.sum()), "minutes with another volume": int(other_volume.sum()),
+            "minutes with another turnover": int(other_money.sum()), "volume of the day, ratio": float(b["volume"].sum() / a["volume"].sum()),
+            "turnover of the day, ratio": float(b["turnover"].sum() / a["turnover"].sum())}
+    for name, where in (("price", price), ("volume", other_volume), ("turnover", other_money), ("one only", lone)):
+        if where.any():
+            said[f"labels, {name}"] = list(where.index[where][:6])
+    return said
+
+
+__all__ = ["BAR", "MIN_SHARED", "among_shared", "HOURLY", "HOURLY_PRICES", "HOURS", "MINUTES", "RANGE_TOL", "STATISTICS", "comovement", "compare", "covered",
+           "difference", "hour_bars", "live_bars", "look_back", "minute_difference", "outside_range", "place", "second_bars", "sessions",
+           "sessions_held", "statistics", "stock_days"]

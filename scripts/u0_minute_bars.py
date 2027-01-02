@@ -11,6 +11,23 @@ verified by its sha256, and a session counts only where its volume and prices ar
 
     AI_quant_venv/bin/python3 scripts/u0_minute_bars.py build --start 2012-01-04 --end 2025-08-29 --out runtime/data/u0/minute_1m/v1
 
+For the days since, three sources give the same table with the same functions and the same rule of acceptance: --source
+collection (RAW), second (the folder of another collection, prices in fen), capture (one or more folders of ``capture``; of a
+stock's day the newest counts). The daily rows it is compared with are named by --daily, which may be given again: a panel or
+the closing snapshots eod_snapshots/published/<day>/daily_bars.parquet.
+
+    days    the table of --start to --end, or with --evening of the five sessions up to that one, and whether an evening may be
+            scored: one missing session is marked, with two it is not scored. OUT/intraday.parquet and its manifest
+            (also not scored when the session itself is the missing one)
+    sources compares --source with --against, statistic by statistic, on the stock-days that both accepted (docs/DATA.md says what
+            passes), and writes counts and differences to --report, no table and no value. When the numbers hold, the verdict
+            stays empty (null) until ``gates`` has the causes of the largest differences
+    fetch-drawn  the months and stocks that the rules of ALPHA_C37 drew, from the second collection into --raw; compared with
+            ``sources --drawn --against second``, once; needs --allow-network
+    gates   of a --report of sources whose numbers hold: somebody has read the differences under "farthest" and "one side only" and
+            says why. --causes is {"report_sha256": of the report, "differences": [{"statistic", "symbol", "trade_date", "cause",
+            "explained": false when no cause was found}]}, one for each. Writes the verdict beside it, to <report>.verdict.json
+
 With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 sections 2 and 3), to hourly_v2:
 
     build   open, high, low, close (raw), volume (shares) and amount (CNY) of each; the days that the daily table did not accept
@@ -26,7 +43,9 @@ With --hourly, the four hourly bars of every stock-day of that table (ALPHA_C38 
             one for every value of the two lists. One value that is not explained fails gate 4. A check is read once. The same
             verdict is then put into checks.json and the manifest; gates.json is the file that decides
 
-Rows of a quarantined window are not built. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass.
+Rows of a quarantined window are not built; days and sources take --allow-quarantined with a reason, written to access_log.jsonl
+beside the table or the report before a row is read. It does not go to the project's own log, which counts evaluations of the
+blinded period: nothing is evaluated here. Exit codes: 1 files failed, 2 refused, 4 a gate that did not pass, or is not read yet.
 """
 from __future__ import annotations
 
@@ -37,9 +56,11 @@ import contextlib
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -50,12 +71,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
+from quantagent.backtest.quarantine import check_window, log_access, violation_message  # noqa: E402
 from quantagent.data.ashare import minute_bars  # noqa: E402
 from quantagent.data.ashare.flow_checks import A_SHARE, MIN_DELISTED_NAMES, PERIODS  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
@@ -76,6 +98,24 @@ MAX_FAILURES = 5                                 # in a row: the host has had en
 #: share of these rows with the panel's turnover, where that was measured
 MIN_COVERED, MIN_SAME_TURNOVER = 0.98, 0.999
 
+SOURCES = ("collection", "second", "capture")
+STORED = ["symbol", "trade_date", "source", "source_endpoint", "retrieved_at"]
+DAILY_BAR = ["symbol", "trade_date", "low", "high", "close", "volume"]
+#: Beijing time from which the vendor's day is taken as final: closing auction and trading at the closing price are over
+FINAL = pd.Timedelta(hours=15, minutes=35)
+LATEST, EVENING = 10, 5                          # largest differences that are traced to minutes; sessions an evening looks at
+INPUTS_ONLY, ACCESS = "input_collection_no_evaluation", "access_log.jsonl"   # how an access is marked, and where it is written
+
+#: the sources whose cover counts: the study's collection and the live one. The second collection only joins them
+COVER_COUNTS = ("collection", "capture")
+SECOND, SECOND_REVISION = "dwjoeikr/cn-ashare-1min", "872912736ee7ff2925d3cb4dc382838877505d9f"
+SECOND_COLUMNS = ["symbol", "date", "minute", "close", "shares", "value_fen", "flags"]
+#: the draw that ALPHA_C37 section 12 (supplement 2, point 4) fixed before anybody looked: three of these months, then stocks of
+#: the scoring universe of the first session of the first of them; and the sha256 of the sorted list, one stock a line
+DRAW_SEED, DRAW_MONTHS, DRAWN_MONTHS, DRAWN_STOCKS = 20270103, ("2024-09", "2025-07"), 3, 500
+DRAW_SHA256 = "3c2b7d168920cbac43da0124c95b026f9ca02d4c842fbf76989697582438bbc1"
+LEFT_FREE = 20e9                                 # bytes of disk that a download leaves
+
 HOURLY_OUT = ROOT / "runtime/data/u0/minute_1m/hourly_v2"
 SET_ASIDE, ASIDE_FILE = "OTHER_RANGE", "set_aside.csv"   # status of a day outside the panel's range, and the list of them
 #: the two lists of gate 4 that somebody reads, the file that holds them, and the count of bars the source contradicts itself in
@@ -95,8 +135,8 @@ SCHEMA = pa.schema([("symbol", pa.string()), ("trade_date", pa.timestamp("ns")),
                     ("quality_status", pa.string()), ("available_at", pa.timestamp("ns")), *[(name, pa.string()) for name in TEXT[2:]]])
 
 
-def _open(url: str, timeout: float = 120):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout)
+def _open(url: str, timeout: float = 120, **headers: str):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", **headers}), timeout=timeout)
 
 
 def listing(exchange: str) -> dict[str, dict]:
@@ -182,16 +222,8 @@ def build(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) 
     panel = panel_rows(data, start, end, ["symbol", "trade_date", "low", "high", "close", "volume"])     # refuses first, if it does
     with concurrent.futures.ProcessPoolExecutor(workers) as pool:
         parts = [part for part in pool.map(partial(one_stock, start=start, end=end), sorted(paths), chunksize=16) if part]
-    rows, five = pd.concat([part[0] for part in parts], ignore_index=True), np.concatenate([part[1] for part in parts])
-    rows["quality_status"] = minute_bars.compare(rows, panel)
-    good = rows["quality_status"].eq("OK").to_numpy()
-    rows["comovement"] = np.nan
-    rows.loc[good, "comovement"] = minute_bars.comovement(rows.loc[good, "trade_date"].to_numpy(), five[good])
-    names = list(minute_bars.STATISTICS)
-    rows[names] = rows[names].astype(np.float32)
-    rows = rows[["symbol", "trade_date", *names, "volume", "amount", "quality_status"]].assign(
-        available_at=rows["trade_date"] + pd.Timedelta(hours=21), source=f"{REPO}@{REVISION[:12]}",
-        source_endpoint=held["source"], retrieved_at=held["retrieved_at"]).sort_values(["trade_date", "symbol"], ignore_index=True)
+    rows = judged(parts, panel)[0].assign(source=f"{REPO}@{REVISION[:12]}", source_endpoint=held["source"], retrieved_at=held["retrieved_at"])
+    rows = rows.sort_values(["trade_date", "symbol"], ignore_index=True)
     out.mkdir(parents=True)                      # refuses a folder that exists
     target = out / "intraday.parquet"
     rows.to_parquet(target, index=False)
@@ -203,6 +235,346 @@ def build(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) 
                "rows_by_status": status, "raw_manifest_sha256": hash_file(raw / "manifest.json")}).write(out / "intraday_manifest.json")
     print(f"{len(rows)} rows of {rows['symbol'].nunique()} stocks -> {target}\n{status}")
     return 0
+
+
+def judged(parts: list[tuple[pd.DataFrame, np.ndarray]], daily: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
+    """Every stock's rows put together and compared with the daily ones, and their five-minute returns in the same order."""
+    rows, five = pd.concat([part[0] for part in parts], ignore_index=True), np.concatenate([part[1] for part in parts])
+    rows["quality_status"] = minute_bars.compare(rows, daily)
+    good = rows["quality_status"].eq("OK").to_numpy()
+    rows["comovement"] = np.nan
+    rows.loc[good, "comovement"] = minute_bars.comovement(rows.loc[good, "trade_date"].to_numpy(), five[good])
+    names = list(minute_bars.STATISTICS)
+    rows[names] = rows[names].astype(np.float32)
+    return rows[["symbol", "trade_date", *names, "volume", "amount", "quality_status"]].assign(
+        available_at=rows["trade_date"] + pd.Timedelta(hours=21)), five
+
+
+def daily_table(paths: list[Path], days: pd.DatetimeIndex) -> pd.DataFrame:
+    """The A shares' daily rows of ``days`` from the named tables: unadjusted prices, volume in shares."""
+    parts = [pd.read_parquet(path, columns=DAILY_BAR, filters=[("trade_date", ">=", days[0]), ("trade_date", "<=", days[-1])]) for path in paths]
+    daily = pd.concat([part.astype({"trade_date": "datetime64[ns]"}) for part in parts], ignore_index=True)
+    daily = daily[daily["symbol"].str.fullmatch(A_SHARE).fillna(False) & daily["trade_date"].isin(days)].reset_index(drop=True)
+    if daily.duplicated(["symbol", "trade_date"]).any():
+        raise SystemExit("the tables of --daily hold a stock-day twice")
+    return daily
+
+
+def second_groups(paths: list[Path], days: pd.DatetimeIndex) -> list[tuple[Path, str, list[int]]]:
+    """(file, stock, its row groups that reach ``days``) of the second collection, which keeps one stock in each row group."""
+    out = []
+    for path in paths:
+        found, held = collections.defaultdict(list), pq.ParquetFile(path).metadata
+        for group in range(held.num_row_groups):
+            said, when = (held.row_group(group).column(place).statistics for place in (0, 1))
+            if said is None or when is None or said.min != said.max:
+                raise SystemExit(f"{path}: row group {group} holds more than one stock")
+            if when.max < days[0].date() or when.min > days[-1].date():
+                continue
+            found[f"{said.min[2:]}.{said.min[:2]}"].append(group)
+        out += [(path, symbol, groups) for symbol, groups in found.items() if re.fullmatch(A_SHARE, symbol)]
+    return sorted(out, key=lambda one: (one[1][-2:], one[1], str(one[0])))
+
+
+def second_stocks(jobs: list[tuple[Path, str, list[int]]], days: pd.DatetimeIndex) -> list[tuple[str, pd.DataFrame, str]]:
+    files, out, wanted = {}, [], set(days.date)
+    for path, symbol, groups in jobs:
+        held = files.setdefault(path, pq.ParquetFile(path))
+        rows = held.read_row_groups(groups, columns=["date", "minute", "close", "shares", "value_fen"]).to_pandas()
+        out.append((symbol, minute_bars.second_bars(rows[rows["date"].isin(wanted)]), ""))
+    return out
+
+
+def captured_stocks(jobs: list[tuple[str, list[Path]]], days: pd.DatetimeIndex) -> list[tuple[str, pd.DataFrame, dict]]:
+    """Of each stock's day the newest answer that was given after the day was final."""
+    out, wanted = [], {f"{day:%Y%m%d}" for day in days}
+    for symbol, paths in jobs:
+        kept, when = {}, {}
+        for path in paths:
+            answer = json.loads(gzip.decompress(path.read_bytes()))
+            at = pd.Timestamp(answer["retrieved_at"]).tz_convert("Asia/Shanghai").tz_localize(None)
+            for one in answer["data"]:
+                day = pd.Timestamp(one["date"])
+                if one["date"] in wanted and at >= day + FINAL and at >= when.get(day, at):
+                    kept[day], when[day] = one, at
+        bars = minute_bars.live_bars([kept[day] for day in sorted(kept)])
+        out.append((symbol, bars, {day: f"{at.tz_localize('Asia/Shanghai').tz_convert('UTC').isoformat()}" for day, at in when.items()}))
+    return out
+
+
+def collection_stocks(jobs: list[tuple[str, Path]], days: pd.DatetimeIndex) -> list[tuple[str, pd.DataFrame, str]]:
+    bars = ((symbol, pd.read_parquet(path, columns=MINUTE, filters=[("timestamp", ">=", days[0]), ("timestamp", "<", days[-1] + pd.Timedelta(days=1))]))
+            for symbol, path in jobs)
+    return [(symbol, one[one["timestamp"].dt.normalize().isin(days)], "") for symbol, one in bars]
+
+
+def jobs_of(source: str, raw: list[Path], days: pd.DatetimeIndex) -> tuple[list, dict]:
+    """What there is to read of a source, sorted by exchange and stock, and where it comes from."""
+    if source == "capture":
+        found = collections.defaultdict(list)
+        for folder in raw:
+            for path in sorted(folder.glob("S[HZ]/*.json.gz")):
+                found[f"{path.name[:6]}.{path.parent.name}"].append(path)
+        jobs = [(symbol, found[symbol]) for symbol in sorted(found, key=lambda name: (name[-2:], name)) if re.fullmatch(A_SHARE, symbol)]
+        return jobs, {"source": "tencent", "source_endpoint": LIVE, "retrieved_at": None}
+    (folder,) = raw                              # the collections are one folder each
+    held = json.loads((folder / "manifest.json").read_text())
+    about = {"source": f"{held['source'].removeprefix(HOST + '/datasets/')}@{held['revision'][:12]}", "source_endpoint": held["source"],
+             "retrieved_at": held["retrieved_at"]}
+    if source == "second":
+        return second_groups(sorted(folder.glob("S[HZ]/*.parquet")), days), about
+    names = [FILE.fullmatch(name).expand(r"\1/\2.parquet") for name in sorted(held["files"])]
+    return [(f"{name[3:9]}.{name[:2]}", folder / name) for name in names if re.fullmatch(A_SHARE, f"{name[3:9]}.{name[:2]}")], about
+
+
+READERS = {"collection": collection_stocks, "second": second_stocks, "capture": captured_stocks}
+
+
+def some_stocks(jobs: list, source: str, days: pd.DatetimeIndex) -> list[tuple[pd.DataFrame, np.ndarray]]:
+    parts = []
+    for symbol, bars, when in READERS[source](jobs, days):
+        if not bars["volume"].gt(0).any():
+            continue
+        rows, five = minute_bars.stock_days(bars)
+        rows.insert(0, "symbol", symbol)
+        parts.append((rows.assign(retrieved_at=rows["trade_date"].map(when) if when else None), five.astype(np.float32)))
+    return parts
+
+
+def read_source(source: str, raw: list[Path], days: pd.DatetimeIndex, workers: int, only: set[str] | None = None) -> tuple[list, dict]:
+    """One part for every stock (of ``only``) that traded on ``days``, as ``one_stock`` gives it, and where they come from."""
+    jobs, about = jobs_of(source, raw, days)
+    jobs = [job for job in jobs if only is None or job[1 if source == "second" else 0] in only]
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        found = pool.map(partial(some_stocks, source=source, days=days), [jobs[i:i + 32] for i in range(0, len(jobs), 32)])
+        parts = [part for some in found for part in some]
+    if not parts:
+        raise SystemExit(f"{source}: no stock traded from {days[0].date()} to {days[-1].date()} in {', '.join(map(str, raw))}")
+    keys = pd.concat([part[0][["symbol", "trade_date"]] for part in parts])
+    if keys.duplicated().any():
+        raise SystemExit(f"{source}: a stock-day is in two files, e.g. {keys[keys.duplicated()].iloc[0].tolist()}")
+    return parts, about
+
+
+def bars_of(source: str, raw: list[Path], symbols: set[str], days: pd.DatetimeIndex) -> list[tuple[str, pd.DataFrame, object]]:
+    return READERS[source]([job for job in jobs_of(source, raw, days)[0] if job[1 if source == "second" else 0] in symbols], days)
+
+
+def share_table(shares: pd.DataFrame) -> dict:
+    return {f"{day.date()}": {name: round(float(value), 5) if value == value else None for name, value in row.items()} for day, row in shares.iterrows()}
+
+
+def build_days(source: str, raw: list[Path], daily_paths: list[Path], days: pd.DatetimeIndex, out: Path, workers: int, evening: bool, access: dict | None) -> int:
+    daily = daily_table(daily_paths, days)
+    parts, about = read_source(source, raw, days, workers)
+    when = pd.concat([part[0]["retrieved_at"] for part in parts], ignore_index=True)
+    rows = judged(parts, daily)[0]
+    rows = rows.assign(source=about["source"], source_endpoint=about["source_endpoint"], retrieved_at=about["retrieved_at"] or when.to_numpy())
+    rows = rows.sort_values(["trade_date", "symbol"], ignore_index=True)
+    shares = minute_bars.covered(rows, daily, days)
+    said = minute_bars.look_back(minute_bars.sessions_held(shares, MIN_COVERED))
+    if not evening:
+        said = {name: said[name] for name in ("sessions", "missing")}
+    out.mkdir(parents=True, exist_ok=access is not None)                            # of closed days it holds the record already
+    target = out / "intraday.parquet"
+    rows.to_parquet(target, index=False)
+    extra = {"file_sha256": hash_file(target), "source": source, "raw": [str(path) for path in raw], "daily": {str(path): hash_file(path) for path in daily_paths},
+             "rows_by_status": rows["quality_status"].value_counts().to_dict(), "covered": share_table(shares["accepted"]), "lowest_allowed": MIN_COVERED,
+             "not_in_the_daily_table": share_table(shares["unlisted"]), "highest_allowed": minute_bars.MAX_UNLISTED,
+             "evening" if evening else "range": said, **({"quarantine_access": access} if access else {})}
+    build_manifest_for_frame(dataset_name="minute_statistics", vendor=about["source"], frame=rows, output_paths=[target], start_date=f"{days[0].date()}",
+                             end_date=f"{days[-1].date()}", symbols=sorted(rows["symbol"].unique()), extra=extra).write(out / "intraday_manifest.json")
+    print(f"{len(rows)} rows of {rows['symbol'].nunique()} stocks -> {target}\n{json.dumps(said)}")
+    return 0 if (said["score"] if evening else not said["missing"]) else 4
+
+
+def drawn(data: Path) -> tuple[pd.DatetimeIndex, list[str]]:
+    """The sessions and the stocks of the one comparison of the collection with the second source, drawn by the words of the text."""
+    rng = np.random.default_rng(DRAW_SEED)
+    months = sorted(str(one) for one in rng.choice([str(month) for month in pd.period_range(*DRAW_MONTHS, freq="M")], DRAWN_MONTHS, replace=False))
+    calendar = pd.read_parquet(data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
+    sessions = pd.DatetimeIndex(calendar).sort_values().unique().as_unit("ns")
+    days = sessions[sessions.strftime("%Y-%m").isin(months)]
+    first = f"{days[0].date()}"
+    rows = universe_rows(data, first, first)
+    stocks = sorted(str(one) for one in rng.choice(sorted(rows.loc[rows["inside"], "symbol"]), DRAWN_STOCKS, replace=False))
+    if (found := hashlib.sha256("\n".join(stocks).encode()).hexdigest()) != DRAW_SHA256:
+        raise SystemExit(f"the draw gives another list than the text says: sha256 {found}")
+    return days, stocks
+
+
+class _Remote(io.RawIOBase):
+    """A file of the second collection's pinned version, read by byte ranges; the bytes are counted."""
+
+    def __init__(self, path: str, size: int):
+        self.url, self.size, self.at, self.loaded = f"{HOST}/datasets/{SECOND}/resolve/{SECOND_REVISION}/{path}", size, 0, 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.at
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self.at = {0: 0, 1: self.at, 2: self.size}[whence] + offset
+        return self.at
+
+    def read(self, count: int = -1) -> bytes:
+        count = self.size - self.at if count is None or count < 0 else min(count, self.size - self.at)
+        if count <= 0:
+            return b""
+        for attempt in range(4):
+            try:
+                with _open(self.url, 60, Range=f"bytes={self.at}-{self.at + count - 1}") as answer:
+                    if answer.status != 206:
+                        raise SystemExit("the host does not serve parts of a file")
+                    found = answer.read()
+                if len(found) != count:
+                    raise OSError("a short answer")
+                break
+            except OSError as error:             # urllib's errors among them
+                if getattr(error, "code", None) in (401, 403, 429) or attempt == 3:
+                    raise SystemExit(f"{self.url}: {error}; stopped") from error
+                time.sleep(3 * (attempt + 1))
+        self.at, self.loaded = self.at + count, self.loaded + count
+        return found
+
+
+def fetch_drawn(data: Path, raw: Path) -> int:
+    """The drawn stocks' drawn months of the second collection, one file a stock; goes on where it stopped. The collection is kept
+    stock by stock over all years, so only the row groups that reach the months are asked for."""
+    days, stocks = drawn(data)
+    months = [(one[0].date(), one[-1].date()) for _, one in days.to_series().groupby(days.to_period("M"))]
+    names, files = {f"{symbol[-2:]}{symbol[:6]}": symbol for symbol in stocks}, []
+    for exchange in EXCHANGES:
+        with _open(f"{HOST}/api/datasets/{SECOND}/tree/{SECOND_REVISION}/data/1m/history/{exchange}?limit=1000") as answer:
+            files += [(row["path"], row["size"]) for row in json.load(answer)]
+
+    def footer(file: tuple[str, int]):
+        remote = _Remote(*file)
+        return file, pq.read_metadata(remote), remote.loaded
+    wanted, cost, loaded = collections.defaultdict(list), 0, 0
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for file, held, got in pool.map(footer, files):
+            loaded += got
+            place = {held.schema.column(n).name: n for n in range(held.num_columns)}
+            for group in range(held.num_row_groups):
+                row = held.row_group(group)
+                who, when = row.column(place["symbol"]).statistics, row.column(place["date"]).statistics
+                if who.min != who.max:
+                    raise SystemExit(f"{file[0]}: row group {group} holds more than one stock")
+                if who.min in names and any(when.max >= first and when.min <= last for first, last in months):
+                    wanted[names[who.min]].append((file, held, group))
+                    cost += sum(row.column(place[name]).total_compressed_size for name in SECOND_COLUMNS)
+    free = shutil.disk_usage(data).free
+    print(f"{len(stocks)} stocks, {len(wanted)} of them in the second source, {len(days)} sessions; {cost / 1e9:.2f} GB to load, {free / 1e9:.1f} GB free", flush=True)
+    if free - cost < LEFT_FREE:
+        raise SystemExit(f"the disk would not keep {LEFT_FREE / 1e9:.0f} GB free; nothing is loaded")
+
+    def one(symbol: str) -> tuple[str, int]:
+        target, got, parts = raw / symbol[-2:] / f"{symbol[:6]}.parquet", 0, []
+        if target.exists():
+            return symbol, 0
+        for file, held, group in wanted[symbol]:
+            remote = _Remote(*file)
+            table = pq.ParquetFile(pa.PythonFile(remote, mode="r"), metadata=held, pre_buffer=True).read_row_groups([group], columns=SECOND_COLUMNS, use_threads=False)
+            parts.append(table.filter(pc.is_in(table["date"], value_set=pa.array(list(days.date), type=table.schema.field("date").type))))
+            got += remote.loaded
+        if not sum(map(len, parts)):             # no trade in these months
+            return symbol, got
+        target.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.concat_tables(parts), target.with_suffix(".part"), row_group_size=1 << 20)
+        target.with_suffix(".part").replace(target)
+        return symbol, got
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for done, (_, got) in enumerate(pool.map(one, sorted(wanted)), 1):
+            loaded += got
+            if done % 100 == 0:
+                print(f"{done} of {len(wanted)}, {loaded / 1e6:.0f} MB", flush=True)
+    written = {f"{symbol[-2:]}/{symbol[:6]}.parquet": {"sha256": hash_file(raw / symbol[-2:] / f"{symbol[:6]}.parquet")} for symbol in sorted(wanted)
+               if (raw / symbol[-2:] / f"{symbol[:6]}.parquet").exists()}
+    with (raw / "manifest.json").open("x") as file:
+        json.dump({"source": f"{HOST}/datasets/{SECOND}", "revision": SECOND_REVISION, "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "license": "not declared by the publisher: private research only, no redistribution", "providers": "not named by the publisher",
+                   "draw": {"seed": DRAW_SEED, "sessions": [f"{day.date()}" for day in days], "stocks": stocks, "sha256": DRAW_SHA256},
+                   "stocks_the_source_lacks": [symbol for symbol in stocks if f"{symbol[-2:]}/{symbol[:6]}.parquet" not in written], "bytes_loaded": loaded,
+                   "note": "byte ranges of the pinned files over TLS: the sha256 of a whole file cannot be checked", "files": written}, file, indent=1)
+    print(f"{len(wanted)} stocks, {loaded / 1e6:.0f} MB loaded -> {raw}")
+    return 0
+
+
+def compare_sources(one: tuple[str, list[Path]], other: tuple[str, list[Path]], daily_paths: list[Path], days: pd.DatetimeIndex, report: Path,
+                    workers: int, stocks: list[str] | None, access: dict | None) -> int:
+    """The two sources on the stock-days that both accepted; only counts and differences are written.
+
+    ``comovement`` is measured in each source against the average of the stocks that both accepted that day, so that it compares
+    prices and arithmetic and not which stocks a source holds (ALPHA_C37 section 12, supplement 2, point 4)."""
+    daily = daily_table(daily_paths, days)
+    if stocks:
+        daily = daily[daily["symbol"].isin(stocks)].reset_index(drop=True)
+    tables = {name: judged(read_source(*source, days, workers, set(stocks) if stocks else None)[0], daily) for name, source in (("one", one), ("other", other))}
+    shares = {name: minute_bars.covered(table, daily, days) for name, (table, _) in tables.items()}
+    found, apart, lone = minute_bars.difference(*minute_bars.among_shared(tables["one"], tables["other"]))
+    shared = apart.groupby("trade_date").size().reindex(days, fill_value=0)
+    names = list(minute_bars.STATISTICS)
+    each = apart.melt(["symbol", "trade_date"], names, "statistic", "spreads").join(lone.melt(["symbol", "trade_date"], names, "statistic", "lone")["lone"])
+    each = each[each["spreads"].gt(0) | each["lone"]].sort_values("spreads", ascending=False, kind="stable")
+    each = each.drop_duplicates(["symbol", "trade_date", "lone"])                   # of a stock-day its farthest statistic
+    farthest = pd.concat([each[~each["lone"]].head(LATEST), each[each["lone"]].head(LATEST)])
+    minutes = {name: {symbol: bars for symbol, bars, _ in bars_of(*source, set(farthest["symbol"]), days)} for name, source in (("one", one), ("other", other))}
+    causes = {False: [], True: []}
+    for row in farthest.itertuples():
+        a, b = (minutes[name][row.symbol].pipe(lambda bars: bars[bars["timestamp"].dt.normalize().eq(row.trade_date)]) for name in ("one", "other"))
+        causes[row.lone].append({"statistic": row.statistic, "symbol": row.symbol, "trade_date": f"{row.trade_date.date()}",
+                                 **({} if row.lone else {"spreads": float(row.spreads)}), **minute_bars.minute_difference(a, b)})
+    coverage = {name: {"source": source, "counts": source in COVER_COUNTS, "passed": bool(minute_bars.sessions_held(share, MIN_COVERED).all()), "accepted": share_table(share["accepted"]),
+                       "not in the daily table": share_table(share["unlisted"])}
+                for (name, share), source in zip(shares.items(), (one[0], other[0]))}
+    statuses = {name: table["quality_status"].value_counts().to_dict() for name, (table, _) in tables.items()}
+    beyond = {name: int((apart[name] > 1e-3).sum()) for name in names}
+    hold = all(each["passed"] for each in [*(each for each in coverage.values() if each["counts"]), *found.values()]) and bool(shared.ge(minute_bars.MIN_SHARED).all())
+    said = {"passed": None if hold else False, "numbers hold": hold, "drawn": {"stocks": len(stocks), "sha256": hashlib.sha256("\n".join(stocks).encode()).hexdigest()} if stocks else None,      # None: nobody has read the differences yet
+            "sources": {"one": [one[0], *map(str, one[1])], "other": [other[0], *map(str, other[1])]}, "days": [f"{day.date()}" for day in days],
+            "daily": {str(path): hash_file(path) for path in daily_paths}, "stocks compared": int(apart["symbol"].nunique()), "stock-days compared": len(apart),
+            "rule": {"share within": minute_bars.MIN_WITHIN, "rank correlation of a day": minute_bars.MIN_RANK, "covered": MIN_COVERED,
+                     "other limits": {name: {"share within": least, "rank correlation of a day": rank} for name, (least, rank) in minute_bars.OTHER_LIMITS.items()},
+                     "not in the daily table": minute_bars.MAX_UNLISTED, "missing on both sides": minute_bars.MAX_MISSING, "stocks a day": minute_bars.MIN_SHARED},
+            "stocks a day that both accepted": {f"{day.date()}": int(count) for day, count in shared.items()},
+            "covered": coverage, "rows by status": statuses, "statistics": found, "statistics that fail": [name for name in names if not found[name]["passed"]],
+            "stock-days farther than a thousandth of the spread": beyond, "farthest": causes[False],
+            "one side only": causes[True],
+            **({"quarantine_access": access} if access else {})}
+    report.parent.mkdir(parents=True, exist_ok=True)
+    with report.open("x") as file:
+        json.dump(said, file, indent=1, ensure_ascii=False)
+    for name, each in found.items():
+        print(f"{'PASS' if each['passed'] else 'FAIL'} {name:24s} within {each['within']:.5f}, within 1 % {each['within 1 %']:.5f}, median {each['median relative']:.2g}, "
+              f"largest {each['largest relative']:.3g} ({each['largest in spreads']:.3g} spreads), ranks {each['lowest rank correlation of a day']}")
+    print(json.dumps({name: said[name] for name in ("passed", "numbers hold", "stock-days compared", "covered", "rows by status", "statistics that fail")}))
+    return 4                                     # passed only when ``sign_comparison`` has the causes
+
+
+def sign_comparison(report: Path, causes: Path) -> int:
+    """The verdict of a comparison whose numbers hold, once somebody has written down why its largest differences are there."""
+    said, given = json.loads(report.read_text()), json.loads(causes.read_text())
+    if said["passed"] is not None:
+        raise SystemExit(f"{report}: the numbers do not hold; no cause changes that")
+    if given["report_sha256"] != hash_file(report):
+        raise SystemExit(f"{causes} is about another report")
+    wanted = [(one["statistic"], one["symbol"], one["trade_date"]) for one in [*said["farthest"], *said["one side only"]]]
+    causes_of = {(one["statistic"], one["symbol"], one["trade_date"]): one for one in given["differences"]}
+    if set(causes_of) != set(wanted) or len(given["differences"]) != len(wanted):
+        raise SystemExit(f"{causes}: one entry is needed for each of the {len(wanted)} differences, and no other")
+    if empty := [key for key, one in causes_of.items() if not str(one.get("cause") or "").strip() or type(one.get("explained")) is not bool]:
+        raise SystemExit(f"{causes}: no cause, or no 'explained', for {empty[0]}")
+    passed = all(one["explained"] for one in causes_of.values())
+    with report.with_name(f"{report.stem}.verdict.json").open("x") as file:
+        json.dump({"passed": passed, **given}, file, indent=1, ensure_ascii=False)
+    print("PASS" if passed else "FAIL", f"{len(wanted)} differences read")
+    return 0 if passed else 4
 
 
 def check(data: Path, out: Path, start: str, end: str) -> int:
@@ -758,22 +1130,87 @@ def capture(data: Path, out: Path, client: HttpClient) -> int:
     return 0 if report["passed"] else 4
 
 
+def since(parser: argparse.ArgumentParser, options: argparse.Namespace, raws: list[Path]) -> int:
+    """The commands days and sources: what they refuse, and the sessions they are about."""
+    evening, stocks = options.command == "days" and options.evening is not None, None
+    if options.drawn and (options.command != "sources" or options.start or options.end):
+        parser.error("--drawn goes with sources alone, and brings its own sessions")
+    if not options.daily or (not evening and not options.drawn and None in (options.start, options.end)) or (evening and (options.start or options.end)):
+        parser.error(f"{options.command} needs --daily, and --start with --end" + (" or --evening" if options.command == "days" else ""))
+    if options.command == "days" and (options.out is None or options.out.exists()):
+        parser.error("days needs --out, a folder that does not exist yet")
+    if options.command == "sources" and (None in (options.against, options.against_raw, options.report) or options.report.exists()):
+        parser.error("sources needs --against, --against-raw and --report, a file that does not exist yet")
+    if options.hourly:
+        parser.error(f"{options.command} knows no --hourly")
+    if options.command == "sources" and {path.resolve() for path in raws} & {path.resolve() for path in options.against_raw}:
+        parser.error("sources compares two sources: a folder is on both sides")
+    if absent := [str(path) for path in [*options.daily, *raws, *(options.against_raw or [])] if not path.exists()]:
+        parser.error(f"not there: {', '.join(absent)}")
+    calendar = pd.read_parquet(options.data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
+    sessions = pd.DatetimeIndex(calendar).sort_values().unique().as_unit("ns")
+    if evening:
+        if pd.Timestamp(options.evening) not in sessions:
+            parser.error(f"{options.evening} is no session")
+        here = sessions.get_loc(pd.Timestamp(options.evening))
+        days = sessions[here + 1 - EVENING:here + 1]
+    elif options.drawn:
+        days, stocks = drawn(options.data)
+    else:
+        days = sessions[(sessions >= options.start) & (sessions <= options.end)]
+    if not len(days):
+        parser.error("no session in that range")
+    start, end, reason = f"{days[0].date()}", f"{days[-1].date()}", (options.allow_quarantined or "").strip()
+    hit = check_window(start, end)
+    if hit and not reason:
+        parser.error(violation_message(start, end, hit))
+    access = None
+    if hit:
+        folder = options.out if options.command == "days" else options.report.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        access = log_access(hit, reason, start, end, log_path=(folder / ACCESS).resolve(), trust_class=INPUTS_ONLY)
+    if options.command == "days":
+        return build_days(options.source, raws, options.daily, days, options.out, options.workers, evening, access)
+    return compare_sources((options.source, raws), (options.against, options.against_raw), options.daily, days, options.report, options.workers, stocks, access)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["fetch", "build", "check", "gates", "capture"])
-    parser.add_argument("--raw", type=Path, default=RAW)
+    parser.add_argument("command", choices=["fetch", "build", "check", "gates", "capture", "days", "sources", "fetch-drawn"])
+    parser.add_argument("--raw", type=Path, action="append", help=f"default: {RAW.relative_to(ROOT)}; days and sources take several of capture")
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, help=f"default: v1, or {HOURLY_OUT.name} with --hourly")
     parser.add_argument("--hourly", action="store_true", help="the hourly bars instead of the daily statistics (build, check)")
-    parser.add_argument("--start", default="2012-01-04")
-    parser.add_argument("--end", default="2025-08-29")
+    parser.add_argument("--start", help="default: 2012-01-04; days and sources need it")
+    parser.add_argument("--end", help="default: 2025-08-29; days and sources need it")
+    parser.add_argument("--evening", help="days: the session of the list, instead of --start and --end")
+    parser.add_argument("--source", choices=SOURCES, default="collection", help="days, sources: where the minutes come from")
+    parser.add_argument("--against", choices=SOURCES, help="sources: the other source")
+    parser.add_argument("--against-raw", type=Path, action="append", help="sources: its folder")
+    parser.add_argument("--daily", type=Path, action="append", help="days, sources: daily rows the minutes have to agree with")
+    parser.add_argument("--drawn", action="store_true", help="sources: the sessions and stocks that the rules of ALPHA_C37 drew, no others")
+    parser.add_argument("--report", type=Path, help="sources: new file for counts and differences; gates: that file")
+    parser.add_argument("--allow-quarantined", metavar="REASON", help="days, sources: days of a quarantined window (configs/quarantined_windows.json); "
+                        f"needs a reason, kept in {ACCESS} beside what is written. Inputs only, nothing is evaluated")
     parser.add_argument("--workers", type=int, default=6)
-    parser.add_argument("--causes", type=Path, help="gates: why the extreme values are what they are, see above")
+    parser.add_argument("--causes", type=Path, help="gates: why the extreme values or the differences are what they are, see above")
     parser.add_argument("--allow-network", action="store_true")
     options = parser.parse_args(argv)
+    raws = options.raw or [RAW]
+    if options.command in ("days", "sources"):
+        return since(parser, options, raws)
+    if len(raws) > 1 or options.allow_quarantined is not None:
+        parser.error("several --raw, or --allow-quarantined, go with days and sources only")
+    if options.command == "fetch-drawn":
+        if not options.allow_network or options.raw is None:
+            parser.error("fetch-drawn needs --allow-network, and --raw: a folder of its own")
+        return fetch_drawn(options.data, raws[0])
+    options.raw, options.start, options.end = raws[0], options.start or "2012-01-04", options.end or "2025-08-29"
     options.out = options.out or (HOURLY_OUT if options.hourly else OUT)
-    if options.command == "gates" and (not options.hourly or options.causes is None):
-        parser.error("gates goes with --hourly and needs --causes")
+    if options.command == "gates" and (options.hourly == (options.report is not None) or options.causes is None):
+        parser.error("gates goes with --hourly or with --report, and needs --causes")
+    if options.command == "gates" and options.report:
+        return sign_comparison(options.report, options.causes)
     if options.hourly:
         if options.command == "gates":
             return sign_gates(options.out, options.causes)
