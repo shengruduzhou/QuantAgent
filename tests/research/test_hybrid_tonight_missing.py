@@ -33,6 +33,16 @@ def test_every_status_says_when_the_tables_were_last_read_whole(world, last, wor
     assert ("carries a mark" in words) is (tonight.rules.WHOLE_MARK < reason <= tonight.rules.WHOLE_STOP) and ("more than 70" in words) is (reason > tonight.rules.WHOLE_STOP)
 
 
+def test_a_whole_reading_that_was_made_after_the_evening(world):
+    """As when an evening that is over is rehearsed on a base that was made days later."""
+    world.write(world.data / f"u0/hybrid_evening/base_{BEFORE}/more.json", {"margin": {"checked whole": "2027-01-09T12:00:00+08:00"}, "shares": {"fetched up to": "2027-01-07T12:00:00+08:00"}})
+    world.plan(ask=[{"code": 9}])
+    seen = world.watch()
+    world.run()
+    assert "The margin trading: read whole on 2027-01-09, after this evening; due again by 2027-02-13, in 37 days." in english(seen[0]) and "2027-01-07, 0 days ago" in english(seen[0])
+    assert "已在 2027-01-09 整张重读，在这一晚之后，最迟 2027-02-13 再读（还有 37 天）" in "".join(x["zh"] for x in seen[0]["why"])
+
+
 def test_a_newer_monthly_reading_counts_from_the_same_evening_on(world):
     world.write(world.data / f"u0/hybrid_evening/base_{BEFORE}/more.json", {"shares": {"fetched up to": "2026-11-01T10:00:00+08:00"}, "industry": {"fetched up to": "2026-11-01T10:00:00+08:00"}})
     world.write(world.data / "u0/hybrid_evening/monthly/2027-01-06/manifest.json", {"tables": {"shares": {"complete": True, "retrieved_at": "2027-01-06T02:00:00+00:00"}, "industry": {"complete": False, "why not": "not read"}}})
@@ -174,16 +184,18 @@ def test_too_little_disk_stops_before_the_step(world):
 
 
 def test_too_little_memory_waits_before_the_inputs(world):
-    left = [25e9, 25e9, 25.9e9, 30e9]
+    left = [25e9, 27.9e9, 31.9e9, 32e9]
     world.monkeypatch.setattr(tonight, "available_memory", lambda: left.pop(0) if len(left) > 1 else left[0])
     seen = world.watch()
     assert world.run() == 0 and world.steps == QUIET and world.at_hour("inputs") == ["01-07 22:58"]                   # 22:43 and three times five minutes
-    assert any("it waits until there are 26 GB" in english(one) and one["next try"] for one in seen)
+    assert any("hybrid_evening.py, which computes what the model is given, waits for memory: it needs 32 GB available and has waited since 22:43 on 01-07; now there are only 28 GB." in english(one) and one["next try"] for one in seen)
+    assert "memory" not in english(world.status)
 
 
 def test_memory_that_never_comes(world):
     world.monkeypatch.setattr(tonight, "available_memory", lambda: 1e9)
     assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
+    assert "waits for memory: it needs 32 GB available and has waited since 22:43 on 01-07; now there are only 1 GB." in english(world.status)
 
 
 def test_what_the_programs_get(world):

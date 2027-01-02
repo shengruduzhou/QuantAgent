@@ -14,6 +14,8 @@ from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_D
 
 from quantagent.research import hybrid_evening_list as lists
 
+OF_THE_TRIAL = dict(tonight.MEASURED)            # the world of a test begins without it
+
 # -- whole evenings ------------------------------------------------------------------------------------------------
 
 def test_a_quiet_list_day_from_half_past_four_to_the_list_made_twice(world):
@@ -407,7 +409,7 @@ def test_a_rehearsal_writes_nothing_into_the_book(world):
     argv = {one["step"]: one["argv"] for one in world.calls}
     assert "--rehearse" in argv["ask"] and not any("--book" in x for x in argv.values())
     said = json.loads((world.work / f"{LIST_DAY}_rehearsal_1/status.json").read_text())
-    assert said["state"] == "waiting" and "This was a rehearsal" in english(said) and "could be scored" in english(said)
+    assert said["state"] == "waiting" and said["why"][0]["en"] == "This is a rehearsal, number 1 of this day; nothing goes into the book." and "could be scored" in english(said)
     assert world.run() == 0 and world.steps[7:] == ["inputs", "ask", "list", "list"]                          # the evening itself has inputs and an answer of its own
 
 
@@ -492,3 +494,53 @@ def test_the_first_evening_monday_4_january(tmp_path, monkeypatch):
         ("capture", "01-04 16:30"), ("register", "01-04 16:31"), ("flows", "01-04 22:00"), ("day", "01-04 22:34"), ("inputs", "01-04 22:46"), ("ask", "01-04 23:14")]
     assert (world.at / "clock").read_text().startswith("2027-01-04T23:15") and world.status["next list day"] == LIST_DAY and "no block trades of today" in english(world.status)
     assert next(one for one in seen if one["next try"])["next try"] == "2027-01-04T22:00:00+08:00"
+
+
+def test_every_status_of_a_rehearsal_begins_with_that(world):
+    """From the first one on, also while it waits, refuses or stops; the evening itself never says it."""
+    seen = world.watch()
+    world.plan(flows=[{"code": 9}])
+    assert world.run("--rehearse") == 4 and len(seen) > 3
+    assert all(one["why"][0] == {"zh": "这是一次演练（这一天的第 1 次），不写入任何账本。", "en": "This is a rehearsal, number 1 of this day; nothing goes into the book."} for one in seen) and seen[-1]["state"] == "stopped"
+    seen.clear()
+    world.plan()
+    assert world.run() == 0 and len(seen) > 3 and not any("rehearsal" in english(one) for one in seen)
+
+
+def test_a_step_says_since_when_it_runs_and_how_long_it_usually_takes(world):
+    """In China time, by the last evenings or else by the trial; what nobody has measured is said to be so. A status of a program that has ended says the name of the step alone."""
+    world.write(world.work / "times.json", {"flows": {"2027-01-05": 274, "2027-01-06": 60}, "ask": {"2027-01-06": 5}})
+    world.monkeypatch.setattr(tonight, "MEASURED", {"inputs": 36, "flows": 1})
+    world.plan(ask=[{"code": 9}])
+    seen = world.watch()
+    assert world.run() == 4
+    said = {one["step"]["en"]: one["step"]["zh"] for one in seen if one["step"]}
+    assert said["reading the money-flow tables for the first time (since 22:00 on 01-07, China time; usually not more than 5 minutes)"] == "第一次读资金流各表（中国时间 01-07 22:00 开始，通常不超过 5 分钟）"
+    assert said["computing what the model is given (since 22:43 on 01-07, China time; usually not more than 36 minutes)"]
+    assert said["asking whether tonight may be scored (since 23:11 on 01-07, China time; usually not more than 1 minute)"]
+    assert said["fetching the minute bars (since 16:31 on 01-07, China time; how long it takes was never measured, at most 150 minutes)"] == "取分钟线（中国时间 01-07 16:31 开始；要多久还没有量过，最多 150 分钟）"
+    assert said["reading the money-flow tables for the first time"] and world.status["step"] == tonight.pair("问今晚能不能打分", "asking whether tonight may be scored")     # while it waits, and when it has stopped
+
+
+@pytest.mark.parametrize("step", ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "again", "late"])
+def test_a_line_for_every_step_is_taken_from_the_trial(world, step):
+    """Until an evening has been measured here; then that counts. The inputs are never expected to take less than 35 minutes."""
+    evening = tonight.Evening(pd.Timestamp(LIST_DAY), world.sessions, tonight.argparse.Namespace(data=world.data, book=world.book, work=world.work, rehearse=False, model=None), tonight.Clock(world.at / "clock"), 0)
+    assert evening.need(step) == tonight.STEPS[step].limit / 2
+    world.monkeypatch.setattr(tonight, "MEASURED", {step: 36.5})
+    assert evening.need(step) == 36.5 * tonight.MINUTE and set(tonight.STEPS) >= {step}
+    evening.took(step, 40 * 60)
+    assert evening.need(step) == 40 * tonight.MINUTE
+
+
+def test_the_first_evening_goes_by_the_minutes_of_the_trial(world):
+    """The table as it is in the program. Nothing is measured here yet; a table that is published at 07:00 still gives a list, which it would not by half the limits."""
+    world.monkeypatch.setattr(tonight, "MEASURED", OF_THE_TRIAL)
+    assert set(OF_THE_TRIAL) == set(tonight.STEPS)
+    world.plan(no_rows_until="2027-01-08T07:00:00+08:00", inputs=[{"minutes": 36}])
+    assert world.run() == 0 and world.at_hour("day")[-1] == "01-08 07:00" and world.status["state"] == "listed"
+
+
+def test_the_clock_of_a_log_has_a_name(world):
+    world.run()
+    assert (world.work / LIST_DAY / "logs/flows.log").read_text().startswith("== 2027-01-07T22:00:00+08:00, China time: ")

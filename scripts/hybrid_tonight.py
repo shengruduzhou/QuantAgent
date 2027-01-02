@@ -29,6 +29,7 @@ ended. An answer that is no list, such as a page of words, counts as a refusal. 
 everything is collected and the status says from the start that there will be no list.
 
 Every status also says when the tables that are read whole once a month were last read so, and by when they have to be again. This command does not start those readings (hybrid_later_tables.py monthly, u0_flow_tables.py margin).
+While a program runs, its step says since when, in China time, and how long it usually takes. Every status of a rehearsal begins with the sentence that it is one. A status of a day that is still to come counts for nothing.
 
 A file of this command that is broken (in <work>: running/, refused.json, counts/, times.json, D/steps/) is moved to <work>/aside, every status says so, and nothing stops for it; but when nobody knows who has refused, everybody has
 until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. Until that is
@@ -62,7 +63,7 @@ What is finished is not done again after a stop; what was left half done is move
   late      hybrid_evening.py late              a line LATE ENTRIES of that list's day there                                0; 4 again, see above               60 minutes
 
 Any other end of a program, or one that takes longer, stops the evening; the same command goes on where it stopped. What a program prints is in <work>/D/logs/<step>.log. Before each step 8 GB of the disk have to be free (1 GB
-for the closing capture), or the evening stops; before the inputs 26 GB of memory, or it waits. On the last session of the trading calendar it stops after the minute bars.
+for the closing capture), or the evening stops; before the inputs 32 GB of memory have to be available, or it waits for them and says so. On the last session of the trading calendar it stops after the minute bars.
 
 Every program is told to read and write below the one folder --data; the status ("data") and the logs name it. hybrid_evening.py, and u0_flow_tables.py when the program of the day calls it, each take a part of it from a place
 of their own: when that is another folder, the evening stops after the closing capture and says so.
@@ -114,7 +115,17 @@ ANOTHER_TRY = 45 * MINUTE                        # when the flow tables name no 
 INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 #: minutes that a step has taken in a trial with the real programs, one line for each, as ``"list": 6.5,``; the names are those of ``STEPS``. They count until an evening has been measured here; without a line, half the limit
-MEASURED: dict[str, float] = {
+MEASURED: dict[str, float] = {                   # trials of 2027-01-02 on a busy machine, with the evening of 2026-12-31
+    "capture": 1.0,
+    "minutes": 90.0,
+    "register": 0.5,
+    "flows": 13.0,                               # 27 to 76 questions; usually 5 to 13 minutes, 24 at most
+    "day": 6.0,                                  # with a reading of the flow tables in it that broke off after 202 seconds
+    "inputs": 36.0,
+    "ask": 0.5,
+    "list": 1.0,                                 # scoring took 6.5 seconds and choosing 0.2; the rest is for the start and the checks
+    "again": 1.0,
+    "late": 5.0,                                 # the fields alone: about 4 minutes
 }
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
@@ -126,7 +137,7 @@ CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # the closing capture ca
 SZSE_QUESTIONS, SZSE_KEPT = 6, 2                 # to www.szse.cn on one evening at most, and how many of them are kept for 07:30 of the next morning. A cut connection makes one run ask up to three times
 VENDOR_KEEPS = 5                                 # sessions of minute bars
 WARN_OF_THE_CALENDAR = pd.Timedelta(days=30)     # before its last session; the flow tables want 15 more days than the evening
-FREE_DISK, FREE_MEMORY = 8e9, 26e9               # bytes
+FREE_DISK, FREE_MEMORY = 8e9, 32e9               # bytes; on 2027-01-02 the inputs of a real evening reached 27.9 GB in one process
 FREE_FOR_THE_CAPTURE = 1e9                       # it takes a few megabytes, and cannot be made up
 HEARTBEAT = 4 * MINUTE                           # the status file says at least every five minutes that somebody is at work
 GRACE = 20.0                                     # seconds from SIGTERM to SIGKILL
@@ -246,6 +257,14 @@ def china(x: str | pd.Timestamp) -> pd.Timestamp:
 
 def told(at: pd.Timestamp) -> str:
     return f"{at:%Y-%m-%dT%H:%M:%S}+08:00"
+
+
+def day_of(status: Mapping, now: pd.Timestamp) -> str:
+    """Whose evening a status is of. One of a day that is still to come was written by a wrong clock: it counts for nothing, or no evening before that day could be told."""
+    day = pd.Timestamp(status["day"] + "")
+    if str(day.date()) != status["day"] or day > now:
+        raise ValueError(f"a status of {status['day']}")
+    return status["day"]
 
 
 class Clock:
@@ -558,15 +577,14 @@ class Evening:
         self.long = self.over > day + pd.Timedelta(days=1) + ENDS
         #: a rehearsal of an evening that is over has no end of its own
         self.end = None if args.rehearse and clock.now() >= self.over else self.over
-        self.asked_to_end, self.said, self.notes = False, None, []
+        self.asked_to_end, self.said, self.step, self.notes = False, None, None, []
         self.taken = False                                                    # whether the closing prices are: until then nothing that cannot be written down keeps them back
         self.unwritten: dict[Path, str] = {}                                  # what a file would say that could not be written before that
         self.lines_of_it: list[str] = []                                      # what the last program has printed
         self.model, self.no_model = named_model(args.model, self.data)
         try:
             self.before = read(self.status_file)                              # what the status said when this command began
-            if str(pd.Timestamp(self.before["day"] + "").date()) != self.before["day"]:
-                raise ValueError
+            day_of(self.before, clock.now())
             self.before["state"], [one["zh"] + one["en"] for one in self.before["why"]]
         except (OSError, ValueError, KeyError, TypeError):
             self.before = {"day": "", "state": None, "why": []}
@@ -592,8 +610,8 @@ class Evening:
             print(f"{path} cannot be written, and the closing prices are taken all the same: {words}", file=sys.stderr, flush=True)
 
     def they_are_taken(self) -> None:
-        """The closing prices are there; from here on a file that cannot be written stops the evening."""
-        self.taken = True
+        """The closing prices are there; from here on a file that cannot be written stops the evening. Without a lock the evening ends here in any case, for that reason and not for the file."""
+        self.taken = self.no_lock is None
         for path, text in list(self.unwritten.items()):
             self.put(path, text)
 
@@ -631,13 +649,22 @@ class Evening:
 
     # what it says of itself
 
-    def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None) -> None:
-        if isinstance(step, str):
-            step = pair(STEPS[step].zh, STEPS[step].en)
-        self.said = {"day": str(self.day.date()), "state": state, "step": step, "why": [*why, *self.notes, *self.always()], "next try": told(next_try) if next_try is not None else None,
+    def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None, runs: tuple[str, str] = ("", "")) -> None:
+        """``runs``: what stands behind the name of a step while its program is running."""
+        self.step = pair(STEPS[step].zh, STEPS[step].en) if isinstance(step, str) else step
+        practice = [pair(f"这是一次演练（这一天的第 {self.number} 次），不写入任何账本。", f"This is a rehearsal, number {self.number} of this day; nothing goes into the book.")] if self.args.rehearse else []
+        self.said = {"day": str(self.day.date()), "state": state, "step": self.step and pair(self.step["zh"] + runs[0], self.step["en"] + runs[1]), "why": [*practice, *why, *self.notes, *self.always()], "next try": told(next_try) if next_try is not None else None,
                      "next list day": None if self.next_list_day is None else str(self.next_list_day.date()), "at": told(self.clock.now()), "data": str(self.data)}
         if self.before["day"] <= self.said["day"]:                            # of a past evening nothing is written over the status of a later one
             self.put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
+
+    def since_now(self, step: str) -> tuple[str, str]:
+        """That a program begins now, and how long the step usually takes: the longest of the last evenings. What nobody has measured is said to be so."""
+        at, most = f"{self.clock.now():%m-%d %H:%M}", int(STEPS[step].limit / MINUTE)
+        if (takes := self.known(step)) is None:
+            return f"（中国时间 {at} 开始；要多久还没有量过，最多 {most} 分钟）", f" (since {at[6:]} on {at[:5]}, China time; how long it takes was never measured, at most {most} minutes)"
+        much = max(1, -(-takes // MINUTE))
+        return f"（中国时间 {at} 开始，通常不超过 {much} 分钟）", f" (since {at[6:]} on {at[:5]}, China time; usually not more than {much} minute{'s' if much > 1 else ''})"
 
     def always(self) -> list[dict]:
         """What stands in every status of the evening."""
@@ -667,14 +694,15 @@ class Evening:
                 continue                                                      # ``unknown_tables`` stops the evening for it
             (zh, en), ago, due, stop = rules.NAMED[name], (self.day - day).days, day + rules.WHOLE_MARK, day + rules.WHOLE_STOP
             left, rest = (due - self.day).days, (stop - self.day).days
+            before_zh, before_en = (f"上次整张重读是 {day.date()}（{ago} 天前）", f"last read whole on {day.date()}, {days(ago)} ago") if ago >= 0 else (f"已在 {day.date()} 整张重读，在这一晚之后", f"read whole on {day.date()}, after this evening")
             how = (("，命令 u0_flow_tables.py margin", ", by u0_flow_tables.py margin") if name == "margin" else ("，命令 hybrid_later_tables.py monthly", ", by hybrid_later_tables.py monthly")) if left <= SAY_HOW else ("", "")
             if left >= 0:
-                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），最迟 {due.date()} 再读（还有 {left} 天）{how[0]}。", f"The {en}: last read whole on {day.date()}, {days(ago)} ago; due again by {due.date()}, in {days(left)}{how[1]}."))
+                said.append(pair(f"{zh}{before_zh}，最迟 {due.date()} 再读（还有 {left} 天）{how[0]}。", f"The {en}: {before_en}; due again by {due.date()}, in {days(left)}{how[1]}."))
             elif rest >= 0:
-                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），已过期 {-left} 天，名单会带标记；{stop.date()}（{rest} 天后）以后不再打分{how[0]}。",
-                                 f"The {en}: last read whole on {day.date()}, {days(ago)} ago, {days(-left)} too long: a list carries a mark, and after {stop.date()}, in {days(rest)}, nothing is scored{how[1]}."))
+                said.append(pair(f"{zh}{before_zh}，已过期 {-left} 天，名单会带标记；{stop.date()}（{rest} 天后）以后不再打分{how[0]}。",
+                                 f"The {en}: {before_en}, {days(-left)} too long: a list carries a mark, and after {stop.date()}, in {days(rest)}, nothing is scored{how[1]}."))
             else:
-                said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），超过 {rules.WHOLE_STOP.days} 天，重读以前不打分{how[0]}。", f"The {en}: last read whole on {day.date()}, {days(ago)} ago, more than {rules.WHOLE_STOP.days}: nothing is scored until it is read again{how[1]}."))
+                said.append(pair(f"{zh}{before_zh}，超过 {rules.WHOLE_STOP.days} 天，重读以前不打分{how[0]}。", f"The {en}: {before_en}, more than {rules.WHOLE_STOP.days}: nothing is scored until it is read again{how[1]}."))
         return said
 
     def unknown_tables(self) -> None:
@@ -730,7 +758,7 @@ class Evening:
             args = (*args, "--say", answer)
         if count:
             self.count(count)
-        self.say("collecting", step, why)
+        self.say("collecting", step, why, runs=self.since_now(step))
         where, environment = told_where(program, self.data)
         began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, (*args, *where))]      # unbuffered: the last line is the last thing it said
         record = next(x for n in range(1, 1000) if not (x := self.args.work / f"running/{step}_{n}.json").exists())
@@ -743,7 +771,7 @@ class Evening:
             self.passed_over(record, no)
             record = None
         with log.open("ab") as out:
-            out.write(f"== {told(began)} {' '.join(argv[2:])}  (data: {self.data})\n".encode())
+            out.write(f"== {told(began)}, China time: {' '.join(argv[2:])}  (data: {self.data})\n".encode())
             out.flush()
             since, code = out.tell(), None
             keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), str(record or ""), self.to_be_written_down(program), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
@@ -798,7 +826,7 @@ class Evening:
             self.notes.append(said)
             self.capture()
             self.notes.remove(said)
-        raise Stop(said)
+        raise Stop(said, *([self.no_lock] if self.no_lock else []))
 
     def end_what_was_left(self, path: Path) -> None:
         """Ends what a program has started and what still lives because its keeper was killed. Only what is really ours: in the session that was written down, its first process begun at that moment and no other one
@@ -839,13 +867,17 @@ class Evening:
         mine[day] = round(max(seconds, mine.get(day, 0)), 1)
         self.put(self.args.work / "times.json", json.dumps(times, indent=1))
 
+    def known(self, step: str) -> pd.Timedelta | None:
+        """The longest time that a step has taken on the last evenings that have one, or tonight; else what a trial has taken. None when nobody has measured it."""
+        mine, today = self.times().get(step, {}), str(self.day.date())
+        known = [mine[day] for day in sorted(day for day in mine if day < today)[-EVENINGS_MEASURED:]] + [mine[day] for day in mine if day == today]
+        return pd.Timedelta(seconds=max(known)) if known else MEASURED[step] * MINUTE if step in MEASURED else None
+
     def need(self, *steps: str) -> pd.Timedelta:
-        """How long these steps take: the longest time of the last evenings that have one, or of tonight; then what a trial has taken, and half the limit when nobody has measured it."""
-        out, times, today = 0 * MINUTE, self.times(), str(self.day.date())
+        """How long these steps take; half the limit of one that nobody has measured."""
+        out = 0 * MINUTE
         for step in steps:
-            mine = times.get(step, {})
-            known = [mine[day] for day in sorted(day for day in mine if day < today)[-EVENINGS_MEASURED:]] + [mine[day] for day in mine if day == today]
-            takes = pd.Timedelta(seconds=max(known)) if known else MEASURED[step] * MINUTE if step in MEASURED else STEPS[step].limit / 2
+            takes = STEPS[step].limit / 2 if (known := self.known(step)) is None else known
             out += max(takes, INPUTS_TAKE) if step == "inputs" else takes
         return out
 
@@ -1187,7 +1219,7 @@ class Evening:
         elif self.long and runs >= DAY_RUNS:
             when, free = first_morning, True
         if silent and runs == self.most_runs() - 2:
-            when = max(when, latest - APART - self.need("day") - SPARE)
+            when = max(when, latest - max(APART, self.need("inputs", "ask")) - self.need("day") - SPARE)        # the last one may not begin before this one has been refused, nor half an hour after it read the tables
         if free:                                                              # nobody has named an hour: the last one comes as late as it can
             when = latest if runs == self.most_runs() - 1 else min(when, latest)
         when = max(now, when, self.rests("day")[0] or now)
@@ -1260,10 +1292,20 @@ class Evening:
         zh, en = ("资金流各表还没有公布齐", "The money-flow tables are not all published yet") if named else ("今晚的数据还不够打分", "Tonight's tables do not allow a score yet")
         return when, [*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"{zh}，{when:%m-%d %H:%M} 再试。", f"{en}; next try at {when:%H:%M} on {when:%m-%d}.")]
 
-    def enough_memory(self) -> None:
-        while (free := available_memory()) < FREE_MEMORY:
-            self.wait(self.clock.now() + 5 * MINUTE, step="inputs", why=[pair(f"可用内存只有 {free / 1e9:.0f} GB，要等到有 {FREE_MEMORY / 1e9:.0f} GB。",
-                                                                              f"Only {free / 1e9:.0f} GB of memory are available; it waits until there are {FREE_MEMORY / 1e9:.0f} GB.")])
+    def enough_memory(self, *needs: str) -> None:
+        """Waits until the inputs have room, as long as ``needs`` can still end by 09:15. When the evening ends over it, that is what the status says."""
+        began, much = f"{self.clock.now():%m-%d %H:%M}", f"{FREE_MEMORY / 1e9:.0f}"
+        short: list[dict] = []
+        try:
+            while (free := available_memory()) < FREE_MEMORY:
+                short = [pair(f"计算指标的程序 hybrid_evening.py 在等内存：要有 {much} GB 可用，从 {began} 等起，现在只有 {free / 1e9:.0f} GB。",
+                              f"hybrid_evening.py, which computes what the model is given, waits for memory: it needs {much} GB available and has waited since {began[6:]} on {began[:5]}; now there are only {free / 1e9:.0f} GB.")]
+                self.wait(self.clock.now() + 5 * MINUTE, step="inputs", why=short)
+            if self.end is not None and self.clock.now() + self.need(*needs) > self.end:
+                raise Over
+        except Over:
+            self.notes += short
+            raise
 
     def answer_file(self, label: str) -> Path:
         """A new file for the answer: the program refuses one that is there."""
@@ -1277,9 +1319,7 @@ class Evening:
         needs = AFTER_THE_TABLES[:2] if practice else AFTER_THE_TABLES
         out, about = self.place / f"inputs_{n}", self.place / f"inputs_{n}/manifest.json"
         if not about.is_file():
-            self.enough_memory()
-            if self.end is not None and self.clock.now() + self.need(*needs) > self.end:
-                raise Over
+            self.enough_memory(*needs)
             code = self.in_spite_of_the_machine(needs, "inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
                                                 *([] if practice else ["--book", self.book]), answers=f"inputs_{n}", label=f"inputs_{n}", good=(0, 4, 5))
             if code:
@@ -1458,7 +1498,7 @@ class Evening:
 
     def after_the_end(self) -> int:
         """Started when the evening was over already."""
-        self.taken = True
+        self.taken = self.no_lock is None
         if self.no_lock:
             raise Stop(self.no_lock)
         until = self.second_until()
@@ -1507,7 +1547,7 @@ class Evening:
             state, why, code = "no list", [], 0                               # the reason stands in every status
         else:
             state, why, code = "no list", [pair("到 09:15 时各项数据还没有准备好。", "At 09:15 the tables were not ready yet."), *earlier], 75
-        self.say(state, self.said and self.said["step"] if state == "stopped" else None, list({one["en"]: one for one in why if one not in [*self.notes, *self.always()]}.values()))
+        self.say(state, self.step if state == "stopped" else None, list({one["en"]: one for one in why if one not in [*self.notes, *self.always()]}.values()))
         return code
 
     # the sessions without a list, and the rehearsal
@@ -1574,8 +1614,7 @@ class Evening:
         about = {"day": str(self.day.date()), "number": self.number, "sha256": self.what_was_rehearsed()}
         code = self.one_try(1, folder)
         self.put(self.place / "rehearsal.json", json.dumps({**about, "could be scored": code == 0, "at": told(self.clock.now())}, ensure_ascii=False, indent=1))
-        self.say("waiting", why=[pair(f"这是一次演练（第 {self.number} 次），没有写入任何账本。", f"This was a rehearsal, number {self.number} of this day; nothing was written into the book."),
-                                 pair("今天的数据可以打分。", "These tables could be scored.") if code == 0 else pair("今天的数据不能打分，原因如下。", "These tables could not be scored, for these reasons."),
+        self.say("waiting", why=[pair("今天的数据可以打分。", "These tables could be scored.") if code == 0 else pair("今天的数据不能打分，原因如下。", "These tables could not be scored, for these reasons."),
                                  *([] if code == 0 else self.why_not(1))])
         return 0
 
@@ -1635,8 +1674,8 @@ class Owed(Evening):
         self.of, self.notes, self.taken = of, of.notes, True
         self.end = min(x for x in (of.end, self.second_until()) if x is not None)
 
-    def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None) -> None:
-        self.of.say(state, step, [pair(f"先补做 {self.day.date()} 名单的重算核对，上次没有做成。", f"First the second computation of the list of {self.day.date()}, which was not finished."), *why], next_try)
+    def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None, runs: tuple[str, str] = ("", "")) -> None:
+        self.of.say(state, step, [pair(f"先补做 {self.day.date()} 名单的重算核对，上次没有做成。", f"First the second computation of the list of {self.day.date()}, which was not finished."), *why], next_try, runs)
 
     def still_there(self) -> None:
         self.of.still_there()
@@ -1766,7 +1805,7 @@ def whole(args: argparse.Namespace, day: pd.Timestamp, sessions: pd.DatetimeInde
         words = without_paths(f"{type(no).__name__}: {no}")
         said = {"day": str(day.date()), "state": "stopped", "step": None, "why": [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")], "next try": None, "next list day": None, "at": told(clock.now()), "data": str(args.data)}
         try:
-            newer = read(args.book / "status.json")["day"] > said["day"]
+            newer = day_of(read(args.book / "status.json"), clock.now()) > said["day"]
         except (OSError, ValueError, KeyError, TypeError):
             newer = False
         if not args.rehearse and not newer:
@@ -1787,15 +1826,15 @@ def guarded(evening: Evening, what: Callable[[], int]) -> int:
     try:
         code = evening.begin(what)
     except Stop as no:
-        evening.say("stopped", no.step or (evening.said and evening.said["step"]), no.why)
+        evening.say("stopped", no.step or evening.step, no.why)
         code = 4
     except tables.Refused as no:                                              # the book is not as its ledger says
-        evening.say("stopped", evening.said and evening.said["step"], of_a_program([pair(f"程序的原话：{no}", f"In the program's words: {no}")]))
+        evening.say("stopped", evening.step, of_a_program([pair(f"程序的原话：{no}", f"In the program's words: {no}")]))
         code = 4
     except Exception as no:  # noqa: BLE001 - whatever it was, the page has to say that nothing goes on
         traceback.print_exc()
         words = without_paths(f"{type(no).__name__}: {no}")
-        evening.say("stopped", evening.said and evening.said["step"], [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")])
+        evening.say("stopped", evening.step, [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")])
         code = 4
     finally:
         for one, handler in before.items():

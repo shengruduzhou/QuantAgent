@@ -200,3 +200,38 @@ def test_a_status_that_is_not_ours_is_replaced(world, text):
     world.book.mkdir(parents=True, exist_ok=True)
     (world.book / "status.json").write_text(text)
     assert world.run() == 0 and world.steps == QUIET and world.status["state"] == "listed" and world.status["day"] == LIST_DAY
+
+
+@pytest.mark.parametrize("later", ["2027-01-08", "2027-01-11", "2031-01-01"])
+def test_a_status_of_a_day_that_is_still_to_come_is_replaced(world, later):
+    """A wrong clock has written it. It would otherwise stay until that day, whatever happens before; and a command that fails at once replaces it too."""
+    wrong = {"day": later, "state": "listed", "step": None, "why": [], "next try": None, "next list day": None, "at": f"{later}T20:00:00+08:00"}
+    world.write(world.book / "status.json", wrong)
+    assert world.run() == 0 and world.status["day"] == LIST_DAY and world.status["state"] == "listed" and world.status["data"]
+    world.write(world.book / "status.json", wrong)
+    world.monkeypatch.setattr(tonight, "named_model", lambda *_: 1 / 0)
+    assert world.run() == 4 and world.status["day"] == LIST_DAY and "ZeroDivisionError" in english(world.status)
+
+
+def test_the_status_of_a_later_evening_is_still_left_alone(world):
+    world.clock("2027-01-11T17:00:00+08:00")
+    world.write(world.book / "status.json", {"day": "2027-01-11", "state": "collecting", "step": None, "why": [], "next try": None, "next list day": None, "at": "2027-01-11T17:00:00+08:00"})
+    assert world.run("--day", LIST_DAY) == 75 and world.status["day"] == "2027-01-11"
+    world.monkeypatch.setattr(tonight, "named_model", lambda *_: 1 / 0)
+    assert world.run("--day", LIST_DAY) == 4 and world.status["day"] == "2027-01-11"
+
+
+@pytest.mark.parametrize("now", ["2027-01-07T16:30:00+08:00", "2027-01-08T10:00:00+08:00"])
+def test_without_a_lock_the_lock_is_what_is_said(world, now):
+    """Not that a file below the same closed folder cannot be written, which comes of the same thing. After 09:15 too."""
+    world.book.mkdir(parents=True, exist_ok=True)
+    place = world.work.parent
+    place.mkdir(parents=True, exist_ok=True)
+    world.clock(now)
+    place.chmod(0o555)
+    try:
+        assert world.run(*(["--day", LIST_DAY] if "10:00" in now else [])) == 4
+    finally:
+        place.chmod(0o755)
+    assert world.steps == (["capture"] if "16:30" in now else []) and world.status["state"] == "stopped"
+    assert world.status["why"][0]["en"].startswith("The lock tonight.lock cannot be written, so nobody knows whether another command is running") and "itself has failed" not in english(world.status)
