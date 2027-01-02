@@ -32,7 +32,7 @@ Every status also says when the tables that are read whole once a month were las
 
 A file of this command that is broken (in <work>: running/, refused.json, counts/, times.json, D/steps/) is moved to <work>/aside, every status says so, and nothing stops for it; but when nobody knows who has refused, everybody has
 until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. Until that is
-taken, a status, log, count or lock that cannot be written is named on the screen and passed over; afterwards it stops the evening. When the calendar cannot be read, the closing prices of a weekday are taken first and
+taken, a status, log, count or lock that cannot be written is named on the screen and passed over; afterwards it stops the evening. When the calendar cannot be read or ended days ago, the closing prices of a weekday are tried first and
 then the command stops. However it ends, the status says so. An exit code, a verdict of the book, a table, or a word in the status of the flow tables or in a folder's manifest that this command does not know stops it with that as the
 reason; it is never taken for something that it knows.
 
@@ -187,6 +187,13 @@ class Stop(Exception):
     def __init__(self, *why: dict[str, str], step: str | None = None):
         super().__init__(why[0]["en"])
         self.why, self.step = list(why), step
+
+
+class CalendarEnded(Exception):
+    def __init__(self, last: pd.Timestamp):
+        super().__init__(f"the trading calendar ended on {last.date()}")
+        self.said = pair(f"交易日历只到 {last.date()}，不知道今天是否开市；要接上新的一年：u0_pit_intervals.py calendar --allow-network。",
+                         f"The trading calendar ended on {last.date()}, so nobody knows whether today is a session; it has to be continued: u0_pit_intervals.py calendar --allow-network.")
 
 
 class Failed(Stop):
@@ -783,7 +790,7 @@ class Evening:
     def without_a_calendar(self, why: Exception) -> int:
         """Nobody knows which day is a session, nor when the evening ends; but the prices of today can be taken today only, and on a weekday it may be one."""
         words = without_paths(f"{type(why).__name__}: {why}")[:300]
-        said = pair(f"交易日历读不出来，不知道哪天开市；要重做：u0_pit_intervals.py calendar --allow-network。原话：{words}",
+        said = why.said if isinstance(why, CalendarEnded) else pair(f"交易日历读不出来，不知道哪天开市；要重做：u0_pit_intervals.py calendar --allow-network。原话：{words}",
                     f"The trading calendar cannot be read, so nobody knows which day is a session; it has to be made again: u0_pit_intervals.py calendar --allow-network. In its words: {words}")
         now = self.clock.now()
         if now.normalize() == self.day and now >= self.day + BEGINS and self.day.weekday() < 5:
@@ -1439,6 +1446,15 @@ class Evening:
             return self.second(self.inputs_of(self.day, self.line()))
         return self.ended()
 
+    def said_to_be_over(self, n: int) -> list[dict]:
+        """A program said before 09:15 that the evening is over, and what it says of it."""
+        for label in ("list", f"ask_{n}", f"inputs_{n}"):
+            if (one := self.record(label)) and one["code"] == 5 and (at := china(one["ended"])) < self.over:
+                answers = sorted((self.place / "answers").glob(f"{label}_*.json"))
+                return [pair(f"{at:%m-%d %H:%M} “{STEPS[one['step']].zh}”的程序以退出码 5 结束：它认为这一晚已经结束，不再有名单。", f"At {at:%H:%M} on {at:%m-%d} the program for “{STEPS[one['step']].en}” ended with exit code 5: to it the evening is over and gets no list any more."),
+                        *(of_a_program(read(answers[-1])["against"]) if answers else [])]
+        return []
+
     def ended(self) -> int:
         """What this evening has come to, by the ledger and the disk alone: writes the status and gives the exit code. The one place that decides it, whether the end comes by itself, at 09:15, or is found by a later start."""
         if self.last_session:
@@ -1460,6 +1476,8 @@ class Evening:
                 state, why, code = "kept", of_a_program([reason]) if reason else [], 0
             else:
                 state, why, code = "listed", [], 0
+        elif early := self.said_to_be_over(len(refused) + 1):
+            state, why, code = "no list", early, 75
         elif any((one := self.record(f"ask_{n}")) and one["code"] == 0 for n in range(1, len(refused) + 2)):
             state, why, code = "no list", [pair("今晚可以打分，但到 09:15 名单还没有算完。", "Tonight could be scored, but at 09:15 the list was not finished."), *earlier], 75
         elif refused:                                                         # 0 only when rule 3 itself was asked and has said no
@@ -1697,6 +1715,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         traceback.print_exc()
         last = (now - BEGINS).normalize()
         return whole(args, given if given is not None else last - pd.Timedelta(days=max(0, last.weekday() - 4)), pd.DatetimeIndex([]), clock, why)
+    newest = (now - BEGINS).normalize()                                       # whose evening it is, if it is a session
+    if given is None and not args.rehearse and newest > sessions[-1] and newest.weekday() < 5:
+        return whole(args, newest, pd.DatetimeIndex([]), clock, CalendarEnded(sessions[-1]))
     day = given if given is not None else evening_of(now, sessions)
     if day is None:                                                           # the one that has just ended, if somebody has begun it: its status must not stay as it was
         day = sessions[sessions + BEGINS <= now][-1] if (sessions + BEGINS <= now).any() else None

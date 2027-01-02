@@ -216,10 +216,10 @@ def test_begun_too_late_for_a_try(world):
     assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
 
 
-@pytest.mark.parametrize("step, steps, words", [("inputs", QUIET[:6], "the tables were not ready yet"), ("ask", QUIET[:7], "the tables were not ready yet"), ("list", QUIET[:8], "could be scored, but at 09:15 the list was not finished")])
+@pytest.mark.parametrize("step, steps, words", [("inputs", QUIET[:6], "on 01-07 the program for “computing what the model is given” ended with exit code 5"), ("ask", QUIET[:7], "on 01-07 the program for “asking whether tonight may be scored” ended with exit code 5"), ("list", QUIET[:8], "on 01-07 the program for “making the list” ended with exit code 5")])
 def test_a_program_that_says_that_the_evening_is_over(world, step, steps, words):
     world.plan(**{step: [{"code": 5}]})
-    assert world.run() == 75 and world.status["state"] == "no list" and world.steps == steps and words in english(world.status)
+    assert world.run() == 75 and world.status["state"] == "no list" and world.steps == steps and words in english(world.status) and "09:15" not in english(world.status)
 
 
 def test_a_list_without_time_for_the_second_one(world):

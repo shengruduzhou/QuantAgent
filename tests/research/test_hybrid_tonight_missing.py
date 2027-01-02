@@ -54,10 +54,24 @@ def test_what_cannot_be_read_does_not_cost_the_closing_capture(world):
 def test_the_last_session_of_the_calendar(tmp_path, monkeypatch):
     """The prices and the minute bars of the day are taken, then somebody has to do something; after it, every start says so."""
     world = World(tmp_path, monkeypatch, list_day="2027-03-31", newest="2027-03-30", now="2027-03-31T16:30:00+08:00")
-    for now in (None, "2027-04-01T12:00:00+08:00", "2027-04-05T16:30:00+08:00"):
+    for now in (None, "2027-04-01T12:00:00+08:00", "2027-04-03T17:00:00+08:00"):
         if now:
             world.clock(now)
         assert world.run() == 4 and world.steps == QUIET[:2] and world.status["state"] == "stopped" and "nobody knows when this evening is over" in english(world.status)
+
+
+@pytest.mark.parametrize("refuses", [False, True])
+def test_a_calendar_that_ended_days_ago(tmp_path, monkeypatch, refuses):
+    """A weekday after its last session may be one: the closing prices are tried as on any, and when their own program refuses, its words are shown."""
+    world = World(tmp_path, monkeypatch, list_day="2027-03-31", newest="2027-03-30", now="2027-04-05T16:30:00+08:00")
+    if refuses:
+        world.plan(capture=[{"code": 4, "words": "  - beyond the trading calendar (2027-03-31); extend it"}])
+    assert world.run() == 4 and set(world.steps) == {"capture"} and world.status["state"] == "stopped" and world.status["day"] == "2027-04-05"
+    assert "The trading calendar ended on 2027-03-31" in english(world.status) and ("beyond the trading calendar (2027-03-31); extend it" in english(world.status)) is refuses
+    assert (world.data / "u0/eod_snapshots/published/2027-04-05").is_dir() is not refuses
+    world.clock("2027-04-06T01:00:00+08:00")
+    tries = len(world.steps)
+    assert world.run() == 4 and len(world.steps) == tries and world.status["day"] == "2027-04-05"
 
 
 @pytest.mark.parametrize("day, before, warns", [("2027-03-01", "2027-02-26", True), ("2027-02-26", "2027-02-25", False)])
