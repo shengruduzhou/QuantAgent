@@ -70,6 +70,7 @@ import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 #: as this command was started: what its own imports add to the environment (numexpr and bottleneck off) is not for the programs that it calls
@@ -230,12 +231,12 @@ class Clock:
 def put(path: Path, text: str) -> None:
     """A file that is there as a whole or not at all, also when the power fails at any moment."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f".{path.name}.tmp")
-    with partial.open("w", encoding="utf-8") as file:
+    half = path.with_name(f".{path.name}.tmp")
+    with half.open("w", encoding="utf-8") as file:
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
-    os.replace(partial, path)
+    os.replace(half, path)
     on_the_disk(path.parent)
 
 
@@ -430,7 +431,11 @@ def named_model(given: Path | None, data: Path) -> tuple[Path | None, dict | Non
     about = (given or data / "u0/hybrid_evening/kept" / digest[:12]) / "manifest.json"
     if not about.is_file():
         return without(f"指定的模型（{digest[:12]}）不在该在的地方。", f"the model that is named ({digest[:12]}) is not where it should be.")
-    if hash_file(about) != digest:
+    try:
+        here = hash_file(about)
+    except OSError:
+        return without(f"指定的模型（{digest[:12]}）读不出来。", f"the model that is named ({digest[:12]}) cannot be read.")
+    if here != digest:
         return without(f"这里的模型不是指定的那一个（{digest[:12]}）。", f"the model here is not the one that is named ({digest[:12]}).")
     return about.parent, None
 
@@ -461,7 +466,7 @@ class Evening:
             self.number = next(n for n in range(1, 1000) if not (args.work / f"{day.date()}_rehearsal_{n}").exists())
             self.place = args.work / f"{day.date()}_rehearsal_{self.number}"
         self.status_file = (self.place if args.rehearse else self.book) / "status.json"
-        days = lists.list_days(sessions)
+        days = lists.list_days(sessions) if len(sessions) else sessions       # none when the calendar cannot be read: then there is the closing capture and nothing else
         self.is_list_day, self.next_list_day = day in days, next(iter(days[days > day]), None)
         after = sessions[sessions > day]
         self.last_session = not len(after)
@@ -517,6 +522,8 @@ class Evening:
 
     def always(self) -> list[dict]:
         """What stands in every status of the evening."""
+        if not len(self.sessions):
+            return [*([self.no_model] if self.no_model else []), *self.whole_readings()]
         end = self.sessions[-1]
         calendar = pair(f"交易日历只到 {end.date()}，在那以前要接上新的一年：u0_pit_intervals.py calendar --allow-network。", f"The trading calendar ends on {end.date()} and has to be continued before: u0_pit_intervals.py calendar --allow-network.")
         return [*([self.no_model] if self.no_model else []), *self.whole_readings(), *([calendar] if end - self.day <= WARN_OF_THE_CALENDAR else [])]
@@ -537,6 +544,8 @@ class Evening:
             return [pair("读不出各表上次整张重读是哪天。", "It cannot be read when the tables were last read whole.")]
         said = []
         for name, day in last.items():
+            if name not in rules.NAMED:
+                continue                                                      # ``unknown_tables`` stops the evening for it
             (zh, en), ago, due, stop = rules.NAMED[name], (self.day - day).days, day + rules.WHOLE_MARK, day + rules.WHOLE_STOP
             left, rest = (due - self.day).days, (stop - self.day).days
             how = (("，命令 u0_flow_tables.py margin", ", by u0_flow_tables.py margin") if name == "margin" else ("，命令 hybrid_later_tables.py monthly", ", by hybrid_later_tables.py monthly")) if left <= SAY_HOW else ("", "")
@@ -548,6 +557,12 @@ class Evening:
             else:
                 said.append(pair(f"{zh}上次整张重读是 {day.date()}（{ago} 天前），超过 {rules.WHOLE_STOP.days} 天，重读以前不打分{how[0]}。", f"The {en}: last read whole on {day.date()}, {days(ago)} ago, more than {rules.WHOLE_STOP.days}: nothing is scored until it is read again{how[1]}."))
         return said
+
+    def unknown_tables(self) -> None:
+        """Nothing goes on beside a table that the rules of an evening do not name."""
+        for path in sorted((self.chain / "monthly").glob("[!.]*/manifest.json")):
+            if strange := sorted(set(read(path)["tables"]) - set(rules.NAMED)):
+                raise Stop(pair(f"monthly/{path.parent.name} 里有这个命令不认识的表：{'、'.join(strange)}。", f"monthly/{path.parent.name} holds tables that this command does not know: {', '.join(strange)}."))
 
     def still_there(self) -> None:
         """Says so once more, when the last time is a while ago."""
@@ -627,11 +642,25 @@ class Evening:
         try:
             for path in sorted((self.args.work / "running").glob("*.json")):
                 self.end_what_was_left(path)
-        except Stop:
+        except Exception:
             if what == self.go:
                 self.capture()                                                # nothing else goes on beside a stranger, but this cannot be made up
+            elif what != self.after_the_end:
+                what()
             raise
         return what()
+
+    def without_a_calendar(self, why: Exception) -> int:
+        """Nobody knows which day is a session, nor when the evening ends; but the prices of today can be taken today only, and on a weekday it may be one."""
+        words = without_paths(f"{type(why).__name__}: {why}")[:300]
+        said = pair(f"交易日历读不出来，不知道哪天开市；要重做：u0_pit_intervals.py calendar --allow-network。原话：{words}",
+                    f"The trading calendar cannot be read, so nobody knows which day is a session; it has to be made again: u0_pit_intervals.py calendar --allow-network. In its words: {words}")
+        now = self.clock.now()
+        if now.normalize() == self.day and now >= self.day + BEGINS and self.day.weekday() < 5:
+            self.notes.append(said)
+            self.capture()
+            self.notes.remove(said)
+        raise Stop(said)
 
     def end_what_was_left(self, path: Path) -> None:
         """Ends what a program has started and what still lives because its keeper was killed. Only what is really ours: in the session that was written down, its first process begun at that moment and no other one
@@ -1234,6 +1263,7 @@ class Evening:
         """The whole evening; gives the exit code."""
         try:
             self.capture()                                                    # before anything else that can fail: it cannot be made up
+            self.unknown_tables()
             try:
                 tables.may_read(self.day, read(PROGRAMS / "configs/hybrid_evening.json"))
             except tables.Refused as no:
@@ -1279,7 +1309,10 @@ def end_of(keeper: subprocess.Popen) -> None:
 
 def calendar(data: Path) -> pd.DatetimeIndex:
     table = pd.read_parquet(data / "u0/pit/trading_calendar.parquet", columns=["trade_date", "is_open"])
-    return pd.DatetimeIndex(pd.to_datetime(table.loc[table["is_open"].astype(bool), "trade_date"])).sort_values().unique().as_unit("ns")
+    sessions = pd.DatetimeIndex(pd.to_datetime(table.loc[table["is_open"].astype(bool), "trade_date"])).sort_values().unique().as_unit("ns")
+    if lists.FIRST_SIGNAL_DAY not in sessions:
+        raise ValueError(f"the calendar does not hold {lists.FIRST_SIGNAL_DAY.date()}, from which the list days are counted")
+    return sessions
 
 
 def evening_of(now: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:
@@ -1326,12 +1359,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("the evening reads its sources from the network: --allow-network")
     if args.now and any(x.is_relative_to(lists.RUNTIME.resolve()) for x in (args.data, args.book, args.work)):
         parser.error("--now is for tests, and never goes with the real folders")
-    clock, sessions = Clock(args.now), calendar(args.data)
+    clock = Clock(args.now)
     now = clock.now()
     try:
-        day = pd.Timestamp(args.day) if args.day else evening_of(now, sessions)
+        given = pd.Timestamp(args.day) if args.day else None
     except ValueError:
         parser.error(f"--day: {args.day} is no day")
+    try:
+        sessions = calendar(args.data)
+    except Exception as why:  # noqa: BLE001 - whatever is wrong with that file, the prices of the day cannot wait for it
+        traceback.print_exc()
+        last = (now - BEGINS).normalize()
+        return whole(args, given if given is not None else last - pd.Timedelta(days=max(0, last.weekday() - 4)), pd.DatetimeIndex([]), clock, why)
+    day = given if given is not None else evening_of(now, sessions)
     if day is None:                                                           # the one that has just ended, if somebody has begun it: its status must not stay as it was
         day = sessions[sessions + BEGINS <= now][-1] if (sessions + BEGINS <= now).any() else None
         if day is None or args.rehearse or not (args.work / str(day.date())).is_dir():
@@ -1341,12 +1381,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"{day.date()} is no session")
     if now < day:
         parser.error(f"the evening of {day.date()} is still to come")
-    with alone(args.work) as lock:
-        if lock is None:
-            print("another evening command is running; nothing to do")
-            return 0
-        evening = Evening(day, sessions, args, clock, lock)
-        return guarded(evening, evening.after_the_end if now >= evening.over and not args.rehearse else evening.go)
+    return whole(args, day, sessions, clock)
+
+
+def whole(args: argparse.Namespace, day: pd.Timestamp, sessions: pd.DatetimeIndex, clock: Clock, no_calendar: Exception | None = None) -> int:
+    """One evening, alone, and never without a status, whatever happens. ``no_calendar``: why there are no sessions."""
+    try:
+        with alone(args.work) as lock:
+            if lock is None:
+                print("another evening command is running; nothing to do")
+                return 0
+            evening = Evening(day, sessions, args, clock, lock)
+            return guarded(evening, partial(evening.without_a_calendar, no_calendar) if no_calendar is not None else evening.after_the_end if clock.now() >= evening.over and not args.rehearse else evening.go)
+    except Exception as no:  # noqa: BLE001 - not even the evening could be looked at, or its status not be made up
+        traceback.print_exc()
+        words = without_paths(f"{type(no).__name__}: {no}")
+        said = {"day": str(day.date()), "state": "stopped", "step": None, "why": [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")], "next try": None, "next list day": None, "at": told(clock.now())}
+        try:
+            newer = read(args.book / "status.json")["day"] > said["day"]
+        except (OSError, ValueError, KeyError, TypeError):
+            newer = False
+        if not args.rehearse and not newer:
+            put(args.book / "status.json", json.dumps(said, ensure_ascii=False, indent=1))
+        print(json.dumps(said, ensure_ascii=False))
+        return 4
 
 
 def guarded(evening: Evening, what: Callable[[], int]) -> int:

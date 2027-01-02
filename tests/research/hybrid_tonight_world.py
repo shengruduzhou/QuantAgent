@@ -223,6 +223,7 @@ class World:
         monkeypatch.setenv("SOME_API_KEY", SECRET)
         for name, value in {"PROGRAMS": at / "checkout", "available_memory": lambda: 50e9, "free_disk": lambda path: 20e9, "GRACE": 0.3, "LOCK_WAIT": 2.0, "HEARTBEAT": pd.Timedelta(hours=1), "ENVIRONMENT": dict(os.environ)}.items():
             monkeypatch.setattr(tonight, name, value)
+        monkeypatch.setattr(os, "fsync", lambda handle: None)                # a test folder need not survive a power cut, and on a busy disk this takes longer than all the rest
         self.monkeypatch = monkeypatch
 
     @staticmethod

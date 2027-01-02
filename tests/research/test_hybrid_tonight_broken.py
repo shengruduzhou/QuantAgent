@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 
+import pandas as pd
 import pytest
 
 from hybrid_tonight_world import english, LIST_DAY, QUIET, tonight, world  # noqa: F401
@@ -70,3 +71,58 @@ def test_a_file_is_on_the_disk_before_it_gets_its_name(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", lambda a, b: (done.append("name"), replace(a, b)))
     tonight.put(tmp_path / "some/refused.json", json.dumps({}))
     assert done == ["sync .refused.json.tmp", "name", "sync some"]
+
+
+# -- a calendar that cannot be read, and what the command does not know ------------------------------------------------
+
+def calendar(world, how: str) -> None:
+    path = world.data / "u0/pit/trading_calendar.parquet"
+    if how == "broken":
+        path.write_bytes(b"PAR1")
+    elif how == "gone":
+        path.unlink()
+    else:
+        table = pd.read_parquet(path)
+        table[table["trade_date"] >= "2027-01-01"].to_parquet(path)
+
+
+@pytest.mark.parametrize("how", ["broken", "gone", "cut off"])
+@pytest.mark.parametrize("now, steps", [("2027-01-07T16:00:00+08:00", ["capture"]), ("2027-01-08T01:00:00+08:00", []), ("2027-01-09T17:00:00+08:00", []), ("2027-01-07T12:00:00+08:00", [])])
+def test_a_calendar_that_cannot_be_read(world, how, now, steps):
+    """On the afternoon of a weekday the closing prices are taken first, for it may be a session; then the status says what is wrong."""
+    world.clock(now)
+    calendar(world, how)
+    seen = world.watch()
+    for _ in range(2):
+        assert world.run() == 4 and world.steps == steps and world.status["state"] == "stopped" and "The trading calendar cannot be read" in english(world.status) and "u0_pit_intervals.py calendar" in world.status["why"][0]["zh"]
+    assert all("The trading calendar cannot be read" in english(one) for one in seen) and world.status["day"] in ("2027-01-06", LIST_DAY, "2027-01-08")
+
+
+def test_a_closing_capture_without_a_calendar_that_does_not_end_well(world):
+    calendar(world, "broken")
+    world.plan(capture=[{"code": 1}, {"code": 1}, {}])
+    assert world.run() == 4 and world.at_hour("capture") == ["01-07 16:30", "01-07 17:01", "01-07 17:32"] and "The trading calendar cannot be read" in english(world.status)
+
+
+def test_a_table_that_the_rules_do_not_name(world):
+    world.write(world.data / "u0/hybrid_evening/monthly/2027-01-06/manifest.json", {"tables": {"shares": {"complete": True, "retrieved_at": "2027-01-06T02:00:00+00:00"}, "moons": {"complete": True, "retrieved_at": "2027-01-06T02:00:00+00:00"}}})
+    for _ in range(2):
+        assert world.run() == 4 and world.steps == ["capture"] and "monthly/2027-01-06 holds tables that this command does not know: moons." in english(world.status)
+
+
+def test_an_error_before_the_evening_could_be_looked_at(world):
+    """Here there is nobody yet who could write the status of an evening."""
+    world.monkeypatch.setattr(tonight.Evening, "__init__", lambda *args: (_ for _ in ()).throw(PermissionError("/home/somebody/x is closed")))
+    assert world.run() == 4 and world.status["state"] == "stopped" and world.status["day"] == LIST_DAY and "PermissionError: x is closed" in english(world.status)
+
+
+def test_what_an_earlier_start_has_left_cannot_be_looked_up(world):
+    """Whatever goes wrong there: the closing prices first."""
+    world.write(world.work / RUNNING, {"session": 1, "started": 1, "boot": "x", "program": "hybrid_evening.py", "folders": []})
+    world.monkeypatch.setattr(tonight.Evening, "end_what_was_left", lambda self, path: (_ for _ in ()).throw(OSError("no list of the processes")) if path.name == "day_1.json" else None)
+    assert world.run() == 4 and world.steps == ["capture"] and "no list of the processes" in english(world.status)
+
+
+def test_a_model_that_cannot_be_read(world):
+    world.monkeypatch.setattr(tonight, "hash_file", lambda path: (_ for _ in ()).throw(PermissionError("closed")))
+    assert world.run() == 0 and world.steps == QUIET[:5] and "cannot be read" in english(world.status)
