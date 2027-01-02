@@ -57,8 +57,9 @@ from quantagent.data.ashare import flow_checks, http  # noqa: E402
 from quantagent.data.ashare.calendar_notices import require_covers  # noqa: E402
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  # noqa: E402
 from quantagent.data.ashare.flow_tables import (  # noqa: E402
-    APART, EVENING_FROM, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, UNMEASURED, add_reading, apart, both_exchanges, china,
-    days_outside, difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, rows_by_day, shanghai_rows, windows)
+    APART, EVENING_FROM, GONE_TOGETHER, JUDGED, LOOK_BACK, MAY_BE_GONE, NEXT_MORNING, PLACES, SHANGHAI_FILE, TABLES, TWICE, UNMEASURED, add_reading, apart, both_exchanges,
+    china, days_outside, difference, evening_over, fetch, fill_gap, final_from, lacks, matched, named, normalise, not_recorded, recorded_gone, rows_by_day, shanghai_rows, still_gone,
+    windows)
 from quantagent.data.ashare.http import RETRY_TRANSIENT, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
@@ -76,6 +77,9 @@ FLOWS = main_checkout(REPO) / "runtime/data/u0/flows"
 #: what is stored since the study; evening and margin measure by it and never write to it
 PRESENT = FLOWS / "_raw_present"
 CALENDAR = FLOWS.parent / "pit/trading_calendar.parquet"
+#: rows that are gone for good, as both reviews have written down; the same file in every branch
+CORRECTIONS = REPO / "configs/hybrid_evening_corrections.json"
+NAMED = 20                                       # rows that a reason names; the status and check files hold all
 #: sessions drawn at random whose rows are compared with the exchange's own
 COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.
@@ -310,6 +314,86 @@ def when_it_stays_so(refused: dict[str, tuple[dict[str, str], dict[str, int]]], 
     return []
 
 
+def corrections(day: pd.Timestamp) -> dict:
+    try:
+        return recorded_gone(json.loads(CORRECTIONS.read_text(encoding="utf-8")), day)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"{CORRECTIONS}: {exc}") from exc
+
+
+def asked_at(path: str | Path) -> tuple[str, str]:
+    """When the call began that stored an answer, from its name: the day of the folder and the time."""
+    path = Path(path)
+    return path.parent.name, path.name[-14:-8]
+
+
+class Gone:
+    """Of one table the rows that were stored once and that the source did not show when it was last asked, whichever evening lost them.
+
+    Known from the newest of the status and check files ``said``, and from the answers of evenings up to ``until`` that came after it. What
+    was never read under ``out`` is held against the answers under ``raw``. ``rows``: by session of margin, for the other tables as a
+    whole; ``after``: the same after each of those later answers."""
+
+    def __init__(self, name: str, out: Path, raw: Path, said: list[dict], until: str) -> None:
+        self.name, self.table, self.out, self.raw, self.until = name, TABLES[name], out, raw, until
+        self.last, self.rows, self.after = {}, {}, {}
+        for one in said:
+            for path in one.get("last read", []):
+                part = self._part(path)
+                if part not in self.last or asked_at(path) > asked_at(self.last[part]):
+                    self.last[part], self.rows[part] = path, [gone for gone in one["rows gone"] if part in ("", self._day(gone))]
+        for path in sorted(out.glob(f"*/*_{name}_*.json.gz"), key=asked_at):
+            own, part = path.relative_to(out).as_posix(), self._part(path.as_posix())
+            if path.name[:10] <= until and (part not in self.last or asked_at(own) > asked_at(self.last[part])):
+                one = written(path, name)
+                self.read(own, one.rows, one.began)
+
+    def _part(self, path: str) -> str:
+        return days_of(path)[0] if self.table.by_session else ""
+
+    def _day(self, gone: dict) -> str:
+        return str(gone["content"][self.table.date])[:10]
+
+    def _before(self, part: str) -> list[dict]:
+        if part in self.last:
+            return stored(self.out / self.last[part], self.name)["rows"]
+        since = f"{(pd.Timestamp(self.until) - LOOK_BACK).date()}"
+        paths = [answer_path(self.raw, self.name, (part, part))] if part else [
+            path for path in sorted((self.raw / self.name).glob("*.json.gz")) if path.name.removesuffix(".json.gz")[-10:] >= since and path.name[:10] <= self.until]
+        return [row for path in paths if path.exists() for row in stored(path, self.name)["rows"]]
+
+    def read(self, path: str, rows: list[dict], began: pd.Timestamp) -> None:
+        """Goes on with the next answer, which lies at ``path`` under ``out``."""
+        part, first, last = self._part(path), min(days_of(path)), max(days_of(path))
+        before = [row for row in self._before(part) if first <= str(row[self.table.date])[:10] <= last]
+        gone = [one for one in self.rows.get(part, []) if self._day(one) >= first]
+        self.rows[part] = self.after[path] = still_gone(self.table, before, gone, rows, began.isoformat())
+        self.last[part] = path
+
+    def _all(self) -> list[dict]:
+        return sorted((one for part in self.rows.values() for one in part), key=lambda one: (self._day(one), one["row"]))
+
+    def counted(self, recorded: dict, rows: list[dict] | None = None) -> list[dict]:
+        """Those of the last 70 days before ``until`` of which no record says that the source corrected itself."""
+        since = f"{(pd.Timestamp(self.until) - LOOK_BACK).date()}"
+        rows = self._all() if rows is None else rows
+        return not_recorded([one for one in rows if since <= self._day(one) < self.until], recorded[self.name])
+
+    def too_many(self, recorded: dict, of_an_evening: bool = True) -> list[str]:
+        """Why so many rows are gone that the table is not complete: those that no whole evening and no check has passed on, and all together."""
+        counted = self.counted(recorded)
+        fresh = [one for one in counted if "passed" not in one] if of_an_evening else []
+        return [f"{len(rows)} rows {what}, more than {most}, until {CORRECTIONS.name} holds the record of both reviews: " + ", ".join(one["row"] for one in rows[:NAMED])
+                + (f" and {len(rows) - NAMED} more" if len(rows) > NAMED else "")
+                for rows, most, what in ((fresh, MAY_BE_GONE, "that were stored before are gone since the last whole evening"),
+                                         (counted, GONE_TOGETHER, f"of the last {LOOK_BACK.days} days are gone together")) if len(rows) > most]
+
+    def said(self, passed: str | None) -> dict:
+        """What the next evening needs. ``passed``: the day whose whole evening takes the rows as gone; later evenings count them only together."""
+        since = f"{(pd.Timestamp(self.until) - LOOK_BACK).date()}"
+        return {"rows gone": [{**({"passed": passed} if passed else {}), **one} for one in self._all() if self._day(one) >= since], "last read": [path for part, path in sorted(self.last.items()) if not part or part >= since]}
+
+
 class Evening:
     """What is known on the evening of ``day``, from the files under ``out`` alone: its own readings, the last status of the evenings
     before, and the last whole check of margin; and from the answers under ``raw`` how many rows margin had before the first evening.
@@ -320,6 +404,7 @@ class Evening:
         self.judged = sessions[max(0, self.here + 1 - JUDGED):self.here + 1]
         status = [path for path in out.glob("*/*_status_*.json") if path.name[:10] < f"{day.date()}"]
         status.sort(key=lambda path: (path.name[:10], path.parent.name, path.name), reverse=True)
+        self.recorded, before = corrections(day), {name: [] for name in TABLES}
         self.held, self.readings = {}, {name: {} for name in TABLES}       # by table: the last evening whose reading was whole; the readings before tonight
         #: rows of the sessions of margin that may measure others: the newest three under ``raw``, those judged before, those of the check
         older = [(f"{d.date()}", path) for d in reversed(sessions[(sessions >= first_day(sessions, day)) & (sessions < day)])
@@ -329,13 +414,16 @@ class Evening:
         for path in status:
             said = read_down(path)
             if path == status[0]:
+                before = {name: [table] for name, table in said["tables"].items()}
                 self.stood |= {d: one["readings"][-1]["rows"] for d, one in said["tables"]["margin"]["sessions"].items() if one["published"]}
                 self.readings = {name: {d: one["readings"] for d, one in table["sessions"].items() if d >= f"{self.judged[0].date()}"} for name, table in said["tables"].items()}
             self.held |= {name: {**table, "day": said["day"]} for name, table in said["tables"].items() if table["complete"] and name not in self.held}
             if len(self.held) == len(TABLES):
                 break
         checks = [read_down(path) for path in sorted(out.glob("*/*_whole_*.json")) if path.name[:10] <= f"{day.date()}"]
-        checks = [check for check in checks if check["complete"] and pd.Timestamp(check["began"]) < china(day, EVENING_FROM)]      # a later one goes on with the next evening
+        checks = [check for check in checks if pd.Timestamp(check["began"]) < china(day, EVENING_FROM)]      # a later one goes on with the next evening
+        self.gone = {name: Gone(name, out, raw, before[name] + (checks if name == "margin" else []), f"{day.date()}") for name in TABLES}
+        checks = [check for check in checks if check["complete"]]
         self.check = max(checks, key=lambda check: pd.Timestamp(check["began"]), default=None)
         #: its files go on until an evening with a whole reading has handed them on
         self.new_check = self.check is not None and self.held.get("margin", {}).get("checked whole") != self.check["began"]
@@ -378,9 +466,14 @@ class Evening:
     def lacks(self, name: str, session: pd.Timestamp) -> dict[str, str]:
         return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry, self.stood)
 
+    def fresh(self, name: str, one: Reading) -> list[str]:
+        """The rows that were gone when ``one`` was read and that no whole evening passed on."""
+        gone = self.gone[name]
+        return sorted(x["row"] for x in gone.counted(self.recorded, gone.after.get(one.path.relative_to(self.out).as_posix(), [])) if "passed" not in x)
+
     def whole(self, name: str, found: list[Reading], held: list | None, until: str, last: pd.Timestamp) -> dict:
-        """Whether the newest of ``found`` still has every row of the last 70 days that was stored before: ``held``, which reaches to
-        the day ``until``. For days that nobody has stored, an earlier reading of tonight takes its place, half an hour before; of
+        """Whether the newest of ``found`` stands: rows that are gone since the last whole evening have to be gone in an earlier reading of
+        tonight too, half an hour before. ``held``: the answers of that evening, which reach to the day ``until``. For days that nobody has stored, an earlier reading of tonight takes its place, half an hour before; of
         margin it has to have the same rows. A reading from after the evening and one from before its end do not stand for each other."""
         table, now = TABLES[name], found[-1]
         since = max(f"{(self.day - LOOK_BACK).date()}", now.window[0])
@@ -389,8 +482,8 @@ class Evening:
 
         def part(rows: list, old: bool) -> list:
             return [row for row in rows if str(row[table.date])[:10] >= since and (held is not None and str(row[table.date])[:10] <= until) is old]
-        gone, changed, came = matched(table, part(held or [], True), part(now.rows, True))
-        lost = sorted(named(table, row) for row in gone)
+        _, changed, came = matched(table, part(held or [], True), part(now.rows, True))
+        lost = self.fresh(name, now)
         why = ""
         if unread and first is None:
             why = f"{len(unread)} sessions were not stored before, since {unread[0].date()}: a second reading, {APART.seconds // 60} minutes after this one, takes their place"
@@ -398,11 +491,9 @@ class Evening:
             why = f"rows of the reading before are gone, e.g. {named(table, fell_out[0])}"
         elif first and table.by_session and matched(table, part(first.rows, False), part(now.rows, False))[2]:
             why = f"{since}: more rows than in the reading before"
-        elif len(lost) > MAY_BE_GONE:
-            why = f"{len(lost)} rows that were stored before are gone, e.g. {lost[0]}"
-        elif lost and (first is None or lost != sorted(named(table, row) for row in matched(table, part(held, True), part(first.rows, True))[0])):
+        elif 0 < len(lost) <= MAY_BE_GONE and (first is None or lost != self.fresh(name, first)):
             why = f"{len(lost)} rows that were stored before are gone, and no second reading agrees yet: {', '.join(lost)}"
-        return {"why not": why, "gone": lost, "came": came, "began": first.began if first and unread else now.began,
+        return {"why not": why, "came": came, "began": first.began if first and unread else now.began,
                 "changed": [{"row": named(table, old), **{column: [old[column], new[column]] for column in table.columns if old[column] != new[column]}} for old, new in changed]}
 
     def table(self, name: str, failed: list[str], now: pd.Timestamp) -> dict:
@@ -432,7 +523,7 @@ class Evening:
             files = [found[-1].path.relative_to(self.out).as_posix()]
         else:
             why.append(f"no reading began at {EVENING_FROM.components.hours}:00 or later")
-        why += [one["why not"] for one in parts if one["why not"]]
+        why += [one["why not"] for one in parts if one["why not"]] + self.gone[name].too_many(self.recorded)
         late = bool(found) and found[-1].began >= self.over                  # it may fill the table, and says its own hour
         began = min((one["began"] for one in parts if not late or one["began"] >= self.over), default=now)
         run = (self.readings[name].get(f"{self.day.date()}") or [None])[-1]
@@ -442,7 +533,8 @@ class Evening:
                                     "readings": self.readings[name].get(f"{d.date()}", [])} for d in days}
         changed = [row for one in parts for row in one["changed"]]
         said = {"complete": not why, **({"why not": "; ".join(why)} if why else {}), "began": began.isoformat(), "from": min((days_of(path)[0] for path in files), default=None),
-                "files": files, "gone": [row for one in parts for row in one["gone"]], "changed": changed, "came": sum(one["came"] for one in parts), "sessions": sessions,
+                "files": files, "gone": [one["row"] for one in self.gone[name].counted(self.recorded)], "changed": changed, "came": sum(one["came"] for one in parts), "sessions": sessions,
+                **self.gone[name].said(None if why else f"{self.day.date()}"),
                 **({"failed": failed} if failed else {}), **({"newest entry": None if self.newest_entry is None else self.newest_entry.tz_localize("Asia/Shanghai").isoformat()} if name == "holders" else {}),
                 **({"checked whole": self.check["began"]} if table.by_session and self.check else {})}
         open_ = self.lacks(name, last)
@@ -491,12 +583,21 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
 def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path, vendor: Vendor) -> int:
     """Every session of margin of the 70 days before ``day`` once more, compared with the newest answer that was judged under ``out`` or is stored under ``raw``.
 
-    Changed numbers are named and go on with the next evening. Up to three rows may be gone, when a second reading right after
-    the first says the same; more, or a session that could not be read, and it does not count as a check. Every session has to have as many
+    Changed numbers are named and go on with the next evening. Rows that are gone are read twice in a row; of all 70 days together ten may
+    be gone, whichever evening or check lost them. More, or a session that could not be read, and it does not count as a check. Every session has to have as many
     rows as the rules ask, by the one before. A session that nobody has stored has to be read by two calls, half an hour apart, with the same rows."""
-    now = china_now()
+    now, recorded = china_now(), corrections(day)
     table, last, folder, stamp, begun = TABLES["margin"], f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}", time.monotonic()
     judged = margin_that_stood(out, last)
+    status = sorted((path for path in out.glob("*/*_status_*.json") if path.name[:10] <= last), key=lambda path: (path.name[:10], path.parent.name, path.name))
+    ledger = Gone("margin", out, raw, [read_down(path)["tables"]["margin"] for path in status[-1:]] + [read_down(path) for path in out.glob("*/*_whole_*.json") if path.name[:10] <= last], last)
+
+    def ask(d: str, stamp: str) -> Reading:
+        one, before = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_{OF_A_CHECK}", stamp), {id(x) for x in ledger.rows.get(d, [])}
+        ledger.read(one.path.relative_to(out).as_posix(), one.rows, one.began)
+        for lost in (x for x in ledger.rows[d] if id(x) not in before):
+            lost["passed"] = last                    # no evening lost it: it counts among those together only
+        return one
 
     def held(d: str) -> Path | None:
         return judged.get(d) or next((path for path in [answer_path(raw, "margin", (d, d))] if path.exists()), None)
@@ -507,7 +608,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
         old, why = held(d), ""
         then = stored(old, "margin")["rows"] if old else []
         try:
-            one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_{OF_A_CHECK}", stamp)
+            one = ask(d, stamp)
             if not old:                              # nobody has stored it: an earlier reading takes its place
                 earlier = [found for path in out.glob(f"*/*_margin*_{d}_*.json.gz") if (found := written(path, "margin")).ended + APART <= one.began]
                 if earlier:
@@ -520,7 +621,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
                 why = f"{len(gone)} rows of the reading before are gone and {came} came"
                 again_from = one.ended + APART
             elif gone:                               # read twice in a row: does the source say the same again?
-                one = ask_and_store(vendor, "margin", (d, d), folder, f"{last}_{OF_A_CHECK}", f"{int(stamp) + 1:06d}")
+                one = ask(d, f"{int(stamp) + 1:06d}")
                 again, changed, came = matched(table, then, one.rows)
                 if sorted(named(table, row) for row in again) != sorted(named(table, row) for row in gone):
                     why = "two readings lack other rows"
@@ -538,12 +639,12 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
         said[d] = {"rows": rows, "file": one.path.relative_to(out).as_posix(), "compared with": str(old) if old else None, **({"why not": why} if why else {}),
                    "gone": [named(table, row) for row in gone], "came": came,
                    "changed": [{"row": named(table, a), **{c: [a[c], b[c]] for c in table.columns if a[c] != b[c]}} for a, b in changed]}
-    gone, bad = sum(len(one["gone"]) for one in said.values()), {d: one["why not"] for d, one in said.items() if "why not" in one}
+    gone, bad = len(ledger.counted(recorded)), {d: one["why not"] for d, one in said.items() if "why not" in one}
     why = "; ".join([*([broken] if broken else []), *(f"{d}: {what}" for d, what in list(bad.items())[:3]), *([f"and {len(bad) - 3} sessions more"] if len(bad) > 3 else []),
-                     *([f"{gone} rows are gone"] if gone > MAY_BE_GONE else []), *when_it_stays_so(refused, raw)])
+                     *ledger.too_many(recorded, of_an_evening=False), *when_it_stays_so(refused, raw)])
     write_down(folder / f"{last}_whole_{stamp}.json", {
         "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
-        "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), "sessions": said})
+        "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
     print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
           f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, "
           f"{time.monotonic() - begun:.0f} seconds {why}{f'; ask again from {again_from}' if again_from else ''}")

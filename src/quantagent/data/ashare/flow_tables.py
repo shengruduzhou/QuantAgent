@@ -21,6 +21,7 @@ from __future__ import annotations
 import collections
 import io
 import itertools
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -189,7 +190,10 @@ APART = pd.Timedelta(minutes=30)                 # between two readings that sta
 NEXT_MORNING = pd.Timedelta(days=1, hours=7, minutes=30)      # from then on "no row in Shanghai" can be believed
 BEFORE_OPEN = pd.Timedelta(hours=9, minutes=15)  # of the next session: until then a reading belongs to the evening
 SETTLED_AFTER = 5                                # sessions after which an unusually small day is what the source says it is
-LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
+LOOK_BACK = pd.Timedelta(days=70)
+MAY_BE_GONE, GONE_TOGETHER = 3, 10               # rows of a table that were stored once and that the source no longer shows: on one evening, and of all days of LOOK_BACK
+#: tables of the corrections file whose rows scripts/hybrid_later_tables.py looks for
+OTHER_TABLES = ("adjust_factors", "dividends", "shares", "industry")
 JUDGED = 60                                      # sessions that an evening says something about
 TWICE = ("block_trades", "unusual", "institutions")
 PLACES = ("SH", "SZ")
@@ -330,6 +334,58 @@ def named(table: Table, row: dict[str, Any]) -> str:
     return " ".join([_symbol(row[first]) or str(row[first]), str(row[table.date])[:10], *rest])
 
 
+def key_of(table: Table, row: dict[str, Any]) -> dict[str, str]:
+    """The key columns of a row by the names of the built table, as the corrections file names a row; of a day only the date."""
+    names = {name: table.columns[name] for name in dict.fromkeys((next(iter(table.columns)), table.date, *table.key))}
+    return {ours: (_symbol(row[name]) or str(row[name])) if ours == "symbol" else str(row[name])[:10] if ours in _DATES else str(row[name]) for name, ours in names.items()}
+
+
+def still_gone(table: Table, before: list[dict[str, Any]], gone: list[dict[str, Any]], now: list[dict[str, Any]], read: str) -> list[dict[str, Any]]:
+    """The rows that the answer ``now`` lacks: of the answer ``before`` it, and of those that were ``gone`` then. ``read``: when it was
+    asked for. A row that is there again is no longer among them."""
+    known = {id(one["content"]): one for one in gone}
+    return [known.get(id(row)) or {"row": named(table, row), "key": key_of(table, row), "content": row, "since": read}
+            for row in matched(table, [*before, *(one["content"] for one in gone)], now)[0]]
+
+
+def recorded_gone(said: Any, day: pd.Timestamp) -> dict[str, collections.Counter]:
+    """By table the rows of the corrections file that no longer count as gone on the evening of ``day``, each by its key. An entry of
+    another form, of whatever table, is an error."""
+    def words(x: Any) -> bool:
+        return isinstance(x, str) and bool(x.strip())
+
+    def a_day(x: Any) -> bool:
+        return isinstance(x, str) and bool(re.fullmatch(r"\d{4}-\d\d-\d\d", x)) and not pd.isna(pd.to_datetime(x, errors="coerce"))
+    if not isinstance(said, dict) or set(said) != {"note", "rows gone"} or not isinstance(said["rows gone"], list):
+        raise ValueError("another form than a note and the rows gone")
+    out = {name: collections.Counter() for name in TABLES}
+    for one in said["rows gone"]:
+        fits = (isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "from"} and one["table"] in (*TABLES, *OTHER_TABLES) and words(one["reason"]) and a_day(one["from"])
+                and isinstance(one["reviews"], list) and len(one["reviews"]) >= 2 and all(map(words, one["reviews"]))
+                and isinstance(one["key"], dict) and bool(one["key"]) and all(map(words, one["key"].values())))
+        if fits and one["table"] in TABLES:
+            table, key = TABLES[one["table"]], one["key"]
+            fits = (set(key) == {table.columns[name] for name in (next(iter(table.columns)), table.date, *table.key)} and bool(re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", key["symbol"]))
+                    and a_day(key[table.columns[table.date]]))
+            if fits and pd.Timestamp(one["from"]) <= day:
+                out[one["table"]][tuple(sorted(key.items()))] += 1
+        if not fits:
+            raise ValueError(f"an entry of another form: {json.dumps(one, ensure_ascii=False)[:300]}")
+    return out
+
+
+def not_recorded(gone: list[dict[str, Any]], recorded: collections.Counter) -> list[dict[str, Any]]:
+    """Those of ``gone`` that count: one entry of the corrections file takes one row out."""
+    left, out = collections.Counter(recorded), []
+    for one in gone:
+        key = tuple(sorted(one["key"].items()))
+        if left[key]:
+            left[key] -= 1
+        else:
+            out.append(one)
+    return out
+
+
 def difference(table: Table, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
     """(stored answer, answer of today) for the same questions: how many rows came, went or changed, and in which columns."""
     out, columns, examples = collections.Counter(), collections.Counter(), []
@@ -363,6 +419,6 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["APART", "EVENING_FROM", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "UNMEASURED", "WHOLE",
-           "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "lacks", "matched", "named",
-           "normalise", "rows_by_day", "shanghai_rows", "windows"]
+__all__ = ["APART", "EVENING_FROM", "GONE_TOGETHER", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "UNMEASURED", "WHOLE",
+           "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "key_of", "lacks", "matched", "named",
+           "normalise", "not_recorded", "recorded_gone", "rows_by_day", "shanghai_rows", "still_gone", "windows"]

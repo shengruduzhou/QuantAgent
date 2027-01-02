@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import importlib.util
 import json
 import re
@@ -847,6 +848,165 @@ def test_more_lost_rows_or_two_readings_that_differ_do_not_pass(second, first, t
     assert second(_drop("unusual", then), "22:31:00")[1]["tables"]["unusual"]["complete"] is complete
 
 
+def _evenings(second, *losses):
+    """One whole evening after the other, each with two readings: by day what the vendor lacks."""
+    for day, change in losses:
+        for at in ("22:00:00", "22:31:00"):
+            code, said, _ = second(change, at, day)
+    return said["tables"]
+
+
+def _lost(name, *what):
+    """(codes, day) again and again."""
+    return lambda rows: [_drop(name, codes, day)(rows) for codes, day in what]
+
+
+@pytest.fixture
+def record(script, tmp_path, monkeypatch):
+    """The corrections file, with some entries."""
+    def write(*entries, **more):
+        said = {"note": "a", "rows gone": list(entries), **more}
+        (tmp_path / "corrections.json").write_text(json.dumps(said, ensure_ascii=False))
+        monkeypatch.setattr(script, "CORRECTIONS", tmp_path / "corrections.json")
+    return write
+
+
+def _entry(gone, name, **more):
+    return {"table": name, "key": gone["key"], "reason": "the source corrected itself", "reviews": ["one", "two"], "from": "2024-10-17", **more}
+
+
+AFTER = ("2024-10-14", "2024-10-15", "2024-10-16", "2024-10-17")
+
+
+@pytest.mark.parametrize("name", list(TABLES))
+def test_ten_lost_rows_together_pass_and_no_more_whichever_evening_lost_them(second, record, name):
+    old = {day: _before(day, 2) if name == "margin" else "2024-09-02" for day in AFTER}           # of margin an evening reads two sessions
+    lose = [(TWENTY[3 * n:3 * n + 3], old[day]) for n, day in enumerate(AFTER)]
+    one = _evenings(second, *((day, _lost(name, *lose[:n + 1])) for n, day in enumerate(AFTER[:3])))[name]
+    assert one["complete"] and len(one["gone"]) == 9 and sorted(x["since"][:10] for x in one["rows gone"]) == [day for day in AFTER[:3] for _ in range(3)]
+    two = _evenings(second, (AFTER[3], _lost(name, *lose[:3], (TWENTY[9:11], old[AFTER[3]]))))[name]
+    assert not two["complete"] and "11 rows of the last 70 days are gone together, more than 10" in two["why not"] and f"600010.SH {old[AFTER[3]]}" in two["why not"]
+    assert len(two["gone"]) == 11
+    record(_entry(one["rows gone"][0], name, **{"from": "2024-10-18"}))
+    assert not second(_lost(name, *lose[:3], (TWENTY[9:11], old[AFTER[3]])), "23:02:00", AFTER[3])[1]["tables"][name]["complete"]          # not before the evening of "from"
+    three = _evenings(second, ("2024-10-18", _lost(name, *lose[:3], (TWENTY[9:11], old[AFTER[3]]))))[name]
+    assert three["complete"] and len(three["gone"]) == 10 and one["rows gone"][0]["row"] not in three["gone"] and len(three["rows gone"]) == 11
+
+
+def test_what_comes_back_no_longer_counts(second):
+    lose = [(TWENTY[3 * n:3 * n + 3], "2024-09-02") for n in range(3)]
+    _evenings(second, *((day, _lost("unusual", *lose[:n + 1])) for n, day in enumerate(AFTER[:3])))
+    one = _evenings(second, (AFTER[3], _lost("unusual", *lose[1:], (TWENTY[10:13], "2024-09-03"))))["unusual"]
+    assert one["complete"] and len(one["gone"]) == 9 and {x["since"][:10] for x in one["rows gone"]} == set(AFTER[1:])
+
+
+def test_more_than_three_on_one_evening_stay_refused_until_both_reviews_are_recorded(second, record):
+    lose = _lost("block_trades", (TWENTY[:4], "2024-09-02"))
+    for day in AFTER[:2]:
+        one = _evenings(second, (day, lose))["block_trades"]
+        assert not one["complete"] and "4 rows that were stored before are gone since the last whole evening, more than 3" in one["why not"]
+        assert all(f"{code}.SH 2024-09-02" in one["why not"] for code in TWENTY[:4]) and {x["since"][:10] for x in one["rows gone"]} == {AFTER[0]}
+    record(_entry(one["rows gone"][3], "block_trades", **{"from": AFTER[3]}))
+    assert not _evenings(second, (AFTER[2], lose))["block_trades"]["complete"]
+    one = _evenings(second, (AFTER[3], lose))["block_trades"]
+    assert one["complete"] and len(one["gone"]) == 3 and all(x["passed"] == AFTER[3] for x in one["rows gone"])
+
+
+def test_rows_that_went_on_evenings_that_were_not_whole_count_as_one_reading(second):
+    """Three on one evening with a single reading, two more on the next: the last whole evening had all five."""
+    second(_lost("unusual", (TWENTY[:3], "2024-09-02")))
+    one = _evenings(second, (AFTER[1], _lost("unusual", (TWENTY[:5], "2024-09-02"))))["unusual"]
+    assert not one["complete"] and "5 rows that were stored before are gone since the last whole evening" in one["why not"]
+
+
+def test_one_entry_of_the_record_takes_out_one_row(second, record):
+    lose = _lost("block_trades", (TWENTY[:5], "2024-09-02"))
+    one = _evenings(second, (AFTER[0], lose))["block_trades"]
+    twin = {**one["rows gone"][0], "key": one["rows gone"][1]["key"]}
+    counted = flow_tables.not_recorded([twin, *one["rows gone"][1:]], flow_tables.recorded_gone(
+        {"note": "", "rows gone": [_entry(twin, "block_trades")]}, pd.Timestamp("2024-10-17"))["block_trades"])
+    assert len(counted) == 4
+
+
+def test_the_first_evening_of_all_is_held_against_what_was_collected_before(script, tonight, tmp_path):
+    def collect(codes):
+        for name in ("block_trades", "holders"):
+            script.store(script.answer_path(tmp_path / "raw", name, ("2024-09-01", "2024-09-30")), _evening_rows(name, "2024-09-02", codes), name)
+        script.store(script.answer_path(tmp_path / "raw", "unusual", ("2024-07-01", "2024-07-31")), _evening_rows("unusual", "2024-07-31", ["600900"]), "unusual")      # 72 days before
+        script.store(script.answer_path(tmp_path / "raw", "unusual", ("2024-10-01", "2024-10-31")), _evening_rows("unusual", LAST, ["600900"]) + _evening_rows("unusual", NEXT, ["600900"]), "unusual")
+    collect([*TWENTY, "600900", "600901", "600902", "600903"])
+    tables = _evening(tonight, _all_rows())[1]["tables"]
+    for name in ("block_trades", "holders"):
+        assert not tables[name]["complete"] and "4 rows that were stored before are gone" in tables[name]["why not"] and tables[name]["gone"][0].startswith("600900.SH 2024-09-02")
+    assert tables["unusual"]["settled"] and tables["unusual"]["gone"] == []             # of the evening's own day nothing counts yet
+
+
+def test_a_reading_of_which_no_status_was_written_is_not_forgotten(second, tmp_path):
+    """The machine stopped between the answers and the status file: what was stored was stored."""
+    second(lambda rows: rows["unusual"].extend(_evening_rows("unusual", "2024-09-02", ["600900"])))
+    next((tmp_path / "out" / NEXT).glob(f"{NEXT}_status_*.json")).unlink()
+    one = _evenings(second, (AFTER[1], lambda rows: None))["unusual"]
+    assert one["complete"] and [x[:20] for x in one["gone"]] == ["600900.SH 2024-09-02"] and one["rows gone"][0]["since"] == f"{AFTER[1]}T22:00:00+08:00"
+
+
+def test_a_table_over_the_limit_stays_so_on_an_evening_without_an_answer(second, tonight):
+    lose = _lost("unusual", (TWENTY[:4], "2024-09-02"))
+    _evenings(second, (AFTER[0], lose))
+    one = tonight(_all_rows(AFTER[1]), f"{AFTER[1]} 22:00:00", AFTER[1], serve=lambda answer, asked: {"message": "busy", "result": None})[1]["tables"]["unusual"]
+    assert "4 rows that were stored before are gone" in one["why not"] and len(one["rows gone"]) == 4
+
+
+def test_what_a_check_lost_counts_with_what_the_evenings_lost(check, tonight, record):
+    """Of margin: nine by the check, then two by an evening; and what an evening lost alone is no matter of the check."""
+    _evening(tonight, _all_rows())
+    gone = _less(MANY[:3], "2024-09-02", "2024-09-03", "2024-09-04")
+    code, said, *_ = check(gone)
+    assert code == 0 and len(said["rows gone"]) == 9
+    rows = {**_all_rows(NEXT), "margin": [row for day in _before_all(NEXT) for row in _evening_rows("margin", day, MANY, RZYE=1.0) if day != LAST or row["SCODE"] not in MANY[:2]]}
+    one = _evening(tonight, rows, NEXT)[1]["tables"]["margin"]
+    assert not one["complete"] and "11 rows of the last 70 days are gone together" in one["why not"] and "since the last whole evening" not in one["why not"]
+    code, said, *_ = check(lambda row: gone(row) and _less(MANY[:2], LAST)(row), at=f"{NEXT} 23:30:00")
+    assert code == 4 and "11 rows of the last 70 days are gone together" in said["why not"]
+    assert [("passed" in x) for x in said["rows gone"] if x["row"].endswith(LAST)] == [False, False]
+    record(_entry(said["rows gone"][0], "margin", **{"from": NEXT}))
+    assert check(lambda row: gone(row) and _less(MANY[:2], LAST)(row), at=f"{NEXT} 23:40:00")[0] == 0
+
+
+def test_the_corrections_file_is_the_one_that_every_branch_has():
+    path = Path(__file__).resolve().parents[2] / "configs/hybrid_evening_corrections.json"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" or json.loads(path.read_text())["rows gone"]
+    assert set(flow_tables.recorded_gone(json.loads(path.read_text()), pd.Timestamp("2099-01-01"))) == set(TABLES)
+
+
+KEY = {"trade_date": "2024-09-02", "symbol": "600000.SH", "rank_of_day": "1"}
+
+
+@pytest.mark.parametrize("wrong", [
+    {"table": "blocktrades"}, {"key": {**KEY, "buyer": "x"}}, {"key": {"trade_date": "2024-09-02", "symbol": "600000.SH"}}, {"key": {**KEY, "symbol": "600000"}}, {"key": {**KEY, "trade_date": "20240902"}},
+    {"key": {**KEY, "rank_of_day": 1}}, {"key": {}}, {"key": "600000.SH"}, {"reason": " "}, {"reviews": ["one"]}, {"reviews": ["one", ""]}, {"reviews": "one two"}, {"from": "2024-13-01"}, {"from": "2024-10-17 22:00"},
+    {"from": None}, {"more": "x"}, {"table": "shares", "key": {}}, {"table": "shares", "key": {"symbol": 1}}, {"table": "shares", "from": ""}])
+def test_an_entry_of_another_form_stops_the_program_before_it_asks(tonight, record, wrong, tmp_path):
+    record({**_entry({"key": KEY}, "block_trades"), **wrong})
+    for what in ("evening", "margin"):
+        with pytest.raises(SystemExit, match="corrections.json: an entry of another form"):
+            tonight({name: [] for name in TABLES}, f"{LAST} 22:00:00", what=what)
+    assert not list((tmp_path / "out").glob("*/*"))
+
+
+@pytest.mark.parametrize("content", ["", "[]", '{"rows gone": []}', '{"note": "", "rows gone": {}}', '{"note": "", "rows gone": [], "more": 1}', None])
+def test_a_corrections_file_of_another_form_stops_the_program(tonight, script, tmp_path, monkeypatch, content):
+    monkeypatch.setattr(script, "CORRECTIONS", tmp_path / "corrections.json")
+    if content is not None:
+        script.CORRECTIONS.write_text(content)
+    with pytest.raises(SystemExit, match="corrections.json"):
+        tonight(_all_rows(), f"{LAST} 22:00:00")
+
+
+def test_entries_of_the_other_program_are_let_be(second, record):
+    record({"table": "shares", "key": {"symbol": "600000.SH", "effective_date": "2024-09-02"}, "reason": "a", "reviews": ["one", "two"], "from": "2024-10-01"}, _entry({"key": KEY}, "block_trades"))
+    assert second()[1]["tables"]["block_trades"]["complete"]
+
+
 def test_rows_older_than_seventy_days_may_go(second):
     assert second(_drop("unusual", TWENTY[:10], day="2024-08-02"))[1]["tables"]["unusual"]["complete"]      # 73 days before, yet among the 60 sessions
     assert not second(_drop("unusual", TWENTY[:10], day="2024-08-05"), "22:31:00")[1]["tables"]["unusual"]["complete"]
@@ -1087,12 +1247,23 @@ def test_once_a_month_all_seventy_days_of_margin_are_compared(check):
     assert sum(len(one["changed"]) + len(one["gone"]) for one in said["sessions"].values()) == 1 and all(one["compared with"] for one in said["sessions"].values())
 
 
-@pytest.mark.parametrize(("codes", "complete"), [(MANY[:3], True), ([*MANY[:2], *MANY[160:162]], False)])       # four rows, and of each exchange 98.75 %
+@pytest.mark.parametrize(("codes", "complete"), [([*MANY[:2], *MANY[160:162]], True), ([*MANY[:3], *MANY[160:163]], True)])
 def test_rows_that_are_gone_are_asked_for_again_at_once_and_named(check, codes, complete):
     code, said, vendor, _, days = check(lambda row: None if row["SCODE"] in codes and row["DATE"][:10] == "2024-09-02" else row)
     assert (code == 0) is said["complete"] is complete and len(vendor.asked) == len(days) + 1
     assert said["sessions"]["2024-09-02"]["gone"] == [f"{name}.{'SH' if name[0] == '6' else 'SZ'} 2024-09-02" for name in codes]
-    assert complete or said["why not"] == "4 rows are gone"
+
+
+def test_a_check_counts_all_rows_that_are_gone_together(check):
+    """Two of an exchange a day, which is no fall: ten in five days pass, one more does not."""
+    days = _before_all(NEXT)[-5:]
+    code, said, *_ = check(_less(MANY[:2], *days))
+    assert code == 0 and said["complete"] and len(said["rows gone"]) == 10 and all(one["passed"] == NEXT for one in said["rows gone"])
+    code, said, *_ = check(lambda row: _less(MANY[:2], *days)(row) and _less(MANY[160:161], "2024-09-02")(row), at=f"{NEXT} 11:00:00")
+    assert code == 4 and "11 rows of the last 70 days are gone together, more than 10" in said["why not"] and "000001.SZ 2024-09-02" in said["why not"]
+    assert [one["since"][11:16] for one in sorted(said["rows gone"], key=lambda one: one["since"])] == ["10:00"] * 10 + ["11:00"]
+    code, said, *_ = check(_less(MANY[:2], *days[:2]), at=f"{NEXT} 12:00:00")
+    assert code == 0 and len(said["rows gone"]) == 4                                   # what came back does not count
 
 
 def test_a_check_that_was_cut_short_is_none(check):
