@@ -40,6 +40,7 @@ codes: 2 refused, 4 incomplete, a gate that did not pass or an evening that want
 from __future__ import annotations
 
 import argparse
+import collections
 import fcntl
 import gzip
 import json
@@ -561,9 +562,9 @@ class Evening:
         return n if n >= 2 else 0, self.answered(name)
 
     def margin_in_turn(self) -> list[pd.Timestamp]:
-        """The sessions that were not read tonight before the others; of both the last one first, which is the one that counts."""
-        read = {one.window[0] for one in self.tonight["margin"]}
-        return sorted(self.margin_days, key=lambda d: (f"{d.date()}" in read, d != self.sessions[self.here - 1]))
+        """First what was read least often tonight, so that a slow evening comes round to every session; of these the last one, which is the one that counts."""
+        read = collections.Counter(one.window[0] for one in self.tonight["margin"])
+        return sorted(self.margin_days, key=lambda d: (read[f"{d.date()}"], d != self.sessions[self.here - 1]))
 
     def lacks(self, name: str, session: pd.Timestamp) -> dict[str, str]:
         return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry, self.stood)

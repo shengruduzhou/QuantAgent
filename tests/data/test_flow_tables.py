@@ -660,10 +660,11 @@ def test_a_table_that_failed_twice_and_is_answered_is_an_ordinary_one_again(toni
         assert _in_turn(tonight(_all_rows(), f"{LAST} {at}", instead=_at("unusual") if silent else lambda question: None)[2]) == turn, at
 
 
-def test_margin_asks_first_for_what_was_not_read_tonight_and_before_the_rest_for_the_session_that_counts(tonight):
+def test_margin_asks_first_for_what_was_read_least_tonight_and_of_that_for_the_session_that_counts(tonight):
     day, rows = "2024-10-18", _all_rows("2024-10-18")
     rows["margin"] = [row for d in range(9, 18) if d not in (12, 13) for row in _evening_rows("margin", f"2024-10-{d:02d}", MANY)]
-    for at, sign, turn in (("22:00:00", "2024-10-11", [17, 9, 10, 11]), ("22:01:00", "nothing", [11, 14, 15, 16, 17, 9, 10]), ("22:02:00", "nothing", [17, 9, 10, 11, 14, 15, 16])):
+    for at, sign, turn in (("22:00:00", "2024-10-11", [17, 9, 10, 11]), ("22:01:00", "nothing", [11, 14, 15, 16, 17, 9, 10]), ("22:02:00", "nothing", [11, 14, 15, 16, 17, 9, 10]),
+                           ("22:03:00", "2024-10-14", [11, 14]), ("22:04:00", "nothing", [14, 15, 16, 17, 9, 10, 11])):
         vendor = tonight(rows, f"{day} {at}", day, words=("--table", "margin"), instead=_at("margin", sign=sign))[2]
         assert list(dict.fromkeys(int(one["filter"][-4:-2]) for one in vendor.asked)) == turn
 
