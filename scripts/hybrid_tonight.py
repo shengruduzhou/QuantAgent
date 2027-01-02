@@ -220,7 +220,7 @@ class Clock:
 
     def sleep(self, much: pd.Timedelta, stop: Callable[[], bool]) -> None:
         if self.file:
-            put(self.file, told(self.now() + much))
+            self.file.write_text(told(self.now() + much), encoding="utf-8")
             return
         until = time.monotonic() + much.total_seconds()
         while (rest := until - time.monotonic()) > 0 and not stop():
@@ -228,11 +228,24 @@ class Clock:
 
 
 def put(path: Path, text: str) -> None:
-    """A file that is there as a whole or not at all."""
+    """A file that is there as a whole or not at all, also when the power fails at any moment."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.tmp")
-    partial.write_text(text, encoding="utf-8")
+    with partial.open("w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
     os.replace(partial, path)
+    on_the_disk(path.parent)
+
+
+def on_the_disk(folder: Path) -> None:
+    """That a name has changed in it is written down too."""
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
 
 
 #: Runs one program in a session of its own and ends everything that it has started: when it is told to (SIGTERM), when the program has ended, and at once when this command dies, however that happens, because then the
@@ -262,7 +275,12 @@ if child == 0:
         started = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
         with open(record + ".new", "w") as file:
             file.write(about.replace('"SESSION"', str(os.getpid())).replace('"STARTED"', started))
+            file.flush()
+            os.fsync(file.fileno())
         os.replace(record + ".new", record)
+        folder = os.open(os.path.dirname(record), os.O_RDONLY)
+        os.fsync(folder)
+        os.close(folder)
         signal.set_wakeup_fd(-1)
         for one in (*ends, signal.SIGCHLD):
             signal.signal(one, signal.SIG_DFL)
@@ -417,6 +435,18 @@ def named_model(given: Path | None, data: Path) -> tuple[Path | None, dict | Non
     return about.parent, None
 
 
+#: the files in which this command keeps something for its next start, and what has to be right in each; one that is not so is set aside (``Evening.kept``)
+FORMS: dict[str, Callable[[dict], object]] = {
+    "running": lambda said: (said["session"] + said["started"], said["boot"] + said["program"], [folder + "" for folder in said["folders"]]),
+    "refused": lambda said: [(china(one["not before"]) > china(one["at"]), one["refused"] is True, one["step"] + one["words"], [x["zh"] + x["en"] for x in one.get("why", [])]) for one in said.values()],
+    "counts": lambda said: [much + 0 for much in said.values()],
+    "times": lambda said: [(pd.Timestamp(day), 0.0 + much) for of_a_step in said.values() for day, much in of_a_step.items()],
+    "steps": lambda said: (said["code"] + 0, china(said["ended"]), said["step"] + ""),
+}
+#: a name that stands for every site, for when nobody knows who has refused; and the mark of a count that nobody knows
+EVERYBODY, ALL_USED = "*", "all questions of this evening count as asked"
+
+
 # -- the evening ------------------------------------------------------------------------------------------------
 
 class Evening:
@@ -447,6 +477,33 @@ class Evening:
             str(self.before["day"]), self.before["state"], [one["en"] for one in self.before["why"]]
         except (OSError, ValueError, KeyError, TypeError):
             self.before = {"day": "", "state": None, "why": []}
+
+    # what is kept for the next start
+
+    def kept(self, path: Path, form: str) -> dict | None:
+        """What such a file says; None when there is none, or when it is broken: then it is set aside, every status of this start says so, and nothing stops for it. Of who has refused and how often somebody was asked
+        the worst is taken to be true, and written down in its place: every site has refused until 07:30, and every question of the evening has been asked. Neither keeps the closing capture back, which cannot be made up."""
+        if not path.is_file():
+            return None
+        try:
+            said = read(path)
+            FORMS[form](said)
+            return said
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as why:
+            words = f"{type(why).__name__}: {without_paths(str(why))[:200]}"
+        try:
+            self.aside(path)
+        except OSError:
+            path.unlink(missing_ok=True)
+        name, said = str(path.relative_to(self.args.work)), None
+        then = {"running": ("，上次留下的进程不能再查", ", and whether a program of an earlier start still lives can no longer be looked up"), "refused": ("；到下一个 07:30 为止当作各个网站都拒绝了", "; until the next 07:30 every site counts as one that has refused"),
+                "counts": ("；今晚的提问次数当作已经用完", "; tonight's questions all count as asked")}.get(form, ("", ""))
+        self.notes.append(pair(f"记录文件 {name} 已损坏，移到了 aside{then[0]}（{words}）。", f"The file {name} of this command was broken and has been moved to aside{then[1]} ({words})."))
+        if form == "refused":
+            put(path, json.dumps(said := {EVERYBODY: self.no_more_before_the_morning("", "the file that names who has refused was broken")}, ensure_ascii=False, indent=1))
+        elif form == "counts":
+            put(path, json.dumps(said := {ALL_USED: 1}))
+        return said
 
     # what it says of itself
 
@@ -580,9 +637,9 @@ class Evening:
         """Ends what a program has started and what still lives because its keeper was killed. Only what is really ours: in the session that was written down, its first process begun at that moment and no other one
         earlier, of this user, and with one of our folders in its command line. Anything else there is named, and left alone. The computer does not give a number again while anybody lives in the session that it stands for:
         when the process of that number began at another moment, the session is somebody else's and ours is gone."""
-        if not path.is_file():
+        if (one := self.kept(path, "running")) is None:
             return
-        one, began = read(path), time.monotonic()
+        began = time.monotonic()
         while one["boot"] == BOOT.read_text().strip():
             alive = [x for pid in os.listdir("/proc") if pid.isdigit() and (x := process(int(pid))) is not None and x.session == one["session"]]
             if not alive or any(x.pid == one["session"] and x.started != one["started"] for x in alive):
@@ -607,8 +664,7 @@ class Evening:
 
     def times(self) -> dict[str, dict[str, float]]:
         """For each step the longest time, in seconds, that it has taken on each evening."""
-        path = self.args.work / "times.json"
-        return read(path) if path.is_file() else {}
+        return self.kept(self.args.work / "times.json", "times") or {}
 
     def took(self, step: str, seconds: float) -> None:
         times, day = self.times(), str(self.day.date())
@@ -628,8 +684,12 @@ class Evening:
 
     def runs(self) -> dict[str, int]:
         """What is counted on one evening over all starts of this command, its rehearsals included."""
-        path = self.args.work / "counts" / f"{self.day.date()}.json"
-        return read(path) if path.is_file() else {}
+        return self.kept(self.args.work / "counts" / f"{self.day.date()}.json", "counts") or {}
+
+    def asked(self, what: str) -> int:
+        """How often that was done on this evening; when nobody knows, as often as it may be."""
+        runs = self.runs()
+        return runs.get(what, 0) + (1000 if ALL_USED in runs and what != CAPTURE_TRIED else 0)
 
     def count(self, what: str, much: int = 1) -> None:
         put(self.args.work / "counts" / f"{self.day.date()}.json", json.dumps({**self.runs(), what: self.runs().get(what, 0) + much}))
@@ -655,17 +715,19 @@ class Evening:
     def leave_alone(self, host: str, step: str, line: str, much: pd.Timedelta | None = None, why: Sequence[dict] = ()) -> None:
         """After a refusal until 07:30 of the next morning; with ``much`` it was none, and the site is asked again after that time. ``why``: what a later start can say of it in both languages."""
         now = self.clock.now()
-        until = now + much if much else now.normalize() + MORNING + pd.Timedelta(days=int(now >= now.normalize() + MORNING))
-        entry = {"step": step, "at": told(now), "not before": told(until), "refused": much is None, "words": without_paths(line)[:300], **({"why": list(why)} if why else {})}
+        entry = {**self.no_more_before_the_morning(step, line), **({"not before": told(now + much), "refused": False} if much else {}), **({"why": list(why)} if why else {})}
         put(self.args.work / "refused.json", json.dumps({**self.refusals(), host: entry}, ensure_ascii=False, indent=1))
 
+    def no_more_before_the_morning(self, step: str, line: str) -> dict:
+        now = self.clock.now()
+        return {"step": step, "at": told(now), "not before": told(now.normalize() + MORNING + pd.Timedelta(days=int(now >= now.normalize() + MORNING))), "refused": True, "words": without_paths(line)[:300]}
+
     def refusals(self) -> dict[str, dict]:
-        path = self.args.work / "refused.json"
-        return read(path) if path.is_file() else {}
+        return self.kept(self.args.work / "refused.json", "refused") or {}
 
     def resting(self, step: str) -> tuple[pd.Timestamp, str, bool, str] | None:
         """Of the sites that this step asks the one that is to be left alone longest: until when, its name, whether it has refused, and the words."""
-        found = [(china(one["not before"]), host, one["refused"], one["words"]) for host, one in self.refusals().items() if host in HOSTS.get(step, ()) or one["step"] == step]
+        found = [(china(one["not before"]), host, one["refused"], one["words"]) for host, one in self.refusals().items() if host in HOSTS.get(step, ()) or one["step"] == step or (host == EVERYBODY and step in HOSTS and step != "capture")]
         return max((one for one in found if one[0] > self.clock.now()), default=None)
 
     def rests(self, step: str) -> tuple[pd.Timestamp | None, dict | None]:
@@ -673,6 +735,8 @@ class Evening:
         if (found := self.resting(step)) is None:
             return None, None
         until, host, refused, words = found
+        if host == EVERYBODY:
+            return until, pair(f"不知道哪些网站拒绝过这台计算机，{until:%m-%d %H:%M} 以前谁也不问。", f"Nobody knows which sites have refused this computer, so none is asked before {until:%H:%M} on {until:%m-%d}.")
         return until, (pair(f"{host} 拒绝了这台计算机，{until:%m-%d %H:%M} 以前不再问它。", f"{host} has refused this computer and is not asked again before {until:%H:%M} on {until:%m-%d}.") if refused else
                        pair(f"收盘快照还没有取成，{until:%m-%d %H:%M} 再取。", f"The closing prices have not been taken yet; next try at {until:%H:%M} on {until:%m-%d}.") if step == "capture" and not NOT_NOW.search(words) else
                        pair(f"{host} 没有正常回答，{until:%m-%d %H:%M} 再问。", f"{host} did not answer as it should; it is asked again at {until:%H:%M} on {until:%m-%d}."))
@@ -694,7 +758,7 @@ class Evening:
         tried: dict[int, int] = {}
         while True:
             self.let_rest(step)
-            if most is not None and self.runs().get(how["count"], 0) >= most:
+            if most is not None and self.asked(how["count"]) >= most:
                 raise Spent(pair(f"今晚已经做了 {most} 次，不再重试。", f"This has been done {most} times tonight and is not tried again."), step=step)
             try:
                 return self.run(step, program, *args, **how)
@@ -710,8 +774,7 @@ class Evening:
                 self.wait(self.clock.now() + pause, step=step, why=[pair(f"还没有成功，{int(pause / MINUTE)} 分钟后再试。", f"Not done yet; next try in {int(pause / MINUTE)} minutes."), *no.said])
 
     def record(self, label: str) -> dict | None:
-        path = self.place / "steps" / f"{label}.json"
-        return read(path) if path.is_file() else None
+        return self.kept(self.place / "steps" / f"{label}.json", "steps")
 
     def aside(self, *paths: Path) -> None:
         """What a stopped run has left half done is kept, and not used."""
@@ -787,7 +850,7 @@ class Evening:
             return
         behind = ("day", "inputs", "ask", "list") if self.is_list_day else ("day", "inputs", "ask") if self.args.rehearse else ("day",)
         for left in (3, 2, 1, 0):
-            if self.runs().get("minutes finished"):                 # once finished it is not done again tonight: the same answers would come
+            if self.asked("minutes finished"):                 # once finished it is not done again tonight: the same answers would come
                 break
             latest = self.end - STEPS["minutes"].limit - self.need(*behind)
             when, why = self.rests("minutes")
@@ -823,7 +886,9 @@ class Evening:
         """www.szse.cn shuts out a computer that asks too often: what it is asked is counted, before a run as the most that it may ask, afterwards as what its log shows."""
         said: Sequence[dict] = ()
         while not self.registered():
-            if self.runs().get(SZSE, 0) + SZSE_A_RUN > SZSE_QUESTIONS:
+            if self.asked(SZSE) + SZSE_A_RUN > SZSE_QUESTIONS:
+                if ALL_USED in self.runs():
+                    raise Stop(pair(f"不知道今晚已经问了 {SZSE} 几次，所以不再问。", f"Nobody knows how often {SZSE} was asked tonight, so it is not asked again."), *said, step="register")
                 raise Stop(pair(f"今晚已经问了 {SZSE} {self.runs().get(SZSE, 0)} 次，每晚最多 {SZSE_QUESTIONS} 次，不再问。", f"{SZSE} was asked {self.runs().get(SZSE, 0)} times tonight; {SZSE_QUESTIONS} times is the most on one evening, so it is not asked again."), *said, step="register")
             self.let_rest("register")
             self.count(SZSE, SZSE_A_RUN)
@@ -893,7 +958,7 @@ class Evening:
     def another(self, since: pd.Timestamp, latest: pd.Timestamp, named: Sequence[pd.Timestamp] = ()) -> pd.Timestamp | None:
         """When the folder of the day is made once more, after what came to nothing at ``since``: not after ``latest``, as often as it may be, and after a whole night without success only every six hours.
         ``named``: the hours that the flow tables have named; an earlier try would be in vain."""
-        now, runs, first_morning = self.clock.now(), self.runs().get(f"day {self.day.date()}", 0), self.day + pd.Timedelta(days=1) + ENDS
+        now, runs, first_morning = self.clock.now(), self.asked(f"day {self.day.date()}"), self.day + pd.Timedelta(days=1) + ENDS
         when, free = (min(named), False) if named else (since + ANOTHER_TRY, True)
         if now >= first_morning:                                              # days without a session: what was not there on the first morning is not asked for every hour
             when, free = max(when, since + LONG_EVENING), True
@@ -1110,7 +1175,7 @@ class Evening:
         while (folder := self.newest(self.day)) is None:
             if made := [at for d, at, *_ in self.folders() if d == self.day]:
                 if (when := self.another(max(made), self.over - self.need("day") - SPARE)) is None:
-                    if self.runs().get(f"day {self.day.date()}", 0) < self.most_runs():
+                    if self.asked(f"day {self.day.date()}") < self.most_runs():
                         raise Over
                     raise Spent(pair(f"当天的数据做了 {self.most_runs()} 次仍不完整，今晚不再重试，下一晚先补上。", f"The tables of the day are not complete after {self.most_runs()} times. Tonight it is not tried again; the next evening makes them up first."), step="day")
                 self.wait(when, step="day", why=[*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"当天的数据还不完整，{when:%m-%d %H:%M} 再试。", f"The tables of the day are not complete yet; next try at {when:%H:%M} on {when:%m-%d}.")])
