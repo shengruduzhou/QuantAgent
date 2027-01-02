@@ -1231,6 +1231,8 @@ def test_the_year_by_the_rule_and_what_is_held_against_it(evening_of, monkeypatc
         with pytest.raises(SystemExit, match="of another model, or not as its manifest says"):
             program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
         keep_json(where / "manifest.json", {**said, "files": {"year.npz": hash_file(where / "year.npz")}})
+        with pytest.raises(SystemExit, match="must hold the scores of the year by the rule"):                            # whole in itself, and not the one that is named
+            program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
         keep_json(program.MODEL, {"test year": 2019, program.BY_RULE: hash_file(where / "manifest.json")})
         with pytest.raises(SystemExit, match="more has moved than rule 1 allows"):
             program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
