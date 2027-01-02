@@ -44,7 +44,11 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
         assert "excess" not in row or row.get("name"), row["id"]  # a figure says whose it is
         if "later" in row:  # an estimate stands only beside the excess it shrinks, and the weightiest limit says the same two numbers
             low, high = row["later"]["low"], row["later"]["high"]
-            assert "excess" in row and set(row["later"]) == {"low", "high"} and low < high and f"{low} 到 {high}" in row["limits"][0], row["id"]
+            assert "excess" in row and set(row["later"]) == {"low", "high"} and low < high, row["id"]
+            limit = row["limits"][0]
+            english = json.loads((ROOT / "services/quant_api/english.json").read_text(encoding="utf-8"))[limit]
+            for text, joined in ((limit, "到"), (english, "to")):  # whole numbers: "5 到 7.5" does not say "5 到 7"
+                assert re.search(rf"(?<![\d.,\-−]){re.escape(str(low))} {joined} {re.escape(str(high))}(?!\d|[.,]\d)", text), (row["id"], text)
         if "excess" in row:  # the chart shows the numbers that the sentence states
             low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
             said = row["result"].replace("−", "-")
