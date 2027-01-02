@@ -849,3 +849,18 @@ test("every heading of the table stands over its own cells, the column ahead of 
   expect(head.children.length).toBe(row.children.length);
   expect(under).toEqual({ "名次": "1", "股票名称": "样本0600000.SH", "分数构成": "分数构成", "分数": "0.400", "行业": "电子", "市值档": "小", "岭回归": "前 1%", "LightGBM": "前 20%", "前馈网络": "前 70%", "GRU": "前 50%", "新进": "新进" });
 });
+
+test("the sentence on the model's age stands only beside a list of the model that it names", async () => {
+  const data = evening();
+  open({ data: { ...data, list: data.list && { ...data.list, lastTraining: "2025-12-05" } } });
+  await table();
+  expect(screen.queryByText(MODEL_AGE, { selector: ".evening-age" })).toBeNull();
+  expect(document.querySelector(".evening-age")).toBeNull();
+  // what the program wrote with that list comes through among the notes of the evening
+  expect(fold("这一晚的说明").textContent).toContain(MODEL_AGE);
+  cleanup();
+  open();
+  await table();
+  expect(screen.getByText(MODEL_AGE, { selector: ".evening-age" })).toBeTruthy();
+  expect(fold("这一晚的说明").textContent).not.toContain(MODEL_AGE);
+});

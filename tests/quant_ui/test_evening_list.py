@@ -55,7 +55,7 @@ def test_a_list_gives_its_rows_and_only_the_fields_the_rules_allow(home: ApiSett
     found = view(home)
     assert (found["state"], found["days"], found["newest"]) == ("listed", ["2027-01-12", "2027-01-05"], {"day": "2027-01-12", "verdict": "list", "holds": True})
     shown = found["list"]
-    assert (shown["day"], shown["before"], shown["lastTraining"], shown["scored"]) == ("2027-01-12", "2027-01-05", "2025-08-22", 6)
+    assert (shown["day"], shown["before"], shown["lastTraining"], shown["scored"]) == ("2027-01-12", "2027-01-05", "2024-12-04", 6)
     assert set(shown["rows"][0]) == {"symbol", "name", "industry", "sizeThird", "place", "score", "ranks", "isNew", "kept"}
     assert "12.34" not in json.dumps(found)                                         # a price in the file never leaves it
     assert [row["isNew"] for row in shown["rows"]] == [False, True, False, True, False, True]
@@ -68,7 +68,7 @@ def test_a_list_gives_its_rows_and_only_the_fields_the_rules_allow(home: ApiSett
 
 def test_a_changed_file_gives_no_row(home: ApiSettings) -> None:
     folder = books.evening(home.runtime_root, "2027-01-05")
-    (folder / "list.json").write_text((folder / "list.json").read_text().replace("2025-08-22", "2026-08-22"))
+    (folder / "list.json").write_text((folder / "list.json").read_text().replace("2024-12-04", "2026-08-22"))
     found = view(home, "2027-01-06T12:00")
     assert (found["state"], found["broken"], found["list"], found["days"]) == ("unreadable", "hash", None, ["2027-01-05"])
 

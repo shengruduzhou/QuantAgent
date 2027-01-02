@@ -79,7 +79,7 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
     said = {
         "day": day, "verdict": verdict, "why there is no list": None if verdict == "LIST" else "no selection", "names": names, "the list before": before,
         "kept": [{"symbol": one, "why": KEPT_WHY} for one in (held if verdict == "LIST" else [])],
-        "last session of its training": "2025-08-22", "to be said": SAID, "rule 3": {"score": True, "against": [], "marks": list(marks), "told": list(told)},
+        "last session of its training": "2024-12-04", "to be said": SAID, "rule 3": {"score": True, "against": [], "marks": list(marks), "told": list(told)},
         "made at": f"{day}T14:30:00+00:00"}
     (folder / "list.json").write_text(json.dumps(change_said(said) if change_said else said, ensure_ascii=False), encoding="utf-8")
     TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},

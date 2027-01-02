@@ -15,7 +15,7 @@ import { Path } from "../workbench/parts";
 import { brokenLine, eveningLine, said, shownIsOld, useEveningList, type EveningWords } from "./eveningState";
 import { doNotQuoteAlone, goalLine, moreOrLess } from "./judged";
 import { MODEL, useModelResult } from "./modelState";
-import { FOR_ALL, MODEL_AGE, ON_PARTS, topSentence } from "./ruleFour";
+import { FOR_ALL, LEARNT, MODEL_AGE, ON_PARTS, topSentence } from "./ruleFour";
 import { gap, t } from "../../i18n";
 
 type Listed = NonNullable<EveningList["list"]>;
@@ -129,7 +129,7 @@ function EveningNotes({ data, also }: { data: EveningList; also: string[] }): JS
   if (!list) return null;
   // what the page says at a fixed place is not said again among the program's notes; found by the Chinese words. The first of these
   // is the sentence that the program wrote with every list before the fixed words.
-  const fixed = [t("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。"), FOR_ALL, MODEL_AGE, ON_PARTS];
+  const fixed = [t("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。"), FOR_ALL, ON_PARTS, ...(list.lastTraining === LEARNT ? [MODEL_AGE] : [])];
   const notes = list.said.filter((one) => !fixed.includes(t(one.zh))).map(said);
   return (
     <details className="atlas-surface-body evening-notes">
@@ -289,7 +289,7 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
   const close = (symbol: string): void => { setOpen(null); document.getElementById(openId(symbol))?.focus(); };
   return (
     <section className="atlas-surface evening-stocks" data-old={old || undefined} aria-labelledby="evening-stocks-title">
-      <header className="atlas-surface-header evening-head"><h2 id="evening-stocks-title">{t("{0} 晚上的名单", list.day)}</h2><p className="evening-age">{MODEL_AGE}</p></header>
+      <header className="atlas-surface-header evening-head"><h2 id="evening-stocks-title">{t("{0} 晚上的名单", list.day)}</h2>{list.lastTraining === LEARNT ? <p className="evening-age">{MODEL_AGE}</p> : null}</header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
           {chooser}
