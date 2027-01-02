@@ -63,7 +63,7 @@ What is finished is not done again after a stop; what was left half done is move
   late      hybrid_evening.py late              a line LATE ENTRIES of that list's day there                                0; 4 again, see above               60 minutes
 
 Any other end of a program, or one that takes longer, stops the evening; the same command goes on where it stopped. What a program prints is in <work>/D/logs/<step>.log. Before each step 8 GB of the disk have to be free (1 GB
-for the closing capture), or the evening stops; before the inputs 32 GB of memory have to be available, or it waits for them and says so. On the last session of the trading calendar it stops after the minute bars.
+for the closing capture), or the evening stops; before every try of the inputs 32 GB of memory have to be available, 29 GB in the last ten minutes in which it can still begin, or it waits for them and says so. On the last session of the trading calendar it stops after the minute bars.
 
 Every program is told to read and write below the one folder --data; the status ("data") and the logs name it. hybrid_evening.py, and u0_flow_tables.py when the program of the day calls it, each take a part of it from a place
 of their own: when that is another folder, the evening stops after the closing capture and says so.
@@ -119,7 +119,7 @@ MEASURED: dict[str, float] = {                   # trials of 2027-01-02 on a bus
     "capture": 1.0,
     "minutes": 90.0,
     "register": 0.5,
-    "flows": 13.0,                               # 27 to 76 questions; usually 5 to 13 minutes, 24 at most
+    "flows": 13.0,                               # slow answers included: 65 questions took 206 seconds when none failed; usually 5 to 13 minutes, 24 at most
     "day": 6.0,                                  # with a reading of the flow tables in it that broke off after 202 seconds
     "inputs": 36.0,
     "ask": 0.5,
@@ -130,14 +130,18 @@ MEASURED: dict[str, float] = {                   # trials of 2027-01-02 on a bus
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
 VENDORS_AGAIN = 6                                # how often in one start a program that asks a vendor is begun again after it was killed or has reached its limit
+IN_VAIN = ("计算指标的程序 hybrid_evening.py 等内存没有等到", "hybrid_evening.py, which computes what the model is given, has waited for memory in vain")      # the sentence begins so, and a later start knows it by that
 CARD_SHUT = 10 * MINUTE                          # when the card could not be opened, or was full, nothing is written: the same is asked for once more after that time, as long as it can still be ready in time
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
+BESIDE_A_READING = 3 * MINUTE                    # what the folder of a day needs beside the reading of the flow tables in it
+RESERVE = 5 * MINUTE                             # how much earlier than it must the last try begins when the source of the flow tables gives no answer
 CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # the closing capture cannot be made up, so after every end that is no plain refusal it is begun again: so often every half hour, then every hour, until then
 SZSE_QUESTIONS, SZSE_KEPT = 6, 2                 # to www.szse.cn on one evening at most, and how many of them are kept for 07:30 of the next morning. A cut connection makes one run ask up to three times
 VENDOR_KEEPS = 5                                 # sessions of minute bars
 WARN_OF_THE_CALENDAR = pd.Timedelta(days=30)     # before its last session; the flow tables want 15 more days than the evening
 FREE_DISK, FREE_MEMORY = 8e9, 32e9               # bytes; on 2027-01-02 the inputs of a real evening reached 27.9 GB in one process
+LAST_START, FREE_AT_THE_LAST = 10 * MINUTE, 29e9     # so shortly before the inputs have to begin at the latest, so much is enough
 FREE_FOR_THE_CAPTURE = 1e9                       # it takes a few megabytes, and cannot be made up
 HEARTBEAT = 4 * MINUTE                           # the status file says at least every five minutes that somebody is at work
 GRACE = 20.0                                     # seconds from SIGTERM to SIGKILL
@@ -1219,11 +1223,19 @@ class Evening:
         elif self.long and runs >= DAY_RUNS:
             when, free = first_morning, True
         if silent and runs == self.most_runs() - 2:
-            when = max(when, latest - max(APART, self.need("inputs", "ask")) - self.need("day") - SPARE)        # the last one may not begin before this one has been refused, nor half an hour after it read the tables
+            when = max(when, self.first_kept(latest))
         if free:                                                              # nobody has named an hour: the last one comes as late as it can
-            when = latest if runs == self.most_runs() - 1 else min(when, latest)
+            when = latest - (RESERVE if silent else 0 * MINUTE) if runs == self.most_runs() - 1 else min(when, latest)
         when = max(now, when, self.rests("day")[0] or now)
         return when if when <= latest and runs < self.most_runs() else None
+
+    def first_kept(self, latest: pd.Timestamp) -> pd.Timestamp:
+        """When the first of the two tries begins that are kept for a source without an answer, so that the last one still ends by 09:15 when this one reads everything and is refused for want of a second reading. What
+        tonight's folders have taken says little, as their readings broke off: both are reckoned with a whole one, which takes no less than in the trial. The last one begins when this one has been refused, and
+        half an hour after it has read the tables."""
+        reading = max(self.need("flows"), MEASURED.get("flows", 0) * MINUTE)
+        whole = max(self.need("day"), reading + BESIDE_A_READING)
+        return latest + self.need("day") - 2 * whole - max(APART, self.need("inputs", "ask")) - SPARE
 
     # the money-flow tables
 
@@ -1293,18 +1305,24 @@ class Evening:
         return when, [*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"{zh}，{when:%m-%d %H:%M} 再试。", f"{en}; next try at {when:%H:%M} on {when:%m-%d}.")]
 
     def enough_memory(self, *needs: str) -> None:
-        """Waits until the inputs have room, as long as ``needs`` can still end by 09:15. When the evening ends over it, that is what the status says."""
-        began, much = f"{self.clock.now():%m-%d %H:%M}", f"{FREE_MEMORY / 1e9:.0f}"
-        short: list[dict] = []
+        """Waits until the inputs have room, as long as ``needs`` can still end by 09:15; shortly before that moment less is enough. When the evening ends over it, that is what the status says."""
+        began, last, short = f"{self.clock.now():%m-%d %H:%M}", None if self.end is None else self.end - self.need(*needs), []
         try:
-            while (free := available_memory()) < FREE_MEMORY:
-                short = [pair(f"计算指标的程序 hybrid_evening.py 在等内存：要有 {much} GB 可用，从 {began} 等起，现在只有 {free / 1e9:.0f} GB。",
-                              f"hybrid_evening.py, which computes what the model is given, waits for memory: it needs {much} GB available and has waited since {began[6:]} on {began[:5]}; now there are only {free / 1e9:.0f} GB.")]
-                self.wait(self.clock.now() + 5 * MINUTE, step="inputs", why=short)
-            if self.end is not None and self.clock.now() + self.need(*needs) > self.end:
-                raise Over
+            while True:
+                if last is not None and (now := self.clock.now()) > last:
+                    raise Over
+                if (free := available_memory()) >= (FREE_AT_THE_LAST if last is not None and last - now <= LAST_START else FREE_MEMORY):
+                    return
+                much, little, there = (f"{x / 1e9:.0f}" for x in (FREE_MEMORY, FREE_AT_THE_LAST, free))
+                then = ("", "") if last is None else (f"，{last - LAST_START:%m-%d %H:%M} 起 {little} GB 就够", f", and {little} GB are enough from {last - LAST_START:%H:%M} on {last - LAST_START:%m-%d} on")
+                short = [pair(f"计算指标的程序 hybrid_evening.py 在等内存：要有 {much} GB 可用{then[0]}；从 {began} 等起，现在只有 {there} GB。",
+                              f"hybrid_evening.py, which computes what the model is given, waits for memory: it needs {much} GB available{then[1]}; it has waited since {began[6:]} on {began[:5]}, and now there are only {there} GB.")]
+                over = pair(f"{IN_VAIN[0]}，从 {began} 等起：要有 {much} GB 可用（最后时刻 {little} GB），最后只有 {there} GB，到 09:15 已经来不及算完。",
+                            f"{IN_VAIN[1]}, since {began[6:]} on {began[:5]}: it needs {much} GB available, {little} GB at the last moment, and in the end there were only {there} GB; what follows no longer fits in before 09:15.")
+                self.wait(last if last is not None and now < last < now + 5 * MINUTE else self.clock.now() + 5 * MINUTE, step="inputs", why=short)
         except Over:
-            self.notes += short
+            if short:
+                self.notes.append(over)
             raise
 
     def answer_file(self, label: str) -> Path:
@@ -1319,9 +1337,8 @@ class Evening:
         needs = AFTER_THE_TABLES[:2] if practice else AFTER_THE_TABLES
         out, about = self.place / f"inputs_{n}", self.place / f"inputs_{n}/manifest.json"
         if not about.is_file():
-            self.enough_memory(*needs)
             code = self.in_spite_of_the_machine(needs, "inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
-                                                *([] if practice else ["--book", self.book]), answers=f"inputs_{n}", label=f"inputs_{n}", good=(0, 4, 5))
+                                                *([] if practice else ["--book", self.book]), answers=f"inputs_{n}", before=partial(self.enough_memory, *needs), label=f"inputs_{n}", good=(0, 4, 5))
             if code:
                 return code
         if not (one := self.record(f"ask_{n}")):
@@ -1389,10 +1406,11 @@ class Evening:
         place = self.args.work / str(pd.Timestamp(day).date())
         return None if line is None else next((path.parent for path in sorted(place.glob("inputs_*/manifest.json")) if line["metrics"]["inputs"] in read(path)["files"].values()), None)
 
-    def in_spite_of_the_machine(self, needs: Sequence[str], step: str, *args: object, answers: str | None, done: Callable[[], bool] = lambda: False, **how) -> int:
+    def in_spite_of_the_machine(self, needs: Sequence[str], step: str, *args: object, answers: str | None, done: Callable[[], bool] = lambda: False, before: Callable[[], None] = lambda: None, **how) -> int:
         """``run`` for what asks nobody and can be begun again with the same inputs. ``needs``: what has to end by 09:15 when it is. ``answers``: the name of the files for what it says. ``done``: whether it was ended
-        only after it had written what it should."""
+        only after it had written what it should. ``before``: what every try waits for, also one after another program has taken its memory."""
         while True:
+            before()
             try:
                 return self.run(step, *args, answer=self.answer_file(answers) if answers else None, **how)
             except (Failed, TooLong) as no:
@@ -1546,7 +1564,8 @@ class Evening:
         elif self.model is None and here:
             state, why, code = "no list", [], 0                               # the reason stands in every status
         else:
-            state, why, code = "no list", [pair("到 09:15 时各项数据还没有准备好。", "At 09:15 the tables were not ready yet."), *earlier], 75
+            memory = [one for one in [*self.notes, *(self.before["why"] if self.before["day"] == str(self.day.date()) else [])] if one["en"].startswith(IN_VAIN[1])]
+            state, why, code = "no list", [*(memory[:1] or [pair("到 09:15 时各项数据还没有准备好。", "At 09:15 the tables were not ready yet.")]), *earlier], 75
         self.say(state, self.step if state == "stopped" else None, list({one["en"]: one for one in why if one not in [*self.notes, *self.always()]}.values()))
         return code
 

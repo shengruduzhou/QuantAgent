@@ -188,14 +188,44 @@ def test_too_little_memory_waits_before_the_inputs(world):
     world.monkeypatch.setattr(tonight, "available_memory", lambda: left.pop(0) if len(left) > 1 else left[0])
     seen = world.watch()
     assert world.run() == 0 and world.steps == QUIET and world.at_hour("inputs") == ["01-07 22:58"]                   # 22:43 and three times five minutes
-    assert any("hybrid_evening.py, which computes what the model is given, waits for memory: it needs 32 GB available and has waited since 22:43 on 01-07; now there are only 28 GB." in english(one) and one["next try"] for one in seen)
+    assert any("waits for memory: it needs 32 GB available, and 29 GB are enough from 07:25 on 01-08 on; it has waited since 22:43 on 01-07, and now there are only 28 GB." in english(one) and one["next try"] for one in seen)
     assert "memory" not in english(world.status)
 
 
 def test_memory_that_never_comes(world):
     world.monkeypatch.setattr(tonight, "available_memory", lambda: 1e9)
     assert world.run() == 75 and "inputs" not in world.steps and world.status["state"] == "no list"
-    assert "waits for memory: it needs 32 GB available and has waited since 22:43 on 01-07; now there are only 1 GB." in english(world.status)
+    why = "hybrid_evening.py, which computes what the model is given, has waited for memory in vain, since 22:43 on 01-07: it needs 32 GB available, 29 GB at the last moment, and in the end there were only 1 GB; what follows no longer fits in before 09:15."
+    assert english(world.status) == why
+    for now in ("2027-01-08T08:50:00+08:00", "2027-01-08T10:00:00+08:00"):                # a later start, also one that finds memory, does not say instead that the tables were not ready
+        world.clock(now)
+        world.monkeypatch.setattr(tonight, "available_memory", lambda: 50e9)
+        assert world.run("--day", LIST_DAY) == 75 and english(world.status) == why
+
+
+@pytest.mark.parametrize("free, inputs", [(30e9, "01-08 07:28"), (29e9, "01-08 07:28"), (28.9e9, None)])
+def test_a_little_less_memory_is_enough_at_the_last_moment(world, free, inputs):
+    """The inputs of a real evening needed 27.9 GB. They wait for 32 as long as they can; in the last ten minutes 29 are enough."""
+    world.monkeypatch.setattr(tonight, "available_memory", lambda: free)
+    assert world.run() == (0 if inputs else 75) and world.status["state"] == ("listed" if inputs else "no list") and world.at_hour("inputs") == ([inputs] if inputs else [])
+    assert "tables were not ready" not in english(world.status) and ("memory in vain" in english(world.status)) is (inputs is None)
+
+
+@pytest.mark.parametrize("code", [137, 143])
+def test_the_memory_is_asked_before_every_try_of_the_inputs(world, code):
+    """One of its builders was killed, as another program took the memory: the same inputs again, but not beside that program."""
+    world.monkeypatch.setattr(tonight, "available_memory", lambda: 12e9 if "inputs" in world.steps and (world.at / "clock").read_text() < "2027-01-08T02:00" else 50e9)
+    world.plan(inputs=[{"code": code, "words": "the builder of library was ended by a signal"}, {}])
+    seen = world.watch()
+    assert world.run() == 0 and world.status["state"] == "listed" and world.at_hour("inputs") == ["01-07 22:43", "01-08 02:01"]
+    assert any(f"The program ended with exit code {code}." in english(one) for one in seen) and any("it has waited since 23:21 on 01-07, and now there are only 12 GB." in english(one) for one in seen)
+    first, second = ([x for x in one["argv"] if "answers" not in x] for one in world.calls if one["step"] == "inputs")
+    assert first == second
+
+
+def test_inputs_that_ended_by_themselves_with_1_are_not_begun_again(world):
+    world.plan(inputs=[{"code": 1, "words": "the builder of library ended with 1"}, {}])
+    assert world.run() == 4 and world.steps.count("inputs") == 1 and world.status["state"] == "stopped" and "the builder of library ended with 1" in english(world.status)
 
 
 def test_what_the_programs_get(world):
