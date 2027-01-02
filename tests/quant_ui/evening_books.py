@@ -18,8 +18,10 @@ def pair(zh: str, en: str) -> dict:
     return {"zh": zh, "en": en}
 
 
+#: What the program writes into the notes of every list: its sentence for all, and the fixed one on the model's age.
 SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
-        pair("模型只学到 2025-08-22，离这份名单的晚上 330 个交易日。", "The model learned up to 2025-08-22, 330 sessions before the evening of this list.")]
+        pair("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。",
+             "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year).")]
 
 
 def calendar(runtime: Path) -> None:
@@ -34,7 +36,7 @@ def symbol(at: int) -> str:
     return f"{600000 + at:06d}.SH"
 
 
-def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None, scored: int | None = None) -> Path:
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None, scored: int | None = None, confirmed: bool = True) -> Path:
     """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
     book = runtime / "paper/hybrid_evening"
     folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
@@ -68,7 +70,19 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
     (folder / "list.json").write_text(json.dumps(change_said(said) if change_said else said, ensure_ascii=False), encoding="utf-8")
     TrialLedger(book / "ledger.jsonl").record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}", "test", "c0ffee", "config", {"signal": day},
                                                     {"sha256": {p.name: hash_file(p) for p in sorted(folder.glob("*"))}}, verdict, trials=0)
+    if confirmed:
+        same_again(runtime, day)
     return folder
+
+
+def same_again(runtime: Path, day: str, files: dict | None = None) -> None:
+    """The line by which the program says that the second computation of an evening gave every file of the first, as ``cmd_list`` of the
+    evening's program writes it among its tries."""
+    ledger = TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl")
+    first = next(row["metrics"]["sha256"] for row in ledger.read("hybrid_evening_lists") if row["window"]["signal"] == day)
+    number = sum(row["window"]["signal"] == day for row in ledger.read("hybrid_evening_tries")) + 1
+    ledger.record_trial("hybrid_evening_tries", f"hybrid_evening_tries:{day}:{number}", "test", "c0ffee", "config", {"signal": day, "China time": f"{day}T23:10:00+08:00"},
+                        {"sha256": files if files is not None else {name: digest for name, digest in first.items() if name != "list.json"}}, "THE SAME AGAIN", trials=0)
 
 
 def void(runtime: Path, day: str, why: dict | None = None) -> None:
@@ -76,8 +90,8 @@ def void(runtime: Path, day: str, why: dict | None = None) -> None:
     ``Book.void`` of the evening's program: its second computation gave other bits. The form is here alone."""
     ledger = TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl")
     first = next((row["metrics"]["sha256"] for row in ledger.read("hybrid_evening_lists") if row["window"]["signal"] == day), {})
-    said = why or pair(f"同一份输入、同一个存下的模型再算一遍，结果不同（scores.parquet）。{day} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
-                       f"The same inputs and the same kept model, computed once more, gave another result (scores.parquet). The evening of {day} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it.")
+    said = why or pair(f"同一份输入、同一个存下的模型再算一遍，结果不同（分数）。{day} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
+                       f"The same inputs and the same kept model, computed once more, gave another result (the scores). The evening of {day} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it.")
     ledger.record_trial("hybrid_evening_lists", f"hybrid_evening_lists:{day}:void", "test", "c0ffee", "config", {"signal": day},
                         {"sha256": first, "again": {**first, "scores.parquet": "0" * 64}, "which differ": ["scores.parquet"], "why": said, "inputs": "made-up", "model": "made-up"}, "VOID", trials=0)
 
@@ -85,7 +99,7 @@ def void(runtime: Path, day: str, why: dict | None = None) -> None:
 def void_among_the_tries(runtime: Path, day: str, why: dict) -> None:
     """The same for an evening that had no line among the lists yet: the program writes it among its tries."""
     TrialLedger(runtime / "paper/hybrid_evening/ledger.jsonl").record_trial(
-        "hybrid_evening_tries", f"hybrid_evening_tries:{day}:1", "test", "c0ffee", "config", {"signal": day, "China time": f"{day}T23:00:00+08:00"},
+        "hybrid_evening_tries", f"hybrid_evening_tries:{day}:{1 + sum(row['window']['signal'] == day for row in TrialLedger(runtime / 'paper/hybrid_evening/ledger.jsonl').read('hybrid_evening_tries'))}", "test", "c0ffee", "config", {"signal": day, "China time": f"{day}T23:00:00+08:00"},
         {"sha256": {}, "again": {}, "which differ": ["scores.parquet"], "why": why}, "VOID", trials=0)
 
 

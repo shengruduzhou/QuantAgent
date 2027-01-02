@@ -9,6 +9,10 @@ import { REGISTER } from "../../test/register";
 import { HybridLine } from "../dashboard/HybridLine";
 import { topShare } from "./EveningList";
 import { eveningLine } from "./eveningState";
+import { FOR_ALL, MODEL_AGE, ON_PARTS, topSentence } from "./ruleFour";
+
+const say = (verdict: string, inconclusive = false): string => topSentence({ verdict, inconclusive } as Extract<ModelResult, { state: "published" }>) ?? "";
+const [REACHED, EFFECTIVE, CANNOT, CLOSED] = [say("PASS"), say("EFFECTIVE"), say("FAIL", true), say("FAIL")];
 
 afterEach(() => {
   cleanup();
@@ -45,7 +49,7 @@ test("the share from the top", () => {
 test("a list: the verdict and what it did not pass, then the day, the counts, the marks and the next one", async () => {
   open();
   await table();
-  expect(await screen.findByText("开发期大于零，未过的闸门如下，不是独立证实。")).toBeTruthy();
+  expect(await screen.findByText(EFFECTIVE)).toBeTruthy();
   expect(text()).toContain("最差一年：没有达到（34%）");
   expect(text()).not.toContain("区间下端高于 0：");
   expect(text()).toContain("扣除成本后每年比等权组合多 7.50 个百分点（95% 区间 +1.25 到 +13.50）");
@@ -54,19 +58,20 @@ test("a list: the verdict and what it did not pass, then the day, the counts, th
   expect(text()).toContain("新进：2027-01-05 的名单上没有。");
   expect(text()).toContain("下一份名单按计划在 2027-01-19 晚上生成。");
   for (const said of ["分钟线不全。", "一项公告缺。", "供应商晚录的增减持未计入。", "当晚打分 3000 只股票。"]) expect(text()).toContain(said);
-  // said once, though the program sends it with the list as well
-  expect(text().split("不是交易建议").length).toBe(2);
+  // the fixed words once each, though the program writes some of them into its notes; its older sentence for all is not shown
+  for (const fixed of [EFFECTIVE, FOR_ALL, MODEL_AGE]) expect(text().split(fixed).length).toBe(2);
+  expect(text()).not.toContain("不是交易建议");
   expect(text()).toContain("不是分数最高的那些");
   // The verdict stands above the list.
-  expect(text().indexOf("开发期大于零")).toBeLessThan(text().indexOf("晚上的名单"));
+  expect(text().indexOf(EFFECTIVE)).toBeLessThan(text().indexOf("晚上的名单"));
 });
 
 test("a verdict that is not “effective” has no sentence for it, and the warning against advice stays", async () => {
   open({ result: { ...(RESULT as object), verdict: "CANNOT TELL", standing: "failed", inconclusive: true } as ModelResult });
   await table();
   expect(await screen.findByText("未通过，无法判定")).toBeTruthy();
-  expect(text()).not.toContain("开发期大于零");
-  expect(text()).toContain("不是交易建议");
+  expect(text()).not.toContain(EFFECTIVE);
+  expect(text()).toContain("这不是买卖建议");
 });
 
 test("a published result that cannot be read gives no figure", async () => {
@@ -215,7 +220,7 @@ test("on a session that is no list day the page never says that a list is being 
   for (const state of ["collecting", "refused", "noList", "stopped"] as const) expect(line({}, { state, day: "2027-01-15", listDay: false })).not.toContain("晚上的名单正在做");
 });
 
-test.each([["PASS", false, "开发期达到，尚未独立证实。"], ["EFFECTIVE", false, "开发期大于零，未过的闸门如下，不是独立证实。"], ["FAIL", true, "不能说它跑赢，也不能说没有。"], ["FAIL", false, "没有跑赢的证据，只供看模型怎样排序。"]] as const)(
+test.each([["PASS", false, REACHED], ["EFFECTIVE", false, EFFECTIVE], ["FAIL", true, CANNOT], ["FAIL", false, CLOSED]] as const)(
   "the sentence of rule 4 for %s (inconclusive: %s)", async (verdict, inconclusive, sentence) => {
     open({ result: { ...(RESULT as object), verdict, inconclusive, standing: verdict === "PASS" ? "passed" : verdict === "FAIL" ? "failed" : "effective" } as ModelResult });
     expect(await screen.findByText(sentence)).toBeTruthy();
@@ -237,7 +242,7 @@ test("without a published result there is no verdict block, no row and one sente
 test("the page holds exactly these columns, controls and links", async () => {
   open();
   await table();
-  await screen.findByText("开发期大于零，未过的闸门如下，不是独立证实。");
+  await screen.findByText(EFFECTIVE);
   expect(within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["股票名称", "分数构成", "名次", "分数", "行业", "市值档", "岭回归", "LightGBM", "前馈网络", "GRU", "新进"]);
   expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label") ?? one.textContent)).toEqual([
     "单因子读数", "混合模型", "晚间名单", "分数构成：样本0", "分数构成：样本1", "分数构成：样本2", "分数构成：样本3",
@@ -484,7 +489,7 @@ test("a broken ledger and a day asked for: no chooser without a choice", async (
 test.each([["PASS"], ["FAIL"]] as const)("conditions not met are listed under “effective” alone, not under %s", async (verdict) => {
   open({ result: { ...(RESULT as object), verdict, standing: verdict === "PASS" ? "passed" : "failed" } as ModelResult });
   await table();
-  await screen.findByText(verdict === "PASS" ? "开发期达到，尚未独立证实。" : "没有跑赢的证据，只供看模型怎样排序。");
+  await screen.findByText(verdict === "PASS" ? REACHED : CLOSED);
   expect(text()).not.toContain("最差一年：");
 });
 
@@ -496,7 +501,7 @@ test("the result box: the goal first, then the excess, the sentence, the conditi
   open();
   await table();
   await screen.findByText("限制甲");
-  const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", "开发期大于零", "最差一年：", "不是交易建议", "限制甲"].map((one) => text().indexOf(one));
+  const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", EFFECTIVE, "最差一年：", "这不是买卖建议", "限制甲"].map((one) => text().indexOf(one));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
 });
@@ -582,4 +587,49 @@ test("opened parts: one line for each method first, naming no group of zero and 
   const lines = within(box).getAllByRole("listitem").map((one) => one.textContent ?? "");
   expect(lines).toEqual(LINES);
   expect(lines.join("")).not.toContain("对所有股票都一样");
+});
+
+const AGAIN_ONCE = "2027-01-19 晚上的名单只算过一遍，第二遍还没有做成；两遍相同以后才展示。";
+
+test("a list computed once: the notice says so and nothing else of it, beside the last list that two computations confirmed", async () => {
+  open({ data: evening({ since: [later("once", "2027-01-19", [], true)], newest: { day: "2027-01-19", verdict: "once", holds: true } }, { state: "listed", day: "2027-01-19", why: [WHY] }) });
+  await table();
+  expect(notice()).toBe(`${AGAIN_ONCE}下面是 2027-01-12 的旧名单。`);
+  expect(text()).not.toContain(WHY.zh);
+  expect([...chooser().options].map((one) => one.value)).toEqual(["2027-01-12", "2027-01-05"]);
+});
+
+test("while the second computation runs it is said to run, without a reason of its own", () => {
+  const said = line({ since: [later("once", "2027-01-19", [], true)] }, { state: "collecting", day: "2027-01-19", why: [WHY] });
+  expect(said).toContain("2027-01-19 晚上的名单已生成，正在再算一遍核对。");
+  expect(said).not.toContain("晚上的名单正在做");
+});
+
+test("a list that no second computation confirmed in time is void, and why is said", async () => {
+  expect(line({ since: [later("void", "2027-01-19", [], true)] })).toContain("2027-01-19 的名单已作废。第二遍到下一个信号日 22:00（北京时间）仍没有做成，按作废处理。");
+  open({ data: evening({ void: ["2027-01-19"], voided: { day: "2027-01-19", why: null, hadList: true }, since: [] }), path: "/factors?view=list&day=2027-01-19" });
+  await table();
+  expect(notice()).toContain("2027-01-19 的名单已作废。第二遍到下一个信号日 22:00（北京时间）仍没有做成，按作废处理。");
+});
+
+test("the model's age stands beside the list above the controls, in sight and in no fold", async () => {
+  open();
+  await table();
+  const age = screen.getByText(MODEL_AGE);
+  expect(age.closest("details")).toBeNull();
+  expect(age.compareDocumentPosition(screen.getByRole("searchbox", { name: "查找股票" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("every opened breakdown has the sentence on contributions beside them, once", async () => {
+  open();
+  await table();
+  expect(text()).not.toContain(ON_PARTS);
+  for (const name of ["样本0", "样本1"]) {
+    fireEvent.click(screen.getByRole("button", { name: `分数构成：${name}` }));
+    const box = await screen.findByRole("region", { name: new RegExp(`^${name}（`) });
+    await within(box).findByRole("table");
+    expect(box.textContent?.split(ON_PARTS).length).toBe(2);
+    expect(within(box).getByText(ON_PARTS).closest("details")).toBeNull();
+    expect(box.textContent).not.toContain("不能相加，");
+  }
 });

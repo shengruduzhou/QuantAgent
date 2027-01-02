@@ -1,16 +1,22 @@
 import type { ModelResult } from "../../api/types";
 import { t } from "../../i18n";
 
-/** Rule 4 of section 12 of ALPHA_C37: what stands above a list. One sentence for each of the four verdicts and one for all of them,
- * all five here and nowhere else. "Cannot tell" and "closed" are published alike but for ``inconclusive``. */
+/** The fixed words of an evening's list: ALPHA_C37, section 12, fourth supplement, point (9), which replaces the five sentences of rule 4.
+ * Word for word as there (a test reads them out of the document), all here and nowhere else; nothing is added to one, and none is
+ * shortened or split. Lists made after ALPHA_F37 is registered will want other words for the last sentence at the top and for the day
+ * beside a list; that is not so yet. */
 export const topSentence = ({ verdict, inconclusive }: Extract<ModelResult, { state: "published" }>): string | null =>
-  verdict === "PASS" ? t("开发期达到，尚未独立证实。")
-    : verdict === "EFFECTIVE" ? t("开发期大于零，未过的闸门如下，不是独立证实。")
+  verdict === "PASS" ? t("这套选股办法在 2019 年到 2025 年 8 月的历史数据上，扣除成本后达到了事先定下的目标。这段历史以前的研究已经用过，还没有用新的日子独立证实。")
+    : verdict === "EFFECTIVE" ? t("这套选股办法在 2019 年到 2025 年 8 月的历史数据上，扣除成本后跑赢了对照，但没有达到事先定下的目标；没有通过的条件列在下面。这段历史以前的研究已经用过，所以这不是独立的证实。")
       : verdict !== "FAIL" ? null
-        : inconclusive ? t("不能说它跑赢，也不能说没有。") : t("没有跑赢的证据，只供看模型怎样排序。");
+        : inconclusive ? t("在 2019 年到 2025 年 8 月的历史数据上，扣除成本后，不能说这套选股办法跑赢了对照，也不能说没有跑赢。")
+          : t("在 2019 年到 2025 年 8 月的历史数据上，没有证据表明这套选股办法扣除成本后跑赢了对照。名单只供看模型怎样排序。");
 
-/** The sentence for all of them, in the words of the evening's program, so that it is said once: the notes below a list leave it out. */
-export const FOR_ALL = t("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。");
-/** Where it is said: above the list, and in an opened breakdown. A second half for the breakdown is a change of these two texts alone. */
-export const AT_TOP: string = FOR_ALL;
-export const IN_PARTS: string = "";
+/** After it, at the top, for all four verdicts. */
+export const FOR_ALL = t("这不是买卖建议，也不会进入任何下单程序。‘对照’是在同样的日子把当时可以买的股票全部买下，每只金额相同，同样扣除成本。名单里的股票后来涨了还是跌了，没有人计算，以后也不计算。");
+
+/** Beside each list, as long as a list is shown. */
+export const MODEL_AGE = t("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。");
+
+/** Wherever contributions are shown, in sight at the same time. */
+export const ON_PARTS = t("贡献只说明分数在算术上来自哪些输入，不是股票涨跌的原因。四种方法各算各的，贡献不能相加。");

@@ -17,7 +17,7 @@ export function evening(over: Partial<EveningList> = {}, status: Partial<Evening
     state: "listed", broken: null, days: ["2027-01-12", "2027-01-05"], void: [], voided: null, since: [], newest: { day: "2027-01-12", verdict: "list", holds: true }, calendar: "ok", nextListDay: "2027-01-19", sourcePath: "runtime/paper/hybrid_evening",
     list: {
       day: "2027-01-12", before: "2027-01-05", lastTraining: "2025-08-22", scored: 3000, rows: [0, 1, 2, 3].map((at) => stock(at)),
-      said: [NO_ADVICE, pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],
+      said: [NO_ADVICE, pair("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。", "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year)."), pair("供应商晚录的增减持未计入。", "Late trades are not counted.")], marks: [pair("分钟线不全。", "Minute bars incomplete.")], told: [pair("一项公告缺。", "One notice is missing.")],
     },
     ...over, status: { ...STATUS, ...status },
   };

@@ -1008,12 +1008,12 @@ export interface EveningList {
   /** The days whose list is void, the newest first: not one stock of them is sent. */
   void: string[];
   /** The void day that was asked for by its address: `list` is then the last one before it that is not void. */
-  voided: { day: string; why: Sentence; /** False: the evening had no list anyway. */ hadList: boolean } | null;
+  voided: { day: string; /** null: void because the second computation did not come in time. */ why: Sentence | null; /** False: the evening had no list anyway. */ hadList: boolean } | null;
   /** Every evening after the newest list that stands, the newest first, and what became of it: made void, no list within the limits,
    * ended without one (`why` is the command's), or passed with nothing written of it. */
-  since: Array<{ day: string; what: "void" | "kept" | "none" | "unrecorded"; why: Sentence[]; hadList: boolean }>;
+  since: Array<{ day: string; what: "void" | "once" | "kept" | "none" | "unrecorded"; why: Sentence[]; hadList: boolean }>;
   /** holds: the files of that evening are those its record names. */
-  newest: { day: string; verdict: "list" | "kept" | "void"; holds: boolean } | null;
+  newest: { day: string; verdict: "list" | "once" | "kept" | "void"; holds: boolean } | null;
   list: null | {
     day: string;
     before: string | null;

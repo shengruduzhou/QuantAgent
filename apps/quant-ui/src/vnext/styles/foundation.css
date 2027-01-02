@@ -527,8 +527,9 @@
 /* The list scrolls with the page, and its head stays at the top of it; only a table wider than its pane keeps a box of its own. An
  * opened box lies over that head, not under it. */
 .vnext-shell .evening-stocks { overflow: clip; }
-.vnext-shell .evening-result { display: grid; grid-template-columns: minmax(0, 1fr); }
-.vnext-shell .evening-result > h2 { grid-column: 1 / -1; margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
+.vnext-shell .evening-result > div { max-width: 130ch; }
+.vnext-shell .evening-age { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-result > h2 { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
 .vnext-shell .evening-result > div { display: flex; flex-direction: column; gap: var(--vnx-space-2); }
 .vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }
 .vnext-shell .evening-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-4); }
@@ -546,7 +547,6 @@
 .vnext-shell .evening-notes p, .vnext-shell .evening-notes h3 { margin-block: var(--vnx-space-2) 0; line-height: 1.6; }
 .vnext-shell .evening-places { font-size: var(--vnx-text-small); }
 @container pane (min-width: 1000px) {
-  .vnext-shell .evening-result { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   /* and what stands above the list is set close */
   .vnext-shell .evening-view { gap: var(--vnx-space-3); }
   .vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-2); }

@@ -57,7 +57,8 @@ test("the evening list takes the English of each pair and translates neither", a
   show(<EveningListView />, { "/factors/evening-list": evening({}, { state: "stopped", day: "2027-01-19", step: { zh: "取分钟线", en: "minute bars" } }), "/factors/model-result": RESULT, "/register": REGISTER });
   expect(await screen.findByRole("heading", { name: "List of the evening of 2027-01-12" })).toBeInTheDocument();
   const page = document.body.textContent ?? "";
-  for (const said of ["Minute bars incomplete.", "One notice is missing.", "Late trades are not counted.", "an error stopped the program at: minute bars.", "4 stocks, 2 of them new", "top 1%", "this is not an independent confirmation"]) expect(page).toContain(said);
-  expect(page.split("This is no advice to trade").length).toBe(2);
+  for (const said of ["Minute bars incomplete.", "One notice is missing.", "Late trades are not counted.", "an error stopped the program at: minute bars.", "4 stocks, 2 of them new", "top 1%", "so this is not independent confirmation", "This model has learned only from data up to 4 December 2024."]) expect(page).toContain(said);
+  for (const once of ["This is not advice to buy or sell", "This model has learned only from data"]) expect(page.split(once).length).toBe(2);
+  expect(page).not.toContain("This is no advice to trade");
   expect(page).not.toContain("分钟线不全");
 });

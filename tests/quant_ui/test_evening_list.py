@@ -514,3 +514,52 @@ def test_the_names_of_learners_and_groups_are_those_of_the_program() -> None:
     names = re.search(r"const GROUP_NAMES[^{]*\{(.*?)\n\};", page, re.S).group(1)
     assert set(re.findall(r"(\w+): t\(", names)) == set(evening_list.GROUPS.values())
     assert re.findall(r'\{ id: "(\w+)"', page.split("const LEARNERS")[1].split("];")[0]) == list(hybrid_model.LEARNERS)
+
+
+def test_a_list_computed_once_is_shown_to_nobody(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05", confirmed=False)
+    books.status(home.runtime_root, "listed", "2027-01-12", why=[MARK])
+    once = {"day": "2027-01-12", "what": "once", "why": [], "hadList": True}
+    for day in (None, "2027-01-12"):
+        found = view(home, "2027-01-12T23:30", day=day)
+        assert (found["days"], found["void"], found["voided"], found["since"], found["list"]["day"]) == (["2027-01-05"], [], None, [once], "2027-01-05")
+        assert (found["newest"]["verdict"], found["status"]["why"], found["nextListDay"]) == ("once", [], "2027-01-19")
+    one = adapter(home)
+    assert one.contributions("2027-01-05", books.symbol(1))
+    with pytest.raises(KeyError):
+        one.contributions("2027-01-12", books.symbol(1))
+    books.same_again(home.runtime_root, "2027-01-12")
+    found = view(home, "2027-01-12T23:30")
+    assert (found["days"], found["since"], found["list"]["day"]) == (["2027-01-12", "2027-01-05"], [], "2027-01-12")
+    assert adapter(home).contributions("2027-01-12", books.symbol(1))
+
+
+def test_a_first_list_computed_once_leaves_no_row_at_all(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", confirmed=False)
+    for day in (None, "2027-01-05"):
+        found = view(home, "2027-01-06T12:00", day=day)
+        assert (found["state"], found["list"], found["days"], [one["what"] for one in found["since"]]) == ("none", None, [], ["once"])
+
+
+def test_the_same_again_of_other_files_confirms_nothing(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05", confirmed=False)
+    books.same_again(home.runtime_root, "2027-01-05", files={"list.parquet": "0" * 64})
+    assert view(home, "2027-01-06T12:00")["days"] == []
+
+
+def test_from_ten_in_the_evening_of_the_next_signal_day_a_list_computed_once_counts_as_void(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05", confirmed=False)
+    before = view(home, "2027-01-19T21:59")
+    assert ([one["what"] for one in before["since"]], before["void"]) == (["once"], [])
+    after = view(home, "2027-01-19T22:00")
+    assert (after["void"], after["since"][-1], after["list"]["day"]) == (["2027-01-12"], {"day": "2027-01-12", "what": "void", "why": [], "hadList": True}, "2027-01-05")
+    assert view(home, "2027-01-19T22:00", day="2027-01-12")["voided"] == {"day": "2027-01-12", "why": None, "hadList": True}
+
+
+def test_the_program_of_the_evenings_writes_these_lines() -> None:
+    lists = pytest.importorskip("quantagent.research.hybrid_evening_list")
+    from services.quant_api.adapters import evening_list as page
+
+    assert (lists.FAMILY, lists.TRIES, lists.MADE, lists.VOID, lists.SAME) == (page.FAMILY, page.TRIES, page.MADE, page.VOID, page.SAME)

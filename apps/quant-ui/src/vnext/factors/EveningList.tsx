@@ -15,7 +15,7 @@ import { Path } from "../workbench/parts";
 import { brokenLine, eveningLine, said, shownIsOld, useEveningList, type EveningWords } from "./eveningState";
 import { doNotQuoteAlone, goalLine, moreOrLess } from "./judged";
 import { MODEL, useModelResult } from "./modelState";
-import { AT_TOP, FOR_ALL, IN_PARTS, topSentence } from "./ruleFour";
+import { FOR_ALL, MODEL_AGE, ON_PARTS, topSentence } from "./ruleFour";
 import { gap, t } from "../../i18n";
 
 type Listed = NonNullable<EveningList["list"]>;
@@ -61,17 +61,14 @@ function Verdict(): JSX.Element {
                 : result.state === "unreadable" ? <p><strong>{t("发布的结果读不了或被改过，不显示任何数字。")}</strong>{" "}<Path>{result.sourcePath}</Path></p>
                   : (
                     <>
-                      <p><strong>{goalLine(result.conditions)}</strong></p>
-                      <p><StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}
+                      <p><strong>{goalLine(result.conditions)}</strong>{gap}<StandingChip result={{ standing: result.standing, standingReasons: result.standingReasons, preregistration: { inconclusive: result.inconclusive } }} />{" "}
                         {t("扣除成本后每年比等权组合{0}（95% 区间 {1} 到 {2}）。", moreOrLess(result.excess.point), points(result.excess.low), points(result.excess.high))}</p>
                       <p><strong>{topSentence(result)}</strong></p>
                     </>
                   )}
-        </div>
-        <div>
           {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
           {result?.state === "published" && doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
-          <p>{AT_TOP}</p>
+          <p>{FOR_ALL}</p>
           <div className="evening-more">
             {result?.state === "published" && limits?.length ? <details><summary>{t("登记写明的限制（{0} 条）", limits.length)}</summary><Limits limits={limits} /></details> : null}
             <Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link>
@@ -91,7 +88,7 @@ function Lead({ data, words, byHand }: { data: EveningList; words: EveningWords;
   const broken = brokenLine(data.broken);
   return (
     <section className="evening-lead" aria-label={t("这份名单是什么")}>
-      <p><strong>{t("这是研究记录：只看，不下单，也不投入资金。")}</strong>{!byHand && words.coming ? <>{" "}<span>{words.coming}</span></> : null}</p>
+      <p><strong>{t("这是研究记录，不投入资金。")}</strong>{!byHand && words.coming ? <>{" "}<span>{words.coming}</span></> : null}</p>
       {broken ? <p role="alert"><strong>{broken}</strong>{" "}<Path>{data.sourcePath}</Path></p> : null}
       {!byHand && words.now ? <p role="status">{words.now}</p> : null}
       {!byHand && words.why.length ? <ul className="reason-list">{words.why.map((one) => <li key={one}>{one}</li>)}</ul> : null}
@@ -103,8 +100,10 @@ function Lead({ data, words, byHand }: { data: EveningList; words: EveningWords;
 function HowToRead({ data, also }: { data: EveningList; also: string[] }): JSX.Element | null {
   const { list } = data;
   if (!list) return null;
-  // the program sends the sentence for all with every list; it stands above already, found by its Chinese words
-  const notes = list.said.filter((one) => t(one.zh) !== FOR_ALL).map(said);
+  // what the page says at a fixed place is not said again among the program's notes; found by the Chinese words. The first of these
+  // is the sentence that the program wrote with every list before the fixed words.
+  const fixed = [t("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。"), FOR_ALL, MODEL_AGE, ON_PARTS];
+  const notes = list.said.filter((one) => !fixed.includes(t(one.zh))).map(said);
   return (
     <details className="atlas-surface-body evening-notes">
       <summary>{t("怎样读这张表")}</summary>
@@ -153,6 +152,7 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
   return box(
     <>
       <p>{t("分数 {0}。各方法单独给它的位置：{1}。", formatNumber(row.score, 3), LEARNERS.map(({ id, name: learner }) => t("{0} {1}", learner, top(row.ranks[id]))).join(t("；")))}</p>
+      <p><strong>{ON_PARTS}</strong></p>
       <ul className="reason-list">{moved.map(({ id, text }) => <li key={id}>{text}</li>)}</ul>
       <DataTable
         label={t("各组输入对每种方法的贡献")} rows={groups} rowKey={(id) => id} cards={false}
@@ -161,8 +161,7 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
           ...LEARNERS.map(({ id: learner, name: header }) => ({ header, numeric: true, cell: (id: string) => value(id, learner) })),
         ]}
       />
-      {IN_PARTS ? <p>{IN_PARTS}</p> : null}
-      <p className="atlas-note">{t("表里是各组输入对每种方法的输出的贡献。“—”表示这种方法不读这一组。每种方法有自己的单位，分数是按名次而不是按这些输出合成的，所以各列不能相加，也不能互相比大小。")}</p>
+      <p className="atlas-note">{t("表里是各组输入对每种方法的输出的贡献。“—”表示这种方法不读这一组。每种方法有自己的单位，分数是按名次而不是按这些输出合成的，所以各列也不能互相比大小。")}</p>
       <details><summary>{t("四种方法各是怎么分的")}</summary>
         <dl className="evening-meanings">{LEARNERS.map(({ id, name: learner, meaning }) => <div key={id}><dt>{learner}</dt><dd>{meaning}</dd></div>)}</dl>
       </details>
@@ -237,6 +236,7 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
     <section className="atlas-surface evening-stocks" data-old={old || undefined} aria-labelledby="evening-stocks-title">
       <header className="atlas-surface-header"><h2 id="evening-stocks-title">{t("{0} 晚上的名单", list.day)}</h2></header>
       <div className="atlas-surface-body">
+        <p className="evening-age">{MODEL_AGE}</p>
         <div className="atlas-form">
           {chooser}
           <Field label={t("查找股票")}>{(control) => <input {...control} type="search" value={needle} placeholder={t("名字或代码")} onChange={(event) => { setNeedle(event.target.value); put({ find: event.target.value, shown: "" }); }} />}</Field>

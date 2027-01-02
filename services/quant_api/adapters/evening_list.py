@@ -33,6 +33,10 @@ MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 #: A later line of an evening, behind the one of its list or the one that there is none: the second computation gave other bits, so the
 #: evening is void ("不同即作废"). Its metrics hold ``why``, a sentence in two languages, beside the first files' sha256 and what differed.
 VOID = "VOID"
+#: A line among the tries: the second computation gave every file of the evening's list again. Until it is there, or the VOID, the list is
+#: shown to nobody (fourth supplement, point 8), and from 22:00 (China) of the next signal day the evening counts as void.
+SAME = "THE SAME AGAIN"
+SECOND_BY = time(22, 0)
 #: The published words for the four verdicts of rule 4 (reached, effective, and "cannot tell" or closed, which are told apart by "inconclusive").
 SHOWN = ("PASS", "EFFECTIVE", "FAIL")
 #: ``status.json`` is a few sentences, but a refusal may name thousands of stocks; anything longer is not it.
@@ -147,15 +151,18 @@ class EveningListAdapter:
                 if verdict not in (MADE, KEPT) or not isinstance(row["metrics"]["sha256"], dict):
                     raise Broken(f"an entry the page does not know: {verdict}")
                 unfinished = not (lists / day).is_dir() and (lists / f".{day}.unfinished").is_dir()
-                found[day] = {"day": day, "verdict": verdict, "sha256": row["metrics"]["sha256"], "unfinished": unfinished, "void": None}
+                found[day] = {"day": day, "verdict": verdict, "sha256": row["metrics"]["sha256"], "unfinished": unfinished, "void": None, "confirmed": False}
             if without := folders - set(found):
                 raise Broken(f"an evening without its line in the ledger: {sorted(without)[0]}")
             for row in ledger.read(TRIES):
-                if row["verdict"] != VOID:
+                if row["verdict"] not in (SAME, VOID):
                     continue
                 day = _day(row["window"]["signal"])
-                entry = found.setdefault(day, {"day": day, "verdict": None, "sha256": {}, "unfinished": False, "void": None})
-                entry["void"] = entry["void"] or _pair(row["metrics"]["why"])
+                if row["verdict"] == VOID:
+                    entry = found.setdefault(day, {"day": day, "verdict": None, "sha256": {}, "unfinished": False, "void": None, "confirmed": False})
+                    entry["void"] = entry["void"] or _pair(row["metrics"]["why"])
+                elif day in found and row["metrics"]["sha256"] == {name: digest for name, digest in found[day]["sha256"].items() if name != "list.json"}:
+                    found[day]["confirmed"] = True  # of these files, not of others that the evening may have had
         except Broken:
             raise
         except Exception as exc:  # whatever is wrong with the record, no evening is believed
@@ -271,6 +278,19 @@ class EveningListAdapter:
 
     # -- what the page asks for ------------------------------------------------------------------------------
 
+    @staticmethod
+    def _shows(entry: dict[str, Any]) -> bool:
+        """Whether the stocks of an evening may leave the server: a list was made, computed a second time with the same files, and not void."""
+        return entry["verdict"] == MADE and entry["confirmed"] and not entry["void"]
+
+    @staticmethod
+    def _expire(entries: list[dict[str, Any]], days: list[date], now: datetime) -> None:
+        """A list whose second computation did not come by 22:00 of the next signal day counts as void."""
+        for entry in entries:
+            after = next((one for one in days if one > date.fromisoformat(entry["day"])), None)
+            entry["expired"] = bool(entry["verdict"] == MADE and not entry["confirmed"] and not entry["void"]
+                                    and after and now >= datetime.combine(after, SECOND_BY, CHINA))
+
     def _since(self, entries: list[dict[str, Any]], listed: list[str], said: dict[str, Any], status: dict[str, Any], recorded: set[str],
                sessions: list[date], days: list[date], now: datetime) -> list[dict[str, Any]]:
         """Every evening after the newest list that stands, the newest first, and what became of it: void, no list within the limits,
@@ -280,8 +300,8 @@ class EveningListAdapter:
         found: dict[str, dict[str, Any]] = {}
         for entry in entries:
             if entry["day"] > after:
-                found[entry["day"]] = {"what": "void" if entry["void"] else "kept", "why": [entry["void"]] if entry["void"] else [],
-                                       "hadList": entry["verdict"] == MADE}
+                what = "void" if entry["void"] or entry["expired"] else "once" if entry["verdict"] == MADE else "kept"
+                found[entry["day"]] = {"what": what, "why": [entry["void"]] if entry["void"] else [], "hadList": entry["verdict"] == MADE}
         over = next((one.isoformat() for one in reversed(days) if self._over(one, sessions, now)), None)
         day, state = status["day"], status["state"]
         # the command says why no list was made; "stopped" says it too, once the evening is over
@@ -310,14 +330,18 @@ class EveningListAdapter:
             return answer | {"state": "unreadable", "broken": exc.kind, "wrong": str(exc)}
         recorded = {entry["day"] for entry in entries}
         entries = [entry for entry in entries if not entry["unfinished"]]
-        listed = {entry["day"]: entry for entry in entries if entry["verdict"] == MADE and not entry["void"]}
-        void = {entry["day"]: entry["void"] for entry in entries if entry["void"]}
+        sessions, days = self._calendar()
+        self._expire(entries, days, now)
+        listed = {entry["day"]: entry for entry in entries if self._shows(entry)}
+        void = {entry["day"]: entry["void"] for entry in entries if entry["void"] or entry["expired"]}
         answer["days"], answer["void"] = sorted(listed, reverse=True), sorted(void, reverse=True)
-        if day is not None and day not in listed and day not in void:
+        # a list that is waiting for its second computation may be asked for: the answer is the one before it, as the notice says
+        if day is not None and day not in {entry["day"] for entry in entries if entry["verdict"] == MADE or entry["void"]}:
             raise KeyError(day)
         newest = entries[-1] if entries else None
         if newest:
-            answer["newest"] = {"day": newest["day"], "verdict": "void" if newest["void"] else "list" if newest["verdict"] == MADE else "kept", "holds": True}
+            verdict = "void" if newest["day"] in void else "kept" if newest["verdict"] == KEPT else "list" if newest["confirmed"] else "once"
+            answer["newest"] = {"day": newest["day"], "verdict": verdict, "holds": True}
             if newest["verdict"] == KEPT:
                 try:
                     self._evening(newest)
@@ -328,18 +352,20 @@ class EveningListAdapter:
             answer["voided"] = {"day": day, "why": void[day], "hadList": any(entry["day"] == day and entry["verdict"] == MADE for entry in entries)}
             shown = next((one for one in answer["days"] if one < day), None)
         else:
-            shown = day or (answer["days"][0] if listed else None)
+            shown = day if day in listed else next((one for one in answer["days"] if day is None or one < day), None)
         if shown:
             try:
                 answer |= {"state": "listed", "list": self._list(listed[shown])}
             except Unreadable as exc:
                 answer |= {"state": "unreadable", "broken": exc.kind, "wrong": str(exc)}
-        sessions, days = self._calendar()
         made = {entry["day"] for entry in entries}
         # the evening that is going on, if it has no line yet, and else the next one
         coming = next((one for one in days if one.isoformat() not in made and not self._over(one, sessions, now)), None)
         status = answer["status"] = self._status(said, newest and newest["day"], sessions, days, now)
         answer["since"] = self._since(entries, answer["days"], said, status, recorded, sessions, days, now)
+        # nothing of a list that waits for its second computation, through the command's sentences either
+        if any(one["what"] == "once" and one["day"] == status["day"] for one in answer["since"]):
+            answer["status"] = {**status, "why": []}
         answer["nextListDay"] = coming and coming.isoformat()
         answer["calendar"] = "unreadable" if not days else "ends" if coming is None else "ok"
         return answer
@@ -348,7 +374,7 @@ class EveningListAdapter:
         """What the groups of inputs gave each learner for one stock of the list of that day."""
         if not self._may_show():
             raise NoResult("no published result that a list may be shown under")
-        entry = next((one for one in self._entries() if one["day"] == day and one["verdict"] == MADE and not one["unfinished"] and not one["void"]), None)
+        entry = next((one for one in self._entries() if one["day"] == day and self._shows(one) and not one["unfinished"]), None)
         if entry is None:
             raise KeyError(day)
         if symbol not in {row["symbol"] for row in self._list(entry)["rows"]}:
