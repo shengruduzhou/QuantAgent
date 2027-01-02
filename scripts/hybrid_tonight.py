@@ -97,6 +97,7 @@ INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
+VENDORS_AGAIN = 6                                # how often in one start a program that asks a vendor is begun again after it was killed or has reached its limit
 CARD_SHUT = 10 * MINUTE                          # when the card could not be opened, or was full, nothing is written: the same is asked for once more after that time, as long as it can still be ready in time
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
@@ -174,9 +175,19 @@ class Failed(Stop):
         super().__init__(pair(f"程序以退出码 {code} 结束。", f"The program ended with exit code {code}."), *said, step=step)
         self.code, self.words, self.said = code, words, said
 
+    @property
+    def of_the_machine(self) -> bool:
+        """It did not end by itself: a signal has ended it, as when the memory was full."""
+        return self.code >= 128
+
 
 class TooLong(Stop):
-    """A program was ended at its limit."""
+    """A program was ended at its limit, which is a reason of the machine as well."""
+    of_the_machine, code = True, None
+
+    @property
+    def said(self) -> list[dict[str, str]]:
+        return self.why
 
 
 class NoRoom(Stop):
@@ -782,21 +793,39 @@ class Evening:
             raise Over
         self.wait(when, step=step, why=[why])
 
-    def insist(self, step: str, program: str, *args: object, again: Mapping[int, tuple[pd.Timedelta, int]], most: int | None = None, **how) -> int:
-        """``run``, and once more after a while for the ends that ``again`` names with the pause and how often; no more than ``most`` runs in all starts of an evening."""
-        tried: dict[int, int] = {}
+    def time_for(self, *steps: str) -> bool:
+        """Would these steps still end by 09:15, begun again after ten minutes? A rehearsal of an evening that is over has nobody to wait for."""
+        return self.end is not None and self.clock.now() + CARD_SHUT + self.need(*steps) < self.end
+
+    def in_ten_minutes(self, step: str, why: Sequence[dict], *needs: str) -> None:
+        """Fourth supplement, point (10): what was ended by the machine before there is a score, by the card, a signal or a limit, is begun again with the same inputs, as long as ``needs`` can still end by 09:15."""
+        if not self.time_for(*needs):
+            self.notes += [one for one in why if one not in self.notes]
+            raise Over
+        self.wait(self.clock.now() + CARD_SHUT, "refused for now", step, [pair("10 分钟后用同样的输入再试。", "The same inputs are tried again in 10 minutes."), *why])
+
+    def insist(self, step: str, program: str, *args: object, again: Mapping[int, tuple[pd.Timedelta, int]], most: int | None = None, clean: Callable[[], None] = lambda: None, done: Callable[[], bool] = lambda: False, **how) -> int:
+        """``run``, and once more after a while for the ends that ``again`` names with the pause and how often, and after an end that the machine has made; no more than ``most`` runs in all starts of an evening.
+        ``clean``: before each run; ``done``: whether it was ended only after it had written what it should."""
+        tried: dict[int | None, int] = {}
         while True:
             self.let_rest(step)
+            clean()
             if most is not None and self.asked(how["count"]) >= most:
                 raise Spent(pair(f"今晚已经做了 {most} 次，不再重试。", f"This has been done {most} times tonight and is not tried again."), step=step)
             try:
                 return self.run(step, program, *args, **how)
-            except Failed as no:
+            except (Failed, TooLong) as no:
                 # the folder of the day calls the flow tables itself, and ends with 2 and these words when somebody else is asking that vendor
-                code = 73 if no.code == 2 and no.words.endswith("ended with 73") else no.code
+                code = 73 if no.code == 2 and no.words.endswith("ended with 73") else None if no.of_the_machine else no.code
                 if self.rests(step)[0] is not None:                           # whatever its end: somebody has refused, and is asked again when that time is over
                     continue
                 tried[code] = tried.get(code, 0) + 1
+                if code is None and done():
+                    return 0
+                if code is None and tried[code] <= VENDORS_AGAIN and self.end is not None:
+                    self.in_ten_minutes(step, no.why, step)
+                    continue
                 pause, times = again.get(code, (0 * MINUTE, 0))
                 if tried[code] > times:
                     raise
@@ -878,7 +907,8 @@ class Evening:
         if self.end is None or self.has_minutes(self.day) or not (self.is_list_day or self.args.rehearse or (self.captured(oldest) and not self.has_minutes(oldest))):
             return
         behind = ("day", "inputs", "ask", "list") if self.is_list_day else ("day", "inputs", "ask") if self.args.rehearse else ("day",)
-        for left in (3, 2, 1, 0):
+        left = {1: 3, None: VENDORS_AGAIN}                          # some stocks without an answer, and an end that the machine has made
+        while min(left.values()) >= 0:
             if self.asked("minutes finished"):                 # once finished it is not done again tonight: the same answers would come
                 break
             latest = self.end - STEPS["minutes"].limit - self.need(*behind)
@@ -891,11 +921,14 @@ class Evening:
             try:
                 self.run("minutes", "u0_minute_bars.py", "capture", "--allow-network", good=(0, 4))
                 self.count("minutes finished")
-            except Failed as no:
-                if no.code != 1:
+            except (Failed, TooLong) as no:
+                kind = None if no.of_the_machine else no.code
+                if kind not in left:
                     raise
-                if left and self.rests("minutes")[0] is None:
-                    self.wait(self.clock.now() + 30 * MINUTE, step="minutes", why=[pair("有些股票还没有取到，30 分钟后接着取。", "Some stocks are still missing; it goes on in 30 minutes."), *no.said])
+                left[kind] -= 1
+                if left[kind] >= 0 and self.rests("minutes")[0] is None:
+                    self.wait(self.clock.now() + (30 * MINUTE if kind else CARD_SHUT), step="minutes", why=[pair("有些股票还没有取到，30 分钟后接着取。", "Some stocks are still missing; it goes on in 30 minutes.") if kind else
+                                                                                                          pair("取到的都留着，10 分钟后接着取。", "What was fetched is kept; it goes on in 10 minutes."), *(no.said if kind else no.why)])
         if not self.has_minutes(self.day):
             share = self.minute_shares(self.day)
             sh, sz = (f"{100 * share.get(x, 0):.1f}%" for x in ("SH", "SZ"))
@@ -925,9 +958,13 @@ class Evening:
             since = log.stat().st_size if log.is_file() else 0
             try:
                 code = self.run("register", "u0_pit_intervals.py", "delistings", "--allow-network", good=(0, 3))
-            except Failed as no:
+            except (Failed, TooLong) as no:
                 self.asked_szse(log, since, no.code)
-                raise
+                if not no.of_the_machine or self.end is None:
+                    raise
+                said = no.why
+                self.in_ten_minutes("register", no.why, "register")
+                continue
             self.asked_szse(log, since, code)
             if code == 0 and not self.registered():
                 raise Stop(pair("退市名单没有更新到当天。", "The register of delisted stocks was not brought up to the day."), step="register")
@@ -936,10 +973,10 @@ class Evening:
                 said = [pair(f"程序的原话：{without_paths(line)[:300]}", f"In the program's words: {without_paths(line)[:300]}")] if line else []
                 self.leave_alone(self.who("register", line), "register", line, 30 * MINUTE)
 
-    def asked_szse(self, log: Path, since: int, code: int) -> None:
+    def asked_szse(self, log: Path, since: int, code: int | None) -> None:
         """One question, and one for each time that it was put again; a run that was killed, or whose log cannot be read, has asked as often as it may."""
         try:
-            asked = SZSE_A_RUN if not 0 <= code < 128 else 1 + sum(CUT in line for line in printed(log, since))
+            asked = SZSE_A_RUN if code is None or not 0 <= code < 128 else 1 + sum(CUT in line for line in printed(log, since))
         except OSError:
             return
         self.count(SZSE, asked - SZSE_A_RUN)
@@ -973,10 +1010,14 @@ class Evening:
 
     def make_folder(self, day: pd.Timestamp, why: Sequence[dict] = ()) -> Path:
         on = self.newest(self.sessions[self.sessions < day][-1])              # make_up has seen to it
-        self.aside(*self.chain.glob(f".{day.date()}*"), *(p for p in self.chain.glob(f"{day.date()}*") if not (p / "manifest.json").is_file()))
+        def clean() -> None:
+            self.aside(*self.chain.glob(f".{day.date()}*"), *(p for p in self.chain.glob(f"{day.date()}*") if not (p / "manifest.json").is_file()))
+
+        clean()
         out = next(x for n in range(1, 1000) if not (x := self.chain / (f"{day.date()}_{n}" if n > 1 else f"{day.date()}")).exists())
         self.insist("day", "hybrid_later_tables.py", "day", "--day", day.date(), "--on", on, "--out", out, "--data", self.data, "--present", PROGRAMS, "--allow-network",
-                    label=f"day_{out.name}", good=(0, 4), again={73: (10 * MINUTE, 6)}, why=why, count=f"day {day.date()}", most=self.most_runs() if day == self.day else DAY_RUNS)
+                    label=f"day_{out.name}", good=(0, 4), again={73: (10 * MINUTE, 6)}, why=why, count=f"day {day.date()}", most=self.most_runs() if day == self.day else DAY_RUNS, clean=clean,
+                    done=lambda: (out / "manifest.json").is_file())
         if not (out / "manifest.json").is_file() or not (out / "more.json").is_file():
             raise Stop(pair("程序结束了，但当天的数据文件夹不在。", "The program has ended, but the folder of the day is not there."), step="day")
         return out
@@ -1063,12 +1104,12 @@ class Evening:
             self.enough_memory()
             if self.end is not None and self.clock.now() + self.need(*(AFTER_THE_TABLES[:2] if self.args.rehearse else AFTER_THE_TABLES)) > self.end:
                 raise Over
-            code = self.run("inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
-                            *([] if self.args.rehearse else ["--book", self.book]), answer=self.answer_file(f"inputs_{n}"), label=f"inputs_{n}", good=(0, 4, 5))
+            code = self.in_spite_of_the_machine(AFTER_THE_TABLES, "inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
+                            *([] if self.args.rehearse else ["--book", self.book]), answers=f"inputs_{n}", label=f"inputs_{n}", good=(0, 4, 5))
             if code:
                 return code
         if not (one := self.record(f"ask_{n}")):
-            return self.run("ask", "hybrid_evening.py", "ask", "--inputs", out, *(["--rehearse"] if self.args.rehearse else ["--book", self.book]), answer=self.answer_file(f"ask_{n}"),
+            return self.in_spite_of_the_machine(AFTER_THE_TABLES[1:], "ask", "hybrid_evening.py", "ask", "--inputs", out, *(["--rehearse"] if self.args.rehearse else ["--book", self.book]), answers=f"ask_{n}",
                             label=f"ask_{n}", good=(0, 3, 4, 5))
         return one["code"]
 
@@ -1126,25 +1167,30 @@ class Evening:
         place = self.args.work / str(pd.Timestamp(day).date())
         return None if line is None else next((path.parent for path in sorted(place.glob("inputs_*/manifest.json")) if line["metrics"]["inputs"] in read(path)["files"].values()), None)
 
-    def time_for(self, *steps: str) -> bool:
-        """Would these steps still end by 09:15, begun again after ten minutes? A rehearsal of an evening that is over has nobody to wait for."""
-        return self.end is not None and self.clock.now() + CARD_SHUT + self.need(*steps) < self.end
+    def in_spite_of_the_machine(self, needs: Sequence[str], step: str, *args: object, answers: str | None, done: Callable[[], bool] = lambda: False, **how) -> int:
+        """``run`` for what asks nobody and can be begun again with the same inputs. ``needs``: what has to end by 09:15 when it is. ``answers``: the name of the files for what it says. ``done``: whether it was ended
+        only after it had written what it should."""
+        while True:
+            try:
+                return self.run(step, *args, answer=self.answer_file(answers) if answers else None, **how)
+            except (Failed, TooLong) as no:
+                if not no.of_the_machine or self.end is None:
+                    raise
+                if done():
+                    return 0
+                self.in_ten_minutes(step, no.why, *needs)
 
     def until_the_card_opens(self, step: str, *args: object, needs: Sequence[str] = (), **how) -> int:
-        """``run`` for what computes on the card. It ends with 4 and nothing is written when the card cannot be opened or is full; then the very same is asked for again, as long as ``needs`` can still end by 09:15. 4 when that did not help."""
-        while True:
-            answer, log = None if step == "late" else self.answer_file(step), self.place / "logs" / f"{step}.log"          # `late` has no --say
-            if (code := self.run(step, "hybrid_evening.py", *args, answer=answer, **how)) != 4:
-                return code
-            why = of_a_program(read(answer)["against"]) if answer and answer.is_file() else [pair(f"程序的原话：{words}", f"In the program's words: {words}") for words in [without_paths(printed(log, 0)[-1])[:300]]]
-            if not self.time_for(*needs):
-                self.notes += [one for one in why if one not in self.notes]
-                return code
-            self.wait(self.clock.now() + CARD_SHUT, "refused for now", step, [pair("10 分钟后用同样的输入再试。", "The same inputs are tried again in 10 minutes."), *why])
+        """The same for what computes on the card, which ends with 4 and has written nothing when the card cannot be opened or is full."""
+        while (code := self.in_spite_of_the_machine(needs, step, "hybrid_evening.py", *args, answers=None if step == "late" else step, **how)) == 4:          # `late` has no --say
+            written = sorted((self.place / "answers").glob(f"{step}_*.json")) if step != "late" else []
+            self.in_ten_minutes(step, of_a_program(read(written[-1])["against"]) if written else [pair(f"程序的原话：{words}", f"In the program's words: {words}") for words in [without_paths((self.lines_of_it or [""])[-1])[:300]]], *needs)
+        return code
 
     def compute(self, step: str, inputs: Path, **how) -> int:
         try:
-            return self.until_the_card_opens(step, "list", "--model", self.model, "--inputs", inputs, "--book", self.book, label=step, good=(0, 4, 5, 7), needs=("list", "again") if step == "list" else (), **how)
+            return self.until_the_card_opens(step, "list", "--model", self.model, "--inputs", inputs, "--book", self.book, label=step, good=(0, 4, 5, 7), needs=("list", "again") if step == "list" else (),
+                                             done=(lambda: bool(self.line() or self.void())) if step == "list" else lambda: bool(self.computed_twice() or self.void()), **how)
         except Failed as no:
             if no.code == 8 and self.void():
                 return no.code
@@ -1152,8 +1198,7 @@ class Evening:
 
     def make_list(self, n: int) -> int:
         inputs = self.place / f"inputs_{n}"
-        code = self.compute("list", inputs)
-        if code in (4, 5):
+        if self.compute("list", inputs) == 5:
             raise Over
         if not self.void() and not self.line():
             raise Stop(pair("程序结束了，但账本里没有当天的名单。", "The program has ended, but the ledger has no list of the day."), step="list")
@@ -1162,7 +1207,10 @@ class Evening:
     def second(self, inputs: Path | None) -> int:
         """The same inputs computed once more, which confirms the list or makes the evening void."""
         if not self.void() and not self.computed_twice() and inputs is not None and self.model is not None:
-            code = self.compute("again", inputs, why=[UNCHECKED], goes_on=SECOND_AFTER_THE_END)
+            try:
+                code = self.compute("again", inputs, why=[UNCHECKED], goes_on=SECOND_AFTER_THE_END)
+            except Over:
+                return self.ended()
             if code in (0, 7) and not self.computed_twice():
                 raise Stop(pair("程序结束了，但账本里没有重算的结果。", "The program has ended, but the ledger does not say what came of the second computation."), step="again")
         return self.ended()
@@ -1242,8 +1290,7 @@ class Evening:
         if (inputs := self.inputs_of(last, line)) is None:
             self.notes.append(pair(f"{last.date()} 名单的输入不在了，晚录入的增减持没有查。", f"The inputs of the list of {last.date()} are gone; the late entries were not looked at."))
             return
-        if self.until_the_card_opens("late", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book, good=(0, 4), needs=("late",)):
-            raise Over
+        self.until_the_card_opens("late", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book, good=(0, 4), needs=("late",), done=lambda: lists.LATE in self.tries_of(last))
 
     def rehearsal(self) -> int:
         folder = self.folder_since(0) or self.make_folder(self.day)           # once, also when tomorrow's could not stand on it

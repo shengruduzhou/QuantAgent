@@ -32,7 +32,7 @@ HEARTBEAT = tonight.HEARTBEAT
 
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
 #: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
-#: a step may also print "lines"; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
+#: a step may also print "lines"; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
 STAND_IN = r'''
 import datetime as dt, json, os, sys, time                # few and early: this starts some hundred times
@@ -107,6 +107,8 @@ print(*do.get("lines", []), sep="\n")
 if "words" in do:
     print("first something else")
     print(do["words"], file=sys.stderr)
+if code > 128:
+    sys.exit(code)                                         # killed: what was half done stays
 if code == 1 or (code == 2 and step == "day"):
     if half:
         __import__("shutil").rmtree(half)              # as the real ones do, unless they are killed
@@ -177,7 +179,7 @@ if step in ("list", "late") and (code in (0, 7) or do.get("void")):
     else:
         write(file, {"verdict": "NO LIST WITHIN THE LIMITS" if code else "LIST", "why there is no list": {"zh": "没有名单能满足限制", "en": "no list is within the limits"} if code else None})
         line("lists", "NO LIST WITHIN THE LIMITS" if code else "LIST", sha256={"list.json": hashlib.sha256(file.read_bytes()).hexdigest()})
-sys.exit(code)
+sys.exit(do.get("after", code))
 '''
 
 
