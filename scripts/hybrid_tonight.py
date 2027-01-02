@@ -63,6 +63,9 @@ What is finished is not done again after a stop; what was left half done is move
 Any other end of a program, or one that takes longer, stops the evening; the same command goes on where it stopped. What a program prints is in <work>/D/logs/<step>.log. Before each step 8 GB of the disk have to be free (1 GB
 for the closing capture), or the evening stops; before the inputs 26 GB of memory, or it waits. On the last session of the trading calendar it stops after the minute bars.
 
+Every program is told to read and write below the one folder --data; the status ("data") and the logs name it. hybrid_evening.py, and u0_flow_tables.py when the program of the day calls it, each take a part of it from a place
+of their own: when that is another folder, the evening stops after the closing capture and says so.
+
 Exit codes: 0 finished (also: no list because rule 3 said no to the end, no list within the limits, no model named and everything collected, nothing to do, another one is running); 2 wrong call; 4 stopped, status.json says at
 which step and why; 75 the evening is over and something could not be read or done in time, or the evening is void.
 """
@@ -406,6 +409,37 @@ def process(pid: int) -> Process | None:
 PATH = re.compile(r"(?<![\w:/.~-])~?(?:/[^\s/:'\",;()\[\]]+)+/?")
 
 
+#: the folder that hybrid_evening.py reads the registered tables and the calendar from, whatever it is told (``DATA`` of alpha_c33.py)
+REGISTERED = lists.RUNTIME / "data"
+
+
+def told_where(program: str, data: Path) -> tuple[list[object], dict[str, str]]:
+    """What a program is given so that it reads and writes below ``data``: its options, where it has some, and its environment, which goes on to what it starts itself. Without them a program takes the ``runtime`` of
+    the checkout that it lies in. Every one that this command calls stands here."""
+    u0 = data / "u0"
+    return {"u0_eod_snapshot.py": [], "u0_minute_bars.py": ["--data", data, "--raw", u0 / "minute_1m/raw"], "u0_pit_intervals.py": ["--out-dir", u0 / "pit/delisting_fresh"],
+            "u0_flow_tables.py": ["--data", data, "--raw", u0 / "flows/_raw_present", "--calendar", u0 / "pit/trading_calendar.parquet", "--out", u0 / "flows/evenings"],
+            "hybrid_later_tables.py": ["--data", data], "hybrid_evening.py": []}[program], {**ENVIRONMENT, "QUANTAGENT_DATA_ROOT": str(data)}
+
+
+def same_folder(one: Path, other: Path) -> bool:
+    try:
+        return one.samefile(other)
+    except OSError:
+        return False
+
+
+def cannot_be_told(data: Path) -> dict[str, str] | None:
+    """Two programs look in a folder of their own for a part of what they read: why the evening cannot go on with another one. hybrid_evening.py does always, and u0_flow_tables.py when hybrid_later_tables.py calls it, which
+    does not say where the stored answers lie; it also keeps its lock there."""
+    mark = PROGRAMS / ".git"                                                  # of a worktree a file that names the checkout it belongs to, as u0_flow_tables.py reads it
+    checkout = Path(mark.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).parents[2] if mark.is_file() else PROGRAMS
+    for program, place in (("hybrid_evening.py", REGISTERED), ("u0_flow_tables.py", checkout / "runtime/data")):
+        if not same_folder(data, place):
+            return pair(f"{program} 总是读 {place}，不能让它读 {data}；这一晚只能用 --data {place} 做。", f"{program} always reads {place} and cannot be told to read {data}; an evening can only be made with --data {place}.")
+    return None
+
+
 def without_paths(text: str) -> str:
     """Words of a program without the folders of this computer, and without the value of any credential."""
     return PATH.sub(lambda path: Path(path[0]).name, redact(text))
@@ -548,7 +582,7 @@ class Evening:
         if isinstance(step, str):
             step = pair(STEPS[step].zh, STEPS[step].en)
         self.said = {"day": str(self.day.date()), "state": state, "step": step, "why": [*why, *self.notes, *self.always()], "next try": told(next_try) if next_try is not None else None,
-                     "next list day": None if self.next_list_day is None else str(self.next_list_day.date()), "at": told(self.clock.now())}
+                     "next list day": None if self.next_list_day is None else str(self.next_list_day.date()), "at": told(self.clock.now()), "data": str(self.data)}
         if self.before["day"] <= self.said["day"]:                            # of a past evening nothing is written over the status of a later one
             put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
 
@@ -637,15 +671,16 @@ class Evening:
         if count:
             self.count(count)
         self.say("collecting", step, why)
-        began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, args)]      # unbuffered: the last line is the last thing it said
+        where, environment = told_where(program, self.data)
+        began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, (*args, *where))]      # unbuffered: the last line is the last thing it said
         record = next(x for n in range(1, 1000) if not (x := self.args.work / f"running/{step}_{n}.json").exists())
         record.parent.mkdir(parents=True, exist_ok=True)
         with log.open("ab") as out:
-            out.write(f"== {told(began)} {' '.join(argv[2:])}\n".encode())
+            out.write(f"== {told(began)} {' '.join(argv[2:])}  (data: {self.data})\n".encode())
             out.flush()
             since, code = out.tell(), None
             keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), str(record), self.to_be_written_down(program), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
-                                      start_new_session=True, env=ENVIRONMENT)
+                                      start_new_session=True, env=environment)
             try:
                 while (code := keeper.poll()) is None:
                     self.check_end(goes_on)
@@ -1063,7 +1098,7 @@ class Evening:
 
         clean()
         out = next(x for n in range(1, 1000) if not (x := self.chain / (f"{day.date()}_{n}" if n > 1 else f"{day.date()}")).exists())
-        self.insist("day", "hybrid_later_tables.py", "day", "--day", day.date(), "--on", on, "--out", out, "--data", self.data, "--present", PROGRAMS, "--allow-network",
+        self.insist("day", "hybrid_later_tables.py", "day", "--day", day.date(), "--on", on, "--out", out, "--present", PROGRAMS, "--allow-network",
                     label=f"day_{out.name}", good=(0, 4), again={73: (10 * MINUTE, 6)}, why=why, count=f"day {day.date()}", most=self.most_runs() if day == self.day else DAY_RUNS, clean=clean,
                     done=lambda: (out / "manifest.json").is_file())
         if not (out / "manifest.json").is_file() or not (out / "more.json").is_file():
@@ -1102,7 +1137,7 @@ class Evening:
             self.wait(self.day + FLOWS_FROM, step="flows", why=[pair("当晚的各表从 22:00 起读。", "The tables of the evening are read from 22:00 on.")])
             decision = read(PROGRAMS / "configs/hybrid_evening.json")
             reason = [] if self.day <= tables.END else ["--allow-quarantined", f"the owner's decision of {decision.get('decided_on')} that the hybrid may be given days up to {decision.get('up_to')}"]
-            self.insist("flows", "u0_flow_tables.py", "evening", "--allow-network", "--day", self.day.date(), "--out", self.data / "u0/flows/evenings", *reason, good=(0, 4), again={73: (10 * MINUTE, 12)})
+            self.insist("flows", "u0_flow_tables.py", "evening", "--allow-network", "--day", self.day.date(), *reason, good=(0, 4), again={73: (10 * MINUTE, 12)})
             if not self.readings():
                 raise Stop(pair("程序结束了，但没有说资金流各表读到了什么。", "The program has ended, but did not say what it read of the money-flow tables."), step="flows")
         if not any(d == self.day for d, *_ in self.folders()):
@@ -1337,6 +1372,7 @@ class Evening:
         """Started when the evening was over already."""
         until = self.second_until()
         if self.is_list_day and self.line() and (until is None or self.clock.now() < until):
+            self.one_place()
             return self.second(self.inputs_of(self.day, self.line()))
         return self.ended()
 
@@ -1446,10 +1482,15 @@ class Evening:
         files = [*(PROGRAMS / "scripts" / f"{name}.py" for name in ("hybrid_tonight", "hybrid_evening", "hybrid_later_tables", "u0_eod_snapshot", "u0_flow_tables", "u0_minute_bars", "u0_pit_intervals")), *sorted((PROGRAMS / "src/quantagent/research").glob("hybrid_*.py"))]
         return {"model": hash_file(self.model / "manifest.json"), "programs": {str(path.relative_to(PROGRAMS)): hash_file(path) for path in files if path.is_file()}}
 
+    def one_place(self) -> None:
+        if why := cannot_be_told(self.data):
+            raise Stop(why)
+
     def go(self) -> int:
         """The whole evening; gives the exit code."""
         try:
             self.capture()                                                    # before anything else that can fail: it cannot be made up
+            self.one_place()
             if not self.args.rehearse:
                 self.owed()
                 if self.is_list_day and self.line() and not self.void() and not self.computed_twice():
@@ -1607,7 +1648,7 @@ def whole(args: argparse.Namespace, day: pd.Timestamp, sessions: pd.DatetimeInde
     except Exception as no:  # noqa: BLE001 - not even the evening could be looked at, or its status not be made up
         traceback.print_exc()
         words = without_paths(f"{type(no).__name__}: {no}")
-        said = {"day": str(day.date()), "state": "stopped", "step": None, "why": [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")], "next try": None, "next list day": None, "at": told(clock.now())}
+        said = {"day": str(day.date()), "state": "stopped", "step": None, "why": [pair(f"这个命令自己出错了。原话：{words}", f"This command itself has failed. In its words: {words}")], "next try": None, "next list day": None, "at": told(clock.now()), "data": str(args.data)}
         try:
             newer = read(args.book / "status.json")["day"] > said["day"]
         except (OSError, ValueError, KeyError, TypeError):

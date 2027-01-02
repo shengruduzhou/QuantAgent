@@ -173,11 +173,11 @@ def test_memory_that_never_comes(world):
 
 
 def test_what_the_programs_get(world):
-    """The environment as it is, the long ones at nice 10, no handle on the lock; and no credential in any file."""
+    """The environment as it is and where the data lie, the long ones at nice 10, no handle on the lock; and no credential in any file."""
     own = tonight.ENVIRONMENT
     world.monkeypatch.setenv("ADDED_MEANWHILE", "by an import")
     world.run()
-    assert [(set(one["env"]) ^ set(own), one["secret"], one["free lock"]) for one in world.calls] == [(set(), SECRET, [])] * len(QUIET)
+    assert [(set(one["env"]) ^ set(own), one["secret"], one["free lock"]) for one in world.calls] == [({"QUANTAGENT_DATA_ROOT"}, SECRET, [])] * len(QUIET)
     here = os.nice(0)
     assert {one["step"]: one["nice"] - here for one in world.calls} == {name: min(10, 19 - here) if name in ("minutes", "day", "inputs", "list") else 0 for name in QUIET}
     written = [path for path in world.at.rglob("*") if path.is_file() and path.name != "calls.jsonl"]

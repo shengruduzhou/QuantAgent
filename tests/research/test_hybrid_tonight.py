@@ -27,16 +27,16 @@ def test_a_quiet_list_day_from_half_past_four_to_the_list_made_twice(world):
     assert last["state"] == "listed" and last["day"] == LIST_DAY and last["next list day"] == "2027-01-14" and last["next try"] is None and last["step"] is None and last["why"] == []
     assert world.at_hour("flows") == ["01-07 22:00"] and world.at_hour("day") == ["01-07 22:35"]          # half an hour after the first reading had ended
     for one in seen:
-        assert set(one) == {"day", "state", "step", "why", "next try", "next list day", "at", "file"}
+        assert set(one) == {"day", "state", "step", "why", "next try", "next list day", "at", "data", "file"}
         assert one["state"] in ("waiting", "collecting", "refused for now", "no list", "kept", "listed", "stopped")
         assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00", x) for x in (one["at"], one["next try"]) if x is not None)
         assert all(set(x) == {"zh", "en"} and x["zh"] and x["en"] and "/" not in x["en"] for x in [*one["why"], *([one["step"]] if one["step"] else [])])
     assert any(one["next try"] == "2027-01-07T22:00:00+08:00" for one in seen)
     argv = {one["step"]: one["argv"] for one in world.calls}
     chain = world.data / "u0/hybrid_evening"
-    assert argv["capture"] == ["--allow-network"] and argv["minutes"] == ["--allow-network"]
-    assert argv["flows"][-2:] == ["--allow-quarantined", "the owner's decision of 2027-01-02 that the hybrid may be given days up to 2027-12-31"]
-    assert argv["day"] == ["--day", LIST_DAY, "--on", str(chain / f"base_{BEFORE}"), "--out", str(chain / LIST_DAY), "--data", str(world.data), "--present", str(world.at / "checkout"), "--allow-network"]
+    assert argv["capture"] == ["--allow-network"] and argv["minutes"] == ["--allow-network", "--data", str(world.data), "--raw", str(world.data / "u0/minute_1m/raw")]
+    assert argv["flows"][-10:-8] == ["--allow-quarantined", "the owner's decision of 2027-01-02 that the hybrid may be given days up to 2027-12-31"]
+    assert argv["day"] == ["--day", LIST_DAY, "--on", str(chain / f"base_{BEFORE}"), "--out", str(chain / LIST_DAY), "--present", str(world.at / "checkout"), "--allow-network", "--data", str(world.data)]
     inputs, book = str(world.work / LIST_DAY / "inputs_1"), ["--book", str(world.book)]
     assert argv["inputs"][:10] == ["--day", LIST_DAY, "--model", str(world.model), "--out", inputs, "--more", str(chain / LIST_DAY / "more.json"), *book] and argv["inputs"][10] == "--say"
     assert argv["ask"][:4] == ["--inputs", inputs, *book] and "--rehearse" not in argv["ask"]

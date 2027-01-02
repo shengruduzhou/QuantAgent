@@ -225,6 +225,9 @@ class World:
         for name in ("u0_eod_snapshot", "u0_minute_bars", "u0_pit_intervals", "u0_flow_tables", "hybrid_later_tables", "hybrid_evening"):
             (scripts / f"{name}.py").write_text(STAND_IN, encoding="utf-8")
         self.write(at / "checkout/configs/hybrid_evening.json", {"decision": "yes", "decided_by": "the owner", "decided_on": "2027-01-02", "up_to": "2027-12-31"})
+        (at / "main/runtime").mkdir(parents=True)                            # the checkout is a worktree of this one, which holds the data
+        (at / "main/runtime/data").symlink_to(self.data)
+        (at / "checkout/.git").write_text(f"gitdir: {at}/main/.git/worktrees/checkout\n")
         self.started: list[int] = []
         self.stocks = [*(f"60{n:04d}.SH" for n in range(10)), *(f"00{n:04d}.SZ" for n in range(50))]
         self.write(at / "stocks.json", self.stocks)
@@ -245,7 +248,7 @@ class World:
         monkeypatch.setenv("TONIGHT_WORLD", str(at))
         monkeypatch.setenv("TONIGHT_LEDGER", str(REPO / "src/quantagent/research/trial_ledger.py"))
         monkeypatch.setenv("SOME_API_KEY", SECRET)
-        for name, value in {"PROGRAMS": at / "checkout", "available_memory": lambda: 50e9, "free_disk": lambda path: 20e9, "GRACE": 0.3, "LOCK_WAIT": 2.0, "HEARTBEAT": pd.Timedelta(hours=1), "ENVIRONMENT": dict(os.environ)}.items():
+        for name, value in {"PROGRAMS": at / "checkout", "available_memory": lambda: 50e9, "free_disk": lambda path: 20e9, "GRACE": 0.3, "LOCK_WAIT": 2.0, "HEARTBEAT": pd.Timedelta(hours=1), "ENVIRONMENT": dict(os.environ), "REGISTERED": self.data}.items():
             monkeypatch.setattr(tonight, name, value)
         monkeypatch.setattr(os, "fsync", lambda handle: None)                # a test folder need not survive a power cut, and on a busy disk this takes longer than all the rest
         self.monkeypatch = monkeypatch
