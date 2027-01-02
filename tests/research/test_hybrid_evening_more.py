@@ -37,6 +37,12 @@ from tests.research.test_hybrid_sources import _write  # noqa: E402
 AGREED = {"decision": "yes", "decided_by": "the owner", "decided_on": "2030-01-01", "up_to": "2030-12-31"}
 
 
+@pytest.fixture(autouse=True)
+def few_stocks(monkeypatch):
+    """These worlds have a few stocks, and seldom one under risk warning."""
+    monkeypatch.setattr(tables, "FEWEST_WARNED", 0)
+
+
 def _put(folder: Path, frames: dict[str, pd.DataFrame]) -> Path:
     for name, frame in frames.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +276,7 @@ def miniature(folder: Path, days: pd.DatetimeIndex, calendar: pd.DatetimeIndex) 
     events = pd.DataFrame({"symbol": NAMES[0], "trade_date": days, "available_at": days + pd.Timedelta(hours=21)})
     dated = pd.DataFrame({"symbol": NAMES[0], "available_at": days, "x": 1.0})
     grid = pd.concat([grid, pd.DataFrame({"symbol": "688999.SH", "trade_date": days[days >= days[15]]})], ignore_index=True)           # listed after the cut
-    frames = {"panel": grid.assign(volume=100.0, adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, buy_excluded=False, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, amount=1.0, available_at=grid["trade_date"].astype(str)),
+    frames = {"panel": grid.assign(volume=100.0, adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, buy_excluded=False, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, quality_status="OK", amount=1.0, available_at=grid["trade_date"].astype(str)),
               "adjust_factors": pd.concat([dated.assign(effective_date=days), pd.DataFrame({"symbol": NAMES[1:], "x": 1.0, "effective_date": days[0], "available_at": days[0]})], ignore_index=True).assign(hfq_factor=1.0, available_at=lambda f: f["effective_date"].astype(str)), "measured_turnover": events.assign(amount=1.0),
               "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [long_ago] * 6 + [days[15]], "delisting_date": [days[14]] + [pd.NaT] * 6, "available_at": [long_ago] * 6 + [days[15]]}),
               "shares": dated.assign(effective_date=days), "industry": dated.assign(industry="SW2021:银行", start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
@@ -404,19 +410,16 @@ def _stepped(f, symbol, day, times, reason=None):
 
 
 @pytest.mark.parametrize(("name", "change", "why"), [
-    ("panel", _but(NAMES[1], DAYS[85]), "panel: 1 sessions on which more than 1% of the stocks that should have a row have none, the worst 2"),
-    ("bars", _but(NAMES[1], DAYS[85]), "bars: 1 sessions on which .* that traded have no raw bar"),
-    ("bars", lambda f: f.assign(amount=f["amount"].where(~f["trade_date"].isin(DAYS[83:88]))), "measured_turnover: 5 sessions on which .* no turnover in either table"),
     ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 2.0), "panel: the adjustment factor of 1 stocks moves without a reason"),
     ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 1.01), "panel: the adjustment factor of 1 stocks moves without a reason"),
     ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 2.0, "corporate_action"), "adjust_factors: 1 steps are not those of the panel"),
     ("adjust_factors", lambda f: f.assign(hfq_factor=f["hfq_factor"] * 7), "adjust_factors: 1 steps are not those of the panel"),
     ("unusual", lambda f: f[f["symbol"].str.endswith(".SZ") | (f["trade_date"] != DAYS[88])], "unusual: no row of SH on 1 sessions that are not named as missing, the last of them"),
-    ("unusual", lambda f: f[f["symbol"].str.endswith(".SH")], "unusual: no row of SZ on 10 sessions"), ("block_trades", lambda f: f.assign(symbol="600004.SH"), "block_trades: no row of SZ on 10 sessions"),
+    ("unusual", lambda f: f[f["symbol"].str.endswith(".SH")], "unusual: no row of SZ on 10 sessions.*after the fifth session still says the same.*through both reviews"), ("block_trades", lambda f: f.assign(symbol="600004.SH"), "block_trades: no row of SZ on 10 sessions"),
     ("institutions", lambda f: f[f["trade_date"] != LAST], "institutions: no row of SZ on 1 sessions"),
     ("dividends", lambda f: pd.concat([f, f.tail(1)]), "dividends: 1 rows stand twice")])
 def test_tables_that_hold_less_than_they_say_are_refused(complete, tmp_path, name, change, why):
-    """The six cases of the review: each was taken before."""
+    """Cases of the review: each was taken before. Who lacks a bar is counted in ``Raw.states``."""
     with pytest.raises(tables.Incomplete, match=why):
         _asked(complete, _with(tmp_path, name, change, complete))
 
@@ -457,7 +460,7 @@ def test_a_step_where_the_files_meet_needs_a_reason_too(complete, tmp_path, at_t
     def change(f):
         return _stepped(f[~(f["symbol"].eq(NAMES[1]) & (f["trade_date"] < at_the_seam))], NAMES[1], at_the_seam, 1.05)
 
-    with pytest.raises(tables.Incomplete, match="moves without a reason" if at_the_seam == DAYS[81] else "should have a row have none"):
+    with pytest.raises(tables.Incomplete, match="moves without a reason"):
         _asked(complete, _with(tmp_path, "panel", change, complete))
     raw = replace(complete[0], more=tables.read_more(json.loads(json.dumps(complete[1]))), decision=AGREED)
     path = tmp_path / "panel.parquet"
@@ -472,9 +475,9 @@ def test_who_lacks_a_bar_is_counted_from_the_pool_and_not_from_the_session_befor
     path = tmp_path / "panel.parquet"
     gone(pd.read_parquet(raw.rest("panel")[0])).to_parquet(path, index=False)
     short = replace(raw, more={**raw.more, "panel": replace(raw.more["panel"], files={path: hash_file(path)})})
-    found = evening.without_a_bar(short, LAST)
-    assert found["absent"].tolist() == [NAMES[2]] and found["absent_before"].tolist() == [f"{NAMES[2]} ({DAYS[89].date()})"]
-    assert [len(x) for x in evening.without_a_bar(raw, LAST).values()] == [0, 0]
+    found = short.states(LAST)
+    assert found["of the day"]["bar"] == [NAMES[2]] and found["before"] == [[NAMES[2], "bar", *[str(DAYS[89].date())] * 2]] and found["by session"] == {str(DAYS[89].date()): [1, 6]}
+    assert not any(raw.states(LAST)["of the day"].values()) and not raw.states(LAST)["before"]
     lost, should = raw.lacking(raw.sessions[raw.sessions.slice_indexer(DAYS[83], DAYS[86])])
     assert not lost.any(axis=None) and should.tolist() == [6, 5, 6, 6]                       # one delisted on 84, one listed on 85
     master = pd.read_parquet(raw.path("master"))
@@ -485,6 +488,139 @@ def test_who_lacks_a_bar_is_counted_from_the_pool_and_not_from_the_session_befor
     pd.concat([later, later.iloc[[0]].assign(symbol="001232.SZ", listing_date=DAYS[88], delisting_date=pd.NaT)]).to_parquet(tmp_path / "master.parquet")
     placeholders = replace(raw, data=folder, more={**raw.more, "master": replace(raw.more["master"], files={tmp_path / "master.parquet": ""})})
     assert "301677.SZ" not in placeholders.pool.index and placeholders.listed["001232.SZ"] == DAYS[88] == placeholders.pool.loc["001232.SZ", "listing_date"]
+
+
+def _of(name, *days, **other):
+    """A change of the panel: the rows of a stock on some sessions say something else."""
+    return lambda f: f.assign(**{c: f[c].mask(f["symbol"].eq(name) & f["trade_date"].isin(list(days)), x) for c, x in other.items()})
+
+
+NO_WORD = {"st_status": "UNKNOWN", "is_st": False, "buy_excluded": True, "buy_excluded_reason": "st_unknown"}
+SAID = {"st_status": "TRUE", "is_st": True}
+
+
+@pytest.mark.parametrize(("name", "change", "what"), [
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "ST")), "panel: 10 rows with another st_status than TRUE, FALSE, UNKNOWN, as 'ST'"),
+    ("panel", lambda f: f.assign(limit_up_status=f["limit_up_status"].where(f["trade_date"] != LAST, None)), "another limit_up_status than .*, as None"),
+    ("panel", lambda f: f.assign(buy_excluded_reason=f["buy_excluded_reason"].where(f["trade_date"] != LAST, "new_listing")), "another buy_excluded_reason than none, st_unknown.*as 'new_listing'"),
+    ("bars", lambda f: f.assign(quality_status=f["quality_status"].where(f["trade_date"] != LAST, "GOOD")), "bars: 7 rows with another quality_status than OK"),
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "TRUE")), "10 rows in which st_status is TRUE and is_st is not, as " + NAMES[1]),
+    ("panel", lambda f: f.assign(is_limit_up=f["is_limit_up"] | f["symbol"].eq(NAMES[1])), "limit_up_status is FALSE and is_limit_up is set"),
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "UNKNOWN")), "st_status is UNKNOWN and the stock may be bought"),
+    ("panel", lambda f: f.assign(suspension_status=f["suspension_status"].where(f["symbol"] != NAMES[1], "TRUE")), "suspension_status is TRUE and is_suspended is not"),
+    ("panel", lambda f: f.assign(volume=f["volume"].where(f["trade_date"] != LAST, f["volume"] / 100)), f"panel: volume seems to have another unit, on {LAST.date()} its median is 0.01 times"),
+    ("bars", lambda f: f.assign(amount=f["amount"] * 1000), "bars: amount seems to have another unit, .* 1e\\+03 times"),
+    ("panel", lambda f: f.assign(is_suspended=f["is_suspended"] | f["symbol"].eq(NAMES[1])), None), ("bars", lambda f: f.assign(amount=f["amount"] * 15), None)])
+def test_what_nobody_has_looked_at_is_refused(complete, tmp_path, monkeypatch, name, change, what):
+    """Point (11) of the fourth supplement. A day without a trade is marked as a halt and its status is FALSE: that is known, and so is a market in which 15 times as much is traded."""
+    monkeypatch.setattr(tables, "ENOUGH", 5)
+    raw = _asked(complete, _with(tmp_path, name, change, complete))
+    if what is None:
+        return tables.strangers(raw, LAST)
+    with pytest.raises(tables.Refused, match=what) as why:
+        tables.strangers(raw, LAST)
+    assert why.value.code == 8
+
+
+def test_a_stock_that_is_traded_without_a_listing_day_is_named(complete, tmp_path):
+    raw = _asked(complete)
+    assert raw.states(LAST)["without a listing day"] == []
+    known = pd.read_parquet(raw.path("master")).assign(listing_date=lambda f: f["listing_date"].mask(f["symbol"].eq(NAMES[1]), pd.Timestamp("1970-01-01")))
+    (tmp_path / "data/u0").mkdir(parents=True)
+    for one in raw.data.rglob("*.parquet"):
+        (to := tmp_path / "data" / one.relative_to(raw.data)).parent.mkdir(parents=True, exist_ok=True)
+        to.symlink_to(one)
+    (here := tmp_path / "data" / tables.TABLES["master"].file).unlink()
+    known.to_parquet(here, index=False)
+    assert replace(raw, data=tmp_path / "data").states(LAST)["without a listing day"] == [NAMES[1]]
+
+
+@pytest.mark.skipif(not (real := tables.Raw(Path("/home/shanhefu/QuantAgent/runtime/data"), Path("/home/shanhefu/QuantAgent/runtime/data/u0/flows/v1"), Path(), {})).path("panel").is_file(), reason="no data here")
+def test_every_column_whose_words_are_asked_is_in_the_registered_tables():
+    assert set(tables.WORDS) == set(tables.TABLES)
+    for name, columns in tables.WORDS.items():
+        schema = pq.read_schema(real.path(name))
+        assert set(columns) <= set(schema.names), name
+
+
+@pytest.mark.parametrize(("name", "change", "what"), [
+    ("panel", _but(NAMES[1], DAYS[85]), "bar"), ("panel", _of(NAMES[1], DAYS[85], volume=0.0, suspension_status="UNKNOWN"), "bar"), ("bars", _but(NAMES[1], DAYS[85]), "bar"), ("bars", _of(NAMES[1], DAYS[85], amount=np.nan), "bar"),
+    ("panel", _of(NAMES[1], DAYS[85], **NO_WORD), None), ("panel", _of(NAMES[1], DAYS[85], limit_down_status="UNKNOWN"), "price limit"), ("panel", _of(NAMES[1], DAYS[85], volume=0.0, suspension_status="TRUE"), None)])
+def test_who_lacks_a_bar_or_a_state_is_counted_on_every_session_since_the_study(complete, tmp_path, name, change, what):
+    """Point (2) of the fourth supplement: no row, no trade without a record of a halt, a trade without its raw bar or its turnover, a state that nobody told. A halt that is told is nothing missing, nor a state that is filled. The program goes on with all of them; the rules decide."""
+    found = _asked(complete, _with(tmp_path, name, change, complete)).states(LAST)
+    assert found["before"] == ([[NAMES[1], what, *[str(DAYS[85].date())] * 2]] if what else []) and found["by session"] == ({str(DAYS[85].date()): [1, 6]} if what else {})
+    assert found["of the day"] == {"bar": [], "risk warning": [], "price limit": []}
+
+
+def test_a_stock_that_lacks_two_things_counts_once(complete, tmp_path):
+    change = _of(NAMES[1], LAST, volume=0.0, suspension_status="UNKNOWN", limit_up_status="UNKNOWN", **NO_WORD)
+    raw = _asked(complete, _with(tmp_path, "panel", lambda f: _of(NAMES[2], LAST, **NO_WORD)(change(f)), complete))
+    assert raw.states(LAST)["of the day"] == {"bar": [NAMES[1]], "risk warning": [NAMES[2]], "price limit": []}
+
+
+def _states_of(raw, name, first=DAYS[70], last=LAST):
+    rows = raw.panel(str(first.date()), last, ["symbol", "trade_date", "is_st", "buy_excluded"]).query("symbol == @name").set_index("trade_date")
+    return rows["is_st"], rows["buy_excluded"]
+
+
+def _flags(raw):
+    """The panel's flags as every reader gets them, one letter a session of NAMES[1]: w under risk warning, x not to be bought, and . neither."""
+    st, out = _states_of(raw, NAMES[1], DAYS[80])
+    return "".join("w" if a else "x" if b else "." for a, b in zip(st, out))
+
+
+@pytest.mark.parametrize(("change", "flags", "filled"), [
+    (lambda f: f, "...........", False), (_of(NAMES[1], *DAYS[83:86], **NO_WORD), "...........", True), (_of(NAMES[1], *DAYS[81:84], **NO_WORD), "...........", True),              # both sides say no; the one before is of the study
+    (lambda f: _of(NAMES[1], *DAYS[82:91], **SAID)(f).pipe(_of(NAMES[1], DAYS[85], DAYS[86], **NO_WORD)), "..wwwwwwwww", True),                                     # both say yes
+    (lambda f: _of(NAMES[1], *DAYS[87:91], **SAID)(f).pipe(_of(NAMES[1], DAYS[85], DAYS[86], **NO_WORD)), ".....xxwwww", False),                                     # they say different things
+    (_of(NAMES[1], *DAYS[89:91], **NO_WORD), ".........xx", False), (_of(NAMES[1], *DAYS[88:90], **NO_WORD), "...........", True)])                                       # nothing after it; only the evening after it
+def test_an_unknown_risk_warning_is_filled_when_both_sides_agree(complete, tmp_path, change, flags, filled):
+    raw = _asked(complete, _with(tmp_path, "panel", change, complete))
+    assert _flags(raw) == flags
+    unknown, found = flags.count("x"), raw.states(LAST)
+    assert len(found["of the day"]["risk warning"]) == (flags[-1] == "x") and sum(n for n, _ in found["by session"].values()) == unknown - (flags[-1] == "x")
+    assert bool(found["filled"]) == filled
+
+
+def test_a_reader_of_an_earlier_year_sees_what_the_evening_knows(complete, tmp_path):
+    """The company figures read the panel year by year: the side after the gap may lie in the next part. And nobody sees a side that came after the evening."""
+    raw = _asked(complete, _with(tmp_path, "panel", _of(NAMES[1], *DAYS[84:88], **NO_WORD), complete))
+    part = lambda **day: raw.panel(str(DAYS[81].date()), DAYS[86], ["symbol", "trade_date", "buy_excluded"], **day).query("symbol == @NAMES[1]")["buy_excluded"].tolist()  # noqa: E731
+    assert part(day=LAST) == [False] * 6 and part(day=DAYS[87]) == part() == [False] * 3 + [True] * 3
+    assert raw.states(LAST)["filled"] == [[NAMES[1], "FALSE", str(DAYS[84].date()), str(DAYS[87].date())]] and raw.states(DAYS[87])["filled"] == []
+
+
+@pytest.mark.parametrize(("longest", "filled"), [(4, True), (3, False)])
+def test_a_gap_is_filled_up_to_a_length(complete, tmp_path, monkeypatch, longest, filled):
+    """Counted in sessions of the calendar: one on which the stock has no row belongs to the gap."""
+    assert tables.FILLED == 20
+    monkeypatch.setattr(tables, "FILLED", longest)
+    change = lambda f: _but(NAMES[1], DAYS[85])(_of(NAMES[1], *DAYS[84:88], **NO_WORD)(f))  # noqa: E731
+    raw = _asked(complete, _with(tmp_path, "panel", change, complete))
+    assert _flags(raw) == ("." * 10 if filled else "....xxx...")
+
+
+def test_what_is_filled_stays_one_that_cannot_be_bought_for_another_reason(complete, tmp_path):
+    """The panel names one reason alone: behind an unknown risk warning may stand an ex-day that is not settled."""
+    given = _with(tmp_path, "panel", lambda f: _of(NAMES[1], LAST, buy_excluded=True, buy_excluded_reason="adjustment_unknown")(_of(NAMES[1], *DAYS[84:88], **NO_WORD)(f)), complete)
+    raw = _asked(complete, lambda more: (given(more), more["ex_days"].update(hybrid_cut.ex_days(tmp_path / "ex.parquet", [(NAMES[1], DAYS[86], "unresolved")]))))
+    assert _flags(raw) == "......xx..x"
+
+
+@pytest.mark.parametrize(("warned", "told"), [(1, False), (2, True)])
+def test_an_exchange_that_names_too_few_stocks_has_told_nothing(complete, tmp_path, monkeypatch, warned, told):
+    """NAMES[1] and the other stocks of Shanghai: on one session fewer of them stand under risk warning than an exchange ever had."""
+    monkeypatch.setattr(tables, "FEWEST_WARNED", 2)
+    mine = [s for s in NAMES if s.endswith(".SH") and s != NAMES[0]][:2]
+    both = lambda f: _of(mine[1], *DAYS[81:91], **SAID)(_of(mine[0], *DAYS[81:91], **SAID)(f))  # noqa: E731
+    raw = _asked(complete, _with(tmp_path, "panel", lambda f: both(f) if warned == 2 else _of(mine[0], LAST, st_status="FALSE", is_st=False)(both(f)), complete))
+    found = raw.states(LAST)
+    there = sorted({*NAMES[1:], "688999.SH"})                                    # NAMES[0] was delisted
+    shanghai = [s for s in there if s.endswith(".SH")]
+    assert ["SH", str(LAST.date()), 1] not in found["few warned"] if told else ["SH", str(LAST.date()), 1] in found["few warned"]
+    assert found["of the day"]["risk warning"] == [s for s in there if s.endswith(".SZ") or not told] and len(shanghai) > 2
+    assert raw.panel(str(LAST.date()), LAST, ["symbol", "trade_date", "buy_excluded", "is_st"]).set_index("symbol").loc[shanghai, "buy_excluded"].all() != told
 
 
 def test_a_registered_file_that_runs_on_gives_no_industry_from_after_the_study(complete, tmp_path):
@@ -650,29 +786,37 @@ def test_the_file_of_later_tables_has_one_form(more):
         tables.read_more(more)
 
 
-NUMBERS = {"symbol": "600001.SH", "total": [1e8, 2e8], "listed": [9e7, 90000000]}
+SHARES = {"symbol": "600002.SH", "total": [1e8, 1.1e8], "listed": [8e7, 8e7]}
 SIZE = {"symbol": "600001.SH", "ex_date": "2026-01-05", "vendor": 1.0123, "exchange": 1.0119}
 
 
 def test_two_notes_may_stand_beside_a_table_and_need_not(complete):
     """Missing says nothing. An ex-day of tomorrow is not told today."""
     assert _asked(complete).still_different(LAST) == [] == _asked(complete).size_disputed(LAST)
-    rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.5), (LAST, 2), (DAYS[85], 1.01))]
-    raw = _asked(complete, lambda more: (more["shares"].update({"still different": [{**NUMBERS, "symbol": "000001.SZ"}, {**NUMBERS, "symbol": "600002.SH"}]}), more["adjust_factors"].update({"size disputed": rows})))
-    assert raw.still_different(LAST) == ["000001.SZ", "600002.SH"] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 2.0, 1.0119]]
-    assert raw.more["shares"].different[0] == ("000001.SZ", (1e8, 2e8), (9e7, 9e7))
+    rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.05), (LAST, 1), (DAYS[85], 1.01))]
+    raw = _asked(complete, lambda more: (more["shares"].update({"still different": [{**SHARES, "symbol": "000001.SZ"}, SHARES, {**SHARES, "symbol": "830001.BJ"}]}), more["adjust_factors"].update({"size disputed": rows})))
+    assert raw.still_different(LAST) == [{**SHARES, "symbol": "000001.SZ"}, SHARES] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 1.0, 1.0119]]
     assert raw.still_different(CUT) == [] == raw.size_disputed(CUT)
 
 
 @pytest.mark.parametrize(("name", "key", "value"), [
-    *(("shares", "still different", x) for x in (None, "600001.SH", {"600001.SH": 1}, [1], ["600001.SH"], NUMBERS, [{**NUMBERS, "symbol": "600001"}], [NUMBERS, NUMBERS], [NUMBERS, {**NUMBERS, "symbol": "000001.SZ"}], [{**NUMBERS, "why": "x"}], [{"symbol": "600001.SH", "total": [1, 2]}],
-                                                     [{**NUMBERS, "total": [1e8]}], [{**NUMBERS, "total": 1e8}], [{**NUMBERS, "listed": [1e8, None]}], [{**NUMBERS, "listed": [1e8, 0]}], [{**NUMBERS, "listed": [True, 1e8]}], [{**NUMBERS, "listed": ["1", 1e8]}], [{**NUMBERS, "listed": [float("nan"), 1e8]}])),
+    *(("shares", "still different", x) for x in (None, SHARES, ["600002.SH"], [1], [SHARES, SHARES], [SHARES, {**SHARES, "symbol": "000001.SZ"}], [{**SHARES, "symbol": "600002"}], [{k: v for k, v in SHARES.items() if k != "listed"}], [{**SHARES, "why": "x"}],
+                                                 [{**SHARES, "total": [1e8]}], [{**SHARES, "total": 1e8}], [{**SHARES, "total": [1e8, None]}], [{**SHARES, "total": [1e8, 0]}], [{**SHARES, "total": [True, 1e8]}], [{**SHARES, "total": [1e8, float("nan")]}], [{**SHARES, "total": [8e7, 8e7]}])),
     *(("adjust_factors", "size disputed", x) for x in (None, SIZE, [["600001.SH", "2026-01-05", 1.0, 1.1]], [{**SIZE, "why": "x"}], [{k: v for k, v in SIZE.items() if k != "vendor"}], [{**SIZE, "vendor": "1.0123"}], [{**SIZE, "vendor": True}], [{**SIZE, "exchange": 0}],
                                                       [{**SIZE, "exchange": float("nan")}], [{**SIZE, "ex_date": "20260105"}], [{**SIZE, "symbol": 600001}], [SIZE, {**SIZE, "vendor": 1.1}])),
     ("shares", "size disputed", []), ("adjust_factors", "still different", []), ("panel", "still different", []), ("shares", "still different ", [])])
 def test_what_does_not_fit_beside_a_table_is_refused(complete, name, key, value):
     with pytest.raises(tables.Refused, match=f"cannot be used: {name}: not "):
         _asked(complete, lambda more: more[name].update({key: value}))
+
+
+@pytest.mark.parametrize(("vendor", "taken"), [(1.0499, True), (1.05, False), (0.9501, True), (0.95, False), (1.3, False)])
+def test_a_step_that_is_far_off_is_no_dispute_about_its_size(complete, vendor, taken):
+    """Point (4) of the fourth supplement: from 5% on it is an ex-day that is not settled, and the program that fetched it has made a mistake."""
+    rows = [{**SIZE, "vendor": vendor, "exchange": 1}]
+    with nullcontext() if taken else pytest.raises(tables.Refused, match='an error of the program that fetched them.*"unresolved": 600001.SH') as ended:
+        _asked(complete, lambda more: more["adjust_factors"].update({"size disputed": rows}))
+    assert taken or ended.value.code == 8
 
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):

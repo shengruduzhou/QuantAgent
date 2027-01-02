@@ -36,7 +36,7 @@ How inputs, ask, score and list end, for the command that runs the evening:
   2  the command line is wrong
   3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
   4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile,
-     the card could not be opened or is full, or it is not yet 22:00; the same again later
+     the card could not be opened, is full or reported an error before the score was written, the versions of the libraries could not be read, or it is not yet 22:00; the same again later
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
@@ -98,6 +98,8 @@ DECISION, MODEL = REPO / "configs/hybrid_evening.json", REPO / "configs/hybrid_e
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
 REFUSED, REFERENCE, PARTS_OF = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json", "contributions.parquet"
 DOC = REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
+#: what allows the lists of the evenings after the study: its status, and the model that it names
+LIST_DOC, IN_FORCE = DOC.with_name("LIST_C37_preregistration.md"), "REGISTERED"
 DAILY = first.DATA / "u0/pit/trading_calendar.parquet"          # the calendar that the daily job keeps; ``first.CALENDAR`` is the registered copy of it
 IN_CHINA = "Asia/Shanghai"
 
@@ -219,7 +221,7 @@ def company_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     frames["shares"] = raw.shares(day)[list(frames["shares"])]
     table = ci.events(**{k: f[f[company.PUBLIC[k]] <= day + cuts.DECISION] if k in company.PUBLIC else f for k, f in frames.items()})
     years = [(str(max(ci.FIRST_DAY, pd.Timestamp(y, 1, 1)).date()), min(day, pd.Timestamp(y, 12, 31))) for y in range(ci.FIRST_DAY.year, day.year + 1)]
-    prices = ci.prices((raw.panel(a, b, ci._PANEL) for a, b in years), raw.shares(day), ci.members_known(raw.membership, day, raw.sessions), raw.listed, raw.sessions)
+    prices = ci.prices((raw.panel(a, b, ci._PANEL, day) for a, b in years), raw.shares(day), ci.members_known(raw.membership, day, raw.sessions), raw.listed, raw.sessions)
     if prices.sessions[-1] != day:
         raise ValueError(f"the panels have no row on {day.date()}")
     daily = ci.Daily(table, prices)
@@ -338,6 +340,11 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     about, wanted = the_one(args) if day > raw.end else None, wanted_by(args)
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
+    if day > raw.end:
+        tables.strangers(raw, day)
+    states = raw.states(day)
+    if sum(len(who) for who in states["of the day"].values()) >= states["listed"]:
+        raise tables.Incomplete(f"of not one stock the tables hold a daily bar and its states on {day.date()}: there is nobody to score, and nothing was computed")
     work = args.out.with_name(f"{args.out.name}.unfinished")
     work_folder(work)
     for name in PARTS:
@@ -357,14 +364,13 @@ def cmd_inputs(args: argparse.Namespace) -> None:
         raise evening.Refused(f"these files are not those that the model of the study was fitted from: {other}")
     known = evening.fields_on(raw, day)
     given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
-    given |= evening.without_a_bar(raw, day)
     given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {}):
         raise tables.Incomplete("an input changed meanwhile; nothing was written")
     np.savez(work / DAY, **given)
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
-                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day),
+                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day), "states that are not known": states,
                                  "share numbers that still differ": raw.still_different(day), "sizes of ex-days that are disputed": raw.size_disputed(day),
                                  "missing sessions": [[name, str(d.date())] for name, d in raw.missing_days(day)],
                                  "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
@@ -447,6 +453,10 @@ def same_study(args: argparse.Namespace) -> dict:
     return {"study": str(args.study), "first round": str(args.first), "files": {str(path): digest for path, digest in here.items()}, "inputs of the study": made["inputs"], "code of the study": {name: made["code"][name] for name in runner.FITTED_BY}, "code that has changed since, as told": changed, "versions of the study": made.get("versions")}
 
 
+#: what makes a machine, by the names in the manifest of the kept model
+MACHINE = ("device", "card", "versions", "driver")
+
+
 def machine(device: str) -> dict:
     """What decides about the last bit of a score: the versions, the device, the card and its driver. Without the card's name there is no answer but a refusal for now."""
     told = Path("/proc/driver/nvidia/version")
@@ -497,8 +507,14 @@ def wanted_in(said: Mapping) -> evening.Wanted:
     return evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
 
 
+#: what rule 3 asks of the manifest of an evening
+ASKED = ("sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
+
+
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
     """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
+    if absent := [name for name in ASKED if name not in said]:
+        raise evening.Refused(f"these inputs were made by another version of this program, their manifest lacks {', '.join(absent)}: make them again")
     wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise evening.Refused("the inputs do not hold the columns that their manifest names")
@@ -506,7 +522,7 @@ def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if some := [behind[name] for name in rules.OF_THE_REPORTS if name in behind]:                                         # a report whose figures were not read has not been read
         behind[rules.REPORTS] = min(some)
     late = {name: behind[name] for name in (rules.REPORTS, rules.COUNTS) if name in behind and not rules.a_year(behind[name], when)}
-    seen = evening.seen(day, when, wanted, behind=behind, read_whole=read_whole, ex_days=said["ex-days"], still_different=said["share numbers that still differ"], size_disputed=said["sizes of ex-days that are disputed"],
+    seen = evening.seen(day, when, wanted, states=said["states that are not known"], behind=behind, read_whole=read_whole, ex_days=said["ex-days"], still_different=said["share numbers that still differ"], size_disputed=said["sizes of ex-days that are disputed"],
                         missing_days=[(name, pd.Timestamp(d)) for name, d in said["missing sessions"]],
                         last_read={name: pd.Timestamp(moment) for name, moment in said["read completely up to, China time"].items()}, may_lack=may_lack(figures, late, when) if late else {})
     if absent := sorted(set(seen.coverage) - set(figures["lowest coverage"])):
@@ -539,7 +555,7 @@ REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入
 
 
 def refusal(why: evening.Refused) -> rules.Answer:
-    if isinstance(why, (lists.Void, cards.NoCard, cards.InUse)):
+    if isinstance(why, (lists.Void, cards.NoCard, cards.NoVersions, cards.InUse, cards.Stopped)):
         return rules.Answer((rules.Reason(**why.pair),), (), ())
     zh, en = MEANS[why.code]
     return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
@@ -570,8 +586,8 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
-#: how the four entries begin
-RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**")
+#: the titles of the entries, as they begin
+RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**", "**四条规则的补充（四）**", "**说明补充里“不得买入，已持有的保留”的意思**")
 #: what names a supplement, wherever it stands in the text
 SUPPLEMENT = re.compile(r"四条规则的补充\s*[（(]\s*[一二三四五六七八九十0-9]+\s*[）)]")
 
@@ -582,13 +598,22 @@ def rules_text() -> str:
     whole = DOC.read_text(encoding="utf-8")
     log = re.search(r"^## 12\..*?(?=^## |\Z)", whole, re.M | re.S)
     titles = {one: title[0] for one in re.split(r"^(?=\S)", whole, flags=re.M) if one.startswith("- ") and (title := re.search(r"\*\*.+?\*\*", one.split("\n")[0]))}
-    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title]
+    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title or "补充" in title]
     if strangers := sorted({x for x in named if x not in RULES}):
         raise evening.Refused(f"{DOC.name} holds rules of an evening that this program does not know: {', '.join(strangers)}")
     entries = [one for one in re.split(r"^(?=\S)", log[0] if log else "", flags=re.M) if titles.get(one) in RULES]
     if absent := [title for title in RULES if sum(titles[one] == title for one in entries) != 1]:
         raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
     return "\n".join(one.strip() for one in entries)
+
+
+def registered() -> None:
+    """Fourth supplement, point (11): the lists are shown under a registration of their own, which says that it is in force and names the one model that is kept for them."""
+    text = LIST_DOC.read_text(encoding="utf-8") if LIST_DOC.is_file() else ""
+    if (status := re.findall(r"\*\*状态：(.*?)\*\*", text)) != [IN_FORCE]:
+        raise evening.Refused(f"the lists are not registered: {LIST_DOC} {'says ' + ', '.join(status) if status else 'is not there' if not text else 'says nothing of its status'}, and must say **状态：{IN_FORCE}** once. Until then an evening gets its inputs and no score")
+    if not isinstance(digest := read_json(MODEL)["sha256 of its manifest.json"], str) or digest not in text:
+        raise evening.Refused(f"{LIST_DOC} does not name the model that {MODEL} names, {str(digest)[:12]}")
 
 
 def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, lists.Book | None, dict]:
@@ -598,7 +623,9 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if later := after_the_study(said):
         if args.reference.resolve() != REFERENCE.resolve():
             raise evening.Refused(f"an evening after the study goes by {REFERENCE} and by no other figures")
-        committed(DECISION, MODEL, REFERENCE, DOC)
+        if not args.rehearse:                                                      # which scores nothing
+            registered()
+        committed(DECISION, MODEL, REFERENCE, DOC, *(() if args.rehearse else (LIST_DOC,)))
         if (made := pd.Timestamp(said["made at"])) > now():
             raise evening.Refused(f"these inputs say that they were made at {made.tz_convert(IN_CHINA):%Y-%m-%d %H:%M} in China, which is later than now: the clock is wrong")
     if args.rehearse:
@@ -707,10 +734,11 @@ def the_one(args: argparse.Namespace) -> dict:
 
 
 def same_machine(args: argparse.Namespace, about: Mapping) -> None:
-    """Rule (1): on the registered card and versions the same inputs give the same bits; on others nobody has looked."""
+    """Rule (1) and the fourth supplement, (10): on the card and versions of the kept model the same inputs give the same bits; on others the procedure of the supplement comes first."""
     now_on = this_machine(args)
-    if other := {name: f"{now_on[name]} instead of {about.get(name)}" for name in now_on if now_on[name] != about.get(name)}:
-        raise evening.Refused(f"the model was kept on another machine: {other}. Before anything is scored here, keep the model again and run the three days of rule 1 again (inputs, compare, score --study)")
+    if other := {name: f"{now_on.get(name)} instead of {about.get(name)}" for name in MACHINE if now_on.get(name) != about.get(name)}:
+        raise evening.Refused(f"the model was kept on another machine: {other}. Nothing is scored here until somebody has done what the rules ask for (fourth supplement, (10)): the scores of 2025 and every earlier list are computed "
+                              f"again from the stored inputs, within {100 * MOVED:g}% of the places and {FURTHEST} places, and the model is kept again on this machine")
 
 
 def checked(args: argparse.Namespace, later: bool = False) -> dict:
@@ -733,7 +761,8 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if not found.score:
         raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
     this_machine(args)
-    table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+    with cards.used(args.device):
+        table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
     table = table.merge(lists.groups_of(day), how="left", on="symbol")
     table.to_parquet(folder / SCORES, index=False)
     parts.to_parquet(folder / PARTS_OF, index=False)

@@ -155,7 +155,9 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
-    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars."""
+    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars.
+    ``margin_list``, the last list of the sessions before, is the denominator of the coverage in ``seen`` and is read nowhere else: the columns and flags of the model come from ``known``, where an exchange
+    without a list has no value (fourth supplement, point (5))."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
     return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "minutes": minutes_there(known)}
@@ -169,13 +171,6 @@ def minutes_there(known: Fields) -> np.ndarray:
         mine = traded[exchange == of]
         out.append((mine & np.isfinite(have[exchange == of])).sum(0) >= rules.MINUTES_OF * mine.sum(0))
     return np.logical_and.reduce(out) & traded.any(0)
-
-
-def without_a_bar(raw: Raw, day: pd.Timestamp) -> dict[str, np.ndarray]:
-    """Rule (6): who should have a daily bar on the day and has none, whatever the session before had; and who lacked one on the sessions before that the columns over five days look at, with the day."""
-    sessions = raw.sessions[raw.sessions <= day][-rules.MINUTE_SESSIONS:]
-    lost, _ = raw.lacking(sessions)
-    return {"absent": np.array(lost.columns[lost.loc[day]], dtype=str), "absent_before": np.array([f"{symbol} ({d.date()})" for d in sessions[:-1] for symbol in lost.columns[lost.loc[d]]], dtype=str)}
 
 
 def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
@@ -220,13 +215,18 @@ def listed_only() -> set[str]:
     return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
 
 
-def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **about_the_sources: Mapping) -> rules.Seen:
+def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, still_different: Sequence[Mapping] = (), **about_the_sources: Mapping) -> rules.Seen:
     """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), day["absent"].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, absent_before=day["absent_before"].tolist(), **about_the_sources)
+    scored = set(day["symbols"][universe])
+    about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_market_value", ~np.isfinite(day["market_cap"])))}
+    told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
+    about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
+    return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

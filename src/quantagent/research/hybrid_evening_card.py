@@ -5,8 +5,11 @@ NV_ERR_NO_MEMORY, three times out of three); then the card cannot be opened, alt
 """
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +30,22 @@ class NoCard(Incomplete):
     def __init__(self, what: str):
         self.pair = {"zh": f"显卡现在打不开，没有用它计算，过一会儿可以再试。程序的原话：{what}", "en": f"The card could not be opened just now and nothing was computed on it; it may be tried again in a while. In the program's words: {what}"}
         super().__init__(f"the card could not be opened: {what}")
+
+
+class NoVersions(Incomplete):
+    """The machine does not say with which libraries it computes: without them nobody can say whether the same inputs give the same bits."""
+
+    def __init__(self, what: str):
+        self.pair = {"zh": f"问不到库的版本，当晚不打分，过一会儿可以再试。程序的原话：{what}", "en": f"The versions of the libraries could not be read, and without them nothing is scored; it may be tried again in a while. In the program's words: {what}"}
+        super().__init__(f"the versions of the libraries could not be read: {what}")
+
+
+class Stopped(Incomplete):
+    """The card was open, and its driver or a library of it reported an error while it computed."""
+
+    def __init__(self, what: str):
+        self.pair = {"zh": f"显卡在计算中报错，这一次什么也没有留下，过一会儿可以再试。程序的原话：{what}", "en": f"The card reported an error while it computed; nothing of this run was kept, and it may be tried again in a while. In the program's words: {what}"}
+        super().__init__(f"the card stopped while it computed, nothing was kept: {what}")
 
 
 class InUse(Incomplete):
@@ -64,13 +83,22 @@ def room(always: bool = False) -> None:
 
 
 def named(device: str, ask: Callable[[str], dict]) -> dict:
-    """``ask`` tells on what something is computed and asks the card in a process of its own; without the card's name it is asked again."""
+    """``ask`` tells on what something is computed, by its versions, and asks the card in a process of its own; without the card's name it is asked again."""
+    def answer() -> dict:
+        try:
+            found = ask(device)
+        except PackageNotFoundError as why:
+            raise NoVersions(f"no version of {why}") from None
+        if not (versions := found.get("versions")) or (without := sorted(name for name, one in versions.items() if not one)):
+            raise NoVersions(f"no version of {', '.join(without) if versions else 'any of them'}")
+        return found
+
     if device != "cuda":
-        return ask(device)
+        return answer()
     end = time.monotonic() + WITHIN
     for n in range(1, TRIES + 1):
         room(always=n > 1)
-        if (found := ask(device)).get("card"):
+        if (found := answer()).get("card"):
             return found
         if n == TRIES or time.monotonic() + PAUSE >= end:
             break
@@ -87,8 +115,29 @@ def opened(device: str) -> None:
         torch.zeros(1, device=device)
     except torch.cuda.OutOfMemoryError as why:
         raise InUse(str(why).split("\n")[0]) from None
+    except Exception as why:                     # whatever the driver says: this process has no card
+        raise NoCard(_line(why)) from None
+
+
+#: how the errors of the card's driver and libraries give themselves away, which are not all of one class
+OF_THE_CARD = re.compile(r"cuda|cudnn|cublas|cusolver|cufft|nvidia|nvml|\bgpu\b|device-side assert", re.I)
+
+
+def _line(why: BaseException) -> str:
+    return next((line for line in str(why).strip().split("\n") if line), type(why).__name__)
+
+
+@contextmanager
+def used(device: str) -> Iterator[None]:
+    """What is computed on the card while this lasts comes before the score is written, and every error of the card in it is a refusal for now. Another error stays what it is."""
+    try:
+        yield
+    except torch.cuda.OutOfMemoryError as why:
+        raise InUse(_line(why)) from None
     except RuntimeError as why:
-        raise NoCard(str(why).strip().split("\n")[0]) from None
+        if device != "cuda" or not OF_THE_CARD.search(str(why)):
+            raise
+        raise Stopped(_line(why)) from None
 
 
-__all__ = ["InUse", "NoCard", "available", "blocks", "named", "opened", "room"]
+__all__ = ["InUse", "NoCard", "NoVersions", "Stopped", "available", "blocks", "named", "opened", "room", "used"]

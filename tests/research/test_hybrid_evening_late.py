@@ -191,7 +191,7 @@ def _company(w, patch, day, **other) -> pd.DataFrame:
     w = SimpleNamespace(**{**vars(w), **other})
     patch.setattr(program.company, "accounts", lambda data: {"reports": w.reports, "readings": w.readings, "shares": w.shares, "splits": w.splits, "per_share_from": program.ci.SPLITS_KNOWN})
     raw = SimpleNamespace(data=None, end=program.tables.END, splits=lambda d: w.splits, later=lambda *a: [], shares=lambda d: w.shares[w.shares["available_at"] <= d + program.cuts.DECISION], membership=w.member, listed=w.listed,
-                          sessions=companies.CALENDAR, panel=lambda a, b, columns: w.panel.loc[w.panel["trade_date"].between(a, b), columns])
+                          sessions=companies.CALENDAR, panel=lambda a, b, columns, day: w.panel.loc[w.panel["trade_date"].between(a, b), columns])
     return program.company_part(raw, day)
 
 

@@ -12,21 +12,26 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-#: the limits of section 12, rule (3) and its three supplements, which are to be read beside that text and changed only with it
+#: the limits of section 12, rule (3) and its four supplements, which are to be read beside that text and changed only with it
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK, MINUTES_OF = 5, 1, 0.98               # a session counts only with minute bars of so many of the stocks that traded, in Shanghai and in Shenzhen
-LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
+LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there, for the share of them that is covered and for nothing else
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
-SIZES_MAY_DIFFER: float | None = None                     # how far the vendor's and the exchange's size of a step may lie apart, as a share of the exchange's; None: there is no limit, and it is only told
+SHARES_OFF, SHARES_MAY_DIFFER = 0.05, 0.05                # a stock is named when a number of shares differs by more than the first from that of the closing list; of the scored stocks more than the second like that: no score (fourth supplement, (3))
 FIRST_NAMES = 5                                           # so many are named of what is only told and may be long
+UNKNOWN_BEFORE = 0.03                                     # of the stocks listed on a session between the study and the evening: those without a bar or with an unknown state (fourth supplement, (2)); on the evening itself it is ``FEW``
 OF_THE_REPORTS = ("reports", "readings", "rests")         # the figures of the company reports lie in three tables, and the oldest of them counts
 DECISION = pd.Timedelta(hours=22)
 
 
 UNRESOLVED = "unresolved"
+#: what is not known of a stock on a session
+NOT_KNOWN = {"bar": ("缺日线或成交额、又没有停牌记录", "without a daily bar or its turnover and without a record of a halt"), "risk warning": ("不知道是否风险警示", "with an unknown risk warning"),
+             "price limit": ("不知道是否涨跌停", "with an unknown price-limit state")}
+PLACES = {"SH": ("沪市", "Shanghai"), "SZ": ("深市", "Shenzhen")}
 #: what the table of ex-days says of a stock, in both languages
 EX_DAYS = {"stand-in": ("用交易所公布的昨收代替", "the exchange's previous close stands in"), "stand-in after the fifth session": ("代替已满 5 个交易日", "with a stand-in and five sessions old"),
            UNRESOLVED: ("两方还没有查明，不得买入，已持有的保留", "not settled, not to be bought and kept if held")}
@@ -39,7 +44,6 @@ class Seen:
     event tables each session of the last sixty that its source had not published; ``last_read``: when each source was last read."""
     day: pd.Timestamp
     universe: int                                # stocks that would be scored
-    absent: Sequence[str]                        # stocks that are listed, not delisted and have no daily bar on the day, whatever they had before; one that is halted has a row
     coverage: Mapping[str, float]                # of every column of the model but flags and states, among the stocks that can have a value
     minutes: Sequence[bool]                      # of the last five sessions, the day last: whether there are minute bars
     torn: Mapping[str, Sequence[str]] = field(default_factory=dict)           # of each flag that stands for several columns, the stocks that lack some of them only
@@ -49,10 +53,13 @@ class Seen:
     read_whole: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
     missing_days: Sequence[tuple[str, pd.Timestamp]] = ()
-    absent_before: Sequence[str] = ()            # the same on the four sessions before, each with the day
-    still_different: Sequence[str] = ()          # stocks whose number of shares in the monthly table is not that of the closing list
+    states: Mapping[str, object] = field(default_factory=dict)                # of whom a bar or a state is not known, on the day and on every session since the study, as ``Raw.states`` has them
+    still_different: Sequence[Mapping] = ()      # stocks of which a number of shares in the monthly table is not that of the closing list: symbol, total and listed, each the table's and the list's, and whether it is scored
     size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
+    no_industry: Sequence[str] = ()              # stocks that are scored and have no industry, or no market value
+    no_market_value: Sequence[str] = ()
+    no_margin_list: Sequence[str] = ()           # the exchanges of whose list of margin stocks the evening has nothing: that of the session before, which is the newest one that is out
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,43 @@ def _first(x: Sequence[str], between: str, more: str) -> str:
     return between.join(x[:FIRST_NAMES]) + (f" {more}" if len(x) > FIRST_NAMES else "")
 
 
+def _not_known(seen: Seen, against: list[Reason], told: list[Reason]) -> None:
+    """Who lacks a bar or a state: on the evening 1% of the stocks that can be scored, on each session between the study and it 3% of those listed (fourth supplement, (2)). Up to that every stock is named; beyond it the first of them."""
+    today = {what: who for what, who in seen.states.get("of the day", {}).items() if who}
+    if n := sum(len(who) for who in today.values()):
+        share = n / seen.universe
+        over = share > FEW
+        zh, en = (sep.join(f"{f'{NOT_KNOWN[what][0]}的 {len(who)} 只：' if i == 0 else f'{len(who)} {NOT_KNOWN[what][1]}: '}{_first(who, between, more) if over else between.join(who)}" for what, who in today.items())
+                  for i, (sep, between, more) in enumerate((("；", "、", "等"), ("; ", ", ", "and others"))))
+        (against if over else told).append(Reason(f"有 {n} 只股票当天缺日线或状态，相当于可打分股票的 {_share(share)}（上限 1%）。{zh}。",
+                                                  f"{n} stocks lack a daily bar or a state today, {_share(share)} of the stocks that can be scored (limit 1%). {en[0].upper()}{en[1:]}."))
+    each = {d: (n, of) for d, (n, of) in seen.states.get("by session", {}).items()}
+    if far := {d: n / of for d, (n, of) in each.items() if n > UNKNOWN_BEFORE * of}:
+        worst = max(far, key=far.get)
+        against.append(Reason(f"信号日以前有 {len(far)} 个交易日，缺日线或状态的股票超过当天在市沪深 A 股的 3%，最多的是 {worst}，{each[worst][0]} 只，占 {_share(far[worst])}；补齐以前不打分。",
+                              f"On {len(far)} sessions before today more than 3% of the Shanghai and Shenzhen A shares lack a daily bar or a state, most of all on {worst}: {each[worst][0]}, {_share(far[worst])}. No score until they are filled."))
+    elif rows := seen.states.get("before", ()):
+        by: dict[str, dict[str, list[str]]] = {}
+        for symbol, what, first, last in rows:
+            by.setdefault(what, {}).setdefault(symbol, []).append(first if first == last else f"{first}–{last}")
+        worst = max(each, key=lambda d: each[d][0] / each[d][1])
+        zh, en = (sep.join(f"{NOT_KNOWN[what][i]}{'的：' if i == 0 else ': '}" + between.join(f"{symbol} ({' '.join(days)})" for symbol, days in who.items()) for what, who in by.items()) for i, (sep, between) in enumerate((("；", "、"), ("; ", ", "))))
+        told.append(Reason(f"信号日以前的各交易日里，缺日线或状态的股票共 {len({x[0] for x in rows})} 只，最多的一天 {worst} 占当天在市沪深 A 股的 {_share(each[worst][0] / each[worst][1])}（上限 3%），那些日子照研究的规则算。{zh}。",
+                           f"On the sessions before today {len({x[0] for x in rows})} stocks lack a daily bar or a state, at most {_share(each[worst][0] / each[worst][1])} of the Shanghai and Shenzhen A shares of a session ({worst}; limit 3%); those sessions are computed by the study's rules. {en[0].upper()}{en[1:]}."))
+    if few := seen.states.get("few warned", ()):
+        zh, en = (between.join(f"{PLACES[name][i]} {d}{'（' if i == 0 else ' ('}{n}{'）' if i == 0 else ')'}" for name, d, n in few) for i, between in enumerate(("、", ", ")))
+        told.append(Reason(f"标为风险警示的股票不到 10 只的交易所与日子，当天的风险警示都算作不知道：{zh}。", f"Where fewer than 10 stocks of an exchange are marked as under risk warning, none of its risk warnings of that day counts as known: {en}."))
+    for who, zh, en in ((seen.states.get("without a listing day", ()), "当天有成交而没有上市日期的股票 {n} 只，不知道上市满不满 60 个交易日，照研究的规则不进打分宇宙", "{n} stocks were traded today and have no listing day; nobody knows whether they have been listed for 60 sessions, and by the study's rule they are not scored"),
+                        (seen.no_industry, "没有行业的股票 {n} 只，照研究的规则打分，自成一组", "{n} stocks have no industry; by the study's rule they are scored and form a group of their own"),
+                        (seen.no_market_value, "没有市值的股票 {n} 只，照研究的规则打分，不属于任何市值三分位", "{n} stocks have no market value; by the study's rule they are scored and belong to no third by size")):
+        if who:
+            told.append(Reason(f"{zh.format(n=len(who))}：{'、'.join(who)}。", f"{en.format(n=len(who))}: {', '.join(who)}."))
+    if filled := seen.states.get("filled", ()):
+        stocks, first, last = len({x[0] for x in filled}), min(x[2] for x in filled), max(x[3] for x in filled)
+        told.append(Reason(f"风险警示不知道的日子，前后已知的状态相同、缺口不超过 20 个交易日的，已照此填上：{stocks} 只股票，{first} 至 {last}。",
+                           f"Risk warnings that were not known were filled where the known days on both sides agree and the gap is at most 20 sessions: {stocks} stocks, from {first} to {last}."))
+
+
 def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
     """``lowest``: of every column its coverage on the worst of the study's own days."""
     if seen.universe <= 0 or len(seen.minutes) != MINUTE_SESSIONS:
@@ -100,13 +144,7 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         raise ValueError(f"nobody has measured the usual coverage of {unknown}")
     against, marks, told = [], [], []
 
-    if n := len(seen.absent):
-        share = n / seen.universe
-        (against if share > FEW else told).append(Reason(f"有 {n} 只股票当天应有日线而没有，相当于可打分股票的 {_share(share)}（上限 1%），当晚不打分：{'、'.join(seen.absent)}。",
-                                                         f"{n} stocks should have a daily bar today and have none, {_share(share)} of the stocks that can be scored (limit 1%); they get no score: {', '.join(seen.absent)}."))
-
-    if before := seen.absent_before:
-        told.append(Reason(f"此前 4 个交易日里应有日线而没有的：{len(before)} 处：{'、'.join(before)}。", f"On the 4 sessions before, {len(before)} daily bars that should be there are not: {', '.join(before)}."))
+    _not_known(seen, against, told)
 
     lost = sum(not there for there in seen.minutes)
     if not seen.minutes[-1]:
@@ -143,17 +181,12 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         else:
             told.append(Reason(f"{zh}：没有读到的最多占 {_share(share)}，在 1% 以内（{how[0]}）。", f"{en[0].upper()}{en[1:]}: at most {_share(share)} of the stocks are unread, within 1% ({how[1]})."))
 
-    for flag, who in seen.torn.items():
-        if who:
-            share = len(who) / seen.universe
-            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {len(who)} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理：{'、'.join(who)}。",
-                                                             f"Of the columns that share the flag {flag}, {len(who)} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing: {', '.join(who)}."))
-
-    if len(torn := [flag for flag, who in seen.torn.items() if who]) > 1:       # whether the 1% is meant for each flag or for all of them is asked: until there is an answer both are
-        who = sorted({x for some in seen.torn.values() for x in some})
-        if (share := len(who) / seen.universe) > FEW:
-            against.append(Reason(f"共用标志的几列只缺一部分的股票，{len(torn)} 个标志合起来 {len(who)} 只，{_share(share)}（上限 1%）：{'、'.join(torn)}。",
-                                  f"Stocks that lack only some of the columns that share a flag: {len(who)} for {len(torn)} flags together, {_share(share)} (limit 1%): {', '.join(torn)}."))
+    if torn := {flag: who for flag, who in seen.torn.items() if who}:           # fourth supplement, (2): the 1% is meant for all flags together, a stock once
+        who = set().union(*torn.values())
+        share = _share(len(who) / seen.universe)
+        zh, en = ("；".join(f"“{flag}”{len(some)} 只：{'、'.join(some)}" for flag, some in torn.items()), "; ".join(f"{flag}, {len(some)}: {', '.join(some)}" for flag, some in torn.items()))
+        (against if len(who) > FEW * seen.universe else told).append(Reason(f"共用一个标志的几列只缺一部分的股票，各标志合起来 {len(who)} 只，占 {share}（上限 1%）；这些股票的这几列全部按缺失处理。{zh}。",
+                                                                            f"Stocks that lack only some of the columns that share a flag: {len(who)} for all flags together, {share} (limit 1%); for these stocks all of those columns count as missing. {en}."))
 
     for how, who in seen.ex_days.items():
         zh, en = EX_DAYS[how]
@@ -161,16 +194,21 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 处（股票占 {_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
                                                                               f"Steps of ex-days, {en}: {len(who)} ex-days ({_share(share)} of the stocks{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
 
-    if who := seen.still_different:
-        told.append(Reason(f"股本数与当晚收盘清单仍不一致的股票 {len(who)} 只，照用股本表：{_first(who, '、', '等')}。", f"For {len(who)} stocks the number of shares is still not that of the evening's closing list; the table of share capital is used: {_first(who, ', ', 'and others')}."))
+    if rows := seen.still_different:
+        off = {one["symbol"]: max(abs(one[name][0] / one[name][1] - 1) for name in ("total", "listed")) for one in rows}
+        far = [symbol for symbol in off if off[symbol] > SHARES_OFF]
+        scored = {one["symbol"] for one in rows if one["scored"]} & set(far)
+        over = len(scored) > SHARES_MAY_DIFFER * seen.universe
+        if far:
+            zh, en = (_first(each, between, more) if over else between.join(each) for each in [[f"{symbol} ({_share(off[symbol])})" for symbol in far]] for between, more in (("、", "等"), (", ", "and others")))
+            (against if over else told).append(Reason(f"总股本或流通股本与当晚收盘清单相差超过 5% 的股票 {len(far)} 只，其中可打分的 {len(scored)} 只，占 {_share(len(scored) / seen.universe)}（上限 5%），照用股本表的数：{zh}。",
+                                                      f"{len(far)} stocks whose total or listed shares differ by more than 5% from the evening's closing list, {len(scored)} of them among the stocks that can be scored, {_share(len(scored) / seen.universe)} (limit 5%); the numbers of the table are used: {en}."))
+        if near := len(off) - len(far):
+            told.append(Reason(f"股本数与当晚收盘清单不同、但相差不超过 5% 的股票 {near} 只，照用股本表的数。", f"{near} stocks whose number of shares differs from the evening's closing list by at most 5%; the numbers of the table are used."))
 
-    if rows := seen.size_disputed:
-        far = [x for x in rows if SIZES_MAY_DIFFER is not None and abs(x[2] / x[3] - 1) > SIZES_MAY_DIFFER]
-        for some, where in ((far, against), ([x for x in rows if x not in far], told)):
-            if some:
-                each = [f"{s} ({d}: {a:g} / {b:g})" for s, d, a, b in some]
-                zh, en = (f"，相差超过上限 {_share(SIZES_MAY_DIFFER)}", f", further apart than {_share(SIZES_MAY_DIFFER)}") if where is against else ("，照用供应商的", "; the vendor's is used")
-                where.append(Reason(f"除权日的复权变动，供应商与交易所的大小不一致（供应商 / 交易所）{len(some)} 处{zh}：{_first(each, '、', '等')}。", f"Steps of ex-days whose size is not the same with the vendor and the exchange (vendor / exchange): {len(some)}{en}: {_first(each, ', ', 'and others')}."))
+    if rows := seen.size_disputed:               # by less than 5%: one that is further off is among the ex-days that are not settled
+        each = [f"{s} ({d}: {a:g} / {b:g})" for s, d, a, b in rows]
+        told.append(Reason(f"除权日的复权变动，供应商与交易所的大小不一致（供应商 / 交易所）{len(rows)} 处，相差不到 5%，照用供应商的：{_first(each, '、', '等')}。", f"Steps of ex-days whose size is not the same with the vendor and the exchange (vendor / exchange): {len(rows)}, all less than 5% apart; the vendor's is used: {_first(each, ', ', 'and others')}."))
 
     if seen.missing_days:
         zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))
@@ -188,6 +226,9 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
             if seen.day - last > limit:
                 where.append(Reason(f"{zh}上次整张重读是 {last.date()}，已超过 {limit.days} 天。", f"The {en}: last read whole on {last.date()}, more than {limit.days} days ago."))
                 break
+    if "margin" in seen.behind or seen.no_margin_list:                          # fourth supplement, (5): one exchange is enough
+        zh, en = PLACES[seen.no_margin_list[0]] if len(seen.no_margin_list) == 1 else ("沪深两市", "Shanghai and Shenzhen")
+        against.append(Reason(f"{zh}前一个交易日的两融名单不在或没有公布，两融算作没有取到。", f"The margin list of {en} for the session before is not there or was not published: margin trading counts as not fetched."))
     for name, last in seen.behind.items():
         if name not in (REPORTS, COUNTS):
             zh, en = NAMED[name]

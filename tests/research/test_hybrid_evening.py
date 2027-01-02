@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,7 +56,7 @@ def day(made, tmp_path_factory):
     at = store.windows[2019].test[0] + 60
     path = world.values(store, at, tmp_path_factory.mktemp("day") / "library.parquet")
     given = evening.day_of(world.fields(store, at), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(made[3] / "kept", "cpu").wanted)
-    return at, given | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}, path
+    return at, given, path
 
 
 # -- keep --------------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
         t = world.tables(store, at)
         for name in some:
             t.values[inputs.COMPANY][name][there, -1] = np.nan
-        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted) | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
+        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
 
     torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
     assert torn["torn"][names.index(flag["name"])].sum() == 3 == torn["torn"].sum() and not whole["torn"].any()
@@ -174,13 +175,44 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
+def test_scored_stocks_without_an_industry_or_a_market_value_are_named(made, day):
+    store, _, _, folder, *_ = made
+    at, given, _ = day
+    wanted, (a, b), out = evening.Kept.load(folder / "kept", "cpu").wanted, np.flatnonzero(given["universe"])[:2], np.flatnonzero(~given["universe"])[:1]
+    found = evening.seen({**given, "industry": np.where(np.isin(np.arange(len(given["industry"])), [a, *out]), -1, np.maximum(given["industry"], 0)), "market_cap": np.where(np.arange(len(given["industry"])) == b, np.nan, 1.0)}, store.sessions[at], wanted)
+    assert found.no_industry == [given["symbols"][a]] and found.no_market_value == [given["symbols"][b]]
+
+
+@pytest.mark.parametrize("exchange", ["SH", "SZ"])
+def test_the_last_list_of_margin_stocks_fills_nothing(made, day, exchange):
+    """Point (5) of the fourth supplement: where an exchange has no list of the day, the list of a session before says how many could have a value. Whether a stock is a margin stock and every other column stay missing for it, and the flags say so."""
+    store, columns, sources, folder, *_ = made
+    at, given, path = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    mine, listed = known.symbols.str.endswith(exchange), [*evening.fields.ON_LIST, "on_margin_list"]
+    values = {name: x.copy() if name in listed else x for name, x in known.values.items()}
+    for name in listed:
+        values[name][mine, -1] = np.nan
+    found = evening.day_of(replace(known, values=values), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, wanted)
+    there = mine & found["universe"]
+    assert (found["margin_list"] & there).sum() == (given["margin_list"] & there).sum() > 0                          # the last list still names them
+    names = [c["name"] for c in wanted.columns]
+    of_the_list = [n for n, c in enumerate(wanted.columns) if c["name"] == "on_margin_list" or c["name"] in ("loans", "shorts")]
+    flags = [n for n, c in enumerate(wanted.columns) if c["group"] == inputs.FLAGS and {names[m] for m in of_the_list} & set(c["of"])]
+    assert of_the_list and flags and (found["places"][of_the_list][:, there] == inputs.MISSING).all() and np.isnan(found["values"][of_the_list][:, there]).all() and (found["values"][flags][:, there] == 1).all()
+    assert np.isnan(found["fields"][list(evening.UNITS).index("on_margin_list"), mine]).all() and "margin_list" not in names
+    np.testing.assert_array_equal(evening.features_of(found), evening.features_of(found | {"margin_list": ~found["margin_list"]}))
+    assert evening.seen(found, store.sessions[at], wanted).no_margin_list == [exchange] and evening.seen(given, store.sessions[at], wanted).no_margin_list == []
+
+
 def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     store, columns, sources, folder, *_ = made
     at, given, path = day
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
-    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
+    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2}, still_different=[{"symbol": s} for s in (given["symbols"][given["universe"]][0], given["symbols"][~given["universe"]][0])])
+    assert [one["scored"] for one in seen.still_different] == [True, False]
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
-    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), [], [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
+    assert (seen.universe, seen.minutes, seen.unread) == (there.sum(), [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
     for name in ("bp", "loans", "twap_to_close", "loans_net_20"):
         if name in columns.place:
