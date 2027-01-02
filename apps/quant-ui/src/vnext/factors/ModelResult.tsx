@@ -178,10 +178,12 @@ function PriceSteps({ found }: { found: Published["priceSteps"] }): JSX.Element 
   if (!found) return <p><strong>{t("股价调整的更正还没有算，这个结论先不要单独引用。")}</strong></p>;
   if (found.state === "unreadable") return <p><strong>{t("股价调整更正的记录读不了或被改过，上面的结论不能单独引用。")}</strong></p>;
   if (found.correction === null) return <p><strong>{t("股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。")}</strong></p>;
-  const change = Math.abs(found.correction) < 0.005 ? t("不到 0.01") : signed(found.correction); // rounded it would read "0", which is another claim
+  const tiny = Math.abs(found.correction) < 0.005; // rounded it would read "0", which is another claim
   return found.worse ? (
-    <p><strong>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", change, cameTo(found.worse))}</strong></p>
-  ) : <p>{t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", change)}</p>;
+    <p><strong>{tiny ? t("两个数据来源对部分股价调整不一致。按更正算，每年的超额变化不到 0.01 个百分点，但结论会变成较差的“{0}”。上面的结论不能单独引用。", cameTo(found.worse))
+      : t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点，结论会变成较差的“{1}”。上面的结论不能单独引用。", signed(found.correction), cameTo(found.worse))}</strong></p>
+  ) : <p>{tiny ? t("两个数据来源对部分股价调整不一致。按更正算，每年的超额变化不到 0.01 个百分点；结论不会因此变差。")
+    : t("两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 {0} 个百分点；结论不会因此变差。", signed(found.correction))}</p>;
 }
 
 function Judged({ result, question, goal }: { result: Published; question: ResearchQuestion | undefined; goal: number | null }): JSX.Element {

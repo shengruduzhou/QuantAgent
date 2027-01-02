@@ -397,7 +397,8 @@ test.each([
   [{ state: "checked" as const, correction: null, worse: null }, "股价调整的更正现在不能引用：有一个组合在公式不适用的那天持有股票，要先查明原因。"],
   [{ state: "checked" as const, correction: -3, worse: "CANNOT TELL" as const }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 −3 个百分点，结论会变成较差的“无法判定”。上面的结论不能单独引用。"],
   [{ state: "checked" as const, correction: 0.4, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 +0.40 个百分点；结论不会因此变差。"],
-  [{ state: "checked" as const, correction: -0.0001, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额要变 不到 0.01 个百分点；结论不会因此变差。"],
+  [{ state: "checked" as const, correction: -0.0001, worse: null }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额变化不到 0.01 个百分点；结论不会因此变差。"],
+  [{ state: "checked" as const, correction: -0.004, worse: "CANNOT TELL" as const }, "两个数据来源对部分股价调整不一致。按更正算，每年的超额变化不到 0.01 个百分点，但结论会变成较差的“无法判定”。上面的结论不能单独引用。"],
 ])("the correction for the price steps stands beside the verdict: %j", async (priceSteps, said) => {
   open({ status: "effective", result: { ...JUDGED, priceSteps } as ModelResult });
   expect(await screen.findByText(said)).toBeTruthy();

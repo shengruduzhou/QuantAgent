@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -62,6 +63,15 @@ def test_a_stock_listed_since_the_master_was_made_is_asked_for(pages, capsys):
     code, asked, manifest = run("pit_2026-12-26")
     assert (code, asked, manifest["universe"]) == (0, ["301688.SZ", "600000.SH", "600001.SH"], 3)
     assert "not asked for: 301698.SZ" in capsys.readouterr().out                    # listed, no listing day yet
+
+
+def test_the_list_of_stocks_is_found_before_a_credentials_file_names_another_folder(pages, tmp_path, monkeypatch):
+    """The module with the dated lists fixes its folder when it is imported, which in a fresh process was after the credentials."""
+    _, _, run = pages
+    monkeypatch.setenv("QUANTAGENT_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(sys.modules["u0_pit_intervals"], "load_repo_env", lambda: os.environ.update(QUANTAGENT_DATA_ROOT=str(tmp_path / "elsewhere")))
+    monkeypatch.delitem(sys.modules, "u0_extend_panel")                             # as in a fresh process
+    assert run("pit_2026-12-26")[1] == ["301688.SZ", "600000.SH", "600001.SH"]
 
 
 def test_a_finished_folder_is_continued_with_the_other_names_only(pages):
