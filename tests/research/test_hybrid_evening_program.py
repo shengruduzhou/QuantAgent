@@ -1283,6 +1283,34 @@ def test_a_card_that_is_full_while_it_computes_is_a_refusal_for_now(list_of, mon
     assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST"]
 
 
+def test_a_card_that_reports_an_error_while_it_computes_is_a_refusal_for_now(list_of, monkeypatch):
+    """The same inputs are taken again, also when the program was killed after it had been let score: what it left behind counts for nothing."""
+    s, real = list_of, program.evening.Kept.load
+    with monkeypatch.context() as patch:
+        _a_card(patch, "a card")
+        keep_json(s.tmp / "kept/manifest.json", {**program.read_json(s.tmp / "kept/manifest.json"), "device": "cuda", "card": "a card", "driver": program.machine("cuda")["driver"]})
+        keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+        command = lambda *more: program.main([*more, "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cuda"])  # noqa: E731
+        patch.setattr(program.evening.Kept, "load", lambda folder, device: (_ for _ in ()).throw(RuntimeError("cuDNN error: CUDNN_STATUS_INTERNAL_ERROR")))
+        with pytest.raises(SystemExit, match="the card stopped while it computed, nothing was kept") as ended:
+            command("list")
+        assert ended.value.code == 4 and _tries(s) == [("list", "MAY BE SCORED"), ("list", "REFUSED")]
+        patch.setattr(program.evening.Kept, "load", lambda folder, device: (_ for _ in ()).throw(KeyboardInterrupt()))
+        for what in (("list",), ("score", "--out", str(s.tmp / "scored"))):
+            with pytest.raises(KeyboardInterrupt):
+                command(*what)
+        for folder in (s.book / "lists" / f".{s.day}.unfinished", s.tmp / ".scored.unfinished", s.book / ".again.unfinished"):                # as a process leaves them that is killed
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "scores.parquet").write_text("half")
+        for lock in (s.tmp / ".scored.lock", s.book / ".book.lock"):
+            lock.touch()
+        patch.setattr(program.evening.Kept, "load", lambda folder, device: real(folder, "cpu"))
+        patch.setattr(program.evening, "score", lambda kept, day, device, was=program.evening.score: was(kept, day, "cpu"))
+        command("score", "--out", str(s.tmp / "scored"))
+        command("list")
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST"] and [v for _, v in _tries(s)].count("SCORED") == 1
+
+
 @pytest.mark.parametrize("what", ["no name", "shut for this process"])
 def test_an_evening_whose_card_cannot_be_opened_may_be_tried_again(list_of, monkeypatch, what):
     """It is not another machine: the program ends with 4, writes the try down, and the next run makes the list."""
@@ -1301,7 +1329,7 @@ def test_an_evening_whose_card_cannot_be_opened_may_be_tried_again(list_of, monk
 def test_another_machine_than_that_of_the_model_scores_nothing(list_of, monkeypatch, what):
     s, real = list_of, program.machine
     monkeypatch.setattr(program, "machine", lambda device: {**real(device), what: "another"})
-    with pytest.raises(SystemExit, match=f"kept on another machine: .*{what}.*run the three days of rule 1 again") as ended:
+    with pytest.raises(SystemExit, match=f"kept on another machine: .*{what}.*the scores of 2025 and every earlier list are computed again") as ended:
         s.list()
     assert ended.value.code == 8 and _tries(s) == [("list", "REFUSED")]
 

@@ -36,7 +36,7 @@ How inputs, ask, score and list end, for the command that runs the evening:
   2  the command line is wrong
   3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
   4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile,
-     the card could not be opened or is full, or it is not yet 22:00; the same again later
+     the card could not be opened, is full or reported an error before the score was written, the versions of the libraries could not be read, or it is not yet 22:00; the same again later
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
@@ -449,6 +449,10 @@ def same_study(args: argparse.Namespace) -> dict:
     return {"study": str(args.study), "first round": str(args.first), "files": {str(path): digest for path, digest in here.items()}, "inputs of the study": made["inputs"], "code of the study": {name: made["code"][name] for name in runner.FITTED_BY}, "code that has changed since, as told": changed, "versions of the study": made.get("versions")}
 
 
+#: what makes a machine, by the names in the manifest of the kept model
+MACHINE = ("device", "card", "versions", "driver")
+
+
 def machine(device: str) -> dict:
     """What decides about the last bit of a score: the versions, the device, the card and its driver. Without the card's name there is no answer but a refusal for now."""
     told = Path("/proc/driver/nvidia/version")
@@ -541,7 +545,7 @@ REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入
 
 
 def refusal(why: evening.Refused) -> rules.Answer:
-    if isinstance(why, (lists.Void, cards.NoCard, cards.InUse)):
+    if isinstance(why, (lists.Void, cards.NoCard, cards.NoVersions, cards.InUse, cards.Stopped)):
         return rules.Answer((rules.Reason(**why.pair),), (), ())
     zh, en = MEANS[why.code]
     return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
@@ -709,10 +713,11 @@ def the_one(args: argparse.Namespace) -> dict:
 
 
 def same_machine(args: argparse.Namespace, about: Mapping) -> None:
-    """Rule (1): on the registered card and versions the same inputs give the same bits; on others nobody has looked."""
+    """Rule (1) and the fourth supplement, (10): on the card and versions of the kept model the same inputs give the same bits; on others the procedure of the supplement comes first."""
     now_on = this_machine(args)
-    if other := {name: f"{now_on[name]} instead of {about.get(name)}" for name in now_on if now_on[name] != about.get(name)}:
-        raise evening.Refused(f"the model was kept on another machine: {other}. Before anything is scored here, keep the model again and run the three days of rule 1 again (inputs, compare, score --study)")
+    if other := {name: f"{now_on.get(name)} instead of {about.get(name)}" for name in MACHINE if now_on.get(name) != about.get(name)}:
+        raise evening.Refused(f"the model was kept on another machine: {other}. Nothing is scored here until somebody has done what the rules ask for (fourth supplement, (10)): the scores of 2025 and every earlier list are computed "
+                              f"again from the stored inputs, within {100 * MOVED:g}% of the places and {FURTHEST} places, and the model is kept again on this machine")
 
 
 def checked(args: argparse.Namespace, later: bool = False) -> dict:
@@ -735,7 +740,8 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if not found.score:
         raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
     this_machine(args)
-    table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
+    with cards.used(args.device):
+        table, parts = evening.score(evening.Kept.load(args.model, args.device), day, args.device)
     table = table.merge(lists.groups_of(day), how="left", on="symbol")
     table.to_parquet(folder / SCORES, index=False)
     parts.to_parquet(folder / PARTS_OF, index=False)

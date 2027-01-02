@@ -9,7 +9,7 @@ import pytest
 from quantagent.research import hybrid_evening_card as cards
 from quantagent.research.hybrid_evening_tables import Incomplete
 
-GB = 10**9
+GB, V = 10**9, {"versions": {"torch": "2"}}
 
 
 def _buddy(free: int) -> str:
@@ -53,9 +53,9 @@ def test_room_is_made_when_too_few_blocks_are_free_and_twelve_gb_are_left(system
 
 def test_where_the_system_does_not_say_or_gives_no_memory_the_card_is_asked_all_the_same(system, monkeypatch):
     monkeypatch.setattr(cards.np, "ones", lambda n: (_ for _ in ()).throw(MemoryError()))
-    assert cards.named("cuda", lambda device: {"card": "one"}) == {"card": "one"}
+    assert cards.named("cuda", lambda device: {"card": "one", **V}) == {"card": "one", **V}
     system.buddy.unlink()
-    assert cards.blocks() is None and cards.named("cuda", lambda device: {"card": "one"}) == {"card": "one"}
+    assert cards.blocks() is None and cards.named("cuda", lambda device: {"card": "one", **V}) == {"card": "one", **V}
 
 
 def test_the_memory_is_really_written_to_and_given_back(system, monkeypatch):
@@ -68,8 +68,8 @@ def test_the_memory_is_really_written_to_and_given_back(system, monkeypatch):
 
 
 def test_a_card_without_a_name_is_asked_again_after_room_was_made(system):
-    answers = [{"card": None}, {"card": None}, {"card": "a card", "device": "cuda"}]
-    assert cards.named("cuda", lambda device: answers.pop(0)) == {"card": "a card", "device": "cuda"}
+    answers = [{"card": None, **V}, {"card": None, **V}, {"card": "a card", "device": "cuda", **V}]
+    assert cards.named("cuda", lambda device: answers.pop(0)) == {"card": "a card", "device": "cuda", **V}
     assert len(system.taken) == 3 and len(system.slept) == 2
 
 
@@ -78,7 +78,7 @@ def test_after_five_tries_or_two_minutes_it_is_a_refusal_for_now(system, slow, a
     def ask(device):
         system.asked += 1
         system.clock += slow
-        return {"card": None}
+        return {"card": None, **V}
 
     with pytest.raises(cards.NoCard, match=f"could not be opened: it did not give its name, asked {asked} times") as why:
         cards.named("cuda", ask)
@@ -87,7 +87,7 @@ def test_after_five_tries_or_two_minutes_it_is_a_refusal_for_now(system, slow, a
 
 
 def test_the_processor_needs_no_room(system, monkeypatch):
-    assert cards.named("cpu", lambda device: {"card": None}) == {"card": None}
+    assert cards.named("cpu", lambda device: {"card": None, **V}) == {"card": None, **V}
     monkeypatch.setattr(cards, "torch", None)
     cards.opened("cpu")
     assert system.taken == []
@@ -112,3 +112,35 @@ def test_this_process_makes_room_before_it_opens_the_card(system, monkeypatch):
     with pytest.raises(cards.InUse, match="in use by another program, nothing was kept: CUDA out of memory") as why:
         cards.opened("cuda")
     assert why.value.code == 4 and set(why.value.pair) == {"zh", "en"}
+
+
+def _no_package(device):
+    raise cards.PackageNotFoundError("lightgbm")
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(("ask", "what"), [(lambda device: {"card": "a card", "versions": {"torch": "2", "lightgbm": None}}, "lightgbm"), (lambda device: {"card": "a card"}, "any of them"), (_no_package, ".*lightgbm")])
+def test_without_the_versions_of_the_libraries_it_is_a_refusal_for_now(system, device, ask, what):
+    """Point (10) of the fourth supplement."""
+    with pytest.raises(cards.NoVersions, match=f"no version of {what}") as why:
+        cards.named(device, ask)
+    assert why.value.code == 4 and "版本" in why.value.pair["zh"] and "versions" in why.value.pair["en"]
+
+
+def test_any_error_of_opening_the_card_is_a_refusal_for_now(system, monkeypatch):
+    monkeypatch.setattr(cards, "torch", SimpleNamespace(zeros=lambda n, device: (_ for _ in ()).throw(AssertionError("Torch not compiled with CUDA enabled")), cuda=cards.torch.cuda))
+    with pytest.raises(cards.NoCard, match="not compiled with CUDA"):
+        cards.opened("cuda")
+
+
+@pytest.mark.parametrize(("error", "is_it"), [
+    (RuntimeError("CUDA error: unspecified launch failure\nmore"), "Stopped"), (RuntimeError("cuDNN error: CUDNN_STATUS_INTERNAL_ERROR"), "Stopped"),
+    (cards.torch.cuda.OutOfMemoryError("CUDA out of memory."), "InUse"), (RuntimeError("mat1 and mat2 shapes cannot be multiplied"), None), (ValueError("CUDA"), None)])
+def test_an_error_of_the_card_while_it_computes_is_a_refusal_for_now(error, is_it):
+    """An error of the program itself stays one: the same again would give it again."""
+    with pytest.raises((cards.Incomplete, type(error))) as why, cards.used("cuda"):
+        raise error
+    assert type(why.value).__name__ == (is_it or type(error).__name__) and (not is_it or why.value.code == 4 and "\n" not in str(why.value))
+    if is_it == "Stopped":
+        with pytest.raises(type(error)), cards.used("cpu"):
+            raise error
