@@ -600,7 +600,8 @@ class TickFlowSource:
         except Exception as exc:  # noqa: BLE001 - vendor SDK raises many error types
             return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint,
                                 _tickflow_retry_class(exc), now, 0,
-                                error=redact(f"{type(exc).__name__}: {exc}")[:200])
+                                error=redact(f"{type(exc).__name__}: {exc}")[:200],
+                                metadata={"status_code": getattr(exc, "status_code", None)})
         if raw is None or not len(raw):
             return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint, RETRY_EMPTY,
                                 now, 0, error="vendor returned no bars")
