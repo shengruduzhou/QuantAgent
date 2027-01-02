@@ -97,7 +97,7 @@ INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
-CARD_SHUT, CARD_AGAIN = 10 * MINUTE, 12          # when the card could not be opened nothing was computed: the same is asked for once more after that time, so often in one start
+CARD_SHUT = 10 * MINUTE                          # when the card could not be opened, or was full, nothing is written: the same is asked for once more after that time, as long as it can still be ready in time
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
 CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # the closing capture cannot be made up, so after every end that is no plain refusal it is begun again: so often every half hour, then every hour, until then
@@ -1126,22 +1126,25 @@ class Evening:
         place = self.args.work / str(pd.Timestamp(day).date())
         return None if line is None else next((path.parent for path in sorted(place.glob("inputs_*/manifest.json")) if line["metrics"]["inputs"] in read(path)["files"].values()), None)
 
-    def until_the_card_opens(self, step: str, *args: object, **how) -> int:
-        """``run`` for what computes on the card. It ends with 4 before anything is computed when the card cannot be opened; then the very same is asked for again. 4 when the evening ends before that helps."""
-        for left in range(CARD_AGAIN, -1, -1):
+    def time_for(self, *steps: str) -> bool:
+        """Would these steps still end by 09:15, begun again after ten minutes? A rehearsal of an evening that is over has nobody to wait for."""
+        return self.end is not None and self.clock.now() + CARD_SHUT + self.need(*steps) < self.end
+
+    def until_the_card_opens(self, step: str, *args: object, needs: Sequence[str] = (), **how) -> int:
+        """``run`` for what computes on the card. It ends with 4 and nothing is written when the card cannot be opened or is full; then the very same is asked for again, as long as ``needs`` can still end by 09:15. 4 when that did not help."""
+        while True:
             answer, log = None if step == "late" else self.answer_file(step), self.place / "logs" / f"{step}.log"          # `late` has no --say
             if (code := self.run(step, "hybrid_evening.py", *args, answer=answer, **how)) != 4:
                 return code
             why = of_a_program(read(answer)["against"]) if answer and answer.is_file() else [pair(f"程序的原话：{words}", f"In the program's words: {words}") for words in [without_paths(printed(log, 0)[-1])[:300]]]
-            if self.end is not None and self.clock.now() + CARD_SHUT >= self.end:
+            if not self.time_for(*needs):
+                self.notes += [one for one in why if one not in self.notes]
                 return code
-            if left:
-                self.wait(self.clock.now() + CARD_SHUT, "refused for now", step, [pair("10 分钟后用同样的输入再试。", "The same inputs are tried again in 10 minutes."), *why])
-        raise Failed(4, "", step, why)
+            self.wait(self.clock.now() + CARD_SHUT, "refused for now", step, [pair("10 分钟后用同样的输入再试。", "The same inputs are tried again in 10 minutes."), *why])
 
     def compute(self, step: str, inputs: Path, **how) -> int:
         try:
-            return self.until_the_card_opens(step, "list", "--model", self.model, "--inputs", inputs, "--book", self.book, label=step, good=(0, 4, 5, 7), **how)
+            return self.until_the_card_opens(step, "list", "--model", self.model, "--inputs", inputs, "--book", self.book, label=step, good=(0, 4, 5, 7), needs=("list", "again") if step == "list" else (), **how)
         except Failed as no:
             if no.code == 8 and self.void():
                 return no.code
@@ -1239,7 +1242,7 @@ class Evening:
         if (inputs := self.inputs_of(last, line)) is None:
             self.notes.append(pair(f"{last.date()} 名单的输入不在了，晚录入的增减持没有查。", f"The inputs of the list of {last.date()} are gone; the late entries were not looked at."))
             return
-        if self.until_the_card_opens("late", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book, good=(0, 4)):
+        if self.until_the_card_opens("late", "late", "--inputs", inputs, "--more", folder / "more.json", "--book", self.book, good=(0, 4), needs=("late",)):
             raise Over
 
     def rehearsal(self) -> int:

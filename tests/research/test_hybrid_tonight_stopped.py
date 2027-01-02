@@ -99,13 +99,21 @@ def test_a_card_that_cannot_be_opened_just_now(world):
     assert times["list"] == times["again"] == {LIST_DAY: 540.0}
 
 
-@pytest.mark.parametrize("before, state", [(0, "no list"), (1, "listed")])
-def test_a_card_that_stays_shut(world, before, state):
-    """Thirteen times in one start, then somebody has to look; the next start asks again, and at 09:15 the evening has ended."""
+@pytest.mark.parametrize("before, state, last", [(0, "no list", "01-08 08:24"), (1, "listed", "01-08 09:14")])
+def test_a_card_that_stays_shut(world, before, state, last):
+    """Every ten minutes as long as the list and its second computation can still end by 09:15, or the second one alone; then the status names the card."""
     world.plan(list=[*[{}] * before, {"code": 4}])
-    assert world.run() == 4 and world.steps.count("list") == before + 13 and "the card could not be opened just now" in english(world.status)
-    world.clock("2027-01-08T08:50:00+08:00")
-    assert world.run() == 75 and world.status["state"] == state and world.steps.count("list") == before + 16
+    assert world.run() == 75 and world.status["state"] == state and "the card could not be opened just now" in english(world.status)
+    hours = [pd.Timestamp(f"2027-{x}") for x in world.at_hour("list")][before:]
+    assert f"{hours[-1]:%m-%d %H:%M}" == last and len(hours) > 45 and {b - a for a, b in zip(hours, hours[1:])} == {pd.Timedelta(minutes=12)}
+    calls = len(world.steps)
+    assert world.run() == 75 and world.steps[calls:] in (["list"], []) and world.status["state"] == state
+
+
+def test_a_card_that_is_free_again_late_in_the_night(world):
+    """Another program held it for nine hours."""
+    world.plan(list=[*[{"code": 4}] * 45, {}])
+    assert world.run() == 0 and world.status["state"] == "listed" and world.status["why"] == [] and world.at_hour("list")[-1] > "01-08 08:00"
 
 
 def test_late_entries_wait_for_the_card(world):
