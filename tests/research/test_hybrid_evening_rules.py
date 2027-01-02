@@ -29,6 +29,45 @@ def test_a_column_must_be_below_both_limits_to_stop_the_evening(coverage, score)
     assert found.score == score and (score or "columns have a value for too few stocks" in found.against[0].en)
 
 
+def test_bars_that_were_lacking_on_the_sessions_before_are_named():
+    found = _say(absent_before=["600000.SH (2027-01-05)", "600001.SH (2027-01-06)"])
+    assert found.score and not found.marks and "600000.SH (2027-01-05)、600001.SH (2027-01-06)" in found.told[0].zh and "2 daily bars" in found.told[0].en
+
+
+@pytest.mark.parametrize(("each", "flags", "score"), [(50, 1, True), (17, 3, False), (16, 3, True)])
+def test_torn_flags_are_counted_one_by_one_and_together(each, flags, score):
+    """1% of the 5,000 stocks are 50. Whether it is meant for each flag or for all is asked; both are, until there is an answer."""
+    found = _say(torn={f"flag{n}": [f"s{n}-{k}" for k in range(each)] for n in range(flags)})
+    assert found.score == score and (score or "3 flags together" in found.against[0].en)
+    assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
+
+
+def test_share_numbers_that_still_differ_are_told_with_the_first_five():
+    found = _say(still_different=[f"60000{n}.SH" for n in range(7)])
+    assert found.score and not found.marks and "7 只" in found.told[0].zh and "600004.SH 等。" in found.told[0].zh and "600005" not in found.told[0].zh + found.told[0].en and "7 stocks" in found.told[0].en
+    assert "等" not in _say(still_different=["600000.SH"]).told[0].zh
+
+
+@pytest.mark.parametrize(("limit", "far"), [(None, 0), (0.01, 1), (0.5, 0)])
+def test_a_disputed_size_is_told_until_there_is_a_limit(monkeypatch, limit, far):
+    monkeypatch.setattr(rules, "SIZES_MAY_DIFFER", limit)
+    found = _say(size_disputed=[["600000.SH", "2027-01-05", 1.0123, 1.0119], ["600001.SH", "2027-01-06", 1.25, 1.0]])
+    assert len(found.against) == far == (not found.score) and len(found.told) == 1 and f"{2 - far} 处，照用供应商的" in found.told[0].zh and "600000.SH (2027-01-05: 1.0123 / 1.0119)" in found.told[0].en
+    assert not far or "相差超过上限 1.00%：600001.SH" in found.against[0].zh
+
+
+def test_there_is_no_limit_for_a_disputed_size_yet():
+    assert rules.SIZES_MAY_DIFFER is None
+
+
+def test_an_unresolved_stock_counts_once():
+    """Two ex-days of one stock are one of "such stocks"."""
+    rows = [f"s{n} (2027-01-0{k})" for n in range(50) for k in (5, 6)]
+    found = _say(ex_days={"unresolved": rows})
+    assert found.score and "1.00%" in found.told[0].en and "100 ex-days" in found.told[0].en
+    assert not _say(ex_days={"unresolved": [*rows, "another (2027-01-05)"]}).score
+
+
 def test_a_column_that_nobody_has_measured_is_an_error():
     with pytest.raises(ValueError, match="usual coverage of .*new"):
         _say(coverage={"new": 1.0})

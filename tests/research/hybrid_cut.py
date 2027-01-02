@@ -80,8 +80,8 @@ def at(moment: pd.Timestamp) -> str:
 
 
 def ex_days(path: Path, rows: list[tuple] = ()) -> dict:
-    """The table of ex-days without a step of the vendor, rows of (stock, day, what was done), and its entry among the later tables but for the time."""
-    frame = pd.DataFrame(rows, columns=["symbol", "ex_date", "treated"]).astype({"ex_date": "datetime64[ns]"}).reindex(columns=list(EX_COLUMNS))
+    """The table of ex-days without a step of the vendor, rows of (stock, day, what was done, and for a stand-in its size), and its entry among the later tables but for the time."""
+    frame = pd.DataFrame([(*row, np.nan)[:4] for row in rows], columns=["symbol", "ex_date", "treated", "step_exchange"]).astype({"ex_date": "datetime64[ns]", "step_exchange": float}).reindex(columns=list(EX_COLUMNS))
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(path, index=False)
     return {"files": [{"path": str(path), "sha256": hash_file(path)}]}

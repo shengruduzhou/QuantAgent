@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -54,7 +55,7 @@ def day(made, tmp_path_factory):
     at = store.windows[2019].test[0] + 60
     path = world.values(store, at, tmp_path_factory.mktemp("day") / "library.parquet")
     given = evening.day_of(world.fields(store, at), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(made[3] / "kept", "cpu").wanted)
-    return at, given, path
+    return at, given | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}, path
 
 
 # -- keep --------------------------------------------------------------------------------------------------
@@ -163,7 +164,7 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
         t = world.tables(store, at)
         for name in some:
             t.values[inputs.COMPANY][name][there, -1] = np.nan
-        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
+        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted) | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
 
     torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
     assert torn["torn"][names.index(flag["name"])].sum() == 3 == torn["torn"].sum() and not whole["torn"].any()
@@ -191,10 +192,21 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     gone = int(np.flatnonzero(known.universe[:, -2] & known.universe[:, -1])[0])
     known.values["close"][gone, -1], known.universe[gone, -1], known.values["twap"][:, -3] = np.nan, False, np.nan
     other = evening.about_the_evening(known, evening.evening_store(known, None), wanted, "cpu")
-    assert other["absent"].sum() == 1 and other["absent"][gone] and other["minutes"].tolist() == [True, True, False, True, True]
-    assert evening.seen({**given, **other, "symbols": given["symbols"]}, store.sessions[at], wanted).absent == [given["symbols"][gone]]
+    assert other["minutes"].tolist() == [True, True, False, True, True]
     values = evening.formula_values(store.engine(at, at, 1, "cpu", evening.leaves(TEXTS)), TEXTS)[:, :, 0]
     np.testing.assert_array_equal(values, given["formula_values"])
+
+
+@pytest.mark.parametrize(("of", "without", "there"), [("SH", 1, True), ("SH", 2, False), ("SZ", 1, True), ("SZ", 2, False)])
+def test_a_session_has_minute_bars_when_98_of_100_traded_stocks_have_them_in_each_exchange(of, without, there):
+    """Point (4) of the second supplement; a stock that did not trade is not asked. 60 stocks of each exchange: one without is 98.3%."""
+    symbols = pd.Index([f"{600000 + n}.SH" for n in range(60)] + [f"{n:06d}.SZ" for n in range(60)])
+    amount, twap = np.ones((120, 9)), np.ones((120, 9))
+    mine = np.flatnonzero(symbols.str.endswith(of))
+    amount[mine[5:9], -2], twap[mine[5:9], -2] = 0, np.nan                        # halted: 55 of 56 and 54 of 56
+    twap[mine[:without], -2] = np.nan
+    known = SimpleNamespace(symbols=symbols, values={"amount": amount, "twap": twap})
+    assert evening.minutes_there(known).tolist() == [True, True, True, there, True]
 
 
 def test_late_entries_are_counted_in_the_columns_that_rest_on_them(made, day):
@@ -235,12 +247,25 @@ def raw(tmp_path_factory):
 
 
 def _raw(folder):
-    return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", json.loads(CONFIG.read_text()))
+    return evening.Raw(folder, folder / "flows", folder / "calendar.parquet", {"decision": None})
 
 
-def test_the_owner_has_not_decided_and_a_later_day_is_refused(raw):
-    said = json.loads(CONFIG.read_text())
-    assert [said[name] for name in ("decision", "up_to", "decided_by", "decided_on")] == [None] * 4
+def test_the_file_of_the_owners_decision_holds_none_or_a_whole_one():
+    """Empty it refuses every day after the study. A decision in it has all four parts and ends; what it allows stands beside it in either case."""
+    said = json.loads(CONFIG.read_text(encoding="utf-8"))
+    parts = [said[name] for name in ("decision", "up_to", "decided_by", "decided_on")]
+    assert said["limits"] == ["only to compute the inputs of the day", "never whether a stock rose or fell afterwards", "never to change or to choose a model", "every reading leaves a record beside its output"]
+    if said["decision"] is None:
+        assert parts == [None] * 4
+    else:
+        evening.may_read(pd.Timestamp(said["up_to"]), said)
+        assert pd.Timestamp(said["decided_on"]) <= pd.Timestamp(said["up_to"])
+        with pytest.raises(evening.Refused, match="last day of the owner's decision"):
+            evening.may_read(pd.Timestamp(said["up_to"]) + pd.Timedelta(days=1), said)
+
+
+def test_as_long_as_the_owner_has_not_decided_a_later_day_is_refused(raw):
+    said = {"decision": None}
     evening.may_read(pd.Timestamp("2025-08-29"), said)
     for day in ("2025-09-01", "2026-05-19", "2027-01-04"):
         with pytest.raises(evening.Refused, match="has not decided"):

@@ -1,7 +1,13 @@
 {
- "what": "May the hybrid be given inputs of a day after 2025-08-29? Those days lie in the windows of configs/quarantined_windows.json. While the decision is empty, src/quantagent/research/hybrid_evening.py refuses every one of them. Only the owner decides. A decision is the word \"yes\" with a name in decided_by and the days decided_on and up_to, written as 2026-12-31; anything else counts as none.",
- "decision": null,
- "up_to": null,
- "decided_by": null,
- "decided_on": null
+ "what": "May the hybrid be given inputs of a day after 2025-08-29? Those days lie in the windows of configs/quarantined_windows.json, which this file does not change. Only the owner decides, and the one who has the owner's own answer writes it here. A decision is the word \"yes\" with a name in decided_by and the days decided_on and up_to, written as 2026-12-31; anything else counts as none, and src/quantagent/research/hybrid_evening.py then refuses every such day, as it refuses every day after up_to. What a decision allows, and nothing beyond it, stands in limits.",
+ "decision": "yes",
+ "up_to": "2027-12-31",
+ "decided_by": "项目所有者",
+ "decided_on": "2027-01-02",
+ "limits": [
+  "only to compute the inputs of the day",
+  "never whether a stock rose or fell afterwards",
+  "never to change or to choose a model",
+  "every reading leaves a record beside its output"
+ ]
 }

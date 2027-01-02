@@ -24,12 +24,19 @@ from quantagent.research.alpha_steps import LAST_DAY
 END = pd.Timestamp(LAST_DAY)
 
 
+#: the first point of the third supplement to rule 3 of ALPHA_C37 section 12
+DIVIDENDS = "当晚的分红送转表到次日 09:15 仍没有取全的，不打分"
+
+
 class Refused(Exception):
-    """Something that nobody has agreed to yet, or that is not there."""
+    """Something that nobody has agreed to yet, or that is not there. ``code``: with what the program ends (``scripts/hybrid_evening.py``); 8 unless a class below says otherwise, somebody has to change something. ``written``: the ledger of
+    the lists has a line about it already."""
+    code, written = 8, False
 
 
 class Incomplete(Refused):
     """The tables do not reach the day: it may be asked for again when they do."""
+    code = 4
 
 
 def _a_day(x: object) -> pd.Timestamp | None:
@@ -95,20 +102,36 @@ EVENING, CLOSE, MARGIN = pd.Timedelta(hours=22), pd.Timedelta(hours=15, minutes=
 EVENT_SESSIONS = 60                             # the second supplement, point (2): the sessions in which the missing days of the event tables are counted, the evening's own among them
 #: rule (7): one row per stock and ex-day after the end of the study for which the vendor had shown no step that evening. It replaces the one of the evening before
 EX_DAYS = "ex_days"
+#: no stock of the three exchanges was listed earlier; the master has 1970-01-01 for a stock that had not been listed when it was made
+MARKET_OPENS = pd.Timestamp("1990-12-19")
+#: rule (6) of the supplement, here for every session after the study that stands in the tables: the share of the stocks that should have a bar and may have none. The evening's own session is judged by rule 3 as well
+MAY_LACK = 0.01
+#: the exchanges that had a row on every one of the study's 1,616 days (second supplement, point (1)): without one the session was not published, and must be named as missing
+ALWAYS = {"unusual": ("SH", "SZ"), "block_trades": ("SZ",), "institutions": ("SZ",)}
+#: after more than a quarter these tables have a later row: every listed company reports in it
+A_QUARTER, REPORTED = pd.Timedelta(days=92), ("shares", "dividends", "reports", "readings", "holder_counts")
 EX_COLUMNS = ("symbol", "ex_date", "treated", "close_before", "reference_price", "step_exchange", "step_terms", "cash_per_share", "new_shares_per_share", "reason", "first_seen", "retrieved_at")
 UNRESOLVED, KNOWN = "unresolved", "known since"
-TREATED = ("stand-in", "stand-in after the fifth session", UNRESOLVED, KNOWN)
+STANDS = ("stand-in", "stand-in after the fifth session")
+TREATED = (*STANDS, UNRESOLVED, KNOWN)
 
 
 @dataclass(frozen=True)
 class Later:
     """What goes on with one table: its files with their sha256, and the time in China up to which the source has been read completely: that at which the last complete fetch began, or an earlier one if
     it asked for earlier days only. For a table that is read whole once a month, that of the whole reading. ``missing``: of an event table the sessions that its source had not published, or not wholly.
-    ``checked``: of the margin numbers when the last seventy days were last held against a new reading."""
+    ``checked``: of the margin numbers when the last seventy days were last held against a new reading. ``different``: of the share capital the stocks whose number in the evening's closing list is
+    still another one, with both pairs of numbers, the table's first: all shares, and those listed. ``disputed``: of the adjustment factors the ex-days on which the vendor's step and the exchange's have not the same size: stock, day, the vendor's and the exchange's."""
     files: Mapping[Path, str]
     up_to: pd.Timestamp
     missing: tuple[pd.Timestamp, ...] = ()
     checked: pd.Timestamp | None = None
+    different: tuple[tuple[str, tuple[float, float], tuple[float, float]], ...] = ()
+    disputed: tuple[tuple[str, pd.Timestamp, float, float], ...] = ()
+
+
+#: what may stand beside a table and need not: without it there is nothing to say
+MAY_STAND = {"shares": "still different", "adjust_factors": "size disputed"}
 
 
 def _own_keys(name: str) -> set[str]:
@@ -119,6 +142,29 @@ def _some_days(x: object) -> tuple[pd.Timestamp, ...] | None:
     """Calendar days in their order, none of them twice."""
     days = [_a_day(one) for one in x] if isinstance(x, list) else [None]
     return tuple(days) if None not in days and days == sorted(set(days)) else None
+
+
+def _some_stocks(x: object) -> tuple[str, ...] | None:
+    """Codes of stocks, none of them twice."""
+    return tuple(x) if isinstance(x, list) and all(isinstance(s, str) and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s) for s in x) and len(set(x)) == len(x) else None
+
+
+def _some_numbers(x: object) -> tuple[tuple[str, tuple[float, float], tuple[float, float]], ...] | None:
+    """Stocks in their order, each once, with two pairs of numbers of shares: the table's and the closing list's, all of them and those listed."""
+    if not isinstance(x, list) or not all(isinstance(one, Mapping) and set(one) == {"symbol", "total", "listed"} for one in x):
+        return None
+    pairs = all(isinstance(one[which], list) and len(one[which]) == 2 and all(type(n) in (int, float) and 0 < n < float("inf") for n in one[which]) for one in x for which in ("total", "listed"))
+    names = [one["symbol"] for one in x]
+    return tuple((one["symbol"], tuple(map(float, one["total"])), tuple(map(float, one["listed"]))) for one in x) if pairs and _some_stocks(names) is not None and names == sorted(names) else None
+
+
+def _some_sizes(x: object) -> tuple[tuple[str, pd.Timestamp, float, float], ...] | None:
+    """Ex-days with two sizes of their step, each stock and day once."""
+    if not isinstance(x, list) or not all(isinstance(one, Mapping) and set(one) == {"symbol", "ex_date", "vendor", "exchange"} for one in x):
+        return None
+    sizes = all(type(one[who]) in (int, float) and 0 < one[who] < float("inf") for one in x for who in ("vendor", "exchange"))
+    rows = [(one["symbol"], _a_day(one["ex_date"]), one["vendor"], one["exchange"]) for one in x]
+    return tuple((s, d, float(a), float(b)) for s, d, a, b in rows) if sizes and all(_some_stocks([s]) and d is not None for s, d, *_ in rows) and len({row[:2] for row in rows}) == len(rows) else None
 
 
 def a_time(x: object) -> pd.Timestamp | None:
@@ -136,11 +182,13 @@ def read_more(said: Mapping) -> dict[str, Later]:
         one = said[name] if isinstance(said[name], Mapping) else {}
         listed, up_to = one.get("files"), a_time(one.get("fetched up to"))
         missing, checked = _some_days(one.get("missing sessions", [])), a_time(one.get("checked whole"))
-        if missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) != _own_keys(name):
+        different, disputed = _some_numbers(one.get("still different", [])), _some_sizes(one.get("size disputed", []))
+        if different is None or disputed is None or missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) - {MAY_STAND.get(name)} != _own_keys(name):
             own = {"missing sessions": ', "missing sessions": ["2027-01-05"]', "checked whole": ', "checked whole": "2027-01-02T10:20:00+08:00"'}
-            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}')
+            may = {"shares": ' and perhaps "still different": [{"symbol": "600001.SH", "total": [1000000, 1100000], "listed": [900000, 900000]}]', "adjust_factors": ' and perhaps "size disputed": [{"symbol": "600001.SH", "ex_date": "2027-01-05", "vendor": 1.0123, "exchange": 1.0119}]'}
+            wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
-        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked)
+        out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
     if wrong:
@@ -234,9 +282,26 @@ class Raw:
     def listed(self) -> pd.Series:
         """Listing days by stock, each of them the day on which it is known."""
         known = pd.read_parquet(self.path("master"), columns=["symbol", "listing_date"])
-        known = known[known["listing_date"] <= self.end] if self.rest("master") else known
+        known = known[known["listing_date"].between(MARKET_OPENS, self.end)] if self.rest("master") else known         # the day of a stock that was listed later stands in the later rows
         master = _joined([known, *(pd.read_parquet(p, columns=["symbol", "listing_date"]) for p in self.rest("master"))]).drop_duplicates("symbol")
         return pd.to_datetime(master.set_index("symbol")["listing_date"])
+
+    @cached_property
+    def pool(self) -> pd.DataFrame:
+        """symbol, listing_date and delisting_date of every stock that the panel has or should have."""
+        whole = pd.concat([pd.read_parquet(p, columns=["symbol", "listing_date", "delisting_date"]) for p in (self.path("master"), *self.rest("master"))], ignore_index=True)
+        whole = whole.drop_duplicates("symbol", keep="last")                      # a stock that was delisted after the end comes once more, and that row counts
+        return whole[whole["symbol"].str.fullmatch(fields.A_SHARE) & (whole["listing_date"] >= MARKET_OPENS)].set_index("symbol").sort_index()
+
+    def lacking(self, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.Series]:
+        """Sessions x stocks: who is listed, not delisted, and has no row in the panel, whatever other sessions have; and how many should have one. A stock that is halted has a row, which says so."""
+        pool, days = self.pool, sessions.to_numpy()[:, None]
+        should = (pool["listing_date"].to_numpy()[None] <= days) & ~(pool["delisting_date"].to_numpy()[None] <= days)
+        rows = self.panel(str(sessions[0].date()), sessions[-1], ["symbol", "trade_date"])
+        there = np.zeros(should.shape, dtype=bool)
+        row, column = sessions.get_indexer(rows["trade_date"]), pool.index.get_indexer(rows["symbol"])
+        there[row[(row >= 0) & (column >= 0)], column[(row >= 0) & (column >= 0)]] = True
+        return pd.DataFrame(should & ~there, index=sessions, columns=pool.index), pd.Series(should.sum(1), index=sessions)
 
     @cached_property
     def sessions(self) -> pd.DatetimeIndex:
@@ -271,16 +336,25 @@ class Raw:
             return {}
         return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} | {name: one.checked.normalize() for name, one in self.more.items() if one.checked is not None}
 
+    def still_different(self, day: pd.Timestamp) -> list[str]:
+        """The stocks whose number of shares in the monthly table is not that of the evening's closing list."""
+        return [s for s, *_ in self.more["shares"].different] if day > self.end and "shares" in self.more else []
+
+    def size_disputed(self, day: pd.Timestamp) -> list[list]:
+        """The ex-days up to ``day`` on which the vendor and the exchange name two sizes: stock, day, the vendor's, the exchange's. The vendor's stands in the tables."""
+        return [[s, str(d.date()), a, b] for s, d, a, b in sorted(self.more["adjust_factors"].disputed, key=lambda x: (x[1], x[0])) if d <= day] if day > self.end and "adjust_factors" in self.more else []
+
     def missing_days(self, day: pd.Timestamp) -> list[tuple[str, pd.Timestamp]]:
         """Each event table with each of the last ``EVENT_SESSIONS`` sessions, ``day`` the last, of which it says nothing."""
         last = self.sessions[self.sessions <= day][-EVENT_SESSIONS:]
         return [(name, session) for name, where in self.without_answer(last).items() for session in last[where]] if day > self.end else []
 
     def ex_days(self, day: pd.Timestamp) -> dict[str, list[str]]:
-        """Rule (7): the stocks with an ex-day by ``day`` for which the vendor still shows no step, each with that day, by what was done with them."""
+        """Rule (7): the stocks with an ex-day by ``day`` that is not simply the vendor's and not settled since, each with that day, by what was done with them."""
         if day <= self.end:
             return {}
         rows = pd.read_parquet(self.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated"]).query("ex_date <= @day and treated != @KNOWN").sort_values(["ex_date", "symbol"])
+        rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)]                 # a Beijing stock is never scored
         return {how: [f"{symbol} ({ex.date()})" for symbol, ex in zip(one["symbol"], one["ex_date"])] for how, one in rows.groupby("treated")}
 
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
@@ -314,11 +388,19 @@ def _faults(raw: Raw, name: str, path: Path, digest: str) -> list[str]:
     return wrong
 
 
+#: in front of the rows that go on with a table, of which there may be none: the keys have their types all the same, or nothing can be joined to them
+NO_ROWS = pd.DataFrame({"symbol": pd.Series(dtype=object), "trade_date": pd.Series(dtype="datetime64[ns]")})
+
+
 def _twice(raw: Raw, name: str) -> list[str]:
     """Two rows with one name, among the files that go on or with the registered one."""
     table = TABLES[name]
     keys = pd.concat([pd.read_parquet(p, columns=list(table.keys)) for p in raw.rest(name)], ignore_index=True)
     out = [f"{name}: two rows of {n} names in the files that go on"] if (n := int(keys.duplicated().sum())) and name != "dividends" else []
+    if name == "dividends":                      # a stock may pay twice on a day; the same row twice is a mistake
+        rows = pd.concat([pd.read_parquet(p) for p in raw.rest(name)], ignore_index=True)
+        if n := int(rows[[c for c in rows if c not in ("retrieved_at", "source_endpoint")]].duplicated().sum()):
+            out.append(f"{name}: {n} rows stand twice")
     if table.when == EVENT and "trade_date" not in table.keys and name != "master":                        # a name could come again only where it says nothing about the time
         old = pd.read_parquet(raw.path(name), columns=[*table.keys, EVENT])
         old = old.loc[moments(old[EVENT]) <= raw.until(raw.end), list(table.keys)]
@@ -327,15 +409,94 @@ def _twice(raw: Raw, name: str) -> list[str]:
     return out
 
 
-def _seam(raw: Raw) -> list[str]:
-    """The adjustment factor of the panel that goes on must be on the base of the registered one: a step between the two needs a reason in its own row, as everywhere else in the panel."""
-    columns, n = ["symbol", "trade_date", "adjust_factor", "ca_basis"], 40
+def _before(rows: pd.DataFrame, level: str) -> pd.Series:
+    """The factor in the stock's row before; missing for its first. ``rows``: by stock and day."""
+    return rows.groupby("symbol")[level].shift()
+
+
+def steps(raw: Raw, day: pd.Timestamp) -> pd.DataFrame:
+    """Every step of the panel's factor after the study up to ``day``, the seam among them: symbol, trade_date, step, ca_basis. The row before the first later one may lie as far back as ``n`` days."""
+    columns, n = ["symbol", "trade_date", "adjust_factor", "ca_basis"], 400
     old = pd.read_parquet(raw.path("panel"), columns=columns, filters=[("trade_date", "<=", raw.end), ("trade_date", ">", raw.end - pd.Timedelta(days=n))]).sort_values("trade_date").drop_duplicates("symbol", keep="last")
-    new = pd.concat([pd.read_parquet(p, columns=columns) for p in raw.rest("panel")]).sort_values("trade_date").drop_duplicates("symbol")
-    both = old.merge(new, on="symbol", suffixes=("", "_new"))
-    both = both[both["trade_date_new"] <= raw.end + pd.Timedelta(days=n)]
-    moved = ~np.isclose(both["adjust_factor"], both["adjust_factor_new"], rtol=1e-9, atol=0) & both["ca_basis_new"].fillna("").eq("")
-    return [f"panel: the adjustment factor of {int(moved.sum())} stocks moves without a reason where the files meet, {both.loc[moved, 'symbol'].head(3).tolist()}"] if moved.any() else []
+    rows = pd.concat([old, *raw.later("panel", day, columns)], ignore_index=True)
+    rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)].sort_values(["symbol", "trade_date"], ignore_index=True)
+    rows = rows.assign(step=(rows["adjust_factor"] / _before(rows, "adjust_factor")).fillna(1.0))               # a stock's first row is no step
+    return rows[(rows["trade_date"] > raw.end) & ~np.isclose(rows["step"], 1, rtol=1e-9, atol=0)].reset_index(drop=True)
+
+
+def _first_row(raw: Raw, when: pd.DataFrame, by: str, day: pd.Timestamp) -> pd.Series:
+    """For each stock and day of ``when`` the stock's first row in the later panel on or after it, where a step of that day shows; NaT without one."""
+    rows = pd.concat([NO_ROWS, *raw.later("panel", day, ["symbol", "trade_date"])], ignore_index=True).sort_values("trade_date")
+    asked = when[["symbol", by]].reset_index().sort_values(by)
+    return pd.merge_asof(asked, rows.assign(row=rows["trade_date"]), left_on=by, right_on="trade_date", by="symbol", direction="forward").set_index("index")["row"].reindex(when.index)
+
+
+def _factors(raw: Raw, day: pd.Timestamp) -> list[str]:
+    """The adjustment goes on from the registered one. Each step of the panel has a reason in its own row, as everywhere else in it; and the table of factors, from which the library is made, has the same steps and no others.
+    Before a stock's first row in that table its factor is 1, as the builder of the library takes it: 689009.SH has no page at the vendor, and its first row of all is the step of 2025-10-31."""
+    mine, out = steps(raw, day), []
+    if (bare := mine["ca_basis"].fillna("").eq("")).any():
+        out.append(f"panel: the adjustment factor of {mine.loc[bare, 'symbol'].nunique()} stocks moves without a reason, {[f'{s} ({d.date()})' for s, d in mine.loc[bare, ['symbol', 'trade_date']].head(3).itertuples(index=False)]}")
+    columns = ["symbol", "effective_date", "hfq_factor"]
+    old = pd.read_parquet(raw.path("adjust_factors"), columns=[*columns, EVENT])
+    old = old.loc[moments(old[EVENT]) <= raw.until(raw.end), columns].sort_values("effective_date").drop_duplicates("symbol", keep="last")
+    rows = pd.concat([old, *raw.later("adjust_factors", day, columns)], ignore_index=True)
+    rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)].sort_values(["symbol", "effective_date"], ignore_index=True)
+    theirs = rows.assign(step=rows["hfq_factor"] / _before(rows, "hfq_factor").fillna(1.0))[lambda x: (x["effective_date"] > raw.end) & ~np.isclose(x["step"], 1, rtol=1e-9, atol=0)]
+    theirs = theirs.assign(trade_date=_first_row(raw, theirs, "effective_date", day)).dropna(subset="trade_date").groupby(["symbol", "trade_date"], as_index=False)["step"].prod()
+    both = mine.merge(theirs, on=["symbol", "trade_date"], how="outer", suffixes=("", "_factors")).fillna({"step": 1.0, "step_factors": 1.0})
+    if (other := ~np.isclose(both["step"], both["step_factors"], rtol=1e-6, atol=0)).any():
+        out.append(f"adjust_factors: {int(other.sum())} steps are not those of the panel, {[f'{s} ({d.date()})' for s, d in both.loc[other, ['symbol', 'trade_date']].head(3).itertuples(index=False)]}")
+    return out
+
+
+def _unsettled(raw: Raw, day: pd.Timestamp) -> list[str]:
+    """Rule (7) against the panel in hand: a stock that is not settled cannot be bought on ``day``, and a stand-in stands in the panel with the size that the table of ex-days names."""
+    table = pd.read_parquet(raw.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated", "step_exchange"])
+    table, out = table[(table["ex_date"] <= day) & table["symbol"].str.fullmatch(fields.A_SHARE)], []
+    states = pd.concat(raw.later("panel", day, ["symbol", "trade_date", "buy_excluded"]), ignore_index=True)
+    free = states.loc[(states["trade_date"] == day) & ~states["buy_excluded"].fillna(False).astype(bool), "symbol"]
+    if who := sorted(set(table.loc[table["treated"] == UNRESOLVED, "symbol"]) & set(free)):
+        out.append(f"{EX_DAYS}: the panel lets {len(who)} stocks be bought whose ex-day is not settled, {who[:3]}")
+    stands = table[table["treated"].isin(STANDS)]
+    stands = stands.assign(trade_date=_first_row(raw, stands, "ex_date", day)).dropna(subset="trade_date").merge(steps(raw, day)[["symbol", "trade_date", "step"]], how="left", on=["symbol", "trade_date"])
+    if (other := ~np.isclose(stands["step"], stands["step_exchange"].astype(float), rtol=1e-6, atol=0)).any():
+        out.append(f"{EX_DAYS}: {int(other.sum())} stand-ins are not in the panel with their size, {[f'{s} ({d.date()})' for s, d in stands.loc[other, ['symbol', 'ex_date']].head(3).itertuples(index=False)]}")
+    return out
+
+
+def _holes(raw: Raw, day: pd.Timestamp) -> list[str]:
+    """Sessions after the study on which too many stocks lack what they should have: a row in the panel; a raw bar where the panel has a trade; the turnover of a trade whose bar has none. And event tables
+    without a row of an exchange that always has some, on a session that is not named as missing."""
+    wanted, out = raw.sessions[(raw.sessions > raw.end) & (raw.sessions <= day)], []
+
+    def told(name: str, lost: pd.Series, of: pd.Series, what: str) -> None:
+        share = (lost / of.clip(lower=1)).fillna(0)
+        if len(bad := share[share > MAY_LACK]):
+            out.append(f"{name}: {len(bad)} sessions on which more than {100 * MAY_LACK:g}% of the stocks {what}, the worst {bad.idxmax().date()} with {100 * bad.max():.1f}%")
+
+    lost, should = raw.lacking(wanted)
+    told("panel", lost.sum(axis=1), should, "that should have a row have none")
+    traded = pd.concat(raw.later("panel", day, ["symbol", "trade_date", "volume"]), ignore_index=True).query("volume > 0")
+    traded = traded[traded["symbol"].str.fullmatch(fields.A_SHARE)]
+    bars = pd.concat(raw.later("bars", day, ["symbol", "trade_date", "amount"]), ignore_index=True)
+    both = traded.merge(bars, how="left", on=["symbol", "trade_date"], indicator="bar")
+    number = both.groupby("trade_date").size()
+    told("bars", both["bar"].eq("left_only").groupby(both["trade_date"]).sum(), number, "that traded have no raw bar")
+    bare = both[both["bar"].eq("both") & both["amount"].isna()]
+    measured = pd.concat([NO_ROWS, *raw.later("measured_turnover", day, ["symbol", "trade_date"])], ignore_index=True)
+    bare = bare.drop(columns="bar").merge(measured, how="left", on=["symbol", "trade_date"], indicator="turnover")
+    told("measured_turnover", bare["turnover"].eq("left_only").groupby(bare["trade_date"]).sum().reindex(number.index, fill_value=0), number, "that traded have no turnover in either table")
+    recent = raw.sessions[raw.sessions <= day][-EVENT_SESSIONS:]
+    for name, exchanges in ALWAYS.items():
+        answered = recent[(recent > raw.end) & (recent <= raw.answers_for(name)) & ~recent.isin(raw.more[name].missing)]
+        rows = pd.concat([NO_ROWS, *raw.later(name, day, ["symbol", "trade_date"])], ignore_index=True)
+        for exchange in exchanges:
+            if len(empty := answered.difference(pd.DatetimeIndex(rows.loc[rows["symbol"].str.endswith(f".{exchange}"), "trade_date"]))):
+                out.append(f"{name}: no row of {exchange} on {len(empty)} sessions that are not named as missing, the last of them {empty[-1].date()}")
+    if day > raw.end + A_QUARTER and (silent := [name for name in REPORTED if not raw.rest(name)]):
+        out.append(f"{', '.join(silent)}: not one row in more than {A_QUARTER.days} days since the end of the registered files")
+    return out
 
 
 def _ex_days_faults(raw: Raw) -> list[str]:
@@ -351,6 +512,12 @@ def _ex_days_faults(raw: Raw) -> list[str]:
     wrong = [what for what, some in ((f"treated otherwise than {', '.join(TREATED)}", ~rows["treated"].isin(TREATED)), ("without a stock or a day, or named twice", rows[["symbol", "ex_date"]].isna().any(axis=1) | rows.duplicated(["symbol", "ex_date"])),
                                      ("from before the end of the registered files", pd.to_datetime(rows["ex_date"]) <= raw.end)) if some.any()]
     return [f"{EX_DAYS} ({path}): rows {', '.join(wrong)}"] if wrong else []
+
+
+def not_from_the_future(more: Mapping[str, Later], now: pd.Timestamp) -> None:
+    """``now``: in China, without a zone. A source cannot have been read later than it is: the clock or the note is wrong, and every rule on hours goes by them."""
+    if late := sorted(name for name, one in more.items() if max(one.up_to, one.checked or one.up_to, *(d for d in one.missing)) > now):
+        raise Refused(f"it is {now:%Y-%m-%d %H:%M} in China, and these tables say that they were read later: {', '.join(late)}")
 
 
 def check(raw: Raw, day: pd.Timestamp) -> None:
@@ -378,12 +545,12 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
             there = pd.concat([pd.read_parquet(p, columns=["trade_date"])["trade_date"] for p in paths]).unique() if paths else []
             if len(lost := wanted.difference(pd.DatetimeIndex(there))):
                 wrong.append(f"{name}: no row of {len(lost)} sessions, the last of them {lost[-1].date()}")
-            elif name == "panel":
-                wrong += _seam(raw)
             if raw.answers_for(name) < day:
                 wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, before the prices of the day were complete")
         elif not table.late and table.read != "monthly" and raw.answers_for(name) < day:
-            wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening")
+            wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening" + (f" (the rules, third supplement, (1): {DIVIDENDS})" if name == "dividends" else ""))
+    if not wrong:                                # what follows reads them together, and each of them must be sound for that
+        wrong = [*_holes(raw, day), *_factors(raw, day), *_unsettled(raw, day)]
     if wrong:
         raise Incomplete(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
 
@@ -393,4 +560,4 @@ def hashes(raw: Raw, names: Sequence[str], day: pd.Timestamp) -> dict[str, str]:
     return {f"later {name}, {path}": hash_file(path) for name in names for path in raw.rest(name)} if day > raw.end else {}
 
 
-__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Incomplete", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "read_more"]
+__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Incomplete", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "not_from_the_future", "read_more", "steps"]

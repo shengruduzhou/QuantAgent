@@ -56,6 +56,7 @@ class Reading:
     why: str = ""
     gone: tuple[str, ...] = ()
     lost: pd.DataFrame = field(default_factory=nothing_lost)
+    twice: tuple[str, ...] = ()                                                   # rows that the source shows twice, every number the same; they count once
     whole: bool = True                                                            # False: some of what was asked for was not read at all
 
 

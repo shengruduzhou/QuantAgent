@@ -199,7 +199,7 @@ class Folder:
         """What is said of a reading. An incomplete one counts as none: the table keeps its older time."""
         if reading.why:
             self.incomplete[name] = reading.why
-        return {"complete": not reading.why, **({"why not": reading.why} if reading.why else {}), **({"the source no longer has": list(reading.gone)} if reading.gone else {})}
+        return {"complete": not reading.why, **({"why not": reading.why} if reading.why else {}), **({"the source no longer has": list(reading.gone)} if reading.gone else {}), **({"the same row twice": list(reading.twice)} if reading.twice else {})}
 
     @contextmanager
     def timed(self, what: str) -> Iterator[None]:
@@ -292,11 +292,6 @@ def new_folder(out: Path) -> Iterator[Path]:
             shutil.rmtree(work)
 
 
-def as_read(more: dict) -> dict:
-    """more.json without the two fields that the reader of the evening's program may not know yet: it refuses a key that it does not know. Once it does, it reads them."""
-    return {name: {key: value for key, value in one.items() if (name, key) not in (SIZE_DISPUTED, STILL_DIFFERENT) or key in tables._own_keys(name)} for name, one in more.items()}
-
-
 def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> dict:
     """more.json and manifest.json, with the paths that hold once the folder has its name, and what the reader of the evening says of them."""
     more = {name: {**one, "files": [{**f, "path": str(out / Path(f["path"]).name) if Path(f["path"]).parent == folder.at else f["path"]} for f in one["files"]]} for name, one in folder.more.items()}
@@ -306,7 +301,7 @@ def finish(folder: Folder, out: Path, day: pd.Timestamp, kind: str, **said) -> d
         except Refused as no:
             return str(no)
 
-    handed = read_more(as_read(folder.more))
+    handed = read_more(folder.more)
     verdict = judged(handed)
     # rows that are gone make an evening count for nothing until they are written down, and that holds from the next evening on: so the next one must be able to stand on this one
     goes_on = verdict is None or judged(handed | {name: replace(handed[name], up_to=at) for name, at in folder.instead.items()}) is None
@@ -1001,8 +996,11 @@ def whole_pages(vendor: Vendor, kind: str, symbols: Sequence[str], stored: pd.Da
         return pd.concat(parts, ignore_index=True) if parts else stored.iloc[:0]
 
     reading = later.read_twice(first if len(first) else stored.iloc[:0], again, known, ["symbol", when], when, day, *of_these(lost, kind, read), recorded[kind], ahead=kind == "dividends")
-    unread = {s: why for s, why in none.items() if why.startswith("not read")}
-    return replace(reading, whole=not unread, why="; ".join(x for x in (f"{len(unread)} pages were not read, {sorted(unread)}" if unread else "", reading.why) if x)), none
+    unread, twice = {s: why for s, why in none.items() if why.startswith("not read")}, ()
+    if kind == "dividends":                       # the evening's program refuses a table with the same row twice, and no later evening could stand on it
+        same = reading.frame.duplicated([c for c in reading.frame if c not in ("retrieved_at", "source_endpoint")])
+        reading, twice = replace(reading, frame=reading.frame[~same]), tuple(sorted({f"{s} {d.date()}" for s, d in zip(reading.frame.loc[same, "symbol"], reading.frame.loc[same, when])}))
+    return replace(reading, twice=twice, whole=not unread, why="; ".join(x for x in (f"{len(unread)} pages were not read, {sorted(unread)}" if unread else "", reading.why) if x)), none
 
 
 def some_shares(vendor: Vendor, symbols: Sequence[str], stored: pd.DataFrame, day: pd.Timestamp, lost: pd.DataFrame, recorded: Collection[str] = ()) -> later.Reading:
@@ -1205,7 +1203,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
     previous = pd.Timestamp(on["day"])
     if day not in raw.sessions or raw.sessions[raw.sessions < day][-1] != previous:
         raise Refused(f"{args.on} ends on {previous.date()}, which is not the session before {day.date()}")
-    raw = replace(raw, more=read_more(as_read(named)))
+    raw = replace(raw, more=read_more(named))
     recorded = recorded_gone(day)
     if wrong := [str(p) for one in raw.more.values() for p, digest in one.files.items() if not p.is_file() or hash_file(p) != digest]:
         raise Refused(f"not the files that {args.on} names: {wrong[:3]}")
@@ -1639,7 +1637,7 @@ def cmd_against(args) -> int:
         raise Refused(f"{args.report} exists; nothing is overwritten")
     if raw.end == END:
         raise Refused("only a folder with a pretended end has registered rows to compare with")
-    raw = replace(raw, more=read_more(as_read(json.loads((args.on / "more.json").read_text()))))
+    raw = replace(raw, more=read_more(json.loads((args.on / "more.json").read_text())))
     report = {}
     for name, table in TABLES.items():
         if not raw.more[name].files and "reason" in on["tables"].get(name, {}):
