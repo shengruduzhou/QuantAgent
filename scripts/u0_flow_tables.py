@@ -442,9 +442,19 @@ class Gone:
 
     def counted(self, recorded: dict, rows: list[dict] | None = None) -> list[dict]:
         """Those of the last 70 days before ``until`` of which no record says that the source corrected itself."""
+        return not_recorded(self._recent(self._all() if rows is None else rows), recorded[self.name])
+
+    def _recent(self, rows: list[dict]) -> list[dict]:
         since = f"{(pd.Timestamp(self.until) - LOOK_BACK).date()}"
-        rows = self._all() if rows is None else rows
-        return not_recorded([one for one in rows if since <= self._day(one) < self.until], recorded[self.name])
+        return [one for one in rows if since <= self._day(one) < self.until]
+
+    def taken_out(self, recorded: dict) -> list[dict]:
+        """The rows of the last 70 days that do not count, because both reviews have recorded that the source corrected itself."""
+        counted, out = {id(one) for one in self.counted(recorded)}, {}
+        for one in self._recent(self._all()):
+            if id(one) not in counted:
+                out.setdefault(tuple(sorted(one["key"].items())), {"table": self.name, "session": self._day(one), "key": one["key"], "rows": 0})["rows"] += 1
+        return list(out.values())
 
     def too_many(self, recorded: dict, of_an_evening: bool = True) -> list[str]:
         """Why so many rows are gone that the table is not complete: those that no whole evening and no check has passed on, and all together."""
@@ -637,7 +647,8 @@ class Evening:
                                     "readings": self.readings[name].get(f"{d.date()}", [])} for d in days}
         changed = [row for one in parts for row in one["changed"]]
         said = {"complete": not why, **({"why not": "; ".join(why)} if why else {}), "began": began.isoformat(), "from": min((days_of(path)[0] for path in files), default=None),
-                "files": files, "gone": [one["row"] for one in self.gone[name].counted(self.recorded)], "changed": changed, "came": sum(one["came"] for one in parts), "sessions": sessions,
+                "files": files, "gone": [one["row"] for one in self.gone[name].counted(self.recorded)], "gone but recorded": self.gone[name].taken_out(self.recorded),
+                "changed": changed, "came": sum(one["came"] for one in parts), "sessions": sessions,
                 **self.gone[name].said(None if why else f"{self.day.date()}"),
                 **({"failed": failed} if failed else {}), **({"newest entry": None if self.newest_entry is None else self.newest_entry.tz_localize("Asia/Shanghai").isoformat()} if name == "holders" else {}),
                 **({"checked whole": self.check["began"]} if table.by_session and self.check else {})}
@@ -655,9 +666,11 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     now = china_now()
     last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
     known, failed, begun, stopped = Evening(sessions, day, out, raw), {name: [] for name in TABLES}, time.monotonic(), False
-    for name in sorted(names, key=known.turn):
-        if known.table(name, [], now)["settled"]:
-            continue
+    names = [name for name in sorted(names, key=known.turn) if not known.table(name, [], now)["settled"]]
+    if names and (later := max((path.name for path in out.glob("*/*.json.gz")), default=""))[:10] > last:
+        print(f"{last} is not asked for: {out} holds an answer of a later session, {later}, and rows that are gone since then would not be missed")
+        return 2
+    for name in names:
         since = f"{first_day(sessions, day).date()}"
         questions = [(name, (f"{d.date()}",) * 2) for d in known.margin_in_turn()] if name == "margin" else [(name, (since, last))]
         if name == "holders":
@@ -748,7 +761,8 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
                      *ledger.too_many(recorded, of_an_evening=False)])
     write_down(folder / f"{last}_whole_{stamp}.json", {
         "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
-        "without an answer": len(vendor.silent), "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
+        "without an answer": len(vendor.silent), "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}),
+        "gone but recorded": ledger.taken_out(recorded), **ledger.said(None), "sessions": said})
     print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
           f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, "
           f"{time.monotonic() - begun:.0f} seconds {why}{f'; ask again from {again_from}' if again_from else ''}")

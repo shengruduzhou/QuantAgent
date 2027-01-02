@@ -364,7 +364,7 @@ def still_gone(table: Table, before: list[dict[str, Any]], gone: list[dict[str, 
 
 def recorded_gone(said: Any, day: pd.Timestamp) -> dict[str, collections.Counter]:
     """By table the rows of the corrections file that no longer count as gone on the evening of ``day``, each by its key. An entry of
-    another form, of whatever table, is an error."""
+    another form, of whatever table, is an error; so is one without two different reviews, or that counts from the day on which it was recorded."""
     def words(x: Any) -> bool:
         return isinstance(x, str) and bool(x.strip())
 
@@ -374,8 +374,9 @@ def recorded_gone(said: Any, day: pd.Timestamp) -> dict[str, collections.Counter
         raise ValueError("another form than a note and the rows gone")
     out = {name: collections.Counter() for name in TABLES}
     for one in said["rows gone"]:
-        fits = (isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "from"} and one["table"] in (*TABLES, *OTHER_TABLES) and words(one["reason"]) and a_day(one["from"])
-                and isinstance(one["reviews"], list) and len(one["reviews"]) >= 2 and all(map(words, one["reviews"]))
+        fits = (isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "recorded", "from"} and one["table"] in (*TABLES, *OTHER_TABLES) and words(one["reason"])
+                and a_day(one["recorded"]) and a_day(one["from"]) and one["from"] > one["recorded"]
+                and isinstance(one["reviews"], list) and all(map(words, one["reviews"])) and len({" ".join(x.split()).casefold() for x in one["reviews"]}) >= 2
                 and isinstance(one["key"], dict) and bool(one["key"]) and all(map(words, one["key"].values())))
         if fits and one["table"] in TABLES:
             table, key = TABLES[one["table"]], one["key"]

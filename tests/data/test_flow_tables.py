@@ -565,8 +565,8 @@ def tonight(script, tmp_path, monkeypatch):
         monkeypatch.setattr(script, "china_now", lambda: now)
         code = script.run(what, "--allow-network", "--day", day, "--out", str(tmp_path / "out"), *words, vendor=vendor)
         kind = "status" if what == "evening" else "whole"
-        newest = max((tmp_path / "out").glob(f"*/{day}_{kind}_*.json"), key=lambda path: (path.parent.name, path.name))
-        return code, json.loads(newest.read_text()), vendor
+        newest = max((tmp_path / "out").glob(f"*/{day}_{kind}_*.json"), key=lambda path: (path.parent.name, path.name), default=None)
+        return code, newest and json.loads(newest.read_text()), vendor
     return run
 
 
@@ -693,6 +693,18 @@ def test_a_failure_does_not_undo_what_the_evening_holds(tonight):
     assert one["complete"] and "why not" not in one and not one["settled"] and one["failed"]
 
 
+@pytest.mark.parametrize("what", ["evening", "margin"])
+def test_an_evening_is_not_made_up_after_an_answer_of_a_later_session(tonight, second, capsys, what):
+    """Rows that the later answer had and that are gone since would not be missed. What needs no question is still said."""
+    if what == "evening":
+        second()
+    else:
+        tonight(_all_rows(NEXT), f"{AFTER[2]} 12:00:00", NEXT, "margin")
+    code, said, vendor = tonight(_all_rows("2024-10-10"), f"{AFTER[2]} 12:00:00", "2024-10-10")
+    assert code == 2 and said is None and not vendor.asked and "holds an answer of a later session, 2024-10-1" in capsys.readouterr().out
+    assert tonight(_all_rows(), f"{AFTER[2]} 12:00:00")[0] == 0                          # that evening was settled: nothing is asked
+
+
 def test_a_reading_from_before_ten_does_not_count(tonight):
     for at in ("21:00:00", "21:59:59"):
         code, said, _ = tonight(_all_rows(), f"{LAST} {at}")
@@ -799,7 +811,7 @@ def test_a_reading_belongs_to_the_evening_when_it_began_in_time(second, tonight)
 def test_margin_that_came_after_the_evening_says_when(second, tonight):
     """The session before was only there the next day, and the one before that could not be read again then."""
     second(lambda rows: rows.update(margin=[row for row in rows["margin"] if row["DATE"][:10] < LAST]))
-    one = tonight(_all_rows(NEXT), "2024-10-15 09:20:00", NEXT, serve=lambda answer, asked: {"message": "busy", "result": None} if asked == 1 else answer, words=("--table", "margin"))[1]["tables"]["margin"]
+    one = tonight(_all_rows(NEXT), "2024-10-15 09:20:00", NEXT, serve=lambda answer, asked: {"message": "busy", "result": None} if asked == 2 else answer, words=("--table", "margin"))[1]["tables"]["margin"]
     assert len(one["failed"]) == 1 and one["sessions"][LAST]["readings"] and one["began"] == "2024-10-15T09:20:00+08:00" and not one["settled"]
 
 
@@ -958,7 +970,7 @@ def record(script, tmp_path, monkeypatch):
 
 
 def _entry(gone, name, **more):
-    return {"table": name, "key": gone["key"], "reason": "the source corrected itself", "reviews": ["one", "two"], "from": "2024-10-17", **more}
+    return {"table": name, "key": gone["key"], "reason": "the source corrected itself", "reviews": ["one", "two"], "recorded": "2024-10-11", "from": "2024-10-17", **more}
 
 
 AFTER = ("2024-10-14", "2024-10-15", "2024-10-16", "2024-10-17")
@@ -997,6 +1009,18 @@ def test_more_than_three_on_one_evening_stay_refused_until_both_reviews_are_reco
     assert not _evenings(second, (AFTER[2], lose))["block_trades"]["complete"]
     one = _evenings(second, (AFTER[3], lose))["block_trades"]
     assert one["complete"] and len(one["gone"]) == 3 and all(x["passed"] == AFTER[3] for x in one["rows gone"])
+    assert one["gone but recorded"] == [{"table": "block_trades", "session": "2024-09-02", "key": one["rows gone"][3]["key"], "rows": 1}]
+
+
+def test_the_status_names_what_the_record_takes_out_also_when_nothing_else_is_gone(second, record, tonight):
+    day, session = AFTER[0], _before(AFTER[0], 2)
+    lose = _lost("margin", (TWENTY[:1], session))
+    one = second(lose, "22:00:00", day)[1]["tables"]["margin"]
+    assert len(one["gone"]) == 1 and one["gone but recorded"] == []
+    record(_entry(one["rows gone"][0], "margin", **{"from": day}))
+    one = second(lose, "22:31:00", day)[1]["tables"]["margin"]
+    assert one["gone"] == [] and one["gone but recorded"] == [{"table": "margin", "session": session, "key": one["rows gone"][0]["key"], "rows": 1}]
+    assert tonight(_all_rows(day), f"{AFTER[3]} 12:00:00", day, "margin")[1]["gone but recorded"] == []      # the check of the month says so too
 
 
 def test_rows_that_went_on_evenings_that_were_not_whole_count_as_one_reading(second):
@@ -1120,7 +1144,8 @@ KEY = {"trade_date": "2024-09-02", "symbol": "600000.SH", "rank_of_day": "1"}
 
 @pytest.mark.parametrize("wrong", [
     {"table": "blocktrades"}, {"key": {**KEY, "buyer": "x"}}, {"key": {"trade_date": "2024-09-02", "symbol": "600000.SH"}}, {"key": {**KEY, "symbol": "600000"}}, {"key": {**KEY, "trade_date": "20240902"}},
-    {"key": {**KEY, "rank_of_day": 1}}, {"key": {}}, {"key": "600000.SH"}, {"reason": " "}, {"reviews": ["one"]}, {"reviews": ["one", ""]}, {"reviews": "one two"}, {"from": "2024-13-01"}, {"from": "2024-10-17 22:00"},
+    {"key": {**KEY, "rank_of_day": 1}}, {"key": {}}, {"key": "600000.SH"}, {"reason": " "}, {"reviews": ["one"]}, {"reviews": ["one", ""]}, {"reviews": ["one", "one"]}, {"reviews": ["one", " One"]}, {"reviews": ["one", "two", " "]}, {"recorded": "2024-10-17"}, {"recorded": "2024-10-18"}, {"recorded": None}, {"recorded": "11 October"},
+    {"table": "shares", "reviews": ["one", "one"]}, {"table": "shares", "recorded": "2024-10-17"}, {"reviews": "one two"}, {"from": "2024-13-01"}, {"from": "2024-10-17 22:00"},
     {"from": None}, {"more": "x"}, {"table": "shares", "key": {}}, {"table": "shares", "key": {"symbol": 1}}, {"table": "shares", "from": ""}])
 def test_an_entry_of_another_form_stops_the_program_before_it_asks(tonight, record, wrong, tmp_path):
     record({**_entry({"key": KEY}, "block_trades"), **wrong})
@@ -1128,6 +1153,12 @@ def test_an_entry_of_another_form_stops_the_program_before_it_asks(tonight, reco
         with pytest.raises(SystemExit, match="corrections.json: an entry of another form"):
             tonight({name: [] for name in TABLES}, f"{LAST} 22:00:00", what=what)
     assert not list((tmp_path / "out").glob("*/*"))
+
+
+def test_an_entry_without_the_day_of_its_record_stops_the_program(tonight, record):
+    record({name: one for name, one in _entry({"key": KEY}, "block_trades").items() if name != "recorded"})
+    with pytest.raises(SystemExit, match="corrections.json: an entry of another form"):
+        tonight(_all_rows(), f"{LAST} 22:00:00")
 
 
 @pytest.mark.parametrize("content", ["", "[]", '{"rows gone": []}', '{"note": "", "rows gone": {}}', '{"note": "", "rows gone": [], "more": 1}', None])
@@ -1140,7 +1171,7 @@ def test_a_corrections_file_of_another_form_stops_the_program(tonight, script, t
 
 
 def test_entries_of_the_other_program_are_let_be(second, record):
-    record({"table": "shares", "key": {"symbol": "600000.SH", "effective_date": "2024-09-02"}, "reason": "a", "reviews": ["one", "two"], "from": "2024-10-01"}, _entry({"key": KEY}, "block_trades"))
+    record({"table": "shares", "key": {"symbol": "600000.SH", "effective_date": "2024-09-02"}, "reason": "a", "reviews": ["one", "two"], "recorded": "2024-09-30", "from": "2024-10-01"}, _entry({"key": KEY}, "block_trades"))
     assert second()[1]["tables"]["block_trades"]["complete"]
 
 
@@ -1769,7 +1800,7 @@ def test_the_sixth_page_without_an_answer_ends_a_reading(script, patient, sixth,
 
 @pytest.mark.parametrize(("refusal", "code"), [
     (_silent("HTTP 401", "ENTITLEMENT"), "401"), (_silent("HTTP 403", "ENTITLEMENT"), "403"), (_silent("HTTP 429", "RATE_LIMITED"), "429"), (_silent("HTTP 501", "RATE_LIMITED"), "501"),
-    (_silent("HTTP 555"), "555"), (_silent("HTTP 302", "PERMANENT"), "302"), (_silent("HTTP 456", "PERMANENT"), "456"),
+    (_silent("HTTP 555"), "555"), (_silent("HTTP 302", "PERMANENT"), "302"), (_silent("HTTP 451", "PERMANENT"), "451"), (_silent("HTTP 456", "PERMANENT"), "456"),
     (_silent("json decode: Expecting value", "PERMANENT", "<html>too fast</html>"), "words-instead-of-data"), (lambda url: FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload="busy"), "words-instead-of-data")])
 def test_a_refusal_on_a_later_page_ends_the_reading_at_once(script, patient, refusal, code, capsys):
     vendor = patient({2: _silent(), 7: refusal})                                       # the page before it did not answer once
@@ -1805,6 +1836,15 @@ def test_a_table_that_moves_while_a_page_is_asked_again_is_begun_again_once(scri
         assert not isinstance(no.value, script.Stopped) and vendor.fake.pages == [1, 2, 3, 3, 1, 2, 3]
     else:
         assert len(vendor.run()[0]) == 13 and vendor.fake.pages == [1, 2, 3, 3, 1, 2, 3, 4, 5, 6, 7]
+
+
+def test_a_row_that_comes_twice_begins_the_question_again(patient):
+    """The table moved by a page while it was read, and still declares the same number of rows."""
+    class Doubled(Flaky):
+        def get_json(self, url, params=None):
+            return super().get_json(url, {**params, "pageNumber": "2"} if len(self.asked) == 2 else params)
+    vendor = patient(Doubled(TEN, {}))
+    assert vendor.run() == [TEN] and vendor.fake.pages[-6:] == [1, 2, 3, 4, 5, 6] and vendor.requests == 12
 
 
 def test_another_wrong_answer_is_not_asked_for_again_and_the_second_in_a_row_ends_the_reading(script, patient):
