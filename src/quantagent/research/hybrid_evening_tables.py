@@ -605,7 +605,8 @@ def _holes(raw: Raw, day: pd.Timestamp) -> list[str]:
         rows = pd.concat([NO_ROWS, *raw.later(name, day, ["symbol", "trade_date"])], ignore_index=True)
         for exchange in exchanges:
             if len(empty := answered.difference(pd.DatetimeIndex(rows.loc[rows["symbol"].str.endswith(f".{exchange}"), "trade_date"]))):
-                out.append(f"{name}: no row of {exchange} on {len(empty)} sessions that are not named as missing, the last of them {empty[-1].date()}")
+                out.append(f"{name}: no row of {exchange} on {len(empty)} sessions that are not named as missing, the last of them {empty[-1].date()}. The exchange had some on every day of the study, so this program takes the session for not published. "
+                           "The rule (second supplement, (1)) would let it count once a reading after the fifth session still says the same; if it does, this check is changed, through both reviews")
     if day > raw.end + A_QUARTER and (silent := [name for name in REPORTED if not raw.rest(name)]):
         out.append(f"{', '.join(silent)}: not one row in more than {A_QUARTER.days} days since the end of the registered files")
     return out

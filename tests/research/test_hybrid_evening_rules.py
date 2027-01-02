@@ -59,11 +59,13 @@ def test_an_exchange_that_told_nothing_and_what_was_filled_are_named():
 
 
 @pytest.mark.parametrize(("each", "flags", "score"), [(50, 1, True), (17, 3, False), (16, 3, True)])
-def test_torn_flags_are_counted_one_by_one_and_together(each, flags, score):
-    """1% of the 5,000 stocks are 50. Whether it is meant for each flag or for all is asked; both are, until there is an answer."""
+def test_torn_flags_are_counted_together(each, flags, score):
+    """1% of the 5,000 stocks are 50, for all flags together (fourth supplement, point (2))."""
     found = _say(torn={f"flag{n}": [f"s{n}-{k}" for k in range(each)] for n in range(flags)})
-    assert found.score == score and (score or "3 flags together" in found.against[0].en)
+    assert found.score == score and len(found.against) + len(found.told) == 1 and f"{each * flags} for all flags together" in (*found.against, *found.told)[0].en
     assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
+    (one,) = _say(torn={f"flag{n}": [f"s{k}" for k in range(60)] for n in range(3)}).against
+    assert "60 只，占 1.20%" in one.zh and all(f"flag{n}, 60: s0, " in one.en for n in range(3))
 
 
 def _shares(n, off=1.06, scored=True, what="total", first=0):
@@ -197,7 +199,7 @@ def test_without_the_margin_list_of_one_exchange_there_is_no_score(lacking, zh, 
 
 
 def test_every_reason_is_told_at_once_and_in_both_languages():
-    found = _say(states={"of the day": {"bar": ["s"] * 100}}, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": ["s"] * 70}, unread={"reports": 600, "holder_counts": 90})
+    found = _say(states={"of the day": {"bar": ["s"] * 100}}, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": [f"s{n}" for n in range(70)]}, unread={"reports": 600, "holder_counts": 90})
     assert len(found.against) == 5 and len(found.marks) == 1 and not found.score
     for one in (*found.against, *found.marks):
         assert any("一" <= c <= "鿿" for c in one.zh) and not any("一" <= c <= "鿿" for c in one.en)

@@ -415,7 +415,7 @@ def _stepped(f, symbol, day, times, reason=None):
     ("panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 2.0, "corporate_action"), "adjust_factors: 1 steps are not those of the panel"),
     ("adjust_factors", lambda f: f.assign(hfq_factor=f["hfq_factor"] * 7), "adjust_factors: 1 steps are not those of the panel"),
     ("unusual", lambda f: f[f["symbol"].str.endswith(".SZ") | (f["trade_date"] != DAYS[88])], "unusual: no row of SH on 1 sessions that are not named as missing, the last of them"),
-    ("unusual", lambda f: f[f["symbol"].str.endswith(".SH")], "unusual: no row of SZ on 10 sessions"), ("block_trades", lambda f: f.assign(symbol="600004.SH"), "block_trades: no row of SZ on 10 sessions"),
+    ("unusual", lambda f: f[f["symbol"].str.endswith(".SH")], "unusual: no row of SZ on 10 sessions.*after the fifth session still says the same.*through both reviews"), ("block_trades", lambda f: f.assign(symbol="600004.SH"), "block_trades: no row of SZ on 10 sessions"),
     ("institutions", lambda f: f[f["trade_date"] != LAST], "institutions: no row of SZ on 1 sessions"),
     ("dividends", lambda f: pd.concat([f, f.tail(1)]), "dividends: 1 rows stand twice")])
 def test_tables_that_hold_less_than_they_say_are_refused(complete, tmp_path, name, change, why):

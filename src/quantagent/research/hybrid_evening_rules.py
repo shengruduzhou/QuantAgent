@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-#: the limits of section 12, rule (3) and its three supplements, which are to be read beside that text and changed only with it
+#: the limits of section 12, rule (3) and its four supplements, which are to be read beside that text and changed only with it
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK, MINUTES_OF = 5, 1, 0.98               # a session counts only with minute bars of so many of the stocks that traded, in Shanghai and in Shenzhen
@@ -174,17 +174,12 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         else:
             told.append(Reason(f"{zh}：没有读到的最多占 {_share(share)}，在 1% 以内（{how[0]}）。", f"{en[0].upper()}{en[1:]}: at most {_share(share)} of the stocks are unread, within 1% ({how[1]})."))
 
-    for flag, who in seen.torn.items():
-        if who:
-            share = len(who) / seen.universe
-            (against if share > FEW else told).append(Reason(f"共用标志“{flag}”的几列，在 {len(who)} 只股票（{_share(share)}，上限 1%）上只缺了一部分；这些股票的这几列全部按缺失处理：{'、'.join(who)}。",
-                                                             f"Of the columns that share the flag {flag}, {len(who)} stocks ({_share(share)}, limit 1%) lack only some; for these stocks all of them count as missing: {', '.join(who)}."))
-
-    if len(torn := [flag for flag, who in seen.torn.items() if who]) > 1:       # whether the 1% is meant for each flag or for all of them is asked: until there is an answer both are
-        who = sorted({x for some in seen.torn.values() for x in some})
-        if (share := len(who) / seen.universe) > FEW:
-            against.append(Reason(f"共用标志的几列只缺一部分的股票，{len(torn)} 个标志合起来 {len(who)} 只，{_share(share)}（上限 1%）：{'、'.join(torn)}。",
-                                  f"Stocks that lack only some of the columns that share a flag: {len(who)} for {len(torn)} flags together, {_share(share)} (limit 1%): {', '.join(torn)}."))
+    if torn := {flag: who for flag, who in seen.torn.items() if who}:           # fourth supplement, (2): the 1% is meant for all flags together, a stock once
+        who = set().union(*torn.values())
+        share = _share(len(who) / seen.universe)
+        zh, en = ("；".join(f"“{flag}”{len(some)} 只：{'、'.join(some)}" for flag, some in torn.items()), "; ".join(f"{flag}, {len(some)}: {', '.join(some)}" for flag, some in torn.items()))
+        (against if len(who) > FEW * seen.universe else told).append(Reason(f"共用一个标志的几列只缺一部分的股票，各标志合起来 {len(who)} 只，占 {share}（上限 1%）；这些股票的这几列全部按缺失处理。{zh}。",
+                                                                            f"Stocks that lack only some of the columns that share a flag: {len(who)} for all flags together, {share} (limit 1%); for these stocks all of those columns count as missing. {en}."))
 
     for how, who in seen.ex_days.items():
         zh, en = EX_DAYS[how]
