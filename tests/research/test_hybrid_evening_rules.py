@@ -1,6 +1,7 @@
 """Rule 3 of ALPHA_C37 section 12: when an evening is scored, when with a mark, and when not. Each limit from both sides."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -12,7 +13,7 @@ from quantagent.research import hybrid_evening_rules as rules
 
 DAY = pd.Timestamp("2027-03-31")
 LOWEST = {"bp": 0.97, "sue": 0.40, "loans": 0.99}
-GOOD = rules.Seen(DAY, 5000, {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5)
+GOOD = rules.Seen(DAY, 5000, {"bp": 0.98, "sue": 0.55, "loans": 1.0}, [True] * 5, {"bp": "company", "sue": "company", "loans": "flows"})
 
 
 def _say(**other) -> rules.Answer:
@@ -27,7 +28,7 @@ def test_an_evening_as_the_study_had_them_is_scored_without_a_word():
 @pytest.mark.parametrize(("coverage", "score"), [({"bp": 0.60}, True), ({"bp": 0.5999}, False), ({"sue": 0.41}, True), ({"sue": 0.40}, True), ({"sue": 0.39}, False), ({"bp": 0.61, "loans": 0.0}, False)])
 def test_a_column_must_be_below_both_limits_to_stop_the_evening(coverage, score):
     found = _say(coverage={**GOOD.coverage, **coverage})
-    assert found.score == score and (score or "columns have a value for too few stocks" in found.against[0].en)
+    assert found.score == score and (score or "for too few stocks today" in found.against[0].en)
 
 
 def _before(n, of=5100, day="2027-01-05"):
@@ -38,9 +39,10 @@ def _before(n, of=5100, day="2027-01-05"):
 def test_on_an_earlier_session_three_stocks_in_a_hundred_may_lack_a_bar_or_a_state(lacking, score):
     """Point (2) of the fourth supplement: 3% of the 5,100 stocks listed on that session are 153, and up to them every one is named."""
     found = _say(states=_before(lacking))
-    (one,) = found.told or found.against
+    one = (found.told or found.against)[0]
     assert found.score == score == bool(found.told) and not found.marks and "2027-01-05" in one.zh and "2027-01-05" in one.en
-    assert all((f"s{k} (2027-01-05)" in text) == score for k in range(lacking) for text in vars(one).values()) and (score or "154 只，占 3.02%；补齐以前不打分" in one.zh and "No score until they are filled" in one.en)
+    assert not score or len(found.told) == 2 and "s0" not in one.zh + one.en and "共 153 只" in one.zh and "3.00%（上限 3%）" in one.zh and all(f"s{k} (2027-01-05)" in text for k in range(lacking) for text in vars(found.told[1]).values())
+    assert (score or "154 只，占 3.02%；补齐以前不打分" in one.zh and "No score until they are filled" in one.en)
 
 
 def test_one_session_too_many_is_enough_and_the_worst_is_named():
@@ -50,8 +52,8 @@ def test_one_session_too_many_is_enough_and_the_worst_is_named():
 
 def test_who_lacked_something_before_is_named_by_stock_with_its_days():
     rows = [["600000.SH", "bar", "2027-01-05", "2027-01-07"], ["600000.SH", "bar", "2027-01-11", "2027-01-11"], ["600001.SH", "price limit", "2027-01-06", "2027-01-06"]]
-    (one,) = _say(states={"before": rows, "by session": {"2027-01-06": [2, 5000]}}).told
-    assert "600000.SH (2027-01-05–2027-01-07 2027-01-11)" in one.zh and "不知道是否涨跌停的：600001.SH (2027-01-06)" in one.zh and "共 2 只" in one.zh and "2 stocks" in one.en and "price-limit state: 600001.SH" in one.en
+    how, one = _say(states={"before": rows, "by session": {"2027-01-06": [2, 5000]}}).told
+    assert "600000.SH (2027-01-05–2027-01-07 2027-01-11)" in one.zh and "不知道是否涨跌停的：600001.SH (2027-01-06)" in one.zh and "共 2 只" in how.zh and how.en.startswith("On the sessions before today 2 stocks lack ") and one.en.startswith("These 2 stocks are (the days in brackets): ") and "price-limit state: 600001.SH" in one.en
 
 
 def test_an_exchange_that_told_nothing_and_what_was_filled_are_named():
@@ -63,10 +65,10 @@ def test_an_exchange_that_told_nothing_and_what_was_filled_are_named():
 def test_torn_flags_are_counted_together(each, flags, score):
     """1% of the 5,000 stocks are 50, for all flags together (fourth supplement, point (2))."""
     found = _say(torn={f"flag{n}": [f"s{n}-{k}" for k in range(each)] for n in range(flags)})
-    assert found.score == score and len(found.against) + len(found.told) == 1 and f"{each * flags} for all flags together" in (*found.against, *found.told)[0].en
+    assert found.score == score and len(found.against) == (not score) and len(found.told) == 1 and f"{each * flags} for all flags together" in (*found.against, *found.told)[0].en
     assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
-    (one,) = _say(torn={f"flag{n}": [f"s{k}" for k in range(60)] for n in range(3)}).against
-    assert "60 只，占 1.20%" in one.zh and all(f"flag{n}, 60: s0, " in one.en for n in range(3))
+    found = _say(torn={f"flag{n}": [f"s{k}" for k in range(60)] for n in range(3)})
+    assert "60 只，占 1.20%" in found.against[0].zh and all(f"flag{n}, 60: s0, " in found.told[0].en for n in range(3))
 
 
 def _shares(n, off=1.06, scored=True, what="total", first=0):
@@ -87,8 +89,8 @@ def test_a_number_of_shares_far_from_the_closing_list_names_its_stock(what, off,
 def test_too_many_scored_stocks_with_old_numbers_of_shares_stop_the_evening(scored, others, score):
     """5% of the 5,000 stocks that can be scored are 250; one that is not scored is named and does not count."""
     found = _say(still_different=[*_shares(scored), *_shares(others, scored=False, first=1000), *_shares(3000, 1.01, first=2000)])
-    (one,) = found.told[:1] if score else found.against
-    assert found.score == score and len(found.told) == 1 + score and "3000 stocks" in found.told[-1].en and f"可打分的 {scored} 只" in one.zh and ("s249" in one.zh) == score and (not others or "s1099" in one.en)
+    one, who = (found.told if score else found.against)[0], found.told[0]
+    assert found.score == score and len(found.told) == 2 and "3000 stocks" in found.told[-1].en and f"可打分的 {scored} 只" in one.zh and "s249 (6.00%)" in who.zh and ("s249" in one.zh) == score and (not others or "s1099" in who.en)
 
 
 def test_a_disputed_size_is_only_told():
@@ -114,9 +116,9 @@ def test_a_column_that_nobody_has_measured_is_an_error():
 def test_bars_and_states_of_the_day_may_lack_for_one_stock_in_a_hundred(absent, score):
     """All that is not known of the day counts together, and up to the limit every stock is named."""
     found = _say(states={"of the day": {"bar": [f"s{n}" for n in range(30)], "risk warning": [f"s{n}" for n in range(30, absent)], "price limit": []}})
-    (one,) = found.told or found.against
-    assert found.score == score and bool(found.told) == score and not found.marks and f"有 {absent} 只" in one.zh and one.en.startswith(f"{absent} stocks")
-    assert all((f"s{absent - 1}" in text) == score and "s31" in text for text in (one.zh, one.en)) and "30 without a daily bar" in one.en and "涨跌停" not in one.zh
+    one, who = (found.told if score else found.against)[0], found.told[-1]
+    assert found.score == score and len(found.told) == 1 and not found.marks and f"有 {absent} 只" in one.zh and one.en.startswith(f"{absent} stocks") and ("s1" in one.zh + one.en) == score
+    assert all((f"s{absent - 1}" in text) == score and "s31" in text for text in (who.zh, who.en)) and "without a daily bar or its turnover and without a record of a halt (30): s0" in who.en and "停牌记录的 30 只：s0" in who.zh and "涨跌停" not in who.zh
 
 
 @pytest.mark.parametrize(("minutes", "score", "marks"), [([True] * 5, True, 0), ([False, True, True, True, True], True, 1), ([True, True, True, False, True], True, 1), ([False, True, False, True, True], False, 0), ([True] * 4 + [False], False, 0)])
@@ -153,15 +155,15 @@ def test_reports_last_read_a_year_ago_stop_the_evening_whatever_the_share(last, 
 @pytest.mark.parametrize(("stocks", "score"), [(0, True), (50, True), (51, False)])
 def test_columns_of_one_flag_may_be_torn_for_one_stock_in_a_hundred(stocks, score):
     found = _say(torn={"missing_bp": [f"s{n}" for n in range(stocks)]})
-    assert found.score == score and (not stocks or all(f"s{n}" in text for n in (0, stocks - 1) for text in vars((found.told or found.against)[0]).values()))
+    assert found.score == score and (not stocks or all(f"s{n}" in text for n in (0, stocks - 1) for text in vars(found.told[0]).values())) and bool(found.against) != score and all("missing_bp" not in one.zh + one.en for one in found.against)
 
 
 @pytest.mark.parametrize(("how", "stocks", "score"), [("unresolved", 50, True), ("unresolved", 51, False), ("stand-in", 51, True), ("stand-in after the fifth session", 51, True)])
 def test_ex_days_without_a_step_stop_the_evening_when_too_many_are_unresolved(how, stocks, score):
     """Rule (7): each is named with its day, in both languages."""
     found = _say(ex_days={how: [f"s{n} (2027-03-31)" for n in range(stocks)]})
-    (one,) = found.told or found.against
-    assert found.score == score and bool(found.told) == score and all(f"s{stocks - 1} (2027-03-31)" in text for text in vars(one).values())
+    (one,) = found.told
+    assert found.score == score and len(found.against) == (not score) and all(f"s{stocks - 1} (2027-03-31)" in text for text in vars(one).values())
 
 
 @pytest.mark.parametrize("name", ["shares", "industry", "margin"])
@@ -182,7 +184,17 @@ def test_the_event_tables_may_lack_one_day_and_the_evening_only_after_the_next_m
     found = _say(missing_days=missing, last_read={name: pd.Timestamp(read) for name in ("unusual", "holders", "block_trades")})
     assert (found.score, len(found.marks)) == (score, marks)
     (one,) = found.marks or found.against
-    assert all(rules.NAMED[name][0] + "缺 " + str(day.date()) in one.zh and f"{rules.NAMED[name][1]} of {day.date()}" in one.en for name, day in missing)
+    assert all(rules.NAMED[name][0] in one.zh and str(day.date()) in one.zh and rules.NAMED[name][1] in one.en and str(day.date()) in one.en for name, day in missing if day != DAY or len(missing) == 1)
+
+
+def test_the_days_that_event_tables_lack_are_told_by_table():
+    """Sessions in a row are one stretch, a weekend does not break it, and a gap does."""
+    days = lambda *x: [pd.Timestamp(d) for d in x]  # noqa: E731
+    missing = [*(("unusual", d) for d in days("2026-12-29", "2026-12-30", "2026-12-31")), *(("holders", d) for d in days("2026-12-24", "2026-12-25", "2026-12-28", "2026-12-31")), ("block_trades", pd.Timestamp("2027-01-04")),
+               *(("institutions", d) for d in days("2026-12-31", "2027-01-01"))]
+    (one,) = _say(missing_days=missing).against
+    assert "缺 10 个表日，最多只能缺 1 个：龙虎榜 3 天（2026-12-29 至 12-31）、股东增减持 4 天（2026-12-24 至 12-28、2026-12-31）、大宗交易 1 天（2027-01-04）、龙虎榜机构席位 2 天（2026-12-31 至 2027-01-01）。" in one.zh
+    assert "may lack 1. By table: the exchange's list of unusual trading, 3 days (2026-12-29 to 12-31); trades of large shareholders, 4 days (2026-12-24 to 12-28, 2026-12-31); block trades, 1 day (2027-01-04); " in one.en
 
 
 def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():
@@ -201,8 +213,8 @@ def test_without_the_margin_list_of_one_exchange_there_is_no_score(lacking, zh, 
 
 def test_every_reason_is_told_at_once_and_in_both_languages():
     found = _say(states={"of the day": {"bar": ["s"] * 100}}, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": [f"s{n}" for n in range(70)]}, unread={"reports": 600, "holder_counts": 90})
-    assert len(found.against) == 5 and len(found.marks) == 1 and not found.score
-    for one in (*found.against, *found.marks):
+    assert len(found.against) == 5 and len(found.marks) == 1 and len(found.told) == 3 and not found.score
+    for one in (*found.against, *found.marks, *found.told):
         assert any("一" <= c <= "鿿" for c in one.zh) and not any("一" <= c <= "鿿" for c in one.en)
     with pytest.raises(ValueError, match="without its last five sessions"):
         _say(minutes=[True])
@@ -271,10 +283,10 @@ def test_the_figures_that_the_program_reads_are_those_of_the_study():
 def test_who_has_no_listing_day_no_industry_or_no_market_value_is_named():
     """Point (11) of the fourth supplement: the study's rules say what becomes of them, and nobody is left out or scored without a word."""
     found = _say(states={"without a listing day": ["001232.SZ"]}, no_industry=["a", "b"], no_shares=["c", "a"])
-    assert found.told[0].zh.startswith("有 3 只股票当天缺日线、状态、行业或股本") and "来源也没有行业或股本、照研究的规则打分的 3 只。" in found.told[0].zh and "3 scored by the study's rule without an industry or a number of shares" in found.told[0].en.lower()
+    assert found.told[0].zh.startswith("有 3 只股票当天缺日线、状态、行业或股本") and found.told[0].zh.endswith("来源也没有行业或股本的 3 只照研究的规则打分。") and found.told[0].en.endswith("3 are scored by the study's rule, since the source has no industry or number of shares either.")
     found = replace(found, told=found.told[1:])
     assert found.score and [("没有上市日期的股票 1 只" in one.zh, "没有行业的股票 2 只" in one.zh, "没有股本（总股本或已上市 A 股）的股票 2 只" in one.zh) for one in found.told] == [(True, False, False), (False, True, False), (False, False, True)]
-    assert found.told[0].en.endswith("not scored: 001232.SZ.") and found.told[1].en.endswith(": a, b.") and found.told[2].en.endswith(": c, a.")
+    assert found.told[0].en.endswith("not scored: 1 (001232.SZ).") and found.told[1].en.endswith(": 2 (a, b).") and found.told[2].en.endswith(": 2 (c, a).")
 
 
 @pytest.mark.parametrize(("bar", "source", "bare", "score"), [(10, 10, 30, True), (10, 11, 30, False), (51, 0, 0, False), (0, 0, 50, True), (0, 0, 51, False)])
@@ -284,7 +296,8 @@ def test_everything_that_is_lacking_makes_one_count(bar, source, bare, score):
     take = lambda n: [next(names) for _ in range(n)]  # noqa: E731
     found = _say(universe=5000, states={"of the day": {"bar": take(bar), "risk warning": [], "price limit": [], "industry": take(source), "shares": []}}, no_industry=(own := take(bare)), no_shares=own[:7])
     one = (found.told if score else found.against)[0]
-    assert found.score == score and f"有 {bar + source + bare} 只股票当天缺日线、状态、行业或股本" in one.zh and one.en.startswith(f"{bar + source + bare} stocks lack") and ("来源有行业而我们的表没有的" in one.zh) == bool(source)
+    assert found.score == score and f"有 {bar + source + bare} 只股票当天缺日线、状态、行业或股本" in one.zh and one.en.startswith(f"{bar + source + bare} stocks lack") and any("来源有行业而我们的表没有的" in x.zh for x in found.told) == bool(source)
+    assert not (gone := bar + source) or not bare or f"{bare} 只照研究的规则打分；其余 {gone} 只不进当晚的打分宇宙。" in one.zh and f"; {gone} are left out this evening." in one.en
 
 
 @pytest.mark.parametrize(("x", "what"), [(0.97, None), (0.98, None), (0.82, "marks"), (0.60, "marks"), (0.5999, "against")])
@@ -293,8 +306,9 @@ def test_a_column_below_the_lowest_day_of_the_study_is_named_with_both_figures(x
     found = _say(coverage={**GOOD.coverage, "bp": x})
     assert LOWEST["bp"] == 0.97 and [name for name in ("against", "marks") if getattr(found, name)] == ([what] if what else [])
     if what:
-        (one,) = getattr(found, what)
-        assert all(f"bp {100 * x:.2f}% / 97.00%" in text for text in (one.zh, one.en)) and ("照常打分" in one.zh) == (what == "marks")
+        (one,), (which,) = getattr(found, what), found.told
+        assert all(f"bp {100 * x:.2f}% / 97.00%" in text for text in (which.zh, which.en)) and ("照常打分" in one.zh) == (what == "marks") and "bp" not in one.zh + one.en
+        assert f"公司财报的数据 1 列。最少的一列今天 {100 * x:.2f}%，它在研究期间最低 97.00%。" in one.zh and one.en.startswith("1 column has a value for ") and "company reports (1). " in one.en
     assert not _say(coverage={**GOOD.coverage, "sue": LOWEST["sue"]}).marks                                     # below 60%, as on a day of the study
 
 
@@ -303,5 +317,58 @@ def test_the_universe_is_held_against_that_of_five_sessions_before(left, new, sc
     """3% of the 5,000 stocks of then are 150; either way, and not both together."""
     found = _say(earlier=5000, left=[f"a{n}" for n in range(left)], new=[f"b{n}" for n in range(new)])
     (one,) = found.told if score else found.against
-    assert found.score is score and f"离开 {left} 只" in one.zh and f"新进 {new} 只" in one.zh and f"{left} have left" in one.en and f"{new} are new" in one.en and ("a0" in one.en) == (left > 150) and not (found.told and found.against)
+    assert found.score is score and f"离开 {left} 只" in one.zh and f"新进 {new} 只" in one.zh and f"{left} have left" in one.en and f"{new} are new" in one.en and "a0" not in one.en and len(found.told) == 1 and ("a0, a1, a2, a3, a4 and others" in found.told[0].en) == (left > 150)
     assert not _say(earlier=0, new=["a"]).score
+
+
+# -- the owner's sentences ----------------------------------------------------------------------------------------
+
+def _all_at_once():
+    """Everything that can be against an evening or marked on it, in the sizes of a bad one."""
+    coverage = {f"{kind}_{n}": x for kind in rules.KINDS for x, n in ((0.1, 1), (0.1, 2), (0.7, 3), (0.7, 4))}
+    who = [f"60{n:04}.SH" for n in range(300)]
+    seen = replace(GOOD, coverage=coverage, kinds={name: name.rsplit("_", 1)[0] for name in coverage}, minutes=[True, False, True, True, True], torn={"missing_bp": who[:70]}, states={"of the day": {"bar": who[:90]}, **_before(154)},
+                   no_industry=["a"], ex_days={"unresolved": [f"{s} (2027-03-31)" for s in who[:70]]}, still_different=[{"symbol": s, "total": [1.2, 1], "listed": [1, 1], "scored": True} for s in who], earlier=5000, left=who[:200],
+                   taken_for_0=[(s, -3e-6) for s in who[:7]], no_margin_list=["SH"], missing_days=[(name, DAY - pd.Timedelta(days=n)) for name in ("unusual", "institutions", "holders", "block_trades") for n in (20, 21, 22)])
+    return seen, rules.may_be_scored(seen, dict.fromkeys(coverage, 0.95))
+
+
+def test_what_stands_above_a_list_is_short_and_names_no_column():
+    """The owner reads ``marks`` and ``against``; what has a program's name is told below, and nothing is lost."""
+    seen, found = _all_at_once()
+    assert len(found.against) == 9 and len(found.marks) == 3
+    for one in (*found.against, *found.marks):
+        assert all(len(x) <= 220 or "By table" in x for text in vars(one).values() for x in re.split("。|[.] ", text)), [(len(x), x) for x in re.split("。|[.] ", one.en)]
+        assert not any(name in text for name in (*seen.coverage, *seen.torn) for text in vars(one).values()), one
+    for name, x in seen.coverage.items():
+        assert all(any(f"{name} {100 * x:.2f}% / 95.00%" in vars(one)[language] for one in found.told) for language in ("zh", "en")), name
+    (few,), (thin,) = ([one for one in some if " 列数据" in one.zh] for some in (found.against, found.marks))
+    assert few.zh.startswith("有 10 列数据今天有数的股票不到 60%，") and "：公司财报的数据 2 列、公开研究里的指标 2 列、当天分钟线的统计 2 列、资金流与股东 2 列、研究找到的公式 2 列。最少的一列今天 10.00%，它在研究期间最低 95.00%。" in few.zh
+    assert thin.en.startswith("10 columns have a value for fewer stocks today than on the lowest day of the study, ") and "By kind: company reports (2), indicators from published research (2), " in thin.en and thin.en.endswith("The lowest: 70.00% today, 95.00% on its lowest day of the study.")
+
+
+def test_one_is_written_as_one():
+    one = {"symbol": "s", "total": [1.2, 1], "listed": [1, 1], "scored": True}
+    found = _say(states={"of the day": {"bar": ["s"]}, **_before(1)}, earlier=5000, left=["a"], new=["b"], still_different=[one, {**one, "symbol": "t", "total": [1.01, 1]}], ex_days={"stand-in": ["s (2027-03-31)"]},
+                 coverage={**GOOD.coverage, "bp": 0.9}, taken_for_0=[("s", 1e-6)])
+    text = " ".join(x.en for some in (found.marks, found.told) for x in some)
+    assert not re.search(r"(?<![\d.,])1 (stocks|columns|sessions|have|are|numbers|ex-days)\b", text), text
+    assert all(x in text for x in ("1 stock lacks", "1 has left", "1 is new", "1 is left out", "1 column has", "1 number in", "1 ex-day ", "This stock is"))
+
+
+# -- a limit is a decimal number ------------------------------------------------------------------------------------
+
+def test_a_quotient_that_is_the_limit_in_decimals_is_not_beyond_it():
+    """1.05 is 5% above 1 and not 5.000000000000004%."""
+    assert rules.off(1.05, 1) == rules.off(21, 20) == rules.off(0.95, 1) == 0.05 < abs(1.05 / 1 - 1) and rules.part_of(3, 100) == 0.03
+    one = {"symbol": "s", "total": [1.05, 1.0], "listed": [2.1e8, 2.0e8], "scored": True}
+    assert "不超过 5% 的股票 1 只" in _say(still_different=[one]).told[0].zh and "相差超过 5% 的股票 1 只" in _say(still_different=[{**one, "total": [1.0500001, 1.0]}]).told[0].zh
+    assert _say(coverage={**GOOD.coverage, "bp": 0.6 - 1.2e-16}).score and not _say(coverage={**GOOD.coverage, "bp": 0.97 - 1.2e-16}).marks
+
+
+def test_a_real_value_that_counts_as_0_is_marked_by_stock_and_value():
+    """Point 5 of the fourth review: it is said and does not stop the evening."""
+    (one,) = _say(taken_for_0=[("600000.SH", -3e-6), ("000001.SZ", 1e-9)]).marks
+    assert one.zh == "研究找到的公式里有 2 个数小于 0.000005、却不是舍入误差，照规则当作 0：600000.SH（-3e-06）、000001.SZ（1e-09）。" and "600000.SH (-3e-06), 000001.SZ (1e-09)" in one.en
+    many = _say(taken_for_0=[(f"s{n}", 1e-6) for n in range(7)])
+    assert many.score and "s4" in many.marks[0].zh and "s5" not in many.marks[0].zh and all("s6" in text for text in vars(many.told[0]).values())

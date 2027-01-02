@@ -108,12 +108,29 @@ def _world_of_measures():
 def test_the_measures_of_a_day_are_those_of_the_table(world_of_measures, tmp_path, monkeypatch, day):
     w, (p, items) = world_of_measures
     at = measures.files.__wrapped__(tmp_path, w, monkeypatch)
-    monkeypatch.setattr(program, "WORKERS", 1)
+    monkeypatch.setattr(program, "WORKERS", 2)
     raw = _raw(at.data)
     found = program.published_part(raw, pd.Timestamp(day)).set_index("symbol")
     column = measures.SESSIONS[measures.FIRST:].get_loc(day)
     for name, x in items.items():
         np.testing.assert_array_equal(found[name], x[p.symbols.get_indexer(found.index), column], err_msg=name)
+
+
+@pytest.mark.parametrize("day", [measures.IN_THE_HALT, "2016-08-31"])
+def test_who_leaves_the_universe_leaves_it_for_the_published_columns_too(world_of_measures, tmp_path, monkeypatch, day):
+    """Finding 1 of the fourth review. As if the panel itself forbade to buy these two on that day, which is what the builder's own universe goes by; the others' places among the stocks of the day move."""
+    w, when = world_of_measures[0], pd.Timestamp(day)
+    monkeypatch.setattr(program, "WORKERS", 1)
+    whole = _raw(measures.files.__wrapped__(tmp_path / "whole", w, monkeypatch).data)
+    plain, there = program.published_part(whole, when), whole.panel(day, when, ["symbol", "trade_date", "buy_excluded"])
+    who = frozenset(there.loc[~there["buy_excluded"], "symbol"][:2])
+    panel = w["panel"].assign(buy_excluded=lambda x: x["buy_excluded"] | x["trade_date"].eq(when) & x["symbol"].isin(who))
+    marked = program.published_part(_raw(measures.files.__wrapped__(tmp_path / "marked", {**w, "panel": panel}, monkeypatch).data), when)
+    mine = program.published_part(program.replace(whole, leave=(when, who)), when)
+    pd.testing.assert_frame_equal(mine, marked, check_exact=True)
+    assert len(who) == 2 and not mine.equals(plain) and not mine[~mine["symbol"].isin(who)].equals(plain[~plain["symbol"].isin(who)])
+    pd.testing.assert_frame_equal(program.published_part(program.replace(whole, leave=(when, frozenset())), when), plain, check_exact=True)
+    pd.testing.assert_frame_equal(program.published_part(program.replace(whole, leave=(when - pd.Timedelta(days=4000), who)), when), plain, check_exact=True)
 
 
 # -- the commands ----------------------------------------------------------------------------------------------
@@ -220,7 +237,7 @@ def evening_of(study, monkeypatch):
         np.save(stored / f"{name}.npy", x)
     store.symbols.to_frame(index=False, name="symbol").to_parquet(stored / program.published.STOCKS, index=False)
     store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
-    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d, leave=(): _without(world.fields(store, at), leave)),
+    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: _without(world.fields(store, at), raw.leave[1])),
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
                                 (program.tables.Raw, "states", lambda raw, d, lacking=None: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
@@ -769,7 +786,7 @@ def test_rules_that_are_not_written_down_or_have_moved_refuse_the_evening(list_o
     book = program.lists.Book(s.book)
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
     book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening() | {program.lists.RULES: s.first_evening()[program.lists.RULES] | {program.RULES[3]: "0" * 64}})
-    with pytest.raises(SystemExit, match="the text of these rules is not that of the newest line of this book: .*补充（三）"):
+    with pytest.raises(SystemExit, match="the text of these rules is not that of the newest line of this book that names them: .*补充（三）"):
         s.list()
     for title in program.RULES:
         whole = s.doc.read_text(encoding="utf-8")
@@ -855,7 +872,7 @@ def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, cap
         return program.replace(real(when), more={"holders": program.tables.Later({}, fetched[0])})
 
     monkeypatch.setattr(program, "raw_tables", raw_tables)
-    monkeypatch.setattr(program.evening, "fields_on", lambda raw, when, leave: seen.append((raw.entered, when, leave)))
+    monkeypatch.setattr(program.evening, "fields_on", lambda raw, when: seen.append((raw.entered, when, raw.leave)))
     monkeypatch.setattr(program.evening, "sources_on", lambda *a: None)
     monkeypatch.setattr(program.runner, "sources", lambda: None)
     monkeypatch.setattr(program.evening, "changed_since", lambda *a: {"holders_trades_20": 3})
@@ -864,7 +881,7 @@ def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, cap
     fetched[0] = day + pd.Timedelta(days=5, hours=22)
     capsys.readouterr()
     program.main(late)
-    assert "holders_trades_20: 3 stocks" in capsys.readouterr().out and seen == [(fetched[0], day, {"a", "b"})] and _tries(s)[-1] == ("late", "LATE ENTRIES")
+    assert "holders_trades_20: 3 stocks" in capsys.readouterr().out and seen == [(fetched[0], day, (day, {"a", "b"}))] and _tries(s)[-1] == ("late", "LATE ENTRIES")
     assert program.lists.Book(s.book).tries(day)[-1]["metrics"]["stocks with another value"] == {"holders_trades_20": 3} and len(program.lists.Book(s.book).entries()) == 1
 
 
@@ -1157,17 +1174,40 @@ def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study
         program.may_lack(found, late, when)
 
 
+def _with_three_formulas(s) -> list[str]:
+    """The small study as if it had found two formulas more: its scores are those of the model that is then fitted, and nothing else of it changes."""
+    texts = [*program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], "ts_corr(close, volume, 20)", "rank(ts_mean(ret1, 20))"]
+    path, done = s.study / "sealed/found/2019.json", s.study / "done/year_2019.json"
+    keep_json(path, {**program.read_json(path), "accepted by the first round": texts})
+    said = program.read_json(done)
+
+    def finished():
+        keep_json(done, {**said, "made": {**said["made"], **{name: hash_file(s.study / name) for name in ("sealed/found/2019.json", "sealed/scores/2019.npz")}}})
+
+    finished()
+    with pytest.raises(SystemExit, match="this is not the model of the study"):
+        _keep(s, s.tmp / "another")
+    scores, _ = evening.scores_of_year(evening.Kept.load(s.tmp / "another", "cpu"), s.store, program.inputs.Inputs(s.study / "inputs", s.store), 2019, "cpu")
+    with np.load(s.study / "sealed/scores/2019.npz") as own:
+        whole = {**own, **scores}
+    np.savez(s.study / "sealed/scores/2019.npz", **whole)
+    finished()
+    keep_json(s.reference, {"lowest coverage": {**program.read_json(s.reference)["lowest coverage"], **dict.fromkeys(texts, 0.0)}})
+    return texts
+
+
 def test_the_year_by_the_rule_and_what_is_held_against_it(evening_of, monkeypatch, capsys):
-    """Fifth supplement, (3) and (4). One formula of the small study is taken for one on the edge, and by the rule it has other ranks than in the study: the first comparison has the rule on both sides, the second the
+    """Fifth supplement, (3) and (4). Three formulas of the small study are taken for those on the edge, as the real one has three, and by the rule all have other ranks than in the study: the first comparison has the rule on both sides, the second the
     study on both, and only between the two are there stocks on another place."""
     s, read = evening_of, program.read_json
-    texts = read(s.study / "sealed/found/2019.json")["accepted by the first round"]
-    monkeypatch.setattr(program.by_rule, "ON_THE_EDGE", {program.by_rule.digest(texts): (texts[-1],)})
+    texts = _with_three_formulas(s)
+    monkeypatch.setattr(program.by_rule, "ON_THE_EDGE", {program.by_rule.digest(texts): (edges := tuple(texts))})
     real = program.by_rule.ranks
 
     def other(engine, its, noise=0.0):
         x = real(engine, its)
-        x[-1] = -x[-1] + noise * torch.arange(x.shape[1])[:, None]
+        x[-3:] = -x[-3:]
+        x[-1] += noise * torch.arange(x.shape[1])[:, None]
         return x
 
     monkeypatch.setattr(program.by_rule, "ranks", other)
@@ -1190,13 +1230,13 @@ def test_the_year_by_the_rule_and_what_is_held_against_it(evening_of, monkeypatc
         year, study_ = dict(stored), own["main"]
     first_, last = s.store.windows[2019].test
     days, there = last - first_ + 1, np.asarray(s.store["universe"][:, first_:last + 1])
-    assert list(year) == [*evening.HELD_SCORES, "edge", "there", "symbols", "sessions"] and np.array_equal(year["there"], there) and year["edge"].shape == (1, len(there), days) and year["sessions"][[0, -1]].tolist() == [str(s.store.sessions[n].date()) for n in (first_, last)]
-    assert said["model"] == hash_file(s.tmp / "kept/manifest.json") and said["formulas on the edge, in the order of edge"] == [texts[-1]] and (said["smaller than this is 0"], said["closer than this is equal"], said["scores closer than this have one place"]) == (5e-6, 1e-5, 1e-6)
+    assert list(year) == [*evening.HELD_SCORES, "edge", "there", "symbols", "sessions"] and np.array_equal(year["there"], there) and year["edge"].shape == (3, len(there), days) and year["sessions"][[0, -1]].tolist() == [str(s.store.sessions[n].date()) for n in (first_, last)]
+    assert said["model"] == hash_file(s.tmp / "kept/manifest.json") and said["formulas on the edge, in the order of edge"] == list(edges) and (said["smaller than this is 0"], said["closer than this is equal"], said["scores closer than this have one place"]) == (5e-6, 1e-5, 1e-6)
     assert all(one["different"] == 0 and one["cells"] == there.size for one in said["the study's own calculation against its scores"].values()) and set(said["the study's own calculation against its scores"]) == set(evening.HELD_SCORES)
     told = said["by the rule against the study, only told"]
     assert told["days"] == days == len(told["each day"]) and told["days with a stock on another place"] == days and (year["main"] != study_).any() and "others among the first 250" in told
-    whole = model.own_features(s.store, first_, last, 1, texts, "cpu")[-1].numpy()
-    assert np.array_equal(year["edge"][0], whole)                                                                  # what the study's model was given, not what the rule gives
+    whole = model.own_features(s.store, first_, last, 1, texts, "cpu")[-3:].numpy()
+    assert np.array_equal(year["edge"], whole) and all((whole[a] != whole[b]).any() for a, b in ((0, 1), (1, 2), (0, 2)))                                                                  # what the study's model was given, not what the rule gives
 
     def each_day(name):
         program.main(["year", "--each-day", *beside, "--out", str(s.tmp / name)])
@@ -1227,7 +1267,7 @@ def test_the_year_by_the_rule_and_what_is_held_against_it(evening_of, monkeypatc
         good = read(s.tmp / "scored/score.json")
         assert [one["stocks on another place"] for one in good["rule 1"].values()] == [0, 0] and good["against the study"]["score"]["stocks on another place"] > 0
         edge = year["edge"].copy()
-        edge[0] = edge[0, ::-1]
+        edge[2] = edge[2, ::-1]
         np.savez(where / "year.npz", **{**year, "edge": edge})
         with pytest.raises(SystemExit, match="of another model, or not as its manifest says"):
             program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
@@ -1301,8 +1341,31 @@ def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evenin
     assert ran == ([] if what == "nothing" else ["published"]) and (s.out / "inputs.npz").exists()
 
 
+def test_a_part_made_while_a_stock_was_in_the_universe_is_not_taken_over_when_it_leaves(evening_of, monkeypatch):
+    """Finding 1 of the fourth review: a number of shares that is found, or lost, between two tries changes no file that the part was made from. The library looks at no universe."""
+    s, ran = evening_of, []
+    files = {name: program.read_json(s.tmp / f"day.unfinished/{name}.json") for name in program.PARTS}
+
+    def again(command):
+        name = command[command.index("--name") + 1]
+        ran.append(name)
+        with pytest.MonkeyPatch.context() as patch:                                                                  # the builder finds by itself who leaves
+            patch.setattr(program, "PARTS", {name: (lambda raw, day, work: pd.read_parquet(s.tmp / f"day.unfinished/{name}.parquet").assign(trade_date=day), lambda raw: {"raw": name}, ())})
+            program.main(command[2:])
+        return 0, ""
+
+    who = s.store.symbols[np.flatnonzero(s.store["universe"][:, s.store.sessions.get_loc(pd.Timestamp(s.day))])[:2]].tolist()
+    monkeypatch.setattr(program.tables.Raw, "states", lambda raw, day, lacking=None: {**NOBODY_LACKS, "listed": 90, "of the day": {"bar": who[:1], "industry": [], "shares": who[1:]}})
+    monkeypatch.setattr(program, "told_by", again)
+    s.build()
+    parts = program.read_json(s.out / "manifest.json")["parts"]
+    assert ran == ["company", "published"] and parts["library"]["inputs"] == files["library"]["inputs"]
+    assert all(parts[name]["inputs"] == {"raw": name, program.LEAVE: " ".join(sorted(who))} for name in ran)
+
+
 def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypatch):
     hashes = iter([{"a": "1"}, {"a": "2"}])
+    monkeypatch.setattr(program.tables.Raw, "states", lambda raw, day, lacking: NOBODY_LACKS)
     monkeypatch.setattr(program, "PARTS", {**program.PARTS, "company": (lambda raw, day, work: pd.DataFrame({"symbol": ["a"], "trade_date": [day], "x": [1.0]}), lambda raw: next(hashes), ())})
     with pytest.raises(SystemExit, match="an input changed during the run"):
         program.main(["part", "--name", "company", "--day", "2020-01-02", "--out", str(tmp_path / "day.unfinished")])
@@ -1312,9 +1375,9 @@ def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypat
 def test_a_raw_file_that_changes_while_the_day_is_joined_leaves_no_day(evening_of, monkeypatch):
     s, was = evening_of, program.evening.fields_on
 
-    def meanwhile(raw, day, leave):
+    def meanwhile(raw, day):
         (s.tmp / "a raw file").write_text("another")
-        return was(raw, day, leave)
+        return was(raw, day)
 
     monkeypatch.setattr(program.evening, "fields_on", meanwhile)
     with pytest.raises(SystemExit, match="an input changed meanwhile"):
@@ -1372,14 +1435,16 @@ def after(list_of, monkeypatch):
     s.evening = s.tmp / "evening"
     monkeypatch.setattr(program, "utc_now_iso", lambda: f"{s.day}T14:20:00+00:00")
 
-    def prepare(day, more):
-        """The parts as the builders would leave them, for the tables that ``more`` names, and the manifest beside them."""
+    def prepare(day, more, lacking=None):
+        """The parts as the builders would leave them, for the tables that ``more`` names, and the manifest beside them. ``lacking``: with it some stocks leave the universe of the evening, and the builders know it."""
         hybrid_cut.write_more(s.tmp / "more.json", more)
-        keep_json(s.tmp / "manifest.json", {"day": str(pd.Timestamp(day).date()), program.tables.LACKING: {"industry": [], "shares": []}})
+        keep_json(s.tmp / "manifest.json", {"day": str(pd.Timestamp(day).date()), program.tables.LACKING: lacking or {"industry": [], "shares": []}})
         work = s.evening.with_name("evening.unfinished")
         shutil.rmtree(work, ignore_errors=True)
         program.work_folder(work)
         raw = program.raw_tables(pd.Timestamp(day), s.tmp / "more.json")
+        if lacking:
+            raw, _, _ = program.of_the_evening(raw, pd.Timestamp(day), s.tmp / "more.json")
         for name in builders:
             shutil.copyfile(s.out / f"{name}.parquet", work / f"{name}.parquet")
             keep_json(work / f"{name}.json", {"day": str(pd.Timestamp(day).date()), "sha256": hash_file(work / f"{name}.parquet"), "inputs": program.read_by(name, raw, pd.Timestamp(day)), "code": program.code_files()})
@@ -1417,12 +1482,13 @@ def test_whoever_lacks_something_leaves_the_universe_of_the_evening(after, monke
     who = dict(zip(("bar", "risk warning", "price limit", "industry", "shares"), ([x] for x in there[3:8])))
     monkeypatch.setattr(program.tables.Raw, "states", lambda raw, day, lacking: {**NOBODY_LACKS, "listed": 90, "of the day": {**who, **{name: lacking[name] for name in ("industry", "shares")}}})
     monkeypatch.setattr(program.tables.Raw, "may_stay", lambda raw, day: [there[3], there[5], there[8]])
-    s.prepare(s.day, more)
+    lacking = {name: who[name] for name in ("industry", "shares")}
+    s.prepare(s.day, more, lacking)
     with pytest.raises(SystemExit, match="earlier commit of the program that fetches") as ended:
         keep_json(s.tmp / "manifest.json", {"day": s.day})
         s.inputs()
     assert ended.value.code == 8 and not s.evening.exists()
-    keep_json(s.tmp / "manifest.json", {"day": s.day, program.tables.LACKING: {name: who[name] for name in ("industry", "shares")}})
+    keep_json(s.tmp / "manifest.json", {"day": s.day, program.tables.LACKING: lacking})
     asked = []
     monkeypatch.setattr(program.evening, "day_of", lambda *a, was=program.evening.day_of: asked.append(a[-1]) or was(*a))
     s.inputs()
@@ -1520,7 +1586,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
         program.main(["ask", "--inputs", str(s.evening), "--rehearse", "--say", str(s.tmp / "say.json")])
     assert ended.value.code == 3
     told = " ".join(x["zh"] for part in ("against", "marks", "told") for x in program.read_json(s.tmp / "say.json")[part])
-    assert f"龙虎榜缺 {days[17].date()}" in told and f"{names[1]} ({days[16].date()})" in told and f"{names[2]} ({days[20].date()})" in told and "其中可打分的 0 只，占 0.00%（上限 5%），照用股本表的数：600002.SH (9.09%)" in told and "1.25 / 1.24" in told and f"融资融券只取到 {days[17].date()}" in told, told
+    assert f"龙虎榜缺 {days[17].date()}" in told and f"{names[1]} ({days[16].date()})" in told and f"{names[2]} ({days[20].date()})" in told and "其中可打分的 0 只，占 0.00%（上限 5%），照用股本表的数。相差多少：600002.SH (9.09%)。" in told and "1.25 / 1.24" in told and f"融资融券只取到 {days[17].date()}" in told, told
 
 
 def test_an_ex_day_of_the_fourth_kind_and_a_day_before_the_newest(after):
@@ -1584,6 +1650,43 @@ def test_nobody_waits_for_what_a_builder_has_left_behind():
     code, pid = program.told_by([sys.executable, "-c", left])
     assert code == 0 and time.monotonic() - started < 15
     os.kill(int(pid), 9)
+
+
+@pytest.mark.parametrize(("how", "ends"), [("os.kill(os.getpid(), 9)", 137), ("os.kill(os.getpid(), 15)", 143), ("sys.exit(137)", 137)])
+def test_a_builder_that_a_signal_ended_gives_its_end_on(after, monkeypatch, capsys, how, ends):
+    """Point (10) of the fourth supplement: the command repeats only such an end. The third is a builder of which a process of its own was killed."""
+    s, was = after, program.told_by
+    s.prepare(s.day, s.more)
+    monkeypatch.setattr(program, "may_be_taken_over", lambda *a: False)
+    monkeypatch.setattr(program, "told_by", lambda command: was([sys.executable, "-c", f"import os, sys; print('at work', file=sys.stderr, flush=True); {how}"]))
+    with pytest.raises(SystemExit) as ended:
+        s.inputs()
+    assert ended.value.code == ends and not s.evening.exists() and _tries(s) == [] and f"the builder of library was ended by signal {ends - 128}: at work" in capsys.readouterr().err
+
+
+def _ends_itself(n):
+    return n if n != 3 else os.kill(os.getpid(), 9)
+
+
+def test_a_process_of_the_pool_that_is_killed_ends_the_builder_and_nobody_waits():
+    """``multiprocessing.Pool`` starts another one in its place and waits for ever for the work that is lost."""
+    pool = program.Pool(2)
+    with pytest.raises(SystemExit) as ended:
+        list(pool.imap_unordered(_ends_itself, range(9)))
+    pool.terminate()
+    pool.join()
+    assert ended.value.code == 137
+    whole = program.Pool(2)
+    assert sorted(whole.imap_unordered(_ends_itself, [0, 1, 2, 4])) == [0, 1, 2, 4]
+    whole.terminate()
+    whole.join()
+
+
+def test_a_git_that_was_killed_says_nothing_of_a_file(monkeypatch):
+    monkeypatch.setattr(program.subprocess, "run", lambda *a, **k: program.SimpleNamespace(returncode=-9, stdout=b""))
+    with pytest.raises(SystemExit) as ended:
+        program.committed(program.REFERENCE)
+    assert ended.value.code == 137
 
 
 def test_a_builder_that_fails_says_why_in_the_last_line(after, monkeypatch):
@@ -1757,7 +1860,7 @@ def test_every_refusal_of_an_evening_is_a_line_with_what_it_was_asked_of(list_of
     (s.out / "inputs.npz").write_bytes(was)
     _say(s, files={**program.read_json(s.out / "manifest.json")["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
     s.doc.write_text(s.doc.read_text(encoding="utf-8").replace("（1）一", "（1）另一条"), encoding="utf-8")
-    refused("the text of these rules is not that of the newest line of this book: .*给某一个晚上打分的四条规则")
+    refused("the text of these rules is not that of the newest line of this book that names them: .*给某一个晚上打分的四条规则")
     with monkeypatch.context() as patch:
         patch.setattr(program, "now", lambda: pd.Timestamp(f"{s.day} 22:29", tz="Asia/Shanghai"))
         refused("the clock is wrong")

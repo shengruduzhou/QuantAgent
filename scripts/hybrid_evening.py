@@ -49,10 +49,11 @@ How inputs, ask, score and list end, for the command that runs the evening:
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
-  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; a rule of the newest line of
+  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; a rule of
      the book that is gone or reads otherwise; other reference figures, rules or model than those that were committed, or another model than an evening was scored with; no word beside the later tables on who
      lacks an industry or a number of shares though the source has it; another machine than that of the model; other registered files than those of its study; other inputs than those that were
      scored; the same inputs gave another result, and the evening is void; a time that is later than now; no book, another folder than <runtime>/paper/hybrid_evening, or one of whose folders and lines one is missing
+128 + the signal (137, 143): a signal ended this program, or one that it had started, as the system does when memory runs out; the same again
 
 Every refusal of an evening after the study is a line in the ledger of its book, but for one: a folder that may not be the book gets none.
 
@@ -65,17 +66,22 @@ import fcntl
 import gc
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts"), str(REPO)]      # first, whatever PYTHONPATH names
@@ -135,11 +141,29 @@ def after_the_study(said: Mapping) -> bool:
     return pd.Timestamp(said["day"]) > tables.END or said["newest session of the later tables"] is not None
 
 
+class Ended(SystemExit):
+    """The end of the program with its own code; what it says goes to the error output."""
+
+    def __init__(self, text: str, code: int):
+        super().__init__(text)
+        self.code = code
+
+
+def not_by_a_signal(who: str, code: int, last: str = "") -> None:
+    """Fourth supplement, (10): what a signal has ended, as the system does when memory runs out, is tried again. ``code``: of a program that we started, whether it was ended itself or says so of one of its own."""
+    if code < 0 or code > 128:
+        code = abs(code) % 128
+        print(text := f"{who} was ended by signal {code}{': ' + last if last else ''}", file=sys.stderr, flush=True)
+        raise Ended(text, 128 + code)
+
+
 def committed(*paths: Path) -> None:
     """What binds an evening stands in the repository as it was last committed."""
     for path in paths:
         name = path.resolve().relative_to(REPO).as_posix() if path.resolve().is_relative_to(REPO) else None
         kept = subprocess.run(["git", "-C", str(REPO), "show", f"HEAD:{name}"], capture_output=True) if name else None
+        if kept:
+            not_by_a_signal("git", kept.returncode)
         if kept is None or kept.returncode or kept.stdout != path.read_bytes():
             raise evening.Refused(f"{path} is not as it was committed")
 
@@ -243,6 +267,32 @@ def company_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     return pd.DataFrame({"symbol": prices.symbols, "trade_date": day, **{name: daily.item(name)[:, -1] for name in ci.ITEMS}, QUARTER: inputs.quarters(known, prices.symbols, sessions)[:, -1]})
 
 
+class Pool:
+    """The pool that the builder of 乙 asks for, which would wait for ever for the work of a process that was killed. This one notices, and then the part ends as that process did."""
+
+    def __init__(self, workers: int):
+        self.own = ProcessPoolExecutor(workers, multiprocessing.get_context("fork"))
+
+    def imap_unordered(self, do: Callable, each: Sequence) -> Iterator:
+        work, processes = [], []
+        try:
+            for one in each:
+                work.append(self.own.submit(do, one))
+                processes = processes or list(self.own._processes.values())
+            for one in as_completed(work):
+                yield one.result()
+        except BrokenProcessPool:
+            self.join()                                                     # the others are ended with TERM by then, and only after this all of them say how they ended
+            not_by_a_signal("a process of the pool", min((one.exitcode for one in processes if one.exitcode not in (None, -signal.SIGTERM)), default=-signal.SIGTERM))
+            raise
+
+    def terminate(self) -> None:
+        self.own.shutdown(wait=False, cancel_futures=True)
+
+    def join(self) -> None:
+        self.own.shutdown()
+
+
 def published_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     """乙: the 64 measures of the day by their builder (``u0_published_items.from_truncated_files``), which computes that one session."""
     world = dict(panel=raw.panel(published.HISTORY, day, [*pi.COLUMNS, "available_at"]), shares=raw.shares(day), membership=raw.membership, listed=raw.listed, calendar=raw.sessions,
@@ -251,7 +301,9 @@ def published_part(raw: evening.Raw, day: pd.Timestamp) -> pd.DataFrame:
     p = pi.trading(**world)
     if p.sessions[-1] != day:
         raise ValueError(f"the panels have no row on {day.date()}")
-    return pd.DataFrame({"symbol": p.symbols, "trade_date": day, **{name: np.array(x[:, -1]) for name, x in pi.compute(p, len(p.sessions) - 1, workers=WORKERS).items()}})
+    with instead(pi, multiprocessing=SimpleNamespace(get_context=lambda how: SimpleNamespace(Pool=Pool))):
+        found = pi.compute(p, len(p.sessions) - 1, workers=WORKERS)
+    return pd.DataFrame({"symbol": p.symbols, "trade_date": day, **{name: np.array(x[:, -1]) for name, x in found.items()}})
 
 
 QUARTER, WORKERS = "quarter of the newest report", 6
@@ -263,10 +315,21 @@ PARTS: dict[str, tuple[Callable, Callable, tuple[str, ...]]] = {
 OF_THE_FIELDS = ("panel", "shares", "industry", "master", *runner.files.FLOWS, "intraday", "holder_counts", tables.EX_DAYS)
 
 
+#: the library looks at no universe; for the other two parts a stock that leaves it is another input
+LEAVE = "who leaves the universe of the day"
+
+
 def read_by(name: str, raw: evening.Raw, day: pd.Timestamp) -> dict[str, str]:
     """sha256 of every file that a part is made from."""
     _, registered, names = PARTS[name]
-    return registered(raw) | tables.hashes(raw, names, day)
+    return registered(raw) | tables.hashes(raw, names, day) | ({LEAVE: " ".join(sorted(raw.leave[1]))} if raw.leave[1] and name != "library" else {})
+
+
+def of_the_evening(raw: evening.Raw, day: pd.Timestamp, more: Path | None) -> tuple[evening.Raw, dict, dict]:
+    """The tables without those who leave the universe of the evening, of whom something is not known that there should be; what is not known of whom; and who lacks what the source has. Each builder finds this by itself, from the same files."""
+    lacking = tables.lacking_though(more.parent, day) if day > raw.end else {}
+    states = raw.states(day, lacking)
+    return replace(raw, leave=(day, frozenset(symbol for who in states["of the day"].values() for symbol in who))), states, lacking
 
 
 OURS = ".made by hybrid_evening"
@@ -285,7 +348,7 @@ def work_folder(path: Path) -> Path:
 def cmd_part(args: argparse.Namespace) -> None:
     """One builder, in a process of its own, which gives its memory back. Its raw files and its code are looked at before and after."""
     started, day = time.perf_counter(), pd.Timestamp(args.day)
-    raw = raw_tables(day, args.more)
+    raw, _, _ = of_the_evening(raw_tables(day, args.more), day, args.more)
     before, code = read_by(args.name, raw, day), code_files()
     with aside(args.out / f"work_{args.name}") as work:
         found = PARTS[args.name][0](raw, day, work)
@@ -375,8 +438,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
         raise SystemExit(f"refusing to write: {args.out} is there")
     if day > raw.end:
         tables.strangers(raw, day)
-    lacking = tables.lacking_though(args.more.parent, day) if day > raw.end else {}
-    states = raw.states(day, lacking)
+    raw, states, lacking = of_the_evening(raw, day, args.more)
     if sum(len(who) for who in states["of the day"].values()) >= states["listed"]:
         raise tables.Incomplete(f"of not one stock the tables hold a daily bar and its states on {day.date()}: there is nobody to score, and nothing was computed")
     work = args.out.with_name(f"{args.out.name}.unfinished")
@@ -386,6 +448,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
             (work / f"{name}.json").unlink(missing_ok=True)
             code, last = told_by([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work), *(["--more", str(args.more)] if args.more else [])])
             if code:
+                not_by_a_signal(f"the builder of {name}", code, last)
                 raise {4: tables.Incomplete, 8: evening.Refused}.get(code, RuntimeError)(f"the builder of {name} ended with {code}{': ' + last if last else ', without a word'}")
     parts = {name: read_json(work / f"{name}.json") for name in PARTS}
     if other := [name for name, one in parts.items() if one["day"] != str(day.date()) or one["sha256"] != hash_file(work / f"{name}.parquet")]:
@@ -396,9 +459,8 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     hashes = {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {})
     if about and (other := sorted(name for name in read if about["inputs of the study"].get(name) != hashes[name])):
         raise evening.Refused(f"these files are not those that the model of the study was fitted from: {other}")
-    leave = {symbol for who in states["of the day"].values() for symbol in who}                                          # something of them is not known that there should be: not in this evening's universe, and not kept either
-    known = evening.fields_on(raw, day, leave)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, [symbol for symbol in raw.may_stay(day) if symbol not in leave])
+    known = evening.fields_on(raw, day)
+    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, [symbol for symbol in raw.may_stay(day) if symbol not in raw.leave[1]])
     given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {}):
         raise tables.Incomplete("an input changed meanwhile; nothing was written")
@@ -634,7 +696,7 @@ def wanted_in(said: Mapping) -> evening.Wanted:
 
 #: what rule 3 asks of the manifest of an evening
 ASKED = (tables.LACKING, "sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
-OF_THE_DAY = ("universe_before", "may_stay")     # and of its arrays, those that not every version has written
+OF_THE_DAY = ("universe_before", "may_stay", "taken_for_0")     # and of its arrays, those that not every version has written
 
 
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
@@ -697,14 +759,6 @@ class NotByRule3(evening.Refused):
     code, written = 3, True
 
 
-class Ended(SystemExit):
-    """The end of the program with its own code; what it says goes to the error output."""
-
-    def __init__(self, text: str, code: int):
-        super().__init__(text)
-        self.code = code
-
-
 def say(found: rules.Answer) -> None:
     print("可以打分 / score" if found.score else "今晚不打分 / no score tonight")
     for what, some in (("原因 / why", found.against), ("标明 / to be marked", found.marks), ("另外 / besides", found.told)):
@@ -754,7 +808,7 @@ def noted_since() -> list[rules.Reason]:
 
     since = [" ".join(when[n]).strip() or "without a day" for n, (title, _) in enumerate(log) if title not in RULES and after(n)]
     return [rules.Reason(f"登记文件第 12 节在本程序所知最新的一条规则之后，另有 {len(since)} 条记录（{'、'.join(since)}）。它们的标题不是“四条规则的补充（N）”，程序没有因此改变做法。",
-                         f"After the newest rule that this program knows section 12 of the registration holds {len(since)} other entries ({', '.join(since)}). Their titles are not those of a supplement to the rules, and the program does nothing otherwise because of them.")] if since else []
+                         f"After the newest rule that this program knows section 12 of the registration holds {len(since)} other {'entry' if len(since) == 1 else 'entries'} ({', '.join(since)}), not titled as a supplement to the rules, and the program does nothing otherwise because of them.")] if since else []
 
 
 def registered() -> None:
@@ -1069,10 +1123,10 @@ def cmd_late(args: argparse.Namespace) -> None:
     if not made or made[-1]["window"]["signal"] != said["day"] or made[-1]["metrics"]["inputs"] != said["files"][DAY]:
         raise evening.Refused(f"these are not the inputs of the last list of this book{', ' + made[-1]['window']['signal'] if made else ''}")
     raw = raw_tables(when, args.more)
-    raw = replace(raw, entered=raw.more["holders"].up_to)
+    raw = replace(raw, entered=raw.more["holders"].up_to, leave=(when, frozenset(symbol for who in said["states that are not known"]["of the day"].values() for symbol in who)))
     if raw.answers_for("holders") <= when:
         raise evening.Refused(f"the trades of large shareholders were read up to {raw.more['holders'].up_to} only: this is no later fetch than that of the evening")
-    found = evening.changed_since(day, evening.fields_on(raw, when, {symbol for who in said["states that are not known"]["of the day"].values() for symbol in who}), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
+    found = evening.changed_since(day, evening.fields_on(raw, when), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
     book.tried(when, now(), args.command, lists.LATE, current_git_hash(), {"stocks with another value": found, "raw": tables.hashes(raw, ("holders",), when), **book.rules_of(said["day"])})
     for name, n in found.items():
         print(f"{name}: {n} stocks have another value than on the evening of {said['day']}")
@@ -1083,7 +1137,7 @@ MOVED, FURTHEST = 0.01, 10                       # rule 1 of section 12, for the
 
 
 def too_far(one: Mapping) -> bool:
-    return one["stocks on another place"] > MOVED * one["stocks"] or one["furthest move in places"] > FURTHEST
+    return rules.part_of(one["stocks on another place"], one["stocks"]) > MOVED or one["furthest move in places"] > FURTHEST
 
 
 def by_rule_1(args: argparse.Namespace, about: Mapping, when: pd.Timestamp, table: pd.DataFrame, day: Mapping[str, np.ndarray]) -> dict | str:

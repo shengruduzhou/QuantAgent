@@ -22,6 +22,7 @@ import pyarrow.parquet as pq
 from quantagent.data.manifest import hash_file
 from quantagent.factors import company_items, fields
 from quantagent.research.alpha_steps import LAST_DAY
+from quantagent.research.hybrid_evening_rules import off, part_of
 
 END = pd.Timestamp(LAST_DAY)
 
@@ -239,7 +240,7 @@ def read_more(said: Mapping) -> dict[str, Later]:
             wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
         out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
-        if far := [f"{s} ({d.date()}: {a:g} / {b:g})" for s, d, a, b in disputed if round(abs(a / b - 1), 9) >= STEP_OFF]:                          # 1.2075 to 1.15 is 5% and a little less in binary
+        if far := [f"{s} ({d.date()}: {a:g} / {b:g})" for s, d, a, b in disputed if off(a, b) >= STEP_OFF]:
             wrong.append(f'{name}: an error of the program that fetched them, steps that are {100 * STEP_OFF:g}% or more off the exchange\'s stand in "size disputed" and not among the ex-days as "{UNRESOLVED}": {", ".join(far)}')
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
@@ -267,6 +268,7 @@ class Raw:
     decision: Mapping
     more: Mapping[str, Later] = field(default_factory=dict)
     end: pd.Timestamp = END                      # another one only to prove that two parts of a table give what the whole one gives
+    leave: tuple[pd.Timestamp, frozenset[str]] = (pd.NaT, frozenset())         # an evening, and who leaves its universe because something is not known of it that there should be (rule (3); fifth supplement, (8))
     entered: pd.Timestamp | None = None          # until when the source had entered a row of the holders' trades; 22:00 of the day, and another time only to see what was entered late
 
     def path(self, name: str) -> Path:
@@ -308,7 +310,8 @@ class Raw:
 
     def panel(self, first: str, last: pd.Timestamp, columns: Sequence[str], day: pd.Timestamp | None = None) -> pd.DataFrame:
         """The rows of the certified panels from ``first`` to ``last``, by the registered reader, which refuses the quarantined windows, and behind them those of the panel that goes on, with the risk warnings
-        that were filled from both sides by ``day``, the evening (``last`` unless it is named). Every reader of an evening goes through here, so none sees another state than the next."""
+        that were filled from both sides by ``day``, the evening (``last`` unless it is named). Whoever leaves the universe of an evening (``leave``) may not be bought on it. Every reader of an evening goes through
+        here, so none sees another state than the next: the fields with the market's own numbers, the company columns and the published ones are all computed without that stock."""
         may_read(last, self.decision)
         parts = [fields.panel_rows(self.data, first, str(min(last, self.end).date()), list(columns))] if pd.Timestamp(first) <= self.end else []
         for rows in self.later("panel", last, columns):
@@ -318,7 +321,8 @@ class Raw:
                 at = pd.MultiIndex.from_frame(new[["symbol", "trade_date"]]).get_indexer(pd.MultiIndex.from_frame(rows[["symbol", "trade_date"]]))
                 rows = rows.assign(**{c: np.where(at >= 0, new[c].to_numpy()[at], rows[c]).astype(bool) for c in asked}) if len(new) else rows
             parts.append(rows)
-        return _joined(parts)
+        out, (evening, who) = _joined(parts), self.leave
+        return out.assign(buy_excluded=out["buy_excluded"] | out["trade_date"].eq(evening) & out["symbol"].isin(who)) if who and "buy_excluded" in columns else out
 
     @cached_property
     def _warnings(self) -> dict[pd.Timestamp, Warnings]:
@@ -753,7 +757,7 @@ def strangers(raw: Raw, day: pd.Timestamp) -> None:
         if numbers:
             old = pd.read_parquet(raw.path(name), columns=list(dict.fromkeys([when, *numbers])), filters=[(when, ">", raw.end - pd.Timedelta(days=366)), (when, "<=", raw.end + fields.DECISION)])
             usual, by = old[numbers].abs().where(lambda x: x > 0).median(), moments(rows[when]).dt.normalize()
-            apart = pd.DataFrame({c: (x.median() / usual[c]).where(x.count() >= ENOUGH) for c in numbers for x in [rows[c].abs().where(rows[c] != 0).groupby(by)]})
+            apart = pd.DataFrame({c: part_of(x.median(), usual[c]).where(x.count() >= ENOUGH) for c in numbers for x in [rows[c].abs().where(rows[c] != 0).groupby(by)]})
             far = (apart >= OTHER_UNIT) | (apart <= 1 / OTHER_UNIT)
             wrong += [f"{name}: {column} seems to have another unit, on {far.index[far[column]][-1].date()} its median is {apart.loc[far.index[far[column]][-1], column]:.3g} times that of the study's last year" for column in numbers if far[column].any()]
     flags = {"is_st": "st_status", "is_suspended": "suspension_status", "is_limit_up": "limit_up_status", "is_limit_down": "limit_down_status"}

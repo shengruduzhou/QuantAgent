@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -55,18 +55,14 @@ def digest(names: Sequence[str]) -> str:
 
 # -- the inputs as they were on the evening ---------------------------------------------------------------
 
-def fields_on(raw: Raw, day: pd.Timestamp, leave: Collection[str] = ()) -> Fields:
+def fields_on(raw: Raw, day: pd.Timestamp) -> Fields:
     """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening.
     An industry that ended stays in force until the next one is known, as in the whole table that the study read (``members_known``). Where the source of an event table has not answered for a
-    session, its fields are missing there and not 0. ``leave``: who leaves the universe of this day because something is not known of it that there should be: as a stock that may not be bought, and before
-    anything of the day is computed, so the market's own numbers are without it too (rule (3); fourth supplement, (2); fifth, (8))."""
+    session, its fields are missing there and not 0."""
     evening, whole = day + fields.DECISION, raw.membership
     membership = members_known(whole, day, raw.sessions)
     flows = {name: raw.known(name, day) for name in (*files.FLOWS, "intraday")}
-    panel = raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS)
-    if leave:
-        panel = panel.assign(buy_excluded=panel["buy_excluded"] | panel["trade_date"].eq(day) & panel["symbol"].isin(list(leave)))
-    out = fields.build(panel, raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
+    out = fields.build(raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS), raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
     if out.sessions[-1] != day:
         raise ValueError(f"the panels have no row on {day.date()}")
     code = np.append(names_of(whole).get_indexer(names_of(membership)), -1)
@@ -165,7 +161,8 @@ def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) 
     ``margin_list``, the last list of the sessions before, is the denominator of the coverage in ``seen`` and is read nowhere else: the columns and flags of the model come from ``known``, where an exchange
     without a list has no value (fourth supplement, point (5))."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
-    return {"formula_values": formulas.values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0].cpu().numpy(), "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
+    values, taken = (of(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0].cpu().numpy() for of in (formulas.values, formulas.taken_for_0))
+    return {"formula_values": values, "taken_for_0": taken, "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "minutes": minutes_there(known)}
 
 
@@ -175,7 +172,7 @@ def minutes_there(known: Fields) -> np.ndarray:
     traded, exchange, out = traded > 0, known.symbols.str[-2:].to_numpy(), []
     for of in ("SH", "SZ"):
         mine = traded[exchange == of]
-        out.append((mine & np.isfinite(have[exchange == of])).sum(0) >= rules.MINUTES_OF * mine.sum(0))
+        out.append(rules.part_of((mine & ~np.isfinite(have[exchange == of])).sum(0), np.maximum(mine.sum(0), 1)) <= rules.part_of(1 - rules.MINUTES_OF, 1))
     return np.logical_and.reduce(out) & traded.any(0)
 
 
@@ -228,12 +225,18 @@ def listed_only() -> set[str]:
     return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
 
 
+#: the groups of the study by the kinds of ``rules.KINDS``; the factors of the library are published ones
+KINDS = {inputs.COMPANY: "company", inputs.PUBLISHED: "published", inputs.INTRADAY: "minutes", inputs.FLOWS: "flows"}
+
+
 def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, still_different: Sequence[Mapping] = (), **about_the_sources: Mapping) -> rules.Seen:
     """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
+    about_the_sources["kinds"] = dict.fromkeys(wanted.library, "published") | dict.fromkeys(wanted.texts, "formulas") | {c["name"]: KINDS[c["group"]] for c, asked in zip(wanted.columns, of) if asked}
+    about_the_sources["taken_for_0"] = [(str(day["symbols"][stock]), float(one[stock])) for one in day["taken_for_0"] for stock in np.flatnonzero(np.isfinite(one))]
     scored = set(day["symbols"][universe])
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
     was = day["universe_before"]
@@ -243,7 +246,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_shares", no_shares))}
     told, exchange = np.isfinite(of_the_day["on_margin_list"]), pd.Index(day["symbols"]).str[-2:]
     about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
-    return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
+    return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), torn={c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:

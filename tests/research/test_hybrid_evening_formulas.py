@@ -12,6 +12,7 @@ from quantagent.factors.formula import parse
 from quantagent.factors.formula_engine import Engine
 from quantagent.factors.judge import centred_ranks
 from quantagent.research import hybrid_evening_formulas as formulas
+from quantagent.research import hybrid_evening_rules as rules
 from quantagent.research import hybrid_model as model
 from quantagent.research.hybrid_evening_tables import Refused
 
@@ -141,14 +142,19 @@ def test_neighbours_that_are_closer_than_the_bound_are_one_group(gaps, groups):
     assert found[:, 0].tolist()[2:] + found[:, 0].tolist()[:1] == [first[0], first[1], first[2]] and found[1].isnan().all() and found[:, 1].isnan().tolist() == [True, True, True, False]
 
 
-def test_a_number_below_the_bound_that_is_no_rounding_stops_the_run(market, monkeypatch):
+def test_a_number_below_the_bound_that_is_no_rounding_counts_as_0_and_is_named(market):
+    """Point 4 of the order after the fourth review: the rule takes it for 0, and it does not stop the evening."""
     fields, universe, industry = market
-    day, two = SESSIONS - 2, np.flatnonzero((industry[:, -1] == SILENT) & universe[:, -2])[:2]
-    fields["unusual_sold"][two[0], day] = 1.0                                                     # one yuan beside millions: a real entry, 1e-9 of the spread of the market
-    with pytest.raises(Refused, match=r"values of zscore\(less_industry\(.*unusual_sold\)?\)\) are smaller than 5e-06 and are no rounding"):
-        formulas.ranks(_engine(market), TEXTS)
-    fields["unusual_sold"][two[0], day] = 0.0
-    formulas.ranks(_engine(market), TEXTS)
+    day, one = SESSIONS - 2, np.flatnonzero((industry[:, -1] == SILENT) & universe[:, -2])[0]
+    was = formulas.values(_engine(market), TEXTS)
+    assert formulas.taken_for_0(_engine(market), TEXTS).isnan().all()                            # rounding alone is not worth a word
+    fields["unusual_sold"][one, day] = 1.0                                                     # one yuan beside millions: a real entry, 1e-9 of the spread of the market
+    found, mine = formulas.taken_for_0(_engine(market), TEXTS), formulas.values(_engine(market), TEXTS)
+    fields["unusual_sold"][one, day] = 0.0
+    assert found.shape == (2, len(universe), was.shape[2]) and 0 < abs(float(found[1, one, -2])) < formulas.NOUGHT == rules.NOUGHT
+    assert mine[1, one, -2] == was[1, one, -2]
+    others = (industry[:, -2] == SILENT) & universe[:, -2]                                     # of the same industry, and so a little below its mean: real numbers too
+    assert np.array_equal(found[1, :, -2].isfinite().numpy(), others) and found[:, :, -2].isfinite().sum() == found.isfinite().sum() and not found[:, ~others].isfinite().any()
 
 
 @pytest.mark.parametrize("text", [formulas.F1, formulas.F2])

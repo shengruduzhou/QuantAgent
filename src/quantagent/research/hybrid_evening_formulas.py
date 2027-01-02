@@ -19,13 +19,14 @@ from quantagent.factors.formula_engine import Engine
 from quantagent.factors.judge import centred_ranks
 from quantagent.research import hybrid_model as model
 from quantagent.research.alpha_steps import Store
+from quantagent.research.hybrid_evening_rules import NOUGHT
 from quantagent.research.hybrid_evening_tables import Refused
 
 F1 = "add(add(on_margin_list, sign(zscore(less_industry(zscore(unusual_sold))))), sign(less_industry(sign(largest_fall))))"
 F2 = "sign(add(mul(less_industry(since(largest_fall, 20)), market_up), zscore(less_industry(unusual_sold))))"
 F3 = "sub(rank(since(on_margin_list, 60)), add(rank(unusual_day), zscore(since(largest_fall, 250))))"
-#: smaller than this in size the outer zscore of F1 and the zscore of F2 are 0; neighbours of F3 in order of size that differ by less than the second are one group; the same of two scores with the third (point (3))
-NOUGHT, CLOSE, SAME_SCORE = 5e-6, 1e-5, 1e-6
+#: smaller than ``NOUGHT`` in size the outer zscore of F1 and the zscore of F2 are 0; neighbours of F3 in order of size that differ by less than the second are one group; the same of two scores with the third (point (3))
+CLOSE, SAME_SCORE = 1e-5, 1e-6
 #: by the sha256 of a model's formulas in their order, which of them lie on the edge. Whoever registers another model finds that out for its formulas and writes it here; until then nothing is computed with it
 TWENTY = "c1fcc780943c81104d3e7008c481507af83dc2030af697887a8b409c2b5ca3e3"
 ON_THE_EDGE: dict[str, tuple[str, ...]] = {TWENTY: (F1, F2, F3)}
@@ -63,23 +64,34 @@ def _all_alike(engine: Engine, x: torch.Tensor) -> torch.Tensor:
 
 def _without_noise(engine: Engine, text: str, inner: str, whole: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
     """``text`` with its ``zscore(less_industry(inner))`` taken for 0 where it is smaller than ``NOUGHT``; ``whole`` puts the formula together around that number.
-    Both conditions of the rule are asked each time: without the bound the parts are the engine's own formula bit for bit, and the bound takes no number that is one."""
+    Without the bound the parts must be the engine's own formula bit for bit."""
     z = engine.signals(parse(f"zscore(less_industry({inner}))"))
     if not _same(whole(z), engine.signals(parse(text))):
         raise Refused(f"put together from its parts this formula has other bits than the engine gives for it: {text}")
-    small = z.abs() < NOUGHT                                                                # False where missing
-    lost = small & ~_all_alike(engine, engine.signals(parse(inner))) & (engine.signals(parse(f"less_industry({inner})")) != 0)
-    if lost.any():
-        raise Refused(f"{int(lost.sum())} values of zscore(less_industry({inner})) are smaller than {NOUGHT:g} and are no rounding, the smallest {float(z[lost].abs().min()):g}: rule (2) of the fifth supplement says that there are none, somebody must look at it")
-    return whole(torch.where(small, 0.0, z))
+    return whole(torch.where(z.abs() < NOUGHT, 0.0, z))
+
+
+#: of which number of which formula the rule takes what is below ``NOUGHT`` for 0
+INNER = {F1: "zscore(unusual_sold)", F2: "unusual_sold"}
+
+
+def taken_for_0(engine: Engine, texts: Sequence[str]) -> torch.Tensor:
+    """Those of these numbers that are no rounding, and missing everywhere else: formulas x stocks x signals. The rule takes them for 0 too, and the evening names them."""
+    out = [torch.full_like(engine.at_signals(engine.universe), torch.nan, dtype=torch.float32)] * len(INNER)
+    for n, (text, inner) in enumerate(INNER.items()):
+        if text in on_the_edge(texts):
+            z = engine.signals(parse(f"zscore(less_industry({inner}))"))
+            real = (z.abs() < NOUGHT) & ~_all_alike(engine, engine.signals(parse(inner))) & (engine.signals(parse(f"less_industry({inner})")) != 0)
+            out[n] = torch.where(real, z, torch.nan)
+    return torch.stack(out)
 
 
 def _f1(engine: Engine) -> torch.Tensor:
-    return _without_noise(engine, F1, "zscore(unusual_sold)", lambda z: engine.signals(parse("on_margin_list")) + _sign(z) + engine.signals(parse("sign(less_industry(sign(largest_fall)))")))
+    return _without_noise(engine, F1, INNER[F1], lambda z: engine.signals(parse("on_margin_list")) + _sign(z) + engine.signals(parse("sign(less_industry(sign(largest_fall)))")))
 
 
 def _f2(engine: Engine) -> torch.Tensor:
-    return _without_noise(engine, F2, "unusual_sold", lambda z: _sign(engine.signals(parse("mul(less_industry(since(largest_fall, 20)), market_up)")) + z))
+    return _without_noise(engine, F2, INNER[F2], lambda z: _sign(engine.signals(parse("mul(less_industry(since(largest_fall, 20)), market_up)")) + z))
 
 
 def together(x: torch.Tensor, closer: float) -> torch.Tensor:
@@ -138,4 +150,4 @@ def moved(mine: np.ndarray, theirs: np.ndarray) -> dict[str, int]:
     return {"stocks": len(far), "stocks on another place": int((far > 0).sum()), "furthest move in places": int(far.max(initial=0))}
 
 
-__all__ = ["CLOSE", "F1", "F2", "F3", "NOUGHT", "ON_THE_EDGE", "SAME_SCORE", "TWENTY", "digest", "in_the_model", "moved", "on_the_edge", "own_features", "places", "ranks", "together", "values"]
+__all__ = ["CLOSE", "F1", "F2", "F3", "NOUGHT", "ON_THE_EDGE", "SAME_SCORE", "TWENTY", "digest", "in_the_model", "moved", "on_the_edge", "own_features", "places", "ranks", "taken_for_0", "together", "values"]
