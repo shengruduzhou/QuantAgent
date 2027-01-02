@@ -5,7 +5,9 @@ import json
 
 import pytest
 
-from hybrid_tonight_world import english, FAST, LIST_DAY, OF_THE_TRIAL, QUIET, tonight, World, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import english, FAST, LIST_DAY, OF_THE_TRIAL, QUIET, tonight, World, world  # noqa: E402, F401
 
 # -- the source of the money-flow tables breaks off ----------------------------------------------------------------------
 

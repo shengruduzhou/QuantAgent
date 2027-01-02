@@ -8,8 +8,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quantagent.research import hybrid_evening_formulas as by_rule
-from quantagent.research import hybrid_evening_rules as rules
+pytest.importorskip("torch")
+
+from quantagent.research import hybrid_evening_formulas as by_rule  # noqa: E402
+from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
 
 DAY = pd.Timestamp("2027-03-31")
 LOWEST = {"bp": 0.97, "sue": 0.40, "loans": 0.99}

@@ -15,6 +15,8 @@ import polars as pl
 import pytest
 import requests
 
+pytest.importorskip("torch")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hybrid_later_tables as program  # noqa: E402
 

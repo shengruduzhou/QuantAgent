@@ -6,7 +6,9 @@ import json
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, PLAIN, QUIET, tonight, with_a_list, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, PLAIN, QUIET, tonight, with_a_list, world  # noqa: E402, F401
 
 
 @pytest.mark.parametrize("step, limit", [("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])

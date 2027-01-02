@@ -9,7 +9,9 @@ import sys
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import LIST_DAY, REPO, tonight, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import LIST_DAY, REPO, tonight, world  # noqa: E402, F401
 
 #: The two exchanges answer as vendor.json says, one answer for each question.
 EXCHANGES = r'''

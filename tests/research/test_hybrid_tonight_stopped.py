@@ -12,7 +12,9 @@ import time
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, PLAIN, QUIET, SECRET, tonight, with_a_list, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, PLAIN, QUIET, SECRET, tonight, with_a_list, world  # noqa: E402, F401
 
 # -- a program does not do what it should -------------------------------------------------------------------------------
 

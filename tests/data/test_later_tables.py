@@ -194,6 +194,7 @@ def test_an_earlier_step_exactly_a_thousandth_off_is_the_same():
 
 
 def test_the_market_opens_on_one_day():
+    pytest.importorskip("torch")                           # the evening's tables stand on a module of the study that loads it
     from quantagent.research import hybrid_evening_tables
     assert later.MARKET_OPENS == hybrid_evening_tables.MARKET_OPENS
 

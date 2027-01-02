@@ -10,11 +10,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import hybrid_world as world
-from quantagent.research import alpha_books as books
-from quantagent.research import hybrid_evening as evening
-from quantagent.research import hybrid_evening_list as lists
-from quantagent.research.hybrid_evening_tables import Refused
+pytest.importorskip("torch")
+
+import hybrid_world as world  # noqa: E402
+from quantagent.research import alpha_books as books  # noqa: E402
+from quantagent.research import hybrid_evening as evening  # noqa: E402
+from quantagent.research import hybrid_evening_list as lists  # noqa: E402
+from quantagent.research.hybrid_evening_tables import Refused  # noqa: E402
 
 #: weekdays on which the exchanges are closed, from the last signal day of the study on
 CLOSED = pd.to_datetime(["2025-10-01", "2025-10-02", "2025-10-03", "2025-10-06", "2025-10-07", "2025-10-08", "2026-01-01", "2026-01-02", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23", "2026-04-06",
