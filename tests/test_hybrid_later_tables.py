@@ -466,7 +466,7 @@ def test_the_two_names_in_more_change_neither_the_verdict_nor_the_exit_code(worl
     assert all(("size disputed" in one["adjust_factors"]) == knows == ("still different" in one["shares"]) for one in given)
     assert program.exit_code(said | {"behind": {}}) == 0
     _, second, said = evening(world, SECOND, first)
-    assert said["the evening's program refuses"] is None and json.loads((second / "more.json").read_text())["shares"]["still different"] == [OPEN]
+    assert said["the evening's program refuses"] is None and json.loads((second / "more.json").read_text())["shares"]["still different"] == [{"symbol": OPEN, "total": [1e8, 2e8], "listed": [1e8, 2e8]}]
 
 
 def test_a_wrong_step_that_the_vendor_takes_back_before_it_gives_the_right_one(world):
@@ -682,7 +682,7 @@ def test_a_number_of_shares_is_asked_for_until_the_source_has_it(world, monkeypa
         if why == "the question fails":
             patch.setattr(program.Stored, "shares", lambda self, symbols: (_ for _ in ()).throw(program.DatacenterError("page 1: TRANSIENT timeout")))
         _, first, said = evening(world, FIRST, base)
-    assert said["number of shares still unknown"] == [OPEN] == json.loads((first / "more.json").read_text())["shares"]["still different"] and not len(held(first, "shares"))
+    assert said["number of shares still unknown"] == [OPEN] and json.loads((first / "more.json").read_text())["shares"]["still different"] == [{"symbol": OPEN, "total": [1e8, 2e8], "listed": [1e8, 2e8]}] and not len(held(first, "shares"))
     if why == "the source has it a day late":
         put(world.later / "shares.parquet", whole)
     _, second, said = evening(world, SECOND, first)
@@ -713,25 +713,27 @@ def test_a_number_of_shares_that_was_wrong_is_asked_for_while_the_capture_says_n
         assert said["tables"]["shares"]["asked, because it had one before"] == [OPEN] and said["number of shares still unknown"] == ([] if has_it else [OPEN]) and (OPEN in set(held(world.out / name, "shares")["symbol"])) == has_it
 
 
-def test_the_numbers_of_the_capture_stand_in_only_when_the_statistician_says_so(world, monkeypatch):
-    """One constant. A stand-in lasts one evening: the next one makes another or has the register's own row, and there are never two."""
-    whole = pd.read_parquet(world.later / "shares.parquet")
-    missing = put(world.later / "shares.parquet", whole[whole["symbol"].ne(OPEN)].reset_index(drop=True))
-    base = start(world)
-    _, plain, said = evening(world, FIRST, base, name="plain")
-    assert not len(held(plain, "shares")) and said["tables"]["shares"]["numbers of the capture standing in"] == []
-    monkeypatch.setattr(program.later, "SHARES_STAND_IN", True)
-    _, first, said = evening(world, FIRST, base)
-    columns = ["symbol", "effective_date", "total_shares", "listed_a_shares", "h_shares", "source"]
-    assert held(first, "shares")[columns].values.tolist() == [[OPEN, FIRST, 2e8, 2e8, 0.0, "tencent_eod_snapshot"]] and said["number of shares still unknown"] == [OPEN] == said["tables"]["shares"]["numbers of the capture standing in"]
-    _, second, said = evening(world, SECOND, first, name="still")
-    assert held(second, "shares").query("symbol == @OPEN")[columns].values.tolist() == [[OPEN, SECOND, 2e8, 2e8, 0.0, "tencent_eod_snapshot"]]
-    monkeypatch.setattr(program.later, "SHARES_STAND_IN", False)                                                            # and it goes with the constant
-    assert OPEN not in set(held(evening(world, SECOND, first, name="off")[1], "shares")["symbol"])
-    monkeypatch.setattr(program.later, "SHARES_STAND_IN", True)
-    put(missing, whole)
-    _, third, said = evening(world, THIRD, second)
-    assert held(third, "shares").query("symbol == @OPEN")[columns].values.tolist() == [[OPEN, FIRST, 2e8, 2e8, 0.0, "made up"]] and said["number of shares still unknown"] == []
+def test_an_evening_in_january_on_which_a_thousand_stocks_have_another_number_of_shares(world, monkeypatch, capsys):
+    """The locked shares of executives are set anew. Fifty stocks a question, all of them handed on with both numbers, and what is printed stays short."""
+    names = [f"{600100 + n}.SH" for n in range(1100)]
+    world.out.mkdir(exist_ok=True)
+    put(world.data / TABLES["shares"].file, share_rows(*((s, "2020-01-01", 1e8) for s in names)))
+    whole = put(world.later / "whole.parquet", share_rows(*((s, "2020-01-01", 1e8) for s in names)).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+    folder, src = folder_of(world)
+    base = json.loads((start(world) / "more.json").read_text())
+    folder.raw = program.replace(folder.raw, more=program.read_more(program.as_read(base)))
+    evidence = pd.DataFrame({"symbol": names, "total_shares": 1e8, "float_shares": [9e7 + n for n in range(1100)]})
+    evidence.loc[0, "total_shares"] = np.nan                                                                                       # a stock of which the capture says half
+    asked = []
+    monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
+    monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
+    program.evening_shares(folder, program.replace(src, shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set())
+    still = sorted(folder.said["shares"]["still different"])
+    said = program.add_again(folder, program.later.asked_again(program.later.no_ex_days(), program.later.nothing_open(), still, [], FIRST), FIRST)
+    handed = folder.more["shares"]["still different"]
+    assert len(asked) == 22 and still == names and [x["symbol"] for x in handed] == names[1:] and handed[1] == {"symbol": names[2], "total": [1e8, 1e8], "listed": [1e8, 9e7 + 2]}
+    assert said["asked again on the next evening"][program.later.OTHER_SHARES] == names and len(json.dumps(program.shortly(said | {"number of shares still unknown": still}), indent=1)) < 2000
+    assert program.shortly(names[:40]) == names[:40] and program.shortly(names) == {"how many": 1100, "the first of them": names[:20]}
 
 
 class Forgetful(program.Stored):

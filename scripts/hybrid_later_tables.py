@@ -209,12 +209,13 @@ class Folder:
 
 def add_again(folder: Folder, rows: pd.DataFrame, day: pd.Timestamp) -> dict:
     """The one list of what is open after the evening of ``day`` (``later.asked_again``), and how a manifest names it: what is asked on the next evening, every step of another size and every step
-    without terms."""
+    without terms. For the program that scores, more.json has the numbers of shares that still differ, [table, capture]: a stock that one of the two does not know stands in the manifest alone."""
     rows.to_parquet(folder.at / AGAIN, index=False)
     disputed, without = rows[rows["why"].eq(later.SIZE)], rows[rows["why"].eq(later.NO_TERMS)]
     sizes = [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]
-    for (table, field_), names in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, sorted(rows.loc[rows["why"].eq(later.OTHER_SHARES), "symbol"]))):
-        folder.more.setdefault(table, {})[field_] = names
+    both = [{"symbol": s, "total": [total_here, total], "listed": [listed_here, listed]} for s, (total, listed, total_here, listed_here) in sorted(folder.said.get("shares", {}).get("still different", {}).items()) if None not in (total, listed, total_here, listed_here)]
+    for (table, field_), rows_of_it in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, both)):
+        folder.more.setdefault(table, {})[field_] = rows_of_it
     return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows[later.asked_next(rows, day, folder.raw.sessions)].groupby("why")},
             "size disputed": sizes, "steps without terms": [f"{s} {d.date()}" for s, d in zip(without["symbol"], without["ex_date"])]}
 
@@ -670,6 +671,13 @@ def delisting_days(path: Path) -> pd.Series:
 _TOLD: set[str] = set()
 
 
+def shortly(said: object) -> object:
+    """What is printed of a manifest: in the first days of January a thousand stocks have another number of shares than the register."""
+    if isinstance(said, dict):
+        return {k: shortly(v) for k, v in said.items()}
+    return {"how many": len(said), "the first of them": said[:20]} if isinstance(said, list) and len(said) > 40 else said
+
+
 def few(names: Sequence[str], most: int = 20) -> str:
     return ", ".join(list(names)[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
@@ -797,7 +805,7 @@ def cmd_base(args) -> int:
         ex_days = together(pages_not_joined(folder, to), folder.ex_days).drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
         add_ex_days(folder, ex_days, end_of(to))
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to), to), **add_gone(folder, NO_ROWS_GONE))
-    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "size disputed", "steps without terms", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
+    print(json.dumps({**{k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "size disputed", "steps without terms", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
 
@@ -1250,7 +1258,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
             "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now,
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
 
 
@@ -1304,8 +1312,6 @@ def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd
     Returns the rows of the register that are gone: those of the evenings before and of the monthly readings are looked for again."""
     raw, keys = folder.raw, list(TABLES["shares"].keys)
     whole, table = pd.read_parquet(folder.source(src.shares)), public(raw, "shares", day)
-    stood = table[table["source"].eq(later.PROVIDER)]                                             # numbers of a capture that stood in on the evening before: nobody's answer
-    table = table[table["source"].ne(later.PROVIDER)].reset_index(drop=True)
     registered = later.moments(table["available_at"]) <= raw.end + later.LATEST
     read, before = begun(whole["retrieved_at"]), raw.more["shares"].up_to
     newly = later.without(later.after(whole if read > before else whole.iloc[:0], "available_at", raw.end, day), table[registered], keys)[0]
@@ -1319,9 +1325,7 @@ def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd
     changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
     still = later.share_differences(together(later.without(table, new, keys)[0], new), evidence, day)
     still |= {s: [None] * 4 for s in unseen if s not in set(new["symbol"])}                       # the capture says nothing tonight, and the source has nothing new: as open as before
-    standing = together(later.shares_standing_in(together(later.without(table, new, keys)[0], new), evidence, [s for s in still if s not in unseen], day), stood[stood["symbol"].isin(unseen) & stood["symbol"].isin(still)]) if later.SHARES_STAND_IN else stood.iloc[:0]
-    folder.add("shares", together(new, standing), max(read, before), folder.without_rows("shares", files, together(changed, stood[keys])),
-               **{"numbers of the capture standing in": sorted(standing["symbol"]), "asked, because the capture has another number": len(found), "asked, because it had one before": unseen, "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
+    folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed), **{"asked, because the capture has another number": len(found), "asked, because it had one before": unseen, "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
     return reading.lost
 
 

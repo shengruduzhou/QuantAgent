@@ -284,8 +284,6 @@ SIZE_UNRESOLVED_FROM = np.inf
 #: pages of December 2026 still had 27 otherwise than the exchange, and of 608 ex-days of 2024 to July 2026 that it had without terms none had them in December: after that both are only named. A day without
 #: any step is asked for until it is settled
 SESSIONS_ASKED = 5
-#: for the statistician: whether the capture's own numbers stand in while the register of shares has others. Until he has said so the stocks are only named
-SHARES_STAND_IN = False
 
 
 def nothing_open() -> pd.DataFrame:
@@ -700,15 +698,6 @@ def shares_on(table: pd.DataFrame, day: pd.Timestamp, column: str) -> pd.Series:
     return known.sort_values(["effective_date", "available_at", "notice_date"], kind="mergesort").groupby("symbol")[column].last().astype(float)
 
 
-def shares_standing_in(table: pd.DataFrame, evidence: pd.DataFrame, symbols: Sequence[str], day: pd.Timestamp) -> pd.DataFrame:
-    """A row of the evening for each of these stocks with the numbers of the capture; what it does not say is that of the last row known. It lasts until the next evening, which decides anew."""
-    mine = evidence[evidence["symbol"].isin(symbols)].set_index("symbol")
-    last = table[table["symbol"].isin(symbols) & (table["available_at"] <= day + LATEST)].sort_values(["effective_date", "available_at"], kind="mergesort").groupby("symbol").last().reindex(mine.index)
-    rows = last.assign(effective_date=day, notice_date=day, change_reason="the closing capture, not the register", available_at=moments(mine["available_at"]), source=PROVIDER, source_endpoint=PROVIDER, retrieved_at=mine["available_at"].astype(str),
-                       quality_status=RETRY_OK, total_shares=mine["total_shares"].astype(float).fillna(last["total_shares"]), listed_a_shares=mine["float_shares"].astype(float).fillna(last["listed_a_shares"]))
-    return rows.reset_index()[list(table)]
-
-
 def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp) -> dict[str, list[float]]:
     """The stocks to ask for, each with [total of the capture, listed of the capture, total of the table, listed of the table]. Nothing is remembered: the source often has a change days late, so it is asked
     on every evening while the numbers differ."""
@@ -722,4 +711,4 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
 
 
 __all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "shares_standing_in", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_many", "without"]
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_many", "without"]
