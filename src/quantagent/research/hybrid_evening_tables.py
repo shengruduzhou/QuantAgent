@@ -127,13 +127,13 @@ TREATED = (*STANDS, UNRESOLVED, KNOWN)
 class Later:
     """What goes on with one table: its files with their sha256, and the time in China up to which the source has been read completely: that at which the last complete fetch began, or an earlier one if
     it asked for earlier days only. For a table that is read whole once a month, that of the whole reading. ``missing``: of an event table the sessions that its source had not published, or not wholly.
-    ``checked``: of the margin numbers when the last seventy days were last held against a new reading. ``different``: of the share capital the stocks whose number in the evening's closing list is
-    still another one. ``disputed``: of the adjustment factors the ex-days on which the vendor's step and the exchange's have not the same size: stock, day, the vendor's and the exchange's."""
+    ``checked``: of the margin numbers when the last seventy days were last held against a new reading. ``different``: of the share capital the stocks of which a number in the evening's closing list is
+    still another one: {"symbol", "total": [the table's, the list's], "listed": [the same]}. ``disputed``: of the adjustment factors the ex-days on which the vendor's step and the exchange's have not the same size: stock, day, the vendor's and the exchange's."""
     files: Mapping[Path, str]
     up_to: pd.Timestamp
     missing: tuple[pd.Timestamp, ...] = ()
     checked: pd.Timestamp | None = None
-    different: tuple[str, ...] = ()
+    different: tuple[Mapping, ...] = ()
     disputed: tuple[tuple[str, pd.Timestamp, float, float], ...] = ()
 
 
@@ -156,11 +156,24 @@ def _some_stocks(x: object) -> tuple[str, ...] | None:
     return tuple(x) if isinstance(x, list) and all(isinstance(s, str) and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s) for s in x) and len(set(x)) == len(x) else None
 
 
+def _numbers(x: object) -> bool:
+    return all(type(one) in (int, float) and 0 < one < float("inf") for one in x)
+
+
+def _some_shares(x: object) -> tuple[Mapping, ...] | None:
+    """Stocks in their order, each with two pairs of numbers of shares of which one pair at least is not the same twice."""
+    if not isinstance(x, list) or not all(isinstance(one, Mapping) and set(one) == {"symbol", "total", "listed"} for one in x):
+        return None
+    pairs = all(isinstance(pair, list) and len(pair) == 2 and _numbers(pair) for one in x for pair in (one["total"], one["listed"])) and all(one["total"][0] != one["total"][1] or one["listed"][0] != one["listed"][1] for one in x)
+    names = [one["symbol"] for one in x]
+    return tuple(x) if pairs and _some_stocks(names) is not None and names == sorted(names) else None
+
+
 def _some_sizes(x: object) -> tuple[tuple[str, pd.Timestamp, float, float], ...] | None:
     """Ex-days with two sizes of their step, each stock and day once."""
     if not isinstance(x, list) or not all(isinstance(one, Mapping) and set(one) == {"symbol", "ex_date", "vendor", "exchange"} for one in x):
         return None
-    sizes = all(type(one[who]) in (int, float) and 0 < one[who] < float("inf") for one in x for who in ("vendor", "exchange"))
+    sizes = all(_numbers((one["vendor"], one["exchange"])) for one in x)
     rows = [(one["symbol"], _a_day(one["ex_date"]), one["vendor"], one["exchange"]) for one in x]
     return tuple((s, d, float(a), float(b)) for s, d, a, b in rows) if sizes and all(_some_stocks([s]) and d is not None for s, d, *_ in rows) and len({row[:2] for row in rows}) == len(rows) else None
 
@@ -180,10 +193,10 @@ def read_more(said: Mapping) -> dict[str, Later]:
         one = said[name] if isinstance(said[name], Mapping) else {}
         listed, up_to = one.get("files"), a_time(one.get("fetched up to"))
         missing, checked = _some_days(one.get("missing sessions", [])), a_time(one.get("checked whole"))
-        different, disputed = _some_stocks(one.get("still different", [])), _some_sizes(one.get("size disputed", []))
+        different, disputed = _some_shares(one.get("still different", [])), _some_sizes(one.get("size disputed", []))
         if different is None or disputed is None or missing is None or (name == "margin") != (checked is not None) or not isinstance(listed, list) or not all(isinstance(f, Mapping) and isinstance(f.get("path"), str) and re.fullmatch(r"[0-9a-f]{64}", str(f.get("sha256"))) for f in listed) or up_to is None or set(one) - {MAY_STAND.get(name)} != _own_keys(name):
             own = {"missing sessions": ', "missing sessions": ["2027-01-05"]', "checked whole": ', "checked whole": "2027-01-02T10:20:00+08:00"'}
-            may = {"shares": ' and perhaps "still different": ["600001.SH"]', "adjust_factors": ' and perhaps "size disputed": [{"symbol": "600001.SH", "ex_date": "2027-01-05", "vendor": 1.0123, "exchange": 1.0119}]'}
+            may = {"shares": ' and perhaps "still different": [{"symbol": "600001.SH", "total": [1.0e8, 1.1e8], "listed": [0.8e8, 0.8e8]}], by symbol, the number of the table first and that of the closing list second', "adjust_factors": ' and perhaps "size disputed": [{"symbol": "600001.SH", "ex_date": "2027-01-05", "vendor": 1.0123, "exchange": 1.0119}]'}
             wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
         out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
@@ -372,9 +385,9 @@ class Raw:
             return {}
         return {name: self.answers_for(name) for name, table in TABLES.items() if table.read == "monthly" and name in self.more} | {name: one.checked.normalize() for name, one in self.more.items() if one.checked is not None}
 
-    def still_different(self, day: pd.Timestamp) -> list[str]:
-        """The stocks whose number of shares in the monthly table is not that of the evening's closing list."""
-        return sorted(self.more["shares"].different) if day > self.end and "shares" in self.more else []
+    def still_different(self, day: pd.Timestamp) -> list[dict]:
+        """The stocks of which a number of shares in the monthly table is not that of the evening's closing list, with both numbers; a Beijing stock is never scored."""
+        return [dict(one) for one in self.more["shares"].different if re.fullmatch(fields.A_SHARE, one["symbol"])] if day > self.end and "shares" in self.more else []
 
     def size_disputed(self, day: pd.Timestamp) -> list[list]:
         """The ex-days up to ``day`` on which the vendor and the exchange name two sizes: stock, day, the vendor's, the exchange's. The vendor's stands in the tables."""

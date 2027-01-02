@@ -66,10 +66,26 @@ def test_torn_flags_are_counted_one_by_one_and_together(each, flags, score):
     assert _say(torn={f"flag{n}": [f"s{k}" for k in range(50)] for n in range(3)}).score                       # the same stocks under each count once
 
 
-def test_share_numbers_that_still_differ_are_told_with_the_first_five():
-    found = _say(still_different=[f"60000{n}.SH" for n in range(7)])
-    assert found.score and not found.marks and "7 只" in found.told[0].zh and "600004.SH 等。" in found.told[0].zh and "600005" not in found.told[0].zh + found.told[0].en and "7 stocks" in found.told[0].en
-    assert "等" not in _say(still_different=["600000.SH"]).told[0].zh
+def _shares(n, off=1.06, scored=True, what="total", first=0):
+    same = {"total": [1e8, 1e8], "listed": [1e8, 1e8]}
+    return [{"symbol": f"s{k}", **same, what: [off * 1e8, 1e8], "scored": scored} for k in range(first, first + n)]
+
+
+@pytest.mark.parametrize("what", ["total", "listed"])
+@pytest.mark.parametrize(("off", "named"), [(1.0501, True), (1.0499, False), (0.9499, True), (0.9501, False)])
+def test_a_number_of_shares_far_from_the_closing_list_names_its_stock(what, off, named):
+    """Point (3) of the fourth supplement: more than 5% in either number; the others are a count."""
+    found = _say(still_different=_shares(7, off, what=what))
+    (one,) = found.told
+    assert found.score and not found.marks and all((f"s{k} (5.0" in text) == named for k in range(7) for text in vars(one).values()) and ("7 只" in one.zh and "7 stocks" in one.en)
+
+
+@pytest.mark.parametrize(("scored", "others", "score"), [(250, 100, True), (251, 0, False)])
+def test_too_many_scored_stocks_with_old_numbers_of_shares_stop_the_evening(scored, others, score):
+    """5% of the 5,000 stocks that can be scored are 250; one that is not scored is named and does not count."""
+    found = _say(still_different=[*_shares(scored), *_shares(others, scored=False, first=1000), *_shares(3000, 1.01, first=2000)])
+    (one,) = found.told[:1] if score else found.against
+    assert found.score == score and len(found.told) == 1 + score and "3000 stocks" in found.told[-1].en and f"可打分的 {scored} 只" in one.zh and ("s249" in one.zh) == score and (not others or "s1099" in one.en)
 
 
 @pytest.mark.parametrize(("limit", "far"), [(None, 0), (0.01, 1), (0.5, 0)])

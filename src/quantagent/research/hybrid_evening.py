@@ -213,12 +213,14 @@ def listed_only() -> set[str]:
     return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
 
 
-def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **about_the_sources: Mapping) -> rules.Seen:
+def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, still_different: Sequence[Mapping] = (), **about_the_sources: Mapping) -> rules.Seen:
     """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
+    scored = set(day["symbols"][universe])
+    about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
     return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 

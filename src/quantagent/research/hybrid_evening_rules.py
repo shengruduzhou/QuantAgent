@@ -21,6 +21,7 @@ WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          #
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
 SIZES_MAY_DIFFER: float | None = None                     # how far the vendor's and the exchange's size of a step may lie apart, as a share of the exchange's; None: there is no limit, and it is only told
+SHARES_OFF, SHARES_MAY_DIFFER = 0.05, 0.05                # a stock is named when a number of shares differs by more than the first from that of the closing list; of the scored stocks more than the second like that: no score (fourth supplement, (3))
 FIRST_NAMES = 5                                           # so many are named of what is only told and may be long
 UNKNOWN_BEFORE = 0.03                                     # of the stocks listed on a session between the study and the evening: those without a bar or with an unknown state (fourth supplement, (2)); on the evening itself it is ``FEW``
 OF_THE_REPORTS = ("reports", "readings", "rests")         # the figures of the company reports lie in three tables, and the oldest of them counts
@@ -54,7 +55,7 @@ class Seen:
     ex_days: Mapping[str, Sequence[str]] = field(default_factory=dict)
     missing_days: Sequence[tuple[str, pd.Timestamp]] = ()
     states: Mapping[str, object] = field(default_factory=dict)                # of whom a bar or a state is not known, on the day and on every session since the study, as ``Raw.states`` has them
-    still_different: Sequence[str] = ()          # stocks whose number of shares in the monthly table is not that of the closing list
+    still_different: Sequence[Mapping] = ()      # stocks of which a number of shares in the monthly table is not that of the closing list: symbol, total and listed, each the table's and the list's, and whether it is scored
     size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
 
@@ -191,8 +192,17 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         (against if how == UNRESOLVED and share > FEW else told).append(Reason(f"除权日的复权变动，{zh}：{len(who)} 处（股票占 {_share(share)}{'，上限 1%' if how == UNRESOLVED else ''}）：{'、'.join(who)}。",
                                                                               f"Steps of ex-days, {en}: {len(who)} ex-days ({_share(share)} of the stocks{', limit 1%' if how == UNRESOLVED else ''}): {', '.join(who)}."))
 
-    if who := seen.still_different:
-        told.append(Reason(f"股本数与当晚收盘清单仍不一致的股票 {len(who)} 只，照用股本表：{_first(who, '、', '等')}。", f"For {len(who)} stocks the number of shares is still not that of the evening's closing list; the table of share capital is used: {_first(who, ', ', 'and others')}."))
+    if rows := seen.still_different:
+        off = {one["symbol"]: max(abs(one[name][0] / one[name][1] - 1) for name in ("total", "listed")) for one in rows}
+        far = [symbol for symbol in off if off[symbol] > SHARES_OFF]
+        scored = {one["symbol"] for one in rows if one["scored"]} & set(far)
+        over = len(scored) > SHARES_MAY_DIFFER * seen.universe
+        if far:
+            zh, en = (_first(each, between, more) if over else between.join(each) for each in [[f"{symbol} ({_share(off[symbol])})" for symbol in far]] for between, more in (("、", "等"), (", ", "and others")))
+            (against if over else told).append(Reason(f"总股本或流通股本与当晚收盘清单相差超过 5% 的股票 {len(far)} 只，其中可打分的 {len(scored)} 只，占 {_share(len(scored) / seen.universe)}（上限 5%），照用股本表的数：{zh}。",
+                                                      f"{len(far)} stocks whose total or listed shares differ by more than 5% from the evening's closing list, {len(scored)} of them among the stocks that can be scored, {_share(len(scored) / seen.universe)} (limit 5%); the numbers of the table are used: {en}."))
+        if near := len(off) - len(far):
+            told.append(Reason(f"股本数与当晚收盘清单不同、但相差不超过 5% 的股票 {near} 只，照用股本表的数。", f"{near} stocks whose number of shares differs from the evening's closing list by at most 5%; the numbers of the table are used."))
 
     if rows := seen.size_disputed:
         far = [x for x in rows if SIZES_MAY_DIFFER is not None and abs(x[2] / x[3] - 1) > SIZES_MAY_DIFFER]

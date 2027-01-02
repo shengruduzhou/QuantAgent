@@ -178,7 +178,8 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     store, columns, sources, folder, *_ = made
     at, given, path = day
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
-    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
+    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2}, still_different=[{"symbol": s} for s in (given["symbols"][given["universe"]][0], given["symbols"][~given["universe"]][0])])
+    assert [one["scored"] for one in seen.still_different] == [True, False]
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
     assert (seen.universe, seen.minutes, seen.unread) == (there.sum(), [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only

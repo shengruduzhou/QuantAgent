@@ -742,6 +742,7 @@ def test_the_file_of_later_tables_has_one_form(more):
         tables.read_more(more)
 
 
+SHARES = {"symbol": "600002.SH", "total": [1e8, 1.1e8], "listed": [8e7, 8e7]}
 SIZE = {"symbol": "600001.SH", "ex_date": "2026-01-05", "vendor": 1.0123, "exchange": 1.0119}
 
 
@@ -749,13 +750,14 @@ def test_two_notes_may_stand_beside_a_table_and_need_not(complete):
     """Missing says nothing. An ex-day of tomorrow is not told today."""
     assert _asked(complete).still_different(LAST) == [] == _asked(complete).size_disputed(LAST)
     rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.5), (LAST, 2), (DAYS[85], 1.01))]
-    raw = _asked(complete, lambda more: (more["shares"].update({"still different": ["600002.SH", "000001.SZ"]}), more["adjust_factors"].update({"size disputed": rows})))
-    assert raw.still_different(LAST) == ["000001.SZ", "600002.SH"] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 2.0, 1.0119]]
+    raw = _asked(complete, lambda more: (more["shares"].update({"still different": [{**SHARES, "symbol": "000001.SZ"}, SHARES, {**SHARES, "symbol": "830001.BJ"}]}), more["adjust_factors"].update({"size disputed": rows})))
+    assert raw.still_different(LAST) == [{**SHARES, "symbol": "000001.SZ"}, SHARES] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 2.0, 1.0119]]
     assert raw.still_different(CUT) == [] == raw.size_disputed(CUT)
 
 
 @pytest.mark.parametrize(("name", "key", "value"), [
-    *(("shares", "still different", x) for x in (None, "600001.SH", {"600001.SH": 1}, [1], ["600001"], ["600001.SH", "600001.SH"])),
+    *(("shares", "still different", x) for x in (None, SHARES, ["600002.SH"], [1], [SHARES, SHARES], [SHARES, {**SHARES, "symbol": "000001.SZ"}], [{**SHARES, "symbol": "600002"}], [{k: v for k, v in SHARES.items() if k != "listed"}], [{**SHARES, "why": "x"}],
+                                                 [{**SHARES, "total": [1e8]}], [{**SHARES, "total": 1e8}], [{**SHARES, "total": [1e8, None]}], [{**SHARES, "total": [1e8, 0]}], [{**SHARES, "total": [True, 1e8]}], [{**SHARES, "total": [1e8, float("nan")]}], [{**SHARES, "total": [8e7, 8e7]}])),
     *(("adjust_factors", "size disputed", x) for x in (None, SIZE, [["600001.SH", "2026-01-05", 1.0, 1.1]], [{**SIZE, "why": "x"}], [{k: v for k, v in SIZE.items() if k != "vendor"}], [{**SIZE, "vendor": "1.0123"}], [{**SIZE, "vendor": True}], [{**SIZE, "exchange": 0}],
                                                       [{**SIZE, "exchange": float("nan")}], [{**SIZE, "ex_date": "20260105"}], [{**SIZE, "symbol": 600001}], [SIZE, {**SIZE, "vendor": 1.1}])),
     ("shares", "size disputed", []), ("adjust_factors", "still different", []), ("panel", "still different", []), ("shares", "still different ", [])])
