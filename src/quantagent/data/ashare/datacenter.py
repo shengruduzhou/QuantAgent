@@ -9,6 +9,7 @@ from quantagent.data.ashare.http import HttpClient
 ENDPOINT = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 PAGE_SIZE = 500                        # some tables serve no more, whatever is asked for
 MAX_PAGE_BYTES = 8 << 20
+MAX_ROWS = 200_000                     # the largest table asked for in one question has 15,000; more is a wrong answer
 _NO_ROWS = 9201                        # the vendor's code for "no data for this question"
 
 
@@ -26,6 +27,7 @@ def fetch_rows(client: HttpClient, report: str, columns: Iterable[str], where: s
     row came twice: a page that is served twice hides another one that is lost.
     """
     rows: list[dict[str, Any]] = []
+    columns = list(columns)
     page, declared = 1, None
     while declared is None or len(rows) < declared:
         after = f'({key[0]}>"{rows[-1][key[0]]}")' if rows and len(key) == 1 else ""
@@ -37,16 +39,23 @@ def fetch_rows(client: HttpClient, report: str, columns: Iterable[str], where: s
         if not outcome.ok:
             raise DatacenterError(f"{place}: {outcome.retry_class} {outcome.error}")
         payload = outcome.payload or {}
+        if not isinstance(payload, dict):
+            raise DatacenterError(f"{place}: the answer is a {type(payload).__name__}")
         result = payload.get("result")
         if not result:
             if empty_ok and declared is None and payload.get("code") == _NO_ROWS:
                 return []
             raise DatacenterError(f"{place}: {payload.get('message')}")
-        still = int(result["count"]) + (len(rows) if after else 0)
+        data, count = (result.get("data"), result.get("count")) if isinstance(result, dict) else (None, None)
+        if type(count) is not int or not 0 < count <= MAX_ROWS or not isinstance(data, (list, type(None))):
+            raise DatacenterError(f"{place}: not an answer: count {str(count)[:40]}, data of type {type(data).__name__}")
+        if lacking := [name for row in data or [] for name in columns if not isinstance(row, dict) or name not in row]:
+            raise DatacenterError(f"{place}: a row without {lacking[0]}")
+        still = count + (len(rows) if after else 0)
         declared = still if declared is None else declared
-        if still != declared or not result["data"]:
+        if still != declared or not data:
             raise DatacenterError(f"{place}: vendor declared {declared} rows, now {still}; got {len(rows)}")
-        rows.extend(result["data"])
+        rows.extend(data)
         page += len(key) > 1
     if len(rows) != declared:
         raise DatacenterError(f"{report} {where}: vendor declared {declared} rows, got {len(rows)}")

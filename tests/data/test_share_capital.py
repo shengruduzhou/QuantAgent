@@ -12,7 +12,7 @@ import pytest
 
 from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError
 from quantagent.data.ashare.http import FetchOutcome
-from quantagent.data.ashare.share_capital import COLUMNS, fetch_window, normalise, shares_asof
+from quantagent.data.ashare.share_capital import _FIELDS, COLUMNS, fetch_window, normalise, shares_asof
 
 
 def test_share_records_are_used_only_once_public():
@@ -82,7 +82,7 @@ class _Vendor:
 
 
 def _page(rows, pages=1, count=None):
-    data = [{"SECUCODE": s, "END_DATE": d, "NOTICE_DATE": d, "TOTAL_SHARES": 1.0} for s, d in rows]
+    data = [{**dict.fromkeys(_FIELDS), "SECUCODE": s, "END_DATE": d, "NOTICE_DATE": d, "TOTAL_SHARES": 1.0} for s, d in rows]       # every column that was asked for, as the vendor answers
     return {"result": {"pages": pages, "count": len(rows) if count is None else count, "data": data}}
 
 
