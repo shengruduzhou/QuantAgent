@@ -65,7 +65,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -591,24 +591,48 @@ def say(found: rules.Answer) -> None:
 
 
 #: the titles of the entries, as they begin
-RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**", "**四条规则的补充（四）**", "**说明补充里“不得买入，已持有的保留”的意思**")
-#: what names a supplement, wherever it stands in the text
-SUPPLEMENT = re.compile(r"四条规则的补充\s*[（(]\s*[一二三四五六七八九十0-9]+\s*[）)]")
+RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**", "**四条规则的补充（四）**", "**四条规则的补充（五）**", "**说明补充里“不得买入，已持有的保留”的意思**")
+#: how the title of every rule to come begins. A rule is one by its title: what a note says of the rules changes none
+SUPPLEMENT = re.compile(r"\*\*\s*四条规则的补充\s*[（(]\s*[一二三四五六七八九十0-9０-９]+\s*[）)]")
+SINCE = re.compile(r"- (\d{4}-\d{2}-\d{2})(?: (\d{1,2}:\d{2}))?")
+
+
+def the_log() -> list[tuple[str, str]]:
+    """The entries of section 12 of the registration in their order: the title, which is the first bold text of their first line, and the whole entry with what is indented below it."""
+    log = re.search(r"^## 12\..*?(?=^## |\Z)", DOC.read_text(encoding="utf-8"), re.M | re.S)
+    return [(title[0] if (title := re.search(r"\*\*.+?\*\*", one.split("\n")[0])) else "", one.strip()) for one in re.split(r"^(?=\S)", log[0] if log else "", flags=re.M) if one.startswith("- ")]
+
+
+def rules_by_title() -> dict[str, str]:
+    """The rules of an evening as they stand in the registration: of its log the entries, each a line with what is indented below it, whose titles are ``RULES``. An evening after the study needs each of them
+    once. A title that begins as those of the supplements do and is none of them refuses every evening: somebody has changed the rules, and the program does not know it. Other entries may follow (``noted_since``)."""
+    log = the_log()
+    if strangers := sorted({title for title, _ in log if SUPPLEMENT.match(title) and title not in RULES}):
+        raise evening.Refused(f"{DOC.name} holds rules of an evening that this program does not know: {', '.join(strangers)}")
+    if absent := [title for title in RULES if sum(title == one for one, _ in log) != 1]:
+        raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
+    return {title: one for title, one in log if title in RULES}
 
 
 def rules_text() -> str:
-    """The rules of an evening as they stand in the registration: of its log the entries, each a line with what is indented below it, whose titles are ``RULES``. An evening after the study needs each of them
-    once. Other entries may follow; but one on the rules that this program does not name refuses every evening: somebody has changed the rules, and the program does not know it."""
-    whole = DOC.read_text(encoding="utf-8")
-    log = re.search(r"^## 12\..*?(?=^## |\Z)", whole, re.M | re.S)
-    titles = {one: title[0] for one in re.split(r"^(?=\S)", whole, flags=re.M) if one.startswith("- ") and (title := re.search(r"\*\*.+?\*\*", one.split("\n")[0]))}
-    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title or "补充" in title]
-    if strangers := sorted({x for x in named if x not in RULES}):
-        raise evening.Refused(f"{DOC.name} holds rules of an evening that this program does not know: {', '.join(strangers)}")
-    entries = [one for one in re.split(r"^(?=\S)", log[0] if log else "", flags=re.M) if titles.get(one) in RULES]
-    if absent := [title for title in RULES if sum(titles[one] == title for one in entries) != 1]:
-        raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
-    return "\n".join(one.strip() for one in entries)
+    return "\n".join(rules_by_title().values())
+
+
+def noted_since() -> list[rules.Reason]:
+    """The entries of the log that came after the newest rule that this program knows: nothing is done by them, and every evening says that they are there. By their days and not by their words: the log tells the
+    verdict of the study too, and this text goes to people who must not read it."""
+    log = the_log()
+    when = [(found[1], (found[2] or "").zfill(5) if found[2] else "") if (found := SINCE.match(one)) else ("", "") for _, one in log]
+    (day, hour), at = max((when[n], n) for n, (title, _) in enumerate(log) if title in RULES)
+
+    def after(n: int) -> bool:
+        """By its day, on the same day by its hour; where one of the two is not written, by its place."""
+        mine, hours = when[n]
+        return n > at if not mine or mine == day and not (hours and hour) else (mine, hours) > (day, hour) or (mine, hours) == (day, hour) and n > at
+
+    since = [" ".join(when[n]).strip() or "without a day" for n, (title, _) in enumerate(log) if title not in RULES and after(n)]
+    return [rules.Reason(f"登记文件第 12 节在本程序所知最新的一条规则之后，另有 {len(since)} 条记录（{'、'.join(since)}）。它们的标题不是“四条规则的补充（N）”，程序没有因此改变做法。",
+                         f"After the newest rule that this program knows section 12 of the registration holds {len(since)} other entries ({', '.join(since)}). Their titles are not those of a supplement to the rules, and the program does nothing otherwise because of them.")] if since else []
 
 
 def registered() -> None:
@@ -633,8 +657,9 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
         if (made := pd.Timestamp(said["made at"])) > now():
             raise evening.Refused(f"these inputs say that they were made at {made.tz_convert(IN_CHINA):%Y-%m-%d %H:%M} in China, which is later than now: the clock is wrong")
     if args.rehearse:
-        rules_text()
+        rules_by_title()
         found = answer(args, said, day)
+        found = replace(found, told=(*found.told, *noted_since()))
         say(found := replace(found, told=(REHEARSAL, *found.told)))
         write_answer(args, said["day"], found)
         return found, None, {}
@@ -645,11 +670,16 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     lists.may_be_listed(when, sessions(), None if newest is None else pd.Timestamp(newest), now())
     if args.book is None:
         raise evening.Refused("an evening after the study needs --book: every try is written down there")
-    book, by = the_book(args.book) if later else lists.Book(args.book), {"reference figures": hash_file(args.reference), "text of the rules": hashlib.sha256(rules_text().encode()).hexdigest()}
-    book.as_at_first(by | ({"model": hash_file(args.model / MANIFEST)} if args.model else {}))
+    digest, in_force = (lambda text: hashlib.sha256(text.encode()).hexdigest()), rules_by_title()
+    book, by = the_book(args.book) if later else lists.Book(args.book), {"reference figures": hash_file(args.reference), "text of the rules": digest(rules_text()), lists.RULES: {title: digest(text) for title, text in in_force.items()},
+                                                                         **({"model": hash_file(args.model / MANIFEST)} if args.model else {})}
+    book.rules_go_on(by[lists.RULES])
     book.not_void(when)
     book.same_inputs(when, said["files"][DAY])
-    say(found := answer(args, said, day))
+    if args.model:
+        book.same_model(when, by["model"])
+    found = answer(args, said, day)
+    say(found := replace(found, told=(*found.told, *noted_since())))
     write_answer(args, said["day"], found)
     book.tried(when, now(), args.command, lists.ALLOWED if found.score else lists.REFUSED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "rule 3": found.as_dict(), **by})
     return found, book, by
@@ -664,6 +694,13 @@ def the_book(folder: Path) -> lists.Book:
     book.entries()
     book.not_later_than(now())
     return book
+
+
+def end_what_is_open(folder: Path) -> None:
+    """Whatever the program is asked for: when it meets, from 22:00 of the next signal day on, a list without its second computation, it writes that the evening is void. Only in the book of the evenings after the study."""
+    if folder.resolve() == (lists.RUNTIME / lists.PLACE_OF_THE_BOOK).resolve() and folder.is_dir():
+        for one in the_book(folder).end_what_is_open(now(), sessions(), current_git_hash()):
+            print(f"{one}: no second computation was made in time, the evening is void", flush=True)
 
 
 def cmd_ask(args: argparse.Namespace) -> None:
@@ -786,7 +823,7 @@ def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if book:
         when, own = pd.Timestamp(said["day"]), {name: hash_file(folder / name) for name in (SCORES, PARTS_OF)}
         if (theirs := book.same_inputs(when, said["files"][DAY])) not in (None, own):
-            book.void(when, now(), args.command, current_git_hash(), theirs, own, {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)})
+            book.void(when, now(), args.command, current_git_hash(), theirs, own, {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST), **(book.rules_of(said["day"]) or {k: by[k] for k in (lists.RULES,) if k in by})})
         if theirs is None:
             lists.still(when, sessions(), now())
             book.tried(when, now(), args.command, lists.SCORED, current_git_hash(), {"inputs": said["files"][DAY], "raw": said["inputs"], "sha256": own, **by})
@@ -818,6 +855,11 @@ CONTRIBUTIONS = rules.Reason("贡献只说明分数在算术上来自哪些输�
                              "A contribution only shows, as arithmetic, which inputs the score comes from. It is not a reason why a stock rises or falls. The four methods are calculated separately, and their contributions cannot be added together.")
 
 
+#: fifth supplement, (6), word for word: it belongs to the model of the test year 2025, whose study read three formulas with the computer's rounding in them
+ROUNDED, ROUNDING = 2025, rules.Reason("研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。",
+                                       "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15.")
+
+
 def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before: str | None) -> list[rules.Reason]:
     """What stands on every list, whatever the verdict of the registered test (rules 2 and 4 of section 12)."""
     learnt = pd.Timestamp(about["last session of the training"])
@@ -826,7 +868,7 @@ def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before:
         raise evening.Refused(f"the fixed sentence on the age of the model speaks of {LEARNT}, and this model has learned up to {learnt.date()}")
     days = lists.list_days(sessions)
     between = [str(d.date()) for d in days[(days > pd.Timestamp(before)) & (days < day)]] if before else []
-    return [CONTRIBUTIONS, *([AGE] if old else []),
+    return [CONTRIBUTIONS, *([AGE] if old else []), *([ROUNDING] if about["year"] == ROUNDED else []),
             rules.Reason("供应商晚录的增减持未计入。", "Trades of large shareholders that the source enters late are not counted."),
             rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
             rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
@@ -852,8 +894,6 @@ def cmd_list(args: argparse.Namespace) -> None:
     if not (cut_short := is_second(book, when)):
         lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
     about = checked(args, later)
-    for one in book.end_what_is_open(when, current_git_hash()):
-        print(f"{one}: no second computation was made in time, the evening is void", flush=True)
     (before, held), there = book.last(when), book.of(when)
     with aside(args.book / "again") as work:
         found, _, by, table = scored(args, said, day, work, cut_short)
@@ -864,7 +904,8 @@ def cmd_list(args: argparse.Namespace) -> None:
         except lists.NoList as impossible:
             verdict, why, names = lists.KEPT, {"zh": f"没有一份名单能满足全部限制，上一份名单不变。程序的原话：{impossible}", "en": f"No list is within all the limits, and the last one stays. In the program's words: {impossible}"}, None
         if there:
-            was, again, same = {name: digest for name, digest in there["metrics"]["sha256"].items() if name != "list.json"}, {p.name: hash_file(p) for p in work.iterdir()}, {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)}
+            was, again = {name: digest for name, digest in there["metrics"]["sha256"].items() if name != "list.json"}, {p.name: hash_file(p) for p in work.iterdir()}
+            same = {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST), **book.rules_of(said["day"])}
             if again != was:
                 book.void(when, now(), args.command, current_git_hash(), was, again, same)
             book.tried(when, now(), args.command, lists.SAME, current_git_hash(), {"sha256": again, **same})
@@ -901,7 +942,7 @@ def cmd_late(args: argparse.Namespace) -> None:
     if raw.answers_for("holders") <= when:
         raise evening.Refused(f"the trades of large shareholders were read up to {raw.more['holders'].up_to} only: this is no later fetch than that of the evening")
     found = evening.changed_since(day, evening.fields_on(raw, when), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
-    book.tried(when, now(), args.command, lists.LATE, current_git_hash(), {"stocks with another value": found, "raw": tables.hashes(raw, ("holders",), when)})
+    book.tried(when, now(), args.command, lists.LATE, current_git_hash(), {"stocks with another value": found, "raw": tables.hashes(raw, ("holders",), when), **book.rules_of(said["day"])})
     for name, n in found.items():
         print(f"{name}: {n} stocks have another value than on the evening of {said['day']}")
     print("the list stays as it is", usage(started), flush=True)
@@ -1005,6 +1046,11 @@ def main(argv: list[str] | None = None) -> None:
         in_book = alone(args.book / "book") if args.book and args.command != "inputs" else nullcontext()      # its lock lies inside it
         its_own = nullcontext() if args.command in ("list", "late") else alone(args.inputs if args.command in ("compare", "ask") else work_folder(args.out) / args.name if args.command == "part" else args.out)
         with its_own, in_book:
+            if args.book and args.command != "inputs":
+                end_what_is_open(args.book)
+            elif args.book:                                                                                # ``inputs`` keeps nobody from the book for the time it takes: if another command has it now, that one writes the line
+                with suppress(SystemExit), alone(args.book / "book"):
+                    end_what_is_open(args.book)
             if args.device == "cuda" and args.command in ("compare", "late", "reference"):
                 this_machine(args)
             {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)

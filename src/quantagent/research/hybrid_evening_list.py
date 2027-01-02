@@ -49,6 +49,13 @@ class NoSignalDay(Refused):
     code = 6
 
 
+#: in the metrics of a line: the sha256 of each entry of the rules, by its title
+RULES = "rules, by their titles"
+#: what a void evening means, for the owner; nothing promises that its cause will be found
+COUNTS_AS = {"zh": "算作没有名单的一晚。下一份名单接在最近一份有效的名单之后。第一次算出的文件只为查原因而保留。",
+             "en": "It counts as one without a list. The next list follows the last valid one. The files of the first computation are kept only to find the cause."}
+
+
 class Void(Refused):
     """``pair``: what is told of it, in Chinese and English, as it stands in the ledger."""
 
@@ -233,14 +240,15 @@ class Book:
         void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
         return [e for e in entries if e["verdict"] != VOID and e["window"]["signal"] not in void and (e["window"]["signal"], e["metrics"]["sha256"].get(LIST)) not in same]
 
-    def end_what_is_open(self, before: pd.Timestamp, git: str) -> list[str]:
-        """At 22:00 of a signal day every earlier evening whose second computation was not made is void: one line each, with the reason. Gives their days."""
-        out = []
+    def end_what_is_open(self, now: pd.Timestamp, sessions: pd.DatetimeIndex, git: str) -> list[str]:
+        """From 22:00 of the next signal day on an evening whose second computation was not made is void: one line each, with the reason, whatever the program was asked for. Gives their days."""
+        out, here = [], now.tz_convert(PLACE).tz_localize(None)
         for line in self.without_an_end():
-            if (day := line["window"]["signal"]) < str(before.date()):
-                pair = {"zh": f"{day} 的第二遍到下一个信号日 22:00 还没有做成，这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留。",
-                        "en": f"The second computation of {day} had not been made by 22:00 of the next signal day. That evening is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are."}
-                self._void_line(day, "list", git, line, {"again": {}, "which differ": [], "why": pair, "inputs": line["metrics"]["inputs"], "model": line["metrics"]["model"]})
+            day = line["window"]["signal"]
+            if (list_days(sessions) > pd.Timestamp(day)).any() and here >= second_until(pd.Timestamp(day), sessions):
+                pair = {"zh": f"{day} 的第二遍到下一个信号日 22:00 还没有做成，这一晚作废，{COUNTS_AS['zh']}",
+                        "en": f"The second computation of {day} had not been made by 22:00 of the next signal day. That evening is void. {COUNTS_AS['en']}"}
+                self._void_line(day, "list", git, line, {"again": {}, "which differ": [], "why": pair, "inputs": line["metrics"]["inputs"], "model": line["metrics"]["model"], **self.rules_of(day)})
                 out.append(day)
         return out
 
@@ -262,8 +270,8 @@ class Book:
         """The second computation gave other files: one line says so, the files of the first stay as they are, and the program ends. ``was`` and ``again``: sha256 by file of the two computations."""
         differ, line = sorted(name for name in {*was, *again} if was.get(name) != again.get(name)), self.of(day)
         zh, en = zip(*(IN_WORDS.get(name, (name, name)) for name in differ))
-        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(zh)}）。{day.date()} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
-                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
+        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(zh)}）。{day.date()} 这一晚作废，{COUNTS_AS['zh']}",
+                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void. {COUNTS_AS['en']}"}
         said = {"again": dict(again), "which differ": differ, "why": pair, **about}
         if line:
             self._void_line(str(day.date()), what, git, line, said)
@@ -271,12 +279,32 @@ class Book:
             self.tried(day, now, what, VOID, git, {"sha256": dict(was), **said})
         raise Void(**pair)
 
-    def as_at_first(self, by: Mapping[str, str]) -> None:
-        """The figures that rule 3 goes by, the text of the rules and the model are those of the first evening of the book as long as there is a book. ``by``: the sha256 of each, by its name."""
-        was = entries[0]["metrics"] if (entries := self.entries()) else by
-        for name, digest in by.items():
-            if (theirs := str(was.get(name))) != digest:
-                raise Refused(f"the {name} ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): nothing of it changes once the first evening has been made")
+    def rules_go_on(self, rules: Mapping[str, str]) -> None:
+        """What may change from one evening to the next, and what may not. ``rules``: the sha256 of each entry of the rules by its title, as the program has just read them.
+
+        - A rule that the newest line names must still be there, and word for word: another text, or none, refuses the evening.
+        - A new rule may come. That its title is one that the program knows is asked where the rules are read (``RULES`` of the script), so the program has been changed for it.
+        - The model and the figures of rule 3 may be others than before: only as the committed configuration has them, and the model only if the registration of the lists names it too. Both are asked before this
+          (``the_one``, ``registered``, ``committed``), and every line names both by their sha256. Within one evening they stay (``same_model``)."""
+        if was := next((rules_of[RULES] for e in reversed(self._lines()) if (rules_of := e["metrics"]).get(RULES)), None):
+            if gone := [title for title in was if title not in rules]:
+                raise Refused(f"these rules stand in the newest line of this book and no longer in the registration: {', '.join(gone)}")
+            if other := [title for title, digest in was.items() if rules[title] != digest]:
+                raise Refused(f"the text of these rules is not that of the newest line of this book: {', '.join(other)}. What was written stays; a change is a rule of its own")
+
+    def _lines(self) -> list[dict]:
+        return sorted([*self.entries(), *self.ledger.read(TRIES)], key=lambda e: e["sequence"])
+
+    def rules_of(self, day: str) -> dict:
+        """Under which rules the list of an evening was made, for the later lines about it."""
+        was = next((e["metrics"][RULES] for e in self.entries() if e["window"]["signal"] == day and e["metrics"].get(RULES)), None)
+        return {RULES: was} if was else {}
+
+    def same_model(self, day: pd.Timestamp, model: str) -> None:
+        """An evening that was scored is computed a second time with the model of the first."""
+        for e in (*(one for one in self.tries(day) if one["verdict"] == SCORED), *(one for one in self.entries() if one["window"]["signal"] == str(day.date()))):
+            if (theirs := e["metrics"].get("model")) and theirs != model:
+                raise Refused(f"{day.date()} has been scored with another model ({theirs[:12]}, not {model[:12]}): the same evening is only computed again with the same one")
 
     def not_later_than(self, now: pd.Timestamp) -> None:
         """A clock that was set back would open an evening that is over."""

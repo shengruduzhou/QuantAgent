@@ -261,15 +261,37 @@ def test_every_try_is_written_down_and_a_scored_evening_takes_no_other_inputs(tm
     assert book.entries() == [] and book.last(day) == (None, [])                        # a try is no list
 
 
-@pytest.mark.parametrize("what", ["reference figures", "text of the rules", "model"])
-def test_what_an_evening_goes_by_is_that_of_the_first_list(tmp_path, what):
-    book = lists.Book(tmp_path)
-    book.as_at_first({what: "anything"})
-    (book.new(pd.Timestamp("2027-01-07")) / "list.json").write_text("{}")
-    book.add(pd.Timestamp("2027-01-07"), lists.KEPT, "test", "git", "config", {"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64})
-    book.as_at_first({"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64})
-    with pytest.raises(Refused, match="are not those of the first list of this book"):
-        book.as_at_first({"reference figures": "1" * 64, "text of the rules": "1" * 64, "model": "1" * 64, what: "2" * 64})
+def test_what_may_change_from_one_evening_to_the_next(tmp_path):
+    """The third review, 9 b: the evening goes on from the newest line, not for ever from the first. A rule stays word for word, a new one may come, none goes."""
+    book, day = lists.Book(tmp_path), pd.Timestamp("2027-01-07")
+    book.rules_go_on({"a": "1"})                                                           # no line yet
+    book.tried(day, NIGHT, "ask", lists.ALLOWED, "git", {"inputs": "i", lists.RULES: {"a": "1", "b": "2"}})
+    book.rules_go_on({"a": "1", "b": "2"})
+    book.rules_go_on({"b": "2", "new": "3", "a": "1"})
+    for rules, why in (({"a": "1"}, "no longer in the registration: b$"), ({"a": "1", "b": "other"}, "is not that of the newest line of this book: b\\."), ({}, "a, b$")):
+        with pytest.raises(Refused, match=why):
+            book.rules_go_on(rules)
+    (book.new(day) / "list.json").write_text("{}")
+    book.add(day, lists.KEPT, "test", "git", "config", {lists.RULES: {"a": "1", "b": "2", "new": "3"}, "model": "m"})
+    book.tried(day, NIGHT, "list", lists.REFUSED, "git", {"why": "another cause"})             # names no rules, so the one before it counts
+    with pytest.raises(Refused, match="no longer in the registration: new$"):
+        book.rules_go_on({"a": "1", "b": "2"})
+    assert book.rules_of("2027-01-07") == {lists.RULES: {"a": "1", "b": "2", "new": "3"}} and book.rules_of("2027-01-14") == {}
+
+
+@pytest.mark.parametrize("where", ["tries", "lists"])
+def test_another_model_only_for_another_evening(tmp_path, where):
+    book, day = lists.Book(tmp_path), pd.Timestamp("2027-01-07")
+    book.same_model(day, "m")
+    if where == "tries":
+        book.tried(day, NIGHT, "score", lists.SCORED, "git", {"inputs": "i", "model": "m", "sha256": {}})
+    else:
+        (book.new(day) / "list.json").write_text("{}")
+        book.add(day, lists.KEPT, "test", "git", "config", {"model": "m"})
+    book.same_model(day, "m")
+    book.same_model(pd.Timestamp("2027-01-14"), "another")
+    with pytest.raises(Refused, match="2027-01-07 has been scored with another model \\(m, not another\\)"):
+        book.same_model(day, "another")
 
 
 def test_the_last_session_of_the_calendar_has_no_known_end():
@@ -287,7 +309,7 @@ def test_the_next_list_goes_on_from_the_newest_that_is_not_void(tmp_path):
     _write(book, "2027-01-14", ["a", "c"])
     with pytest.raises(lists.Void) as why:
         _void(book, "2027-01-14")
-    assert why.value.code == 8 and "结果不同（名单）" in why.value.pair["zh"] and "another result (the list)" in why.value.pair["en"] and book.of(pd.Timestamp("2027-01-14"))["metrics"]["which differ"] == ["list.parquet"] and str(why.value) == why.value.pair["en"]
+    assert why.value.code == 8 and "结果不同（名单）" in why.value.pair["zh"] and "another result (the list)" in why.value.pair["en"] and all(why.value.pair[x].endswith(lists.COUNTS_AS[x]) for x in ("zh", "en")) and book.of(pd.Timestamp("2027-01-14"))["metrics"]["which differ"] == ["list.parquet"] and str(why.value) == why.value.pair["en"]
     assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"]) and book.of(pd.Timestamp("2027-01-14"))["verdict"] == "VOID" and book.of(pd.Timestamp("2027-01-07"))["verdict"] == "LIST"
     assert [e["window"]["signal"] for e in book.standing()] == ["2027-01-07"]
     _write(book, "2027-01-21", ["a", "d"])
@@ -335,7 +357,7 @@ def test_a_folder_whose_line_is_gone_refuses_everything(tmp_path, lost):
     lines = path.read_text().splitlines(keepends=True)
     (tmp_path / "ledger.head.json").unlink()
     path.write_text("".join(lines[:2])) if lost == "a line" else path.unlink()
-    for ask in (lambda: lists.Book(tmp_path).entries(), lambda: lists.Book(tmp_path).last(pd.Timestamp("2027-01-21")), lambda: lists.Book(tmp_path).as_at_first({})):
+    for ask in (lambda: lists.Book(tmp_path).entries(), lambda: lists.Book(tmp_path).last(pd.Timestamp("2027-01-21")), lambda: lists.Book(tmp_path).rules_go_on({})):
         with pytest.raises(Refused, match="2027-01-14, and no line of the ledger names it"):
             ask()
 
@@ -413,20 +435,22 @@ def test_a_folder_that_no_line_names_is_not_overwritten_and_runtime_is_closed(tm
 
 def test_a_list_without_its_second_computation_is_no_list_for_any_reader(tmp_path, counted):
     """Point (8) of the fourth supplement: until it came out the same again it counts for nothing, and on the next signal day it is void, by one line with the reason."""
-    book, later = lists.Book(tmp_path), pd.Timestamp("2027-01-21")
+    book, later, at = lists.Book(tmp_path), pd.Timestamp("2027-01-21"), lambda text: pd.Timestamp(text, tz="Asia/Shanghai")
     _write(book, "2027-01-07", ["a", "b"])
     _write(book, "2027-01-14", ["a", "c"], twice=False)
     assert [e["window"]["signal"] for e in book.standing()] == ["2027-01-07"] and book.last(later) == ("2027-01-07", ["a", "b"]) and [e["window"]["signal"] for e in book.without_an_end()] == ["2027-01-14"]
     book.tried(pd.Timestamp("2027-01-14"), NIGHT, "list", lists.SAME, "git", {"sha256": {lists.LIST: "of another list"}})
-    assert len(book.standing()) == 1 and book.end_what_is_open(pd.Timestamp("2027-01-14"), "git") == []
-    assert book.end_what_is_open(later, "git") == ["2027-01-14"] and book.end_what_is_open(later, "git") == [] and book.last(later) == ("2027-01-07", ["a", "b"])
+    assert len(book.standing()) == 1 and book.end_what_is_open(at("2027-01-14 23:00"), SESSIONS, "git") == [] and book.end_what_is_open(at("2027-01-21 21:59"), SESSIONS, "git") == []
+    assert book.end_what_is_open(at("2027-01-21 22:00"), SESSIONS[SESSIONS <= "2027-01-20"], "git") == []                                          # the calendar does not know the next signal day, so nobody says that it is over
+    assert book.end_what_is_open(at("2027-01-21 22:00"), SESSIONS, "git") == ["2027-01-14"] and book.end_what_is_open(at("2027-01-21 22:00"), SESSIONS, "git") == [] and book.last(later) == ("2027-01-07", ["a", "b"])
     made, void = [e for e in book.entries() if e["window"]["signal"] == "2027-01-14"]
     assert void["verdict"] == "VOID" and void["metrics"] == {"sha256": made["metrics"]["sha256"], "again": {}, "which differ": [], "why": void["metrics"]["why"], "inputs": "i", "model": "m"}
     assert "第二遍到下一个信号日 22:00 还没有做成" in void["metrics"]["why"]["zh"] and "had not been made by 22:00 of the next signal day" in void["metrics"]["why"]["en"]
+    assert all(void["metrics"]["why"][x].endswith(lists.COUNTS_AS[x]) for x in ("zh", "en"))
     with pytest.raises(lists.Void, match="had not been made by 22:00"):
         book.not_void(pd.Timestamp("2027-01-14"))
     _write(book, "2027-01-28", [], lists.KEPT, twice=False)
-    assert book.end_what_is_open(pd.Timestamp("2027-02-04"), "git") == ["2027-01-28"] and book.last(pd.Timestamp("2027-02-04")) == ("2027-01-07", ["a", "b"])
+    assert book.end_what_is_open(at("2027-02-04 22:00"), SESSIONS, "git") == ["2027-01-28"] and book.last(pd.Timestamp("2027-02-04")) == ("2027-01-07", ["a", "b"])
 
 
 def test_the_second_computation_has_until_22_of_the_next_signal_day(counted):
