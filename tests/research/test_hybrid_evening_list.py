@@ -139,12 +139,20 @@ def test_limits_that_cannot_be_met_are_not_loosened(store):
 
 # -- the folder and the ledger ------------------------------------------------------------------------------------
 
-def _write(book, day, names, verdict=lists.MADE):
+def _write(book, day, names, verdict=lists.MADE, twice=True):
     work = book.new(pd.Timestamp(day))
     if names:
         pd.DataFrame({"symbol": names}).to_parquet(work / lists.LIST)
     (work / "list.json").write_text(json.dumps({"day": day}))
-    return book.add(pd.Timestamp(day), verdict, "test", "git", "config", {"names": len(names)})
+    line = book.add(pd.Timestamp(day), verdict, "test", "git", "config", {"names": len(names), "inputs": "i", "model": "m"})
+    if twice:
+        _again(book, day)
+    return line
+
+
+def _again(book, day):
+    """The second computation gave the same files."""
+    book.tried(pd.Timestamp(day), NIGHT, "list", lists.SAME, "git", {"sha256": {name: digest for name, digest in book.of(pd.Timestamp(day))["metrics"]["sha256"].items() if name != "list.json"}})
 
 
 def test_a_list_goes_on_from_the_last_one_that_was_made(tmp_path):
@@ -153,7 +161,7 @@ def test_a_list_goes_on_from_the_last_one_that_was_made(tmp_path):
     one = _write(book, "2027-01-07", ["a", "b"])
     two = _write(book, "2027-01-14", [], lists.KEPT)
     assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"])
-    assert two["previous_hash"] == one["record_hash"] and two["trials"] == 0 and sorted(p.name for p in (tmp_path / "book/lists").iterdir()) == ["2027-01-07", "2027-01-14"]
+    assert two["previous_hash"] == book.tries(pd.Timestamp("2027-01-07"))[-1]["record_hash"] != one["record_hash"] and two["trials"] == 0 and sorted(p.name for p in (tmp_path / "book/lists").iterdir()) == ["2027-01-07", "2027-01-14"]
     assert book.last(pd.Timestamp("2027-01-14")) == ("2027-01-07", ["a", "b"]) and book.of(pd.Timestamp("2027-01-14")) == two and book.of(pd.Timestamp("2027-01-21")) is None       # the newest evening may be computed again
     for day in ("2027-01-07", "2027-01-12", "2026-12-30"):                              # an older one not, nor one that has no line of its own
         with pytest.raises(Refused, match="what is written stays"):
@@ -246,7 +254,7 @@ def test_a_folder_whose_line_is_gone_refuses_everything(tmp_path, lost):
     path = tmp_path / "ledger.jsonl"
     lines = path.read_text().splitlines(keepends=True)
     (tmp_path / "ledger.head.json").unlink()
-    path.write_text(lines[0]) if lost == "a line" else path.unlink()
+    path.write_text("".join(lines[:2])) if lost == "a line" else path.unlink()
     for ask in (lambda: lists.Book(tmp_path).entries(), lambda: lists.Book(tmp_path).last(pd.Timestamp("2027-01-21")), lambda: lists.Book(tmp_path).as_at_first({})):
         with pytest.raises(Refused, match="2027-01-14, and no line of the ledger names it"):
             ask()
@@ -298,6 +306,7 @@ def test_an_evening_that_was_stopped_halfway(tmp_path, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             _write(book, "2027-01-07", ["a", "b"])
     assert not book.at("2027-01-07").exists()
+    _again(lists.Book(tmp_path), "2027-01-07")
     assert lists.Book(tmp_path).last(later) == ("2027-01-07", ["a", "b"]) and [p.name for p in book.at("2027-01-07").parent.iterdir()] == ["2027-01-07"]
 
 
@@ -320,3 +329,27 @@ def test_a_folder_that_no_line_names_is_not_overwritten_and_runtime_is_closed(tm
     (runtime / "paper/hybrid_evening").symlink_to(runtime / "paper/other")                          # under the right name another folder
     with pytest.raises(Refused, match="no list is written below"):
         lists.Book(runtime / "paper/hybrid_evening")
+
+
+def test_a_list_without_its_second_computation_is_no_list_for_any_reader(tmp_path, counted):
+    """Point (8) of the fourth supplement: until it came out the same again it counts for nothing, and on the next signal day it is void, by one line with the reason."""
+    book, later = lists.Book(tmp_path), pd.Timestamp("2027-01-21")
+    _write(book, "2027-01-07", ["a", "b"])
+    _write(book, "2027-01-14", ["a", "c"], twice=False)
+    assert [e["window"]["signal"] for e in book.standing()] == ["2027-01-07"] and book.last(later) == ("2027-01-07", ["a", "b"]) and [e["window"]["signal"] for e in book.without_an_end()] == ["2027-01-14"]
+    book.tried(pd.Timestamp("2027-01-14"), NIGHT, "list", lists.SAME, "git", {"sha256": {lists.LIST: "of another list"}})
+    assert len(book.standing()) == 1 and book.end_what_is_open(pd.Timestamp("2027-01-14"), "git") == []
+    assert book.end_what_is_open(later, "git") == ["2027-01-14"] and book.end_what_is_open(later, "git") == [] and book.last(later) == ("2027-01-07", ["a", "b"])
+    made, void = [e for e in book.entries() if e["window"]["signal"] == "2027-01-14"]
+    assert void["verdict"] == "VOID" and void["metrics"] == {"sha256": made["metrics"]["sha256"], "again": {}, "which differ": [], "why": void["metrics"]["why"], "inputs": "i", "model": "m"}
+    assert "第二遍到下一个信号日 22:00 还没有做成" in void["metrics"]["why"]["zh"] and "had not been made by 22:00 of the next signal day" in void["metrics"]["why"]["en"]
+    with pytest.raises(lists.Void, match="had not been made by 22:00"):
+        book.not_void(pd.Timestamp("2027-01-14"))
+    _write(book, "2027-01-28", [], lists.KEPT, twice=False)
+    assert book.end_what_is_open(pd.Timestamp("2027-02-04"), "git") == ["2027-01-28"] and book.last(pd.Timestamp("2027-02-04")) == ("2027-01-07", ["a", "b"])
+
+
+def test_the_second_computation_has_until_22_of_the_next_signal_day(counted):
+    assert [str(lists.second_until(pd.Timestamp(day), SESSIONS)) for day in ("2027-01-07", "2027-02-04")] == ["2027-01-14 22:00:00", "2027-02-19 22:00:00"]
+    with pytest.raises(Refused, match="has no signal day after"):
+        lists.second_until(pd.Timestamp("2027-02-26"), SESSIONS)

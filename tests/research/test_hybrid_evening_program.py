@@ -457,7 +457,7 @@ def list_of(evening_of, monkeypatch):
     s.registers = lambda: s.list_doc.write_text(f"**状态：REGISTERED**（某日）\n4. 模型 {hash_file(s.tmp / 'kept/manifest.json')}\n", encoding="utf-8")
     s.registers()
     s.before, s.book = [str(s.store.sessions[at - n].date()) for n in (10, 5)], s.tmp / "runtime/paper/hybrid_evening"
-    s.first_evening = lambda: {"reference figures": hash_file(s.reference), "text of the rules": program.hashlib.sha256(program.rules_text().encode()).hexdigest(), "model": hash_file(s.tmp / "kept/manifest.json")}
+    s.first_evening = lambda: {"reference figures": hash_file(s.reference), "text of the rules": program.hashlib.sha256(program.rules_text().encode()).hexdigest(), "model": hash_file(s.tmp / "kept/manifest.json"), "inputs": "i"}
     s.list = lambda: program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])
     return s
 
@@ -499,6 +499,12 @@ def test_a_missing_day_of_an_event_table_goes_from_the_notes_to_the_answer(list_
     _say(s, **{"read completely up to, China time": {"unusual": str(pd.Timestamp(s.day) + pd.Timedelta(days=1, hours=8))}})
     program.main(ask)
     assert f"标明 / to be marked: 龙虎榜缺 {s.day}，来源没有公布，记为缺失。" in capsys.readouterr().out
+
+
+def _twice(s, day) -> None:
+    """The line that the list of an evening came out the same again."""
+    book = program.lists.Book(s.book)
+    book.tried(pd.Timestamp(day), pd.Timestamp(f"{day} 23:00", tz="Asia/Shanghai"), "list", "THE SAME AGAIN", "git", {"sha256": book.of(pd.Timestamp(day))["metrics"]["sha256"]})
 
 
 def _tries(s) -> list:
@@ -577,6 +583,59 @@ def test_a_second_computation_with_another_result_makes_the_evening_void(list_of
             program.main([*command, "--inputs", str(s.out), "--book", str(s.book)])
         assert ended.value.code == 8
     assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == [first_, "VOID"] and was == {p.name: hash_file(p) for p in folder.iterdir()} and "THE SAME AGAIN" not in [v for _, v in _tries(s)]
+
+
+def _second(s, monkeypatch, hour, *more):
+    monkeypatch.setattr(program, "now", lambda: pd.Timestamp(hour, tz="Asia/Shanghai"))
+    program.main(["list", "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu", *more])
+
+
+@pytest.mark.parametrize("how", ["the same", "another result", "too late", "other inputs", "a full card"])
+def test_a_second_computation_that_was_cut_short_may_be_made_until_the_next_signal_day(list_of, monkeypatch, how):
+    """Point (8) of the fourth supplement: after 09:15 it asks rule 3 nothing, and says THE SAME AGAIN or VOID and nothing else."""
+    s, say = list_of, list_of.tmp / "say.json"
+    s.list()
+    folder, book = s.book / "lists" / s.day, program.lists.Book(s.book)
+    was, next_ = {p.name: hash_file(p) for p in folder.iterdir()}, s.store.sessions[s.store.sessions > s.day][4]
+    assert book.standing() == [] and len(book.without_an_end()) == 1
+    monkeypatch.setattr(program, "rules_text", lambda: pytest.fail("the rules were asked again"))
+    end = lambda *more: _second(s, monkeypatch, f"{next_.date()} 21:59" if how != "too late" else f"{next_.date()} 22:00", *more)  # noqa: E731
+    with monkeypatch.context() as patch:
+        if how == "another result":
+            _other_scores(patch)
+        if how == "a full card":
+            patch.setattr(program.evening, "score", lambda *a: (_ for _ in ()).throw(program.torch.cuda.OutOfMemoryError("CUDA out of memory.")))
+        if how == "other inputs":
+            with np.load(s.out / "inputs.npz") as stored:
+                _inputs(s, beta=stored["beta"] * 1.01)
+        if how == "the same":
+            end()
+        else:
+            with pytest.raises(SystemExit, match={"another result": "gave another result .*is void", "too late": "lasts from 22:00 to 09:15", "other inputs": "not from other inputs", "a full card": "in use by another program"}[how]) as ended:
+                end("--say", str(say))
+            assert ended.value.code == {"another result": 8, "too late": 5, "other inputs": 8, "a full card": 4}[how] and not program.read_json(say)["score"]
+    assert {p.name: hash_file(p) for p in folder.iterdir()} == was and not list(s.book.glob(".again*"))
+    assert [e["verdict"] for e in book.entries()] == ["LIST", *(["VOID"] if how == "another result" else [])] and len(book.standing()) == (how == "the same")
+    assert [v for _, v in _tries(s)] == ["MAY BE SCORED", "SCORED", "THE SAME AGAIN" if how == "the same" else "REFUSED"]
+    if how == "the same":                                     # it is done: once more there is nothing to do
+        with pytest.raises(SystemExit, match="lasts from 22:00 to 09:15"):
+            _second(s, monkeypatch, f"{next_.date()} 21:59")
+    if how == "a full card":
+        end()
+        assert len(book.standing()) == 1
+
+
+def test_the_next_list_calls_an_evening_void_that_was_not_computed_twice(list_of):
+    """It goes on from the last list that is not void."""
+    s, book = list_of, program.lists.Book(list_of.book)
+    for day, names in zip(s.before, (["a", "b"], ["c", "d"])):
+        pd.DataFrame({"symbol": names}).to_parquet(book.new(pd.Timestamp(day)) / "list.parquet")
+        book.add(pd.Timestamp(day), "LIST", "test", "git", "config", s.first_evening())
+        if day == s.before[0]:
+            _twice(s, day)
+    s.list()
+    assert [(e["window"]["signal"], e["verdict"]) for e in book.entries()] == [(s.before[0], "LIST"), (s.before[1], "LIST"), (s.before[1], "VOID"), (s.day, "LIST")]
+    assert program.read_json(s.book / "lists" / s.day / "list.json")["the list before"] == s.before[0]
 
 
 def test_an_evening_that_was_only_scored_can_be_void_too(list_of, monkeypatch):
@@ -712,6 +771,9 @@ def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, cap
     with pytest.raises(SystemExit, match="not the inputs of the last list"):
         program.main(late)
     s.list()
+    with pytest.raises(SystemExit, match="not the inputs of the last list"):           # computed once it is no list yet
+        program.main(late)
+    s.list()
     fetched, seen = [day + pd.Timedelta(hours=22)], []
     real = program.raw_tables
 
@@ -742,6 +804,7 @@ def test_a_later_list_goes_on_from_the_last_and_names_the_days_without_one(list_
     work, held = book.new(pd.Timestamp(s.before[0])), list(s.store.symbols[::3])
     pd.DataFrame({"symbol": held}).to_parquet(work / "list.parquet")
     book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening())
+    _twice(s, s.before[0])
     s.list()
     names, about = pd.read_parquet(s.book / "lists" / s.day / "list.parquet"), program.read_json(s.book / "lists" / s.day / "list.json")
     assert names["on_the_last_list"].tolist() == names["symbol"].isin(held).tolist() and names["on_the_last_list"].sum() > 10
@@ -753,6 +816,7 @@ def test_without_a_list_within_the_limits_the_last_one_stays(list_of):
     book = program.lists.Book(s.book)
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[0])) / "list.parquet")
     book.add(pd.Timestamp(s.before[0]), "LIST", "test", "git", "config", s.first_evening())
+    _twice(s, s.before[0])
     s.names = 1000
     for _ in range(2):                                                       # computed again it ends in the same way
         with pytest.raises(SystemExit) as ended:

@@ -25,7 +25,8 @@ BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15)
 FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 #: rule (1): the same inputs computed once more must give every bit again, and an evening for which they did not is void. Among the lists a second line of the evening, after the one above; among the tries
-#: for one that was scored and has no line there yet. ``SAME``: among the tries, a second computation that gave every file of the list again
+#: for one that was scored and has no line there yet. ``SAME``: among the tries, a second computation that gave every file of the list again. Without that line a list is none, for no reader: neither the next
+#: evening nor the page goes by it (fourth supplement, (8)); ``Book.standing`` has the lists that count
 VOID, SAME = "VOID", "THE SAME AGAIN"
 REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
 RUNTIME, PLACE_OF_THE_BOOK = Path("/home/shanhefu/QuantAgent/runtime"), "paper/hybrid_evening"       # the one folder below the first in which a book may lie
@@ -72,6 +73,13 @@ def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Time
     here = now.tz_convert(PLACE).tz_localize(None)
     if (early := here < day + BEGINS) or is_over(day, sessions, now):
         raise (NotYet if early else Over)(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
+
+
+def second_until(day: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp:
+    """Fourth supplement, (8): until when, in China, a second computation that the machine had cut short may still be made: 22:00 of the next signal day."""
+    if not len(after := (days := list_days(sessions))[days > day]):
+        raise Refused(f"the trading calendar has no signal day after {day.date()}: it must be read again first")
+    return after[0] + BEGINS
 
 
 def is_over(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> bool:
@@ -165,10 +173,31 @@ class Book:
         return (made[-1], pd.read_parquet(self.at(made[-1]) / LIST)["symbol"].tolist()) if made else (None, [])
 
     def standing(self) -> list[dict]:
-        """The lines of the lists that count: every one that was made and is not void."""
+        """The lines of the lists that count: every one that was made, came out the same a second time, and is not void. One without its second computation is no list yet."""
+        open_ = {e["window"]["signal"] for e in self.without_an_end()}
         entries = self.entries()
         void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
-        return [e for e in entries if e["verdict"] == MADE and e["window"]["signal"] not in void]
+        return [e for e in entries if e["verdict"] == MADE and e["window"]["signal"] not in void | open_]
+
+    def without_an_end(self) -> list[dict]:
+        """The lines, of a list or that there is none, that have neither come out the same a second time nor are void."""
+        entries, same = self.entries(), {(e["window"]["signal"], e["metrics"]["sha256"].get(LIST)) for e in self.ledger.read(TRIES) if e["verdict"] == SAME}
+        void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
+        return [e for e in entries if e["verdict"] != VOID and e["window"]["signal"] not in void and (e["window"]["signal"], e["metrics"]["sha256"].get(LIST)) not in same]
+
+    def end_what_is_open(self, before: pd.Timestamp, git: str) -> list[str]:
+        """At 22:00 of a signal day every earlier evening whose second computation was not made is void: one line each, with the reason. Gives their days."""
+        out = []
+        for line in self.without_an_end():
+            if (day := line["window"]["signal"]) < str(before.date()):
+                pair = {"zh": f"{day} 的第二遍到下一个信号日 22:00 还没有做成，这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留。",
+                        "en": f"The second computation of {day} had not been made by 22:00 of the next signal day. That evening is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are."}
+                self._void_line(day, "list", git, line, {"again": {}, "which differ": [], "why": pair, "inputs": line["metrics"]["inputs"], "model": line["metrics"]["model"]})
+                out.append(day)
+        return out
+
+    def _void_line(self, day: str, what: str, git: str, line: Mapping, said: Mapping) -> None:
+        self.ledger.record_trial(FAMILY, f"{FAMILY}:{day}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(said)), {"signal": day}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
 
     def of(self, day: pd.Timestamp) -> dict | None:
         """The newest line of an evening that has one: its ``verdict`` is ``VOID`` when the evening is void."""
@@ -176,7 +205,9 @@ class Book:
 
     def not_void(self, day: pd.Timestamp) -> None:
         """Nothing takes it back: a void evening is not computed a third time."""
-        if ((line := self.of(day)) and line["verdict"] == VOID) or any(e["verdict"] == VOID for e in self.tries(day)):
+        if (line := self.of(day)) and line["verdict"] == VOID and not line["metrics"]["which differ"]:
+            raise Void(**line["metrics"]["why"])
+        if (line and line["verdict"] == VOID) or any(e["verdict"] == VOID for e in self.tries(day)):
             raise Void(f"{day.date()} 这一晚已经作废：同一份输入再算一遍，结果不同。不再重算，也没有名单。", f"The evening of {day.date()} is void: the same inputs, computed once more, had given another result. It is not computed again and has no list.")
 
     def void(self, day: pd.Timestamp, now: pd.Timestamp, what: str, git: str, was: Mapping[str, str], again: Mapping[str, str], about: Mapping) -> None:
@@ -187,7 +218,7 @@ class Book:
                 "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
         said = {"again": dict(again), "which differ": differ, "why": pair, **about}
         if line:
-            self.ledger.record_trial(FAMILY, f"{FAMILY}:{day.date()}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(said), {"signal": str(day.date())}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
+            self._void_line(str(day.date()), what, git, line, said)
         else:
             self.tried(day, now, what, VOID, git, {"sha256": dict(was), **said})
         raise Void(**pair)
@@ -251,4 +282,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "Void", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "still", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "Void", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "second_until", "still", "the_list"]

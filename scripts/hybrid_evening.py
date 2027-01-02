@@ -25,6 +25,8 @@
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
            evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
            with the same files the ledger gets a line THE SAME AGAIN (among the tries), with another one the line VOID (among the lists): from then on the evening counts as one without a list
+           Without THE SAME AGAIN it is no list for any reader. A second computation that the machine has cut short may be made after the evening, from the same inputs, until 22:00 of the next signal
+           day; the list of that day writes VOID, with the reason, for an earlier evening that has neither by then
   late     --inputs DAY --more FILE --book FOLDER
            after the next complete fetch: for how many stocks the trades of large shareholders that were entered late change the columns of the evening of the last list; the list stays
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
@@ -755,9 +757,22 @@ def checked(args: argparse.Namespace, later: bool = False) -> dict:
     return about
 
 
-def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray], folder: Path) -> tuple[rules.Answer, lists.Book | None, dict, pd.DataFrame]:
+def is_second(book: lists.Book, when: pd.Timestamp) -> bool:
+    """Fourth supplement, (8): after 09:15 and until 22:00 of the next signal day only the second computation of a written evening may still be made, which the machine had cut short. It says THE SAME AGAIN or VOID and nothing else."""
+    return lists.is_over(when, sessions(), now()) and str(when.date()) in {e["window"]["signal"] for e in book.without_an_end()} and now().tz_convert(IN_CHINA).tz_localize(None) < lists.second_until(when, sessions())
+
+
+def the_same_inputs(args: argparse.Namespace, said: Mapping, book: lists.Book) -> tuple[rules.Answer, lists.Book, dict]:
+    """What a second computation after 09:15 asks instead of rule 3, which has spoken before the first: the inputs and the model of the first."""
+    line, mine = book.of(pd.Timestamp(said["day"])), {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)}
+    if other := [name for name, digest in mine.items() if line["metrics"][name] != digest]:
+        raise evening.Refused(f"the second computation of {said['day']} is made from what the first was made from, and not from other {' and another '.join(other)}")
+    return rules.Answer((), (), ()), book, {}
+
+
+def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray], folder: Path, cut_short: bool = False) -> tuple[rules.Answer, lists.Book | None, dict, pd.DataFrame]:
     """Rule 3 first; without its leave the model is not opened. The two tables go to ``folder``. An evening that has been scored before gives the same bits again, or nothing."""
-    found, book, by = rule_3(args, said, day)
+    found, book, by = the_same_inputs(args, said, the_book(args.book) if after_the_study(said) else lists.Book(args.book)) if cut_short else rule_3(args, said, day)
     if not found.score:
         raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
     this_machine(args)
@@ -824,12 +839,16 @@ def cmd_list(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     when = pd.Timestamp(said["day"])
     evening.may_read(when, read_json(DECISION))
-    lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
     later = after_the_study(said)
-    book, about = the_book(args.book) if later else lists.Book(args.book), checked(args, later)
+    book = the_book(args.book) if later else lists.Book(args.book)
+    if not (cut_short := is_second(book, when)):
+        lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
+    about = checked(args, later)
+    for one in book.end_what_is_open(when, current_git_hash()):
+        print(f"{one}: no second computation was made in time, the evening is void", flush=True)
     (before, held), there = book.last(when), book.of(when)
     with aside(args.book / "again") as work:
-        found, _, by, table = scored(args, said, day, work)
+        found, _, by, table = scored(args, said, day, work, cut_short)
         verdict, why = lists.MADE, None
         try:
             names = lists.the_list(day, table, held)
@@ -930,7 +949,7 @@ def turned_down(args: argparse.Namespace, why: evening.Refused) -> evening.Refus
         why = tables.Incomplete(f"{why}; and without --book nobody writes this try down")
     if args.book and day and not isinstance(why, lists.NoBook):
         try:
-            if isinstance(why, tables.Incomplete) and lists.is_over(pd.Timestamp(day), sessions(), now()):                # there is no later try
+            if isinstance(why, tables.Incomplete) and lists.is_over(pd.Timestamp(day), sessions(), now()) and not (args.command == "list" and is_second(lists.Book(args.book), pd.Timestamp(day))):      # there is no later try
                 why = lists.Over(str(why))
             asked = {"inputs": hash_file(args.inputs / DAY), "raw": said["inputs"]} if said and (args.inputs / DAY).is_file() else {"raw": {name: one.get("files") for name, one in read_json(args.more).items()} if args.more else {}}
             lists.Book(args.book).tried(pd.Timestamp(day), now(), args.command, lists.REFUSED, current_git_hash(), {"why": str(why), "rule 3": refusal(why).as_dict(), **asked})
