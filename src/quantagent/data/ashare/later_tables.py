@@ -5,6 +5,7 @@ writes the files. A row that the builder of the registered table would not write
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -15,6 +16,7 @@ import pyarrow as pa
 
 from quantagent.data.ashare.execution_panel import CA_BASIS_FACTOR_VALUE, GAP_NO_TRADE, GAP_TRADED
 from quantagent.data.ashare.http import RETRY_OK
+from quantagent.data.ashare.industry_sw import attach_availability
 from quantagent.data.ashare.session_gaps import GAP_DELISTED, GAP_SUSPENDED
 from quantagent.data.ashare.symbols import identify
 
@@ -22,6 +24,7 @@ KEYS = ["symbol", "trade_date"]
 #: steps that no page of the vendor has; the name stands as the source of the row
 EXCHANGE, ERRATA, NOTICES = "exchange previous close", "factor_errata.csv", "company notices"
 #: 22:00 in Beijing: what was published later does not count for the list of an evening
+MARKET_OPENS = pd.Timestamp("1990-12-19")               # the same bound as in the evening's program: what the register says before it is no listing day
 LATEST = pd.Timedelta(hours=22)
 PROVIDER = "tencent_eod_snapshot"
 #: 15:30 in Beijing: from then on the closing prices are final
@@ -203,6 +206,22 @@ def industry_after(whole: pd.DataFrame, end: pd.Timestamp, to: pd.Timestamp) -> 
     return rows.assign(end_date=rows["end_date"].where(rows["end_date"] <= to))
 
 
+def codes_in(history: pd.DataFrame, day: pd.Timestamp) -> tuple[set[str], set[str]]:
+    """Of Shenwan's raw list, by six-digit code: (the stocks that it names, those of them with a row that the study's rule on time lets us use on ``day``). What the row calls the industry does not matter."""
+    rows = attach_availability(history.assign(symbol=history["code"]))
+    return set(rows["code"]), set(rows.loc[rows["usable_from"] <= day, "code"])
+
+
+def not_taken(history: pd.DataFrame, table: pd.DataFrame, known: Collection[str], stocks: str, day: pd.Timestamp) -> dict[str, list[str]]:
+    """Why a stock of the raw list, whose code fits ``stocks``, has no industry that holds on ``day`` in the table made from it; the first reason counts. ``known``: the codes that the list was matched with."""
+    named, usable = codes_in(history, day)
+    out = {"not in the lists of stocks that the table is matched with": [], "no row that may be used yet": [], "an industry code that the code tables do not know": []}
+    holds = (table["start_date"] <= day) & (table["end_date"].isna() | (table["end_date"] >= day))
+    for code in sorted(c for c in named - set(table.loc[holds, "symbol"].str[:6]) if re.fullmatch(stocks, c)):
+        out[list(out)[0 if code not in known else 1 if code not in usable else 2]].append(code)
+    return out
+
+
 def closed_otherwise(registered: pd.DataFrame, whole: pd.DataFrame, end: pd.Timestamp) -> list[str]:
     """Stocks whose open membership the later source ends on another day than the one before its successor, which the reader would get wrong."""
     old = registered[registered["available_at"] <= end + LATEST]
@@ -231,12 +250,22 @@ def known_stocks(master: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
     return master.assign(delisting_date=master["delisting_date"].mask(later), status=master["status"].mask(later, "listed"))
 
 
+#: where the listing day of a row of the master comes from, when no list had one
+FIRST_BAR = "first_bar"
+
+
+def without_a_day(master: pd.DataFrame) -> pd.Series:
+    """Rows of stocks that had not been listed when the register was made: no listing day, or a placeholder from before the market opened. Two stocks that have left had been traded before that day in truth."""
+    return ~(master["listing_date"] >= MARKET_OPENS) & master["delisting_date"].isna()
+
+
 def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Series, end: pd.Timestamp, to: pd.Timestamp, first_bar: pd.Series) -> tuple[pd.DataFrame, dict]:
     """(rows of the stocks listed after ``end`` and of the older ones that were delisted since, what could not be dated).
 
     ``listed``: symbol, name, listing_date, source, read_at of the newest list. ``delisted``: day by stock, from the exchanges' registers.
     ``first_bar``: first session with a bar by stock; it dates a listing only where no list does. A code without either, which is an old number of
-    a company or a stock to come, is no stock.
+    a company or a stock to come, is no stock. A registered stock ``without_a_day`` is treated like one that is not registered at all, and by its registered name where no list has it.
+    A day that was taken from the first bar on an evening before gives way to that of the list as soon as it has one. Only one from before ``end``, which the rows that go on cannot hold, is named and not taken.
     """
     master = known_stocks(registered, to)
     days = pd.to_datetime(delisted).groupby(level=0).max()
@@ -244,25 +273,38 @@ def master_after(registered: pd.DataFrame, listed: pd.DataFrame, delisted: pd.Se
     master["delisting_date"] = master["symbol"].map(days).fillna(master["delisting_date"])
     changed = master["delisting_date"].notna()
     master.loc[changed, "status"] = "delisted"
-    rows = [master[(master["listing_date"] > end) & (master["listing_date"] <= to) | (master["delisting_date"] > end)]]
-    new, guessed, old = [], [], []
-    for one in listed[~listed["symbol"].isin(registered["symbol"])].itertuples():
+    bare = registered[without_a_day(registered)]
+    dated = set(registered["symbol"]) - set(bare["symbol"])
+    unlisted = bare[~bare["symbol"].isin(listed["symbol"])]
+    listed = pd.concat([listed, unlisted[["symbol", "name", "source"]].assign(listing_date=pd.NaT, read_at=unlisted["available_at"].astype(str))], ignore_index=True) if len(unlisted) else listed
+    new, guessed, old, others, changed_days = [], [], [], [], []
+    for one in listed[~listed["symbol"].isin(dated)].itertuples():
         bar, day = first_bar.get(one.symbol, pd.NaT), one.listing_date
         if pd.isna(bar) or bar > to:                                                                             # no bar yet: nothing to hold
             continue
         if pd.isna(day):
             day = bar
             guessed.append(one.symbol)
+        elif day != bar:
+            others.append({"symbol": one.symbol, "listed": str(day.date()), "first bar": str(bar.date())})
         if day <= end:
             old.append(one.symbol)
             continue
-        new.append(new_stock(one.symbol, day, registered.columns, name=one.name, origin="tickflow_live", source=one.source, read=one.read_at) | (
+        new.append(new_stock(one.symbol, day, registered.columns, name=one.name, origin=FIRST_BAR if pd.isna(one.listing_date) else "tickflow_live", source=one.source, read=one.read_at) | (
             {"delisting_date": days[one.symbol], "status": "delisted"} if one.symbol in days.index else {}))
+    for one in listed[listed["symbol"].isin(registered.loc[registered["origin"].eq(FIRST_BAR), "symbol"]) & (listed["listing_date"] <= to)].itertuples():
+        at, day = master["symbol"].eq(one.symbol), one.listing_date
+        if day != (had := master.loc[at, "listing_date"].iloc[0]):
+            changed_days.append({"symbol": one.symbol, "first bar": str(had.date()), "the list": str(day.date()), "taken": bool(day > end)})
+        if day > end:
+            master.loc[at, ["listing_date", "available_at", "origin", "source", "source_timestamp"]] = [day, day, "tickflow_live", one.source, one.read_at]
+    rows = [master[((master["listing_date"] > end) & (master["listing_date"] <= to) | (master["delisting_date"] > end)) & ~master["symbol"].isin([x["symbol"] for x in new])]]
     if new:
         rows.append(pd.DataFrame(new, columns=registered.columns).astype({c: registered[c].dtype for c in registered.columns if c not in ("bse_legacy_code", "current_st")}))
     out = pd.concat([r for r in rows if len(r)], ignore_index=True) if any(map(len, rows)) else registered.iloc[:0]
-    unknown = sorted(set(first_bar.index[first_bar <= to]) - set(registered["symbol"]) - set(out["symbol"]))
-    return out, {"listed on the day of their first bar": sorted(guessed), "listed before the end and not in the registered file": sorted(old), "bars without a stock": unknown}
+    unknown = sorted(set(first_bar.index[first_bar <= to]) - dated - set(out["symbol"]))
+    return out, {"listed on the day of their first bar": sorted(guessed), "listed before the end and not in the registered file": sorted(old), "bars without a stock": unknown, "the first bar on another session than the listing day of the list": sorted(others, key=lambda x: x["symbol"]),
+                 "a listing day from the first bar for which the list now has another": sorted(changed_days, key=lambda x: x["symbol"])}
 
 
 # -- an evening -------------------------------------------------------------------------------------------
@@ -308,9 +350,14 @@ def _table(rows: Sequence[Mapping], empty: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(empty)).astype(empty.dtypes.to_dict()) if len(rows) else empty
 
 
+def off_by(one: pd.Series | float, other: pd.Series | float) -> pd.Series | float:
+    """How far a ratio is from 1, for every comparison with a limit, rounded as the evening's program rounds it: 1.134 to 1.08 is 5% and comes out a little less in binary. On which side the limit itself lies, each rule says."""
+    return round(abs(one / other - 1), 9)
+
+
 def too_far(vendor: pd.Series | float, exchange: pd.Series | float) -> pd.Series | bool:
     """Whether the vendor's step is so far from the exchange's that the stock is unresolved."""
-    return abs(vendor / exchange - 1) >= SIZE_UNRESOLVED_FROM
+    return off_by(vendor, exchange) >= SIZE_UNRESOLVED_FROM
 
 
 def asked_again(ex_days: pd.DataFrame, steps: pd.DataFrame, shares: Sequence[str], gone: Sequence[str], day: pd.Timestamp) -> pd.DataFrame:
@@ -438,7 +485,7 @@ def stand_in(close: float, published: float, terms: tuple[float, float] | None, 
         return step, by_terms, f"the dividend table of the evening is not complete: {incomplete}"
     if terms is None or terms == (0.0, 0.0):
         return step, by_terms, "the dividend table of the evening has no distribution of this day"
-    if not abs(by_terms / step - 1) < NEAR:
+    if not off_by(by_terms, step) < NEAR:
         return step, by_terms, f"the terms give another step, {abs(by_terms / step - 1):.1%} away" if np.isfinite(by_terms) else "the terms give no step"
     return step, by_terms, ""
 
@@ -517,7 +564,7 @@ def _changed(theirs: pd.Series, have: pd.Series, own: pd.DataFrame, more: Sequen
     out = [f"{d.date()} is new" for d in more if d not in settled and d not in beside]
     out += [f"{d.date()} is gone" for d in vendors.index if d not in _real(theirs).index and d not in settled and d not in beside]
     there = have[have.index.isin(own.loc[~own["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"]) & have.index.isin(_real(theirs).index)]
-    return out + [f"{d.date()} has another size" for d, x in there.items() if abs(theirs[d] / x - 1) > OTHER_SIZE and d not in settled and not (d in disputed and abs(theirs[d] / disputed[d] - 1) < SIZE_MENDED)]
+    return out + [f"{d.date()} has another size" for d, x in there.items() if off_by(theirs[d], x) > OTHER_SIZE and d not in settled and not (d in disputed and off_by(theirs[d], disputed[d]) < SIZE_MENDED)]
 
 
 def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, str], given: pd.DataFrame, pair: pd.DataFrame, asked: Sequence[str], records: pd.DataFrame, incomplete: str,
@@ -608,7 +655,7 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
         if (e in shown.index and e not in loose) or e in settled or unread:
             continue
         near = [d for d in beside(e) if d in loose or (d > day and d in shown.index)]
-        fit = [d for d in near if size is not None and abs(shown[d] / size - 1) < NEAR and d not in in_table and not incomplete]
+        fit = [d for d in near if size is not None and off_by(shown[d], size) < NEAR and d not in in_table and not incomplete]
         if len(fit) == 1:
             dated[fit[0]] = e
             loose = [d for d in loose if d != fit[0]]
@@ -739,5 +786,5 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
     return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
-__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without"]
+__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "FIRST_BAR", "KEYS", "KNOWN", "LATEST", "MARKET_OPENS", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "codes_in", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "off_by", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without", "without_a_day"]

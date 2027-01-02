@@ -69,6 +69,9 @@ from quantagent.data.ashare.session_gaps import classify_session_gaps, find_sess
 from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E402
 from quantagent.backtest.quarantine import load_windows, log_access  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
+from quantagent.factors.company_items import members_known  # noqa: E402
+from quantagent.factors.fields import A_SHARE  # noqa: E402
+from quantagent.factors.published_items import A_STEP, DIVIDEND  # noqa: E402
 from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research.hybrid_evening_tables import END, TABLES, Raw, Refused, a_time, check, may_read, read_more  # noqa: E402
@@ -81,6 +84,10 @@ ORIGIN = ("source", "source_endpoint", "retrieved_at", "available_at", "serving_
 DIVIDENDS = ["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]
 #: what of a panel row follows from the steps of the stock; the price of a halted one is carried over them
 OF_A_STEP = ["open", "high", "low", "close", "adjust_factor", "is_limit_up", "is_limit_down", "limit_up_status", "limit_down_status", "ca_cash_per_share", "ca_share_ratio", "ca_basis", "buy_excluded", "buy_excluded_reason"]
+LACKING = "lacking though the source has it"            # the evening's program reads this key of the manifest: {"industry": [stocks], "shares": [stocks]}
+NEVER_A_NUMBER = frozenset({"689009.SH"})               # depositary receipts: the study scored it without a number of shares on every day, whatever a source says
+NOT_TAKEN = "stocks of the source for which the table has nothing"
+SH_SZ_CODES = r"(60|68|00|30)\d{4}"                     # the same as Shenwan's list writes them
 SH_SZ = r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ"      # A shares of both exchanges, as the command of the flow tables counts them
 BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "serving_provider", "available_at"]
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
@@ -102,10 +109,13 @@ OTHER_TERMS = "the vendor's terms do not give its step"          # the panel's c
 SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares", "still different")
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
+DATACENTER = "datacenter-web.eastmoney.com"
+SLOW_ANSWERS = {DATACENTER: 75.0}      # seconds to wait for an answer: most come in 0.3 to 4, about one in thirteen needs more than 30, at random (first rehearsal of a real evening, 2027-01-02). The other hosts keep 30
+BEFORE_THE_THIRD = 20.0          # seconds before one of these hosts, which did not answer twice, is asked a third and last time
 REFUSALS = (401, 403, 429, 451, 456, 501, 555)      # 501 is Tencent's and 456 Sina's way of saying 429; 555 is cninfo's. After one the host is asked nothing more in this run, and the evening's command is told
 IN_A_MESSAGE = re.compile(rf"\bHTTP ({'|'.join(map(str, REFUSALS))})\b")
 #: whom a command of the other program asks, where its message names no address
-ASKED_BY = {"u0_flow_tables.py": "datacenter-web.eastmoney.com", "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
+ASKED_BY = {"u0_flow_tables.py": DATACENTER, "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
 HANDSHAKES = 8                   # Shenwan's: some of its servers show an incomplete chain of certificates; nothing was asked then, and nothing is skipped
 TICKFLOW = "https://api.tickflow.org"
 AT_ONCE = 50                     # stocks in one question to it
@@ -244,14 +254,16 @@ def gone_by(path: Path, name: str) -> pd.DataFrame:
 
 
 def recorded_gone(day: pd.Timestamp) -> dict[str, set[str]]:
-    """By table of this program, the rows that no longer count as gone on the evening of ``day``, because both reviews have written down that the source corrected itself. An entry of another form, of whatever table, stops the program."""
+    """By table of this program, the rows that no longer count as gone on the evening of ``day``, because both reviews have written down that the source corrected itself. An entry of another form, of whatever table, stops the program, and so
+    does one without two different reviews, or that counts from the day on which it was recorded: the rules of ``recorded_gone`` in ``flow_tables``, which reads the same file."""
     whole, out = json.loads(CORRECTIONS.read_text(encoding="utf-8")), {name: set() for name in OWN_TABLES}
     if not isinstance(whole, dict) or set(whole) != {"note", "rows gone"} or not isinstance(whole["rows gone"], list):
         raise Refused(f"{CORRECTIONS}: another form than a note and the rows gone")
     words = lambda x: isinstance(x, str) and bool(x.strip())  # noqa: E731
     for one in whole["rows gone"]:
-        fits = isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "from"} and one["table"] in TABLES and isinstance(one["key"], dict) and one["key"] and all(map(words, [*one["key"].values(), one["reason"]]))
-        fits = fits and isinstance(one["reviews"], list) and len(one["reviews"]) >= 2 and all(map(words, one["reviews"])) and tables._a_day(one["from"])
+        fits = isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "recorded", "from"} and one["table"] in (*OWN_TABLES, *FLOW_TABLES) and isinstance(one["key"], dict) and one["key"] and all(map(words, [*one["key"].values(), one["reason"]]))
+        fits = fits and isinstance(one["reviews"], list) and all(map(words, one["reviews"])) and len({" ".join(x.split()).casefold() for x in one["reviews"]}) >= 2
+        fits = fits and tables._a_day(one["recorded"]) and tables._a_day(one["from"]) and one["from"] > one["recorded"]
         if fits and one["table"] in out:
             stock, own = TABLES[one["table"]].keys
             fits = set(one["key"]) == {stock, own} and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", one["key"][stock]) and tables._a_day(one["key"][own])
@@ -646,7 +658,7 @@ def base_turnovers(folder: Folder, to: pd.Timestamp) -> None:
 
 def same_turnover(table: pd.DataFrame) -> pd.Series:
     """Rows whose turnover may be taken from the second source: it, the minute bars and the bar say the same of the volume, the first two of the amount, and the average price is one of the day."""
-    near = [(table[a] / table[b] - 1).abs() <= 1e-3 for a, b in (("amount_ref", "amount_min"), ("volume_ref", "volume"), ("volume_min", "volume"))]
+    near = [later.off_by(table[a], table[b]) <= 1e-3 for a, b in (("amount_ref", "amount_min"), ("volume_ref", "volume"), ("volume_min", "volume"))]
     return near[0] & near[1] & near[2] & second_source.units_hold(table[["volume", "low", "high"]].assign(amount=table["amount_ref"]))
 
 
@@ -657,10 +669,42 @@ def base_master(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
         if src.lists == raw.path("master"):                                                     # a proof on open days: the list of the day is the register itself
             registered = registered[registered["listing_date"] <= end]
         first = pd.concat([pd.read_parquet(f["path"], columns=later.KEYS) for f in folder.more["bars"]["files"]]).groupby("symbol")["trade_date"].min() if folder.more["bars"]["files"] else pd.Series(dtype="datetime64[ns]")
-        first = first[~first.index.isin(pd.read_parquet(raw.path("bars"), columns=["symbol"], filters=[("trade_date", "<=", end)])["symbol"].unique())]
+        older = set(pd.read_parquet(raw.path("bars"), columns=["symbol"], filters=[("trade_date", "<=", end)])["symbol"].unique())
+        first = first[~first.index.isin(older - set(registered.loc[later.without_a_day(registered), "symbol"]))]
         rows, unsure = later.master_after(registered, stock_list(folder.source(src.lists)), delisting_days(folder.source(src.delistings)), end, to, first)
+        bars_without_a_stock(unsure)
         folder.add("master", rows, min(end_of(to), begun(pd.read_parquet(src.delistings, columns=["retrieved_at"])["retrieved_at"])), **unsure,
                    listed_since=int((rows["listing_date"] > end).sum()), delisted_since=int((rows["delisting_date"] > end).sum()))
+
+
+def bars_without_a_stock(unsure: dict) -> None:
+    """Every stock with a bar after the study has a listing day, if only that of its first bar: one without is a fault of this program, and its dividends would stop the evening."""
+    if bad := unsure["bars without a stock"]:
+        raise Refused(f"stocks with a bar and without a listing day in the registered file and in the rows that go on with it: {few(bad)}")
+
+
+def same_dividends(raw: Raw, day: pd.Timestamp) -> None:
+    """The comparison of ``published_items._not_known``, which would stop the evening half an hour later, for the rows after the registered files: the dividend that the panel enters is the sum of the records that
+    belong to the row. A record belongs to the stock's first row on or after its ex-day; one from before the listing to none."""
+    parts = raw.later("panel", day, [*later.KEYS, "adjust_factor", "ca_cash_per_share", "ca_basis", "delisting_writeoff"])
+    if not parts:
+        return
+    rows = pd.concat(parts, ignore_index=True)
+    rows = rows[rows["symbol"].str.fullmatch(A_SHARE) & ~rows["delisting_writeoff"].eq(True) & rows["adjust_factor"].notna()].sort_values(later.KEYS, ignore_index=True)
+    rows["before"] = rows.groupby("symbol")["trade_date"].shift()
+    rows = rows[rows["ca_basis"].eq(DIVIDEND)]
+    if first := sorted(rows.loc[rows["before"].isna(), "symbol"]):                # the row before is one of the study, where the stock has any
+        old = pd.read_parquet(raw.path("panel"), columns=later.KEYS, filters=[("symbol", "in", first), ("trade_date", "<=", raw.end)])
+        rows["before"] = rows["before"].fillna(rows["symbol"].map(old.groupby("symbol")["trade_date"].max()))
+    records = raw.known("dividends", day, ["symbol", "ex_date", "cash_dividend_per_share"])
+    records = records[(records["cash_dividend_per_share"] > 0) & (records["ex_date"] >= records["symbol"].map(raw.listed))]
+    both = rows[["symbol", "trade_date", "before"]].merge(records, on="symbol")
+    paid = both[(both["ex_date"] <= both["trade_date"]) & ~(both["ex_date"] <= both["before"])].groupby(later.KEYS, as_index=False)["cash_dividend_per_share"].sum()
+    rows = rows.merge(paid, how="left", on=later.KEYS).fillna({"cash_dividend_per_share": 0.0})
+    other = rows[(rows["cash_dividend_per_share"] - rows["ca_cash_per_share"]).abs() > A_STEP]
+    if len(other):
+        named = [f"{one.symbol} {one.trade_date.date()}: {one.ca_cash_per_share:g} in the panel, {one.cash_dividend_per_share:g} in the table" for one in other.itertuples()]
+        raise Refused(f"the panel enters another dividend than the table has, and the evening's builder of the published measures would end with it: {few(named)}")
 
 
 def stock_list(path: Path) -> pd.DataFrame:
@@ -810,6 +854,7 @@ def cmd_base(args) -> int:
         base_rests(folder, src, to, args.workers)
         base_turnovers(folder, to)
         base_master(folder, src, to)
+        same_dividends(replace(raw, more=read_more(folder.more)), to)
         for names, make in ((FLOWS, base_flows), (("intraday",), base_minutes)):
             if left & set(names) or src.present is None:
                 for name in names:
@@ -835,24 +880,27 @@ def raw_tables(args) -> Raw:
 # -- day ----------------------------------------------------------------------------------------------------
 
 class Careful(HttpClient):
-    """One question a second and host, no answer from another host, none without an end, and no host is asked any more after its first refusal or the second failure in a row. ``asked``: the questions by host."""
+    """One question a second and host, no answer from another host, none without an end, and no host is asked any more after its first refusal or the second failure in a row;
+    one of ``SLOW_ANSWERS`` has more time, and is asked a third time when it gave no answer at all. ``asked``: the questions by host."""
 
     def __init__(self, asked: dict[str, int], timeout: float = 30, max_bytes: int = MAX_PAGE_BYTES, handshakes: int = 2) -> None:
         super().__init__(timeout=timeout, max_attempts=1, follow_redirects=False, max_bytes=max_bytes)
-        self.asked, self.handshakes, self.ended = asked, handshakes, {}
+        self.asked, self.handshakes, self.ended, self.usual = asked, handshakes, {}, timeout
 
     def _request(self, method: str, url: str, **how) -> FetchOutcome:
         host, n = urlparse(url).netloc, 0
         HOST_MIN_INTERVAL[host] = max(HOST_MIN_INTERVAL.get(host, 0.0), PAUSE)
+        self.timeout = SLOW_ANSWERS.get(host, self.usual)
         while host not in self.ended:
-            time.sleep(AFTER_A_FAILURE if n else 0)
+            time.sleep(0 if not n else BEFORE_THE_THIRD if n == 2 and host in SLOW_ANSWERS else AFTER_A_FAILURE)
             self.asked[host], n = self.asked.get(host, 0) + 1, n + 1
             answer = super()._request(method, url, **how)
             if answer.status_code in REFUSALS:
                 refused_by(host, answer.status_code)
             if answer.ok:
                 return answer
-            if answer.status_code in REFUSALS or n >= (self.handshakes if "SSLError" in (answer.error or "") else 2):
+            most = self.handshakes if "SSLError" in (answer.error or "") else 3 if host in SLOW_ANSWERS and answer.status_code is None else 2
+            if answer.status_code in REFUSALS or n >= most:
                 self.ended[host] = f"{host} is not asked any more after {answer.error}"
         return FetchOutcome(False, url, RETRY_RATE_LIMITED, error=self.ended[host])
 
@@ -869,6 +917,10 @@ class Vendor:
 
     def count(self, host: str, n: int = 1) -> None:
         self.asked[host] = self.asked.get(host, 0) + n
+
+    def shares_since(self) -> pd.Timestamp:
+        """The first effective day of the entries that ``shares`` asks for. Older ones stand in the last whole reading."""
+        return pd.Timestamp(pd.Timestamp.now().year - 1, 1, 1)
 
 
 class Network(Vendor):
@@ -931,7 +983,7 @@ class Network(Vendor):
         parts = []
         for n in range(0, len(symbols), AT_ONCE):
             names = ",".join(f'"{s}"' for s in symbols[n:n + AT_ONCE])
-            where = f'(SECURITY_TYPE_CODE="{share_capital.A_SHARE_TYPE}")(SECUCODE in ({names}))(END_DATE>=\'{pd.Timestamp.now().year - 1}-01-01\')'
+            where = f'(SECURITY_TYPE_CODE="{share_capital.A_SHARE_TYPE}")(SECUCODE in ({names}))(END_DATE>=\'{self.shares_since().date()}\')'
             parts.append(share_capital.normalise(fetch_rows(self.client, share_capital.REPORT, share_capital._FIELDS, where, ("SECUCODE", "END_DATE"), empty_ok=True), utc_now()))
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=share_capital.COLUMNS)
 
@@ -1230,7 +1282,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             limit = raw.sessions[raw.sessions > day][0] + TOO_LATE
             bars, evidence = later.night_bars(bars, evidence, day, limit)
             captured = min(later.moments(f["available_at"]).min() for f in (bars, evidence))
-            master, rows = evening_master(raw, src, evidence, day, previous)
+            master, rows, unsure = evening_master(raw, src, evidence, day, previous)
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, master=master, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             bars, sources = with_second_source(bars, evidence, master, vendor, day)
@@ -1252,11 +1304,13 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                     folder.instead[name] = asked_at
             add_ex_days(folder, made["ex_days"], asked_at, made["published"])
             folder.source(src.delistings)
-            folder.add("master", rows, captured, [], delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            folder.add("master", rows, captured, [], **unsure, delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            same_dividends(replace(raw, more=read_more(folder.more)), day)
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
-            shares_gone = evening_shares(folder, src, files["shares"], evidence, day, vendor, sorted(before.again.loc[before.again["why"].eq(later.OTHER_SHARES), "symbol"]), before.lost, recorded["shares"])
+            stocks = {*evidence["symbol"], *made["bars"]["symbol"]}                                # the capture, and who got a bar from the second source
+            shares_gone, no_number, asked_for_it = evening_shares(folder, src, files["shares"], evidence, day, vendor, sorted(before.again.loc[before.again["why"].eq(later.OTHER_SHARES), "symbol"]), before.lost, recorded["shares"], stocks)
             gone = master.loc[master["delisting_date"] <= day, "symbol"]
             open_now = add_again(folder, later.asked_again(made["ex_days"], made["open"], sorted(folder.said["shares"]["still different"]), gone, day), day)
             open_now |= add_gone(folder, all_gone(**{name: reading.lost for name, reading in made["readings"].items()}, shares=shares_gone))
@@ -1264,6 +1318,9 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             whole = pd.read_parquet(folder.source(src.industry))
             folder.add("industry", later.industry_after(whole, raw.end, day), begun(whole["retrieved_at"]), [], replaces="the file of the evening before: an interval that ended meanwhile stands in it once",
                        closed_otherwise=later.closed_otherwise(pd.read_parquet(raw.path("industry")), whole, raw.end))
+            if (raw_list := src.industry.parent / "_raw" / industry_sw.FILES["history"]).is_file():
+                folder.source(raw_list)
+            no_industry, held_against = industries_lacking(replace(raw, more=read_more(folder.more)), src.industry, stocks, day)
         with folder.timed("stored filings"):
             evening_filings(folder, src, files, day, args.workers)
         for names, make in ((FLOWS, evening_flows), (("intraday",), evening_minutes)):
@@ -1273,9 +1330,10 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             else:
                 make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
+            LACKING: {"industry": no_industry, "shares": no_number}, f"what '{LACKING}' rests on": {"industry": held_against, "shares": asked_for_it},
             "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now, **states_not_known(made["panel"])[1],
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
-    print(json.dumps({k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", LACKING, "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
 
 
@@ -1306,44 +1364,78 @@ def newest_dividends(data: Path) -> Path:
     return sorted((data / "u0").glob("pit_????-??-??*/corporate_actions.parquet"))[-1]
 
 
-def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Timestamp, previous: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(every stock known on the evening, the rows that go on with the registered master)."""
+def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Timestamp, previous: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """(every stock known on the evening, the rows that go on with the registered master, what could not be dated)."""
     registered = pd.read_parquet(raw.path("master"))
     registered = registered[registered["listing_date"] <= raw.end] if raw.end != END else registered
     prior = [pd.read_parquet(p) for p in raw.rest("master")]
     whole = pd.concat([registered, *prior], ignore_index=True).drop_duplicates("symbol", keep="last")
-    first = pd.Series(day, index=pd.Index(sorted(set(evidence["symbol"]) - set(whole["symbol"]))), dtype="datetime64[ns]")
+    bare = set(whole.loc[later.without_a_day(whole), "symbol"])
+    first = pd.Series(day, index=pd.Index(sorted(set(evidence["symbol"]) - (set(whole["symbol"]) - bare))), dtype="datetime64[ns]")
+    if bare:                                                                  # only behind a folder that an earlier version of this program made, or on the evening of its first session
+        seen = pd.concat([pd.read_parquet(p, columns=later.KEYS, filters=[("symbol", "in", sorted(bare))]) for p in raw.rest("bars")] or [pd.DataFrame(columns=later.KEYS)])
+        first = pd.concat([first, seen.groupby("symbol")["trade_date"].min().astype("datetime64[ns]")]).groupby(level=0).min()
     listed = stock_list(src.lists)
     listed = listed.assign(listing_date=listed["listing_date"].where(listed["listing_date"] <= day))
-    nameless = sorted(set(first.index) - set(listed["symbol"]))
+    nameless = sorted(set(first.index) - set(listed["symbol"]) - bare)
     listed = pd.concat([listed, pd.DataFrame({"symbol": nameless, "name": evidence.set_index("symbol")["security_name"].reindex(nameless).to_numpy(), "listing_date": pd.NaT, "source": later.PROVIDER, "read_at": str(day.date())})], ignore_index=True) if nameless else listed
     rows, unsure = later.master_after(whole, listed, delisting_days(src.delistings), raw.end, day, first)
     if bad := unsure["listed before the end and not in the registered file"]:
         raise Refused(f"stocks of the capture that no table knows, listed long ago: {bad[:5]}")
+    bars_without_a_stock(unsure)
     stocks = later.known_stocks(pd.concat([whole, rows], ignore_index=True), day)
-    return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
+    return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows, unsure
 
 
-def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor, again: Sequence[str], lost: pd.DataFrame, recorded: Collection[str]) -> pd.DataFrame:
+def without_number(table: pd.DataFrame, stocks: Collection[str], day: pd.Timestamp) -> dict[str, set[str]]:
+    """For each of the two numbers of shares, the ``stocks`` for which the table has none that may be used on the evening."""
+    return {c: set(stocks) - set(later.shares_on(table, day, c).index) for c in ("total_shares", "listed_a_shares")}
+
+
+def evening_shares(folder: Folder, src: Sources, files: list[dict], evidence: pd.DataFrame, day: pd.Timestamp, vendor: Vendor, again: Sequence[str], lost: pd.DataFrame, recorded: Collection[str],
+                   stocks: Collection[str]) -> tuple[pd.DataFrame, list[str], str]:
     """The last whole reading of the register, and since it the stocks for which the closing capture shows another number, or showed one on the evening before (``again``) and none tonight. Where the register now says something else of an entry after the study, that counts.
-    Returns the rows of the register that are gone: those of the evenings before and of the monthly readings are looked for again."""
+    One of the ``stocks`` of the day for which the table lacks either of the two numbers is asked for like one that differs, whatever the capture says of it.
+    Returns the rows of the register that are gone: those of the evenings before and of the monthly readings are looked for again; and which A shares of Shanghai and Shenzhen lack a number that
+    the source has, or may have, because it gave no answer; and what that rests on."""
     raw, keys = folder.raw, list(TABLES["shares"].keys)
     whole, table = pd.read_parquet(folder.source(src.shares)), public(raw, "shares", day)
     registered = later.moments(table["available_at"]) <= raw.end + later.LATEST
     read, before = begun(whole["retrieved_at"]), raw.more["shares"].up_to
     newly = later.without(later.after(whole if read > before else whole.iloc[:0], "available_at", raw.end, day), table[registered], keys)[0]
-    found = later.share_differences(together(later.without(table, newly, keys)[0], newly), evidence, day)
+    held = together(later.without(table, newly, keys)[0], newly)
+    found = later.share_differences(held, evidence, day)
     unseen = sorted(set(again) - set(evidence.loc[evidence[["total_shares", "float_shares"]].notna().any(axis=1), "symbol"]))
+    never = sorted(set().union(*without_number(held, stocks, day).values()) - {*found, *unseen})
     lost = pd.concat([lost[lost["table"].eq("shares")], gone_by(src.shares, "shares").assign(table="shares")], ignore_index=True).drop_duplicates("name")
-    reading = some_shares(vendor, sorted({*found, *unseen, *lost["name"].str.split(" ").str[0]}), table, day, lost, recorded)
+    reading = some_shares(vendor, sorted({*found, *unseen, *never, *lost["name"].str.split(" ").str[0]}), table, day, lost, recorded)
     asked = later.without(later.after(reading.frame, "available_at", raw.end, day), table[registered], keys)[0]
     now = together(asked, later.without(newly, asked, keys)[0])
     new, had = later.without(now, table, [*keys, "total_shares", "listed_a_shares"])
     changed = new.merge(table.loc[~registered, keys], on=keys)[keys]
-    still = later.share_differences(together(later.without(table, new, keys)[0], new), evidence, day)
+    held = together(later.without(table, new, keys)[0], new)
+    still = later.share_differences(held, evidence, day)
     still |= {s: [None] * 4 for s in unseen if s not in set(new["symbol"])}                       # the capture says nothing tonight, and the source has nothing new: as open as before
-    folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed), **{"asked, because the capture has another number": len(found), "asked, because it had one before": unseen, "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
-    return reading.lost
+    folder.add("shares", new, max(read, before), folder.without_rows("shares", files, changed), **{"asked, because the capture has another number": len(found), "asked, because it had one before": unseen, "asked, because the table lacks one of the two numbers": never, "in the table already": had, "changed by the source since": len(changed), "still different": still, "no number in the capture": sorted(evidence.loc[evidence[["total_shares", "float_shares"]].isna().any(axis=1), "symbol"])}, **folder.read("shares", reading))
+    lack = without_number(held, [s for s in set(stocks) - NEVER_A_NUMBER if re.fullmatch(SH_SZ, s)], day)
+    none = set().union(*lack.values())
+    said = together(reading.frame, whole[whole["effective_date"] < vendor.shares_since()])           # of the entries that were asked for, the answer of tonight counts
+    there = set().union(*(names - without_number(said, names, day)[c] for c, names in lack.items()))
+    why = (f"{len(none)} stocks lack the total or the listed shares that may be used on the evening; the register was last read whole at {in_china(read)} ({src.shares}), and "
+           + (f"gave no answer for them tonight, so that all of them count: {reading.why}" if reading.why and none else "answered for them tonight" if none else "there was nothing to ask"))
+    return reading.lost, sorted(none if reading.why else there), f"{why}. Never in the list: {', '.join(sorted(NEVER_A_NUMBER))}"
+
+
+def industries_lacking(raw: Raw, table: Path, stocks: Collection[str], day: pd.Timestamp) -> tuple[list[str], str]:
+    """(the A shares of Shanghai and Shenzhen among ``stocks`` that have no industry on the evening as its program reads the table, though Shenwan's raw list of the last whole reading, beside ``table``, has a row
+    for the code that the study's rule on time lets us use; what that rests on). Neither the table made from that list nor any list of stocks is asked. Without the raw list nobody knows, and all of them count."""
+    known = members_known(raw.membership, day, raw.sessions)
+    none = sorted(s for s in set(stocks) - set(known.loc[known["end_date"].isna() | (known["end_date"] >= day), "symbol"]) if re.fullmatch(SH_SZ, s))
+    path, read = table.parent / "_raw" / industry_sw.FILES["history"], in_china(begun(pd.read_parquet(table, columns=["retrieved_at"])["retrieved_at"]))
+    if not path.is_file():
+        return none, f"{len(none)} stocks have no industry on the evening; there is no raw list of Shenwan at {path}, so that all of them count"
+    has = later.codes_in(industry_sw.parse_history(path.read_bytes()), day)[1]
+    return [s for s in none if s[:6] in has], f"{len(none)} stocks have no industry on the evening, held against Shenwan's raw list as it was read at {read}: {path}"
 
 
 def evening_filings(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, workers: int) -> None:
@@ -1595,6 +1687,7 @@ def cmd_monthly(args) -> int:
     data, about = args.data, {"until": str(until.date()), "began": in_china(now.floor("s")), "commit": gold._source_commit(), "tables": {}}
     src = Sources.newest(data, **{k: getattr(args, k) for k in ("shares", "industry", "lists", "reports", "delistings")}, forward=data)
     recorded = recorded_gone(until)
+    symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
     with new_folder(args.out) as work:
         for name, left in (("shares", args.only == "industry"), ("industry", args.only == "shares")):
             if left:
@@ -1605,7 +1698,6 @@ def cmd_monthly(args) -> int:
                     reading, asked = all_shares(Careful({}), pd.read_parquet(src.shares), until, gone_by(src.shares, name), recorded[name])
                     table = reading.frame
                 else:
-                    symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
                     reading, books, table = all_industries(Careful({}, 60, industry_sw.MAX_FILE_BYTES, HANDSHAKES), src.industry.parent / "_raw", symbols, until, gone_by(src.industry, name), recorded[name])
                     asked = len(books) + bool(reading.gone)
             except (DatacenterError, industry_sw.IndustrySourceError) as no:
@@ -1620,7 +1712,13 @@ def cmd_monthly(args) -> int:
                 (target.parent / "_raw").mkdir()
                 for key, content in books.items():
                     (target.parent / "_raw" / industry_sw.FILES[key]).write_bytes(content)
-            about["tables"][name] |= {"retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}
+            if name == "shares":                                 # the answer is taken whole: a stock may lack one of its two numbers all the same, or the answer a stock of our lists
+                answered, ours = ({s for s in of if re.fullmatch(SH_SZ, s)} for of in (table["symbol"], symbols))
+                lack = without_number(table, answered, until)
+                left = {"no total that may be used yet": sorted(lack["total_shares"]), "no listed A shares that may be used yet": sorted(lack["listed_a_shares"]), "in our lists and not in the answer at all": sorted(ours - answered)}
+            else:
+                left = later.not_taken(reading.frame, table, {s[:6] for s in symbols}, SH_SZ_CODES, until)
+            about["tables"][name] |= {NOT_TAKEN: left, "retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}
         (work / "manifest.json").write_text(json.dumps(about, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print(json.dumps(about, indent=1, ensure_ascii=False, default=str))
     return 0 if all(one["complete"] for one in about["tables"].values()) else 4

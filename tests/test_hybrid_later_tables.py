@@ -5,6 +5,7 @@ import gzip
 import json
 import sys
 from contextlib import nullcontext, suppress
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,10 +18,10 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hybrid_later_tables as program  # noqa: E402
 
-from quantagent.data.ashare import notice_distributions  # noqa: E402
+from quantagent.data.ashare import flow_tables, notice_distributions  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
-from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time  # noqa: E402
+from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time, read_more  # noqa: E402
 
 D = pd.Timestamp
 SESSIONS = pd.bdate_range("2025-04-01", "2025-09-30")
@@ -793,7 +794,7 @@ def test_an_evening_in_january_on_which_a_thousand_stocks_have_another_number_of
     asked = []
     monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
     monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
-    program.evening_shares(folder, program.replace(src, shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set())
+    program.evening_shares(folder, program.replace(src, shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set(), names)
     still = sorted(folder.said["shares"]["still different"])
     said = program.add_again(folder, program.later.asked_again(program.later.no_ex_days(), program.later.nothing_open(), still, [], FIRST), FIRST)
     handed = folder.more["shares"]["still different"]
@@ -936,12 +937,13 @@ def corrections(tmp_path, monkeypatch, *entries, **other) -> None:
 
 
 def entry(**other) -> dict:
-    return {"table": "dividends", "key": {"symbol": CHAIN, "ex_date": "2025-06-05"}, "reason": "the company called it off", "reviews": ["a 1", "b 2"], "from": "2025-06-09"} | other
+    return {"table": "dividends", "key": {"symbol": CHAIN, "ex_date": "2025-06-05"}, "reason": "the company called it off", "reviews": ["a 1", "b 2"], "recorded": "2025-06-08", "from": "2025-06-09"} | other
 
 
 def test_the_file_of_the_corrections_is_the_one_of_the_form():
-    """The same bytes in every branch."""
-    assert hash_file(program.CORRECTIONS) == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" and program.recorded_gone(THIRD) == dict.fromkeys(program.OWN_TABLES, set())
+    """The same bytes in every branch, until the first row is recorded."""
+    assert program.recorded_gone(THIRD) == dict.fromkeys(program.OWN_TABLES, set())
+    assert hash_file(program.CORRECTIONS) == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" or json.loads(program.CORRECTIONS.read_text(encoding="utf-8"))["rows gone"]
 
 
 @pytest.mark.parametrize("given, day, counted_no_more", [
@@ -952,16 +954,30 @@ def test_a_recorded_row_counts_no_more_from_its_evening_on(tmp_path, monkeypatch
     assert {name: rows for name, rows in program.recorded_gone(day).items() if rows} == counted_no_more
 
 
+#: what both programs that read the file refuse, whatever the table; the first is what both take
+SHARED = [{}, {"table": "panel"}, {"recorded": "2025-06-09"}, {"recorded": "2025-06-10"}, {"recorded": None}, {"recorded": "8 June"}, {"recorded": "2025-06-31"}, {"reviews": ["a 1", "a 1"]}, {"reviews": ["a 1", " A  1"]}, {"reviews": ["a 1", "b 2", " "]}, {"reviews": ["a 1", 2]}]
+
+
+@pytest.mark.parametrize("table, key", [("dividends", {"symbol": CHAIN, "ex_date": "2025-06-05"}), ("shares", {"symbol": CHAIN, "effective_date": "2025-06-05"}), ("block_trades", {"symbol": CHAIN, "trade_date": "2025-06-05", "rank_of_day": "1"})])
+@pytest.mark.parametrize("other", SHARED)
+def test_both_readers_of_the_corrections_take_and_refuse_the_same(tmp_path, monkeypatch, table, key, other):
+    """The other one is ``flow_tables.recorded_gone``, in every branch that has it."""
+    one = entry(**{"table": table, "key": key} | other)
+    corrections(tmp_path, monkeypatch, one)
+    for read in (lambda: program.recorded_gone(THIRD), *([lambda: flow_tables.recorded_gone({"note": "x", "rows gone": [one]}, THIRD)] if hasattr(flow_tables, "recorded_gone") else [])):
+        with pytest.raises((Refused, ValueError), match="an entry of another form") if other else nullcontext():
+            read()
+
+
 @pytest.mark.parametrize("bad", [{"table": "dividend"}, {"key": {"symbol": CHAIN}}, {"key": {"symbol": CHAIN, "ex_date": "2025/06/05"}}, {"key": {"symbol": "600002", "ex_date": "2025-06-05"}}, {"key": {"symbol": CHAIN, "ex_date": 20250605}}, {"key": {"symbol": CHAIN, "trade_date": "2025-06-05"}},
-                                 {"key": {}, "table": "margin"}, {"reason": " "}, {"reviews": ["a 1"]}, {"reviews": "a 1, b 2"}, {"from": "2025-06-09T22:00:00+08:00"}, {"commit": "x"}])
+                                 {"key": {}, "table": "margin"}, {"reason": " "}, {"reviews": ["a 1"]}, {"reviews": "a 1, b 2"}, {"from": "2025-06-09T22:00:00+08:00"}, {"commit": "x"}, *SHARED[1:]])
 def test_an_entry_of_another_form_stops_the_program(world, tmp_path, monkeypatch, bad):
     base = start(world)
     corrections(tmp_path, monkeypatch, entry(), entry(**bad))
     with pytest.raises(Refused, match="an entry of another form"):
         evening(world, FIRST, base)
-    without = entry()
-    del without["reviews"]
-    for entries, other in (([without], {}), ([], {"rows gone": {}}), ([], {"more": 1})):
+    without = [{k: v for k, v in entry().items() if k != name} for name in entry()]
+    for entries, other in (*(([one], {}) for one in without), ([], {"rows gone": {}}), ([], {"more": 1})):
         corrections(tmp_path, monkeypatch, *entries, **other)
         with pytest.raises(Refused, match="form"):
             program.recorded_gone(FIRST)
@@ -1059,6 +1075,18 @@ def test_every_stock_whose_page_was_not_read_is_named(world):
     assert reading.why == f"4 pages were not read, {sorted(names)}"
 
 
+@pytest.mark.parametrize("kind, when, gone", [("dividends", "ex_date", []), ("adjust_factors", "effective_date", ["600002.SH 2025-06-05"])])
+def test_only_a_distribution_may_change_its_day_before_it(kind, when, gone):
+    """A distribution that was read before its ex-day and has another one now, which lay ahead then too, is not a lost row of the page: it is not asked for twice. A step of the factors that moves is one."""
+    def page(day: str) -> pd.DataFrame:
+        return pd.DataFrame({"symbol": [CHAIN], when: [D(day)], "number": 0.5, **ORIGIN, "retrieved_at": "2025-06-03T01:00:00+00:00"})
+
+    asked = []
+    vendor = SimpleNamespace(pages=lambda _, symbols: asked.append(list(symbols)) or (page("2025-06-06"), {}))
+    reading, _ = program.whole_pages(vendor, kind, [CHAIN], page("2025-06-05"), when, SECOND, *NONE_GONE)
+    assert list(reading.gone) == gone and not reading.why and asked == [[CHAIN]] * (1 + len(gone))
+
+
 def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world, monkeypatch):
     def fails(self, symbols):
         raise program.DatacenterError("page 1: TRANSIENT timeout")
@@ -1067,6 +1095,327 @@ def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world
     code, first, said = evening(world, FIRST, start(world))
     assert code == 4 and said["not read completely"] == {"shares": f"{OPEN} not read: page 1: TRANSIENT timeout"} and said["the evening's program refuses"] is None
     assert list(said["tables"]["shares"]["still different"]) == [OPEN] and not (first / "shares.parquet").exists()
+
+
+# -- listing days, and the dividends that belong to them --------------------------------------------------------
+
+APART = "the first bar on another session than the listing day of the list"
+
+
+def placeholder(world, *stocks: str, day=D("1970-01-01")) -> None:
+    """The registered file was made before these were listed."""
+    path = world.data / "u0/security_master.parquet"
+    known = pd.read_parquet(path)
+    put(path, pd.concat([known[~known["symbol"].isin(stocks)], *(known.iloc[:1].assign(symbol=s, code=s[:6], exchange="SZSE", name="before", listing_date=day) for s in stocks)], ignore_index=True))
+
+
+@pytest.mark.parametrize("day_in_the_list, listed, apart", [("2025-06-06", SECOND, []), (None, SECOND, []), ("2025-06-05", FIRST, [{"symbol": NEW, "listed": "2025-06-05", "first bar": "2025-06-06"}])])
+def test_a_stock_with_a_placeholder_in_the_register_gets_its_listing_day_and_its_dividend_is_known(world, day_in_the_list, listed, apart):
+    placeholder(world, NEW)
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW), day_in_the_list)))
+    put(world.later / "vendor/corporate_actions.parquet", pd.concat([VENDOR_DIVIDENDS, dividend_rows((NEW, "2025-06-09", 0.5))], ignore_index=True))
+    put(world.later / "vendor/adjust_factors.parquet", pd.concat([VENDOR_FACTORS, factor_rows((NEW, "2025-06-09", 9.0 / 8.5))], ignore_index=True))
+    _, first, _ = evening(world, FIRST, start(world))
+    assert NEW not in set(rows(first, "master").index) if (first / "master.parquet").exists() else True                       # no bar yet
+    _, second, said = evening(world, SECOND, first)
+    row = rows(second, "master").loc[NEW]
+    assert row["listing_date"] == row["available_at"] == listed and pd.isna(row["total_shares"]) and said["tables"]["master"][APART] == apart
+    if apart:                                                                                      # on the evening after, this world of six stocks lacks too many rows on that day
+        return
+    _, third, said = evening(world, THIRD, second, states=EVENINGS[THIRD] | {NEW: (8.5, 8.6, False)})
+    assert rows(third, "master").loc[NEW, "listing_date"] == listed and rows(third, "panel").loc[NEW, ["ca_cash_per_share", "ca_basis"]].tolist() == [0.5, "corporate_action"] and said["the evening's program refuses"] is None
+
+
+def list_says(world, day) -> None:
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW), day)))
+
+
+NOW = "a listing day from the first bar for which the list now has another"
+
+
+@pytest.mark.parametrize("day, taken", [("2025-06-09", True), ("2025-06-05", True), ("2011-01-04", False)])
+@pytest.mark.parametrize("registered", [True, False])
+def test_a_listing_day_from_the_first_bar_gives_way_to_that_of_the_list(world, registered, day, taken):
+    """The evening goes on whatever the list says, and its manifest names the change, once."""
+    if registered:
+        placeholder(world, NEW)
+    list_says(world, None)
+    _, first, _ = evening(world, FIRST, start(world))
+    _, second, said = evening(world, SECOND, first)
+    assert said["tables"]["master"]["listed on the day of their first bar"] == [NEW] and said["tables"]["master"][NOW] == [] and rows(second, "master").loc[NEW, "listing_date"] == SECOND
+    states = EVENINGS[THIRD] | {NEW: (9.0, 9.1, False)}
+    _, silent, said = evening(world, THIRD, second, name="still no day", states=states)
+    assert said["tables"]["master"]["listed on the day of their first bar"] == said["tables"]["master"][NOW] == [] and rows(silent, "master").loc[NEW, "listing_date"] == SECOND
+    list_says(world, day)
+    _, third, said = evening(world, THIRD, second, states=states)
+    row = rows(third, "master").loc[NEW]
+    assert said["tables"]["master"][NOW] == [{"symbol": NEW, "first bar": str(SECOND.date()), "the list": day, "taken": taken}]
+    assert row["listing_date"] == row["available_at"] == (D(day) if taken else SECOND) and said["tables"]["master"]["listed before the end and not in the registered file"] == []
+    assert list(pd.read_parquet(third / "master.parquet")["symbol"]).count(NEW) == 1
+
+
+def test_behind_an_older_folder_the_first_bar_counts_and_not_tonight(world):
+    """A folder that an earlier version made has bars of the stock and no listing day."""
+    placeholder(world, NEW)
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW))))
+    path = put(world.out / "bars.parquet", panel_rows([FIRST, SECOND]).query("symbol == @OPEN").assign(symbol=NEW))
+    raw = program.raw_tables(args_of(world, "base", to=str(THIRD.date()), pretended_end=str(END.date())))
+    raw = replace(raw, more={"bars": program.tables.Later({path: hash_file(path)}, SECOND + pd.Timedelta("18:00:00"))})
+    src = SimpleNamespace(lists=world.later / "lists.parquet", delistings=world.later / "delistings.parquet")
+    for captured in ([NEW], [OPEN]):                                                                     # also when it is halted tonight and the capture does not name it
+        _, made, unsure = program.evening_master(raw, src, pd.DataFrame({"symbol": captured, "security_name": "N"}), THIRD, SECOND)
+        assert made.set_index("symbol")["listing_date"].to_dict() == {NEW: FIRST} and unsure["listed on the day of their first bar"] == [NEW]
+
+
+@pytest.mark.parametrize("registered, in_the_list, refused", [(False, False, True), (False, True, False), (True, False, False), (True, True, False)])
+def test_a_base_refuses_a_stock_with_a_bar_that_nobody_can_date(world, registered, in_the_list, refused):
+    if registered:
+        placeholder(world, NEW)
+    if not in_the_list:
+        lists = pd.read_parquet(world.later / "lists.parquet")
+        put(world.later / "lists.parquet", lists[lists["symbol"].ne(NEW)])
+    folder, src = folder_of(world)
+    with pytest.raises(Refused, match=f"with a bar and without a listing day .*: {NEW}") if refused else nullcontext():
+        program.base_master(add_bars(folder), src, SECOND)
+        assert rows(folder.at, "master")["listing_date"].to_dict() == {NEW: SECOND} and folder.said["master"]["bars without a stock"] == []
+
+
+def test_a_base_refuses_a_stock_of_the_study_whose_day_is_gone(world):
+    placeholder(world, OPEN)
+    folder, src = folder_of(world)
+    with pytest.raises(Refused, match=f"without a listing day .*: {OPEN}"):
+        program.base_master(add_bars(folder), src, SECOND)
+
+
+def entering(world, panel: list[tuple], records: list[tuple]) -> program.Raw:
+    """Later tables with these rows of (stock, session, dividend entered) and these records."""
+    world.out.mkdir(exist_ok=True)
+    frame = panel_rows([FIRST]).iloc[:1]
+    made = pd.concat([frame.assign(symbol=s, trade_date=D(day), ca_cash_per_share=cash or 0.0, ca_basis="corporate_action" if cash is not None else "") for s, day, cash in panel], ignore_index=True)
+    files = {"panel": put(world.out / "p.parquet", made)} | ({"dividends": put(world.out / "d.parquet", dividend_rows(*records))} if records else {})
+    raw = program.raw_tables(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date())))
+    return replace(raw, more={name: program.tables.Later({p: hash_file(p)}, THIRD + pd.Timedelta("22:00:00")) for name, p in files.items()})
+
+
+F, G, H = "2025-06-05", "2025-06-06", "2025-06-09"                                                     # a Thursday, a Friday and a Monday
+
+
+@pytest.mark.parametrize("panel, records, other", [
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5)], None), ([(CHAIN, F, 0.5)], [], f"{CHAIN} {F}: 0.5 in the panel, 0 in the table"), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.4)], f"{CHAIN} {F}: 0.5 in the panel, 0.4 in the table"),
+    ([(CHAIN, F, 0.5)], [(QUIET, F, 0.5)], f"{CHAIN} {F}: 0.5 in the panel, 0 in the table"),
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.3), (CHAIN, F, 0.2)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5 + 9e-10)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5 + 2e-9)], f"{CHAIN} {F}"),
+    ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, G, 0.5)], None), ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, "2025-06-08", 0.3), (CHAIN, G, 0.2)], None),                       # records of days without a row
+    ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, H, 0.5), (CHAIN, F, 0.1)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5), (CHAIN, G, 0.1)], None),                                   # each to its own row, or to one that is still to come
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5), (CHAIN, "2025-06-04", 0.1)], None),                                                                                                    # the last row of the study has that one
+    ([(CHAIN, F, None)], [(CHAIN, F, 0.5)], None),                                                                                                                                # not entered: the builder counts that by itself
+    ([("920001.BJ", F, 0.5)], [], None)])
+def test_the_dividends_of_the_panel_are_those_of_the_table(world, panel, records, other):
+    with pytest.raises(Refused, match=f"another dividend .*: {other}") if other else nullcontext():
+        program.same_dividends(entering(world, panel, records), THIRD)
+
+
+@pytest.mark.parametrize("listed, belongs", [("2025-06-06", True), ("2025-06-09", False), (None, False)])
+def test_a_record_from_before_the_listing_belongs_to_no_row(world, listed, belongs):
+    raw = entering(world, [(NEW, H, 0.5)], [(NEW, G, 0.5)])
+    if listed:
+        place = put(world.out / "m.parquet", register_rows().iloc[:1].assign(symbol=NEW, listing_date=D(listed)))
+        raw = replace(raw, more={**raw.more, "master": program.tables.Later({place: hash_file(place)}, THIRD)})
+    with nullcontext() if belongs else pytest.raises(Refused, match=f"{NEW} {H}: 0.5 in the panel, 0 in the table"):
+        program.same_dividends(raw, THIRD)
+
+
+def test_a_written_off_row_is_none(world):
+    raw = entering(world, [(CHAIN, F, 0.5)], [])
+    path, = raw.more["panel"].files
+    put(path, pd.read_parquet(path).assign(delisting_writeoff=True))
+    program.same_dividends(raw, THIRD)
+
+
+def test_an_evening_and_a_base_make_the_comparison_before_anything_is_handed_on(world, monkeypatch):
+    base = start(world)
+    made = program.tonight
+    with monkeypatch.context() as patch:
+        patch.setattr(program, "tonight", lambda *a: (one := made(*a)) | {"dividends": one["dividends"].assign(cash_dividend_per_share=lambda f: f["cash_dividend_per_share"].where(f["symbol"].ne(CHAIN), 0.4))})
+        with pytest.raises(Refused, match=f"another dividend than the table has.*: {CHAIN} 2025-06-05: 0.5 in the panel, 0.4 in the table"):
+            evening(world, FIRST, base)
+    assert not (world.out / str(FIRST.date())).exists()
+    monkeypatch.setattr(program, "base_prices", lambda folder, src, to: folder.add("panel", panel_rows([FIRST, SECOND]).assign(ca_cash_per_share=0.5, ca_basis="corporate_action"), to) or FIRST)
+    for name in ("base_histories", "base_rests", "base_turnovers", "base_master"):
+        monkeypatch.setattr(program, name, lambda folder, *a: None)
+    with pytest.raises(Refused, match="another dividend than the table has"):
+        program.cmd_base(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date()), out=world.out / "late", forward=world.out))
+    assert not (world.out / "late").exists()
+
+
+# -- what a stock lacks though the source has it ----------------------------------------------------------------
+
+RECEIPTS = "689009.SH"
+
+
+@pytest.fixture
+def lists(world, monkeypatch):
+    """Shenwan's raw list beside the table that the evenings take: rows of (code, inclusion, code of the industry, last edit)."""
+    def put_list(*rows) -> Path:
+        place = world.later / "_raw" / program.industry_sw.FILES["history"]
+        place.parent.mkdir(exist_ok=True)
+        place.write_text(json.dumps(rows))
+        return place
+
+    monkeypatch.setattr(program.industry_sw, "parse_history", lambda content: pd.DataFrame(json.loads(content), columns=["code", "inclusion", "industry_code", "updated"]).astype({"inclusion": "datetime64[ns]", "updated": "datetime64[ns]"}))
+    return put_list
+
+
+def without_industry(world, *stocks: str) -> None:
+    """Neither table has an industry of these; of the others each has one."""
+    for path in (world.later / "industry.parquet", world.data / "u0/pit/industry_sw/industry_sw.parquet"):
+        frame = pd.concat([pd.read_parquet(path), industry_rows((LEAVES, "2020-01-01", None))], ignore_index=True)
+        put(path, frame[~frame["symbol"].isin(stocks)])
+
+
+def without_shares(world, *stocks: str) -> None:
+    for path in (world.later / "shares.parquet", world.data / "u0/pit/share_capital/share_capital.parquet"):
+        frame = pd.read_parquet(path)
+        put(path, frame[~frame["symbol"].isin(stocks)])
+    put(world.later / "whole.parquet", share_rows(*((s, "2020-01-01", 1e8) for s in (*STOCKS, LEAVES) if s not in stocks)).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+
+
+@pytest.mark.parametrize("row, there", [
+    (("600002", "2020-01-01", "110000", "2020-01-01"), True), (("600002", "2020-01-01", "999999", "2020-01-01"), True),                         # nobody can name the industry: the source has it all the same
+    (("600002", "2025-06-01", "110000", "2025-06-05 00:00:00"), True), (("600002", "2025-06-01", "110000", "2025-06-05 16:00:00"), False),      # written at 16:00: the study uses it from the next day on
+    (("600002", "2025-04-01", "110000", "2025-09-01"), True), (("600002", "2025-05-20", "110000", "2025-09-01"), False),                        # edited long after: 31 days after the inclusion
+    (("600001", "2020-01-01", "110000", "2020-01-01"), False)])
+def test_an_industry_that_shenwans_raw_list_has_and_our_table_does_not(world, lists, row, there):
+    without_industry(world, CHAIN)
+    place = lists(row)
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING] == {"industry": [CHAIN] if there else [], "shares": []}
+    rests = said[f"what '{program.LACKING}' rests on"]["industry"]
+    assert rests.startswith("1 stocks have no industry on the evening") and str(place) in rests and "2025" in rests and said["sources"][str(place)] == hash_file(place)
+
+
+def test_an_industry_counts_as_the_evening_reads_it(world, lists):
+    """Who has one is never named, whatever the list says; an interval that has ended, one that begins tomorrow and one that is not public yet are none; no other exchange and no stock that the capture does not have."""
+    lists(*((s[:6], "2020-01-01", "110000", "2020-01-01") for s in (*STOCKS, LEAVES, "301999.SZ")))
+    path = world.later / "industry.parquet"
+    without_industry(world, CHAIN, QUIET, HALT, OPEN)
+    put(path, pd.concat([pd.read_parquet(path), industry_rows((CHAIN, "2025-06-05", "2025-06-05"), (QUIET, "2025-06-05", None), (HALT, "2025-06-05", None), (OPEN, "2025-06-06", None)).assign(available_at=[FIRST, SECOND, FIRST, FIRST + pd.Timedelta("16:00:00")])], ignore_index=True))
+    _, first, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["industry"] == [QUIET, OPEN]
+    _, _, said = evening(world, SECOND, first)
+    assert said[program.LACKING]["industry"] == [CHAIN]                                                  # its interval held for the first evening and ended with it
+
+
+def test_both_lists_are_sorted_and_without_beijing(world, lists, monkeypatch):
+    names = [f"{600100 + 7 * n}.SH" for n in range(40)]
+    given = {*names, "920001.BJ", "920002.BJ"}
+    lists(*((s[:6], "2020-01-01", "110000", "2020-01-01") for s in given))
+    raw = program.raw_tables(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date())))
+    assert program.industries_lacking(raw, world.later / "industry.parquet", given, END)[0] == names
+    (world.later / "_raw" / program.industry_sw.FILES["history"]).unlink()
+    assert program.industries_lacking(raw, world.later / "industry.parquet", given, END)[0] == names
+
+    folder, _ = folder_of(world)
+    folder.raw = replace(raw, more=read_more(json.loads((start(world) / "more.json").read_text())))
+    whole = put(world.later / "whole.parquet", share_rows((OPEN, "2020-01-01", 1e8)))
+    evidence = pd.DataFrame({"symbol": sorted(given), "total_shares": np.nan, "float_shares": np.nan})
+    read = share_rows(*((s, "2020-01-01", 1e8) for s in given))
+    for why, frame in (("", read), ("4 rows of the last 70 days are gone since 2025-06-05", share_rows((OPEN, "2020-01-01", 1e8)))):            # an answer that does not count is none, though it came
+        monkeypatch.setattr(program, "some_shares", lambda *a: program.later.Reading(frame, why, lost=program.NO_ROWS_GONE.drop(columns="table")))
+        _, lacks, words = program.evening_shares(folder, SimpleNamespace(shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set(), given)
+        assert lacks == names and ("gave no answer" in words) == bool(why)
+
+
+def test_the_share_register_is_asked_from_the_first_day_of_last_year_on(monkeypatch):
+    asked, first = [], pd.Timestamp(pd.Timestamp.now().year - 1, 1, 1)
+    monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
+    monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
+    vendor = program.Network()
+    vendor.shares([OPEN])
+    assert vendor.shares_since() == first and f"(END_DATE>='{first.date()}')" in asked[0]
+
+
+def test_without_the_raw_list_every_stock_without_an_industry_counts(world):
+    without_industry(world, CHAIN, QUIET)
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["industry"] == [QUIET, CHAIN] and "there is no raw list of Shenwan" in said[f"what '{program.LACKING}' rests on"]["industry"]
+
+
+def no_numbers(place: Path, *stocks: str) -> None:
+    """The capture has no number of shares for these either."""
+    evidence = pd.read_parquet(place / "security_evidence.parquet")
+    evidence.loc[evidence["symbol"].isin(stocks), ["total_shares", "float_shares"]] = np.nan
+    put(place / "security_evidence.parquet", evidence)
+
+
+@pytest.mark.parametrize("capture_has_one", [True, False])
+@pytest.mark.parametrize("answer, lacks", [("none", []), ("only the total", []), ("only the total, before the study's end", [CHAIN]), ("not public yet", []), ("not read", [CHAIN]), ("before the study's end", [CHAIN]), ("tonight", [])])
+def test_a_number_of_shares_that_is_missing_altogether(world, monkeypatch, answer, lacks, capture_has_one):
+    """It is asked for, whether the capture has one or not. Only what the source has, or what it could not be asked for, is lacking."""
+    without_shares(world, CHAIN), without_industry(world)
+    base, asked = start(world), []
+    given = {"none": share_rows((OPEN, "2025-06-05", 2e8)), "not public yet": share_rows((CHAIN, "2025-06-05", 1e8)).assign(available_at=SECOND), "before the study's end": share_rows((CHAIN, "2020-01-01", 1e8)), "tonight": share_rows((CHAIN, "2025-06-05", 1e8))}
+    given |= {"only the total": given["tonight"].assign(listed_a_shares=np.nan), "only the total, before the study's end": given["before the study's end"].assign(listed_a_shares=np.nan)}
+
+    def shares(self, symbols):
+        asked.append(list(symbols))
+        if answer == "not read":
+            raise program.DatacenterError("page 1: TRANSIENT timeout")
+        return given[answer]
+
+    monkeypatch.setattr(program.Stored, "shares", shares)
+    made = capture
+    monkeypatch.setattr(sys.modules[__name__], "capture", lambda folder, day, states: (made(folder, day, states), None if capture_has_one else no_numbers(folder, CHAIN))[0])
+    _, _, said = evening(world, FIRST, base)
+    assert all(CHAIN in one for one in asked) and asked and said[program.LACKING] == {"industry": [], "shares": lacks}
+    assert said["tables"]["shares"]["asked, because the table lacks one of the two numbers"] == ([] if capture_has_one else [CHAIN])
+    words = said[f"what '{program.LACKING}' rests on"]["shares"]
+    assert ("gave no answer" in words) == (answer == "not read") and words.startswith("0 stocks" if answer == "tonight" else "1 stocks") and "2025-06-03T09:00:00" in words
+
+
+@pytest.mark.parametrize("column", ["total_shares", "listed_a_shares"])
+@pytest.mark.parametrize("source_has_it", [True, False])
+def test_either_of_the_two_numbers_counts(world, monkeypatch, column, source_has_it):
+    """One of the two is missing in the table: the other one helps neither the table nor the source."""
+    without_shares(world, CHAIN)
+    for path in (world.later / "whole.parquet", world.data / "u0/pit/share_capital/share_capital.parquet"):
+        put(path, pd.concat([pd.read_parquet(path), share_rows((CHAIN, "2019-01-01", 1e8)).assign(**{column: np.nan})], ignore_index=True))
+    answer = share_rows((CHAIN, "2020-01-01", 1e8))                                       # from before the study's end, so that the table does not take it
+    monkeypatch.setattr(program.Stored, "shares", lambda self, symbols: answer if source_has_it else answer.assign(**{column: np.nan}))
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["shares"] == ([CHAIN] if source_has_it else [])
+
+
+@pytest.mark.parametrize("since, lacks", [("2024-01-01", [CHAIN]), ("2019-01-01", [])])
+def test_an_entry_older_than_the_question_is_looked_up_in_the_last_whole_reading(world, monkeypatch, since, lacks):
+    """Entries that were asked for and that the answer of tonight does not have are not there, whatever a reading some weeks ago had."""
+    without_shares(world, CHAIN)
+    put(world.later / "whole.parquet", pd.concat([pd.read_parquet(world.later / "whole.parquet"), share_rows((CHAIN, "2020-01-01", 1e8))], ignore_index=True).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+    monkeypatch.setattr(program.Vendor, "shares_since", lambda self: D(since))
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["shares"] == lacks
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_the_receipts_are_never_in_the_list_for_shares(world, monkeypatch, fails):
+    without_shares(world, CHAIN)
+    def shares(self, symbols):
+        if fails:
+            raise program.DatacenterError("page 1: TRANSIENT timeout")
+        return share_rows((RECEIPTS, "2020-01-01", 1e8), (CHAIN, "2020-01-01", 1e8))
+
+    base = start(world)
+    monkeypatch.setattr(program.Stored, "shares", shares)
+    raw = replace(program.raw_tables(args_of(world, "day")), more=read_more(json.loads((base / "more.json").read_text())))
+    folder = program.Folder(world.out / "work", raw)
+    folder.at.mkdir()
+    folder.more = json.loads((base / "more.json").read_text())
+    evidence = pd.DataFrame({"symbol": [CHAIN, RECEIPTS, "920001.BJ"], "total_shares": np.nan, "float_shares": np.nan})
+    src = SimpleNamespace(shares=world.later / "whole.parquet")
+    _, lacks, words = program.evening_shares(folder, src, [], evidence, FIRST, program.Stored(world.later / "vendor", world.later / "shares.parquet"), [], program.NO_ROWS_GONE, [], set(evidence["symbol"]))
+    assert lacks == [CHAIN] and words.endswith("Never in the list: 689009.SH")
 
 
 def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
@@ -1204,6 +1553,15 @@ def test_a_stock_that_the_capture_lacks_has_its_bar_from_the_second_source(world
     row = rows(first, "panel").loc[QUIET]
     assert row["close"] == 7.1 and row["serving_provider"] == "tickflow" and row["st_status"] == "UNKNOWN" and row["buy_excluded"]                         # nobody said tonight whether it is a risk stock
     assert json.loads((first / "more.json").read_text())["bars"]["fetched up to"] == "2025-06-05T17:13:00+08:00"
+    assert said[program.LACKING] == {"industry": [], "shares": []}
+
+
+def test_a_stock_with_a_bar_from_the_second_source_may_lack_something_too(world):
+    second = panel_rows([FIRST]).assign(**ORIGIN).assign(retrieved_at="2025-06-05T14:20:00+00:00")
+    put(world.later / "vendor/second_bars.parquet", second[["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "source", "source_endpoint", "retrieved_at", "quality_status"]])
+    without_industry(world, QUIET)
+    _, _, said = evening(world, FIRST, start(world), states={s: v for s, v in EVENINGS[FIRST].items() if s != QUIET})
+    assert said[program.LACKING]["industry"] == [QUIET]
 
 
 def test_a_capture_without_most_stocks_is_none(world, monkeypatch):
@@ -1802,8 +2160,8 @@ def test_the_clock_of_a_question_is_that_of_china():
 
 def test_a_turnover_needs_two_sources_that_agree():
     good = {"volume": 1000.0, "low": 9.0, "high": 11.0, "amount_ref": 10000.0, "amount_min": 10000.0, "volume_ref": 1000.0, "volume_min": 1000.0}
-    table = pd.DataFrame([good, good | {"amount_min": 10020.0}, good | {"volume_ref": 1002.0}, good | {"volume_min": 990.0}, good | {"amount_ref": 12000.0, "amount_min": 12000.0}, good | {"amount_min": np.nan}])
-    assert program.same_turnover(table).tolist() == [True, False, False, False, False, False]
+    table = pd.DataFrame([good, good | {"amount_min": 10020.0}, good | {"volume_ref": 1002.0}, good | {"volume_min": 990.0}, good | {"amount_ref": 12000.0, "amount_min": 12000.0}, good | {"amount_min": np.nan}, good | {"amount_ref": 9109.1, "amount_min": 9100.0}])
+    assert program.same_turnover(table).tolist() == [True, False, False, False, False, False, True]                                    # exactly a thousandth, and more in binary
 
 
 def in_china_of(read: str, day: pd.Timestamp) -> str:
@@ -1921,6 +2279,52 @@ def test_a_host_is_not_asked_any_more_after_a_refusal_or_two_failures_in_a_row(m
     frame, none = vendor.pages("adjust_factors", STRANGE)
     assert (len(site.urls), len(frame)) == (questions, read) and len(none) == 170 - read and all(x.startswith("not read") for x in none.values())
     assert vendor.asked == {"finance.sina.com.cn": questions} and set(site.waits) == {1.0} and not vendor.client.follow_redirects and vendor.client.max_bytes == program.MAX_PAGE_BYTES
+
+
+NO_ANSWER = requests.exceptions.ReadTimeout("Read timed out.")
+
+
+def patience(monkeypatch, *turns) -> tuple[Site, list[float], list[float]]:
+    """(the made-up host, how long each of its answers was waited for, the long pauses between the questions)."""
+    site, waited, pauses = Site(monkeypatch, *turns), [], []
+    monkeypatch.setattr(program.HttpClient, "_send", lambda client, method, url, *how: waited.append(client.timeout) or site.send(url))
+    monkeypatch.setattr(program.time, "sleep", lambda s: pauses.append(s) if s >= 10 else None)
+    return site, waited, pauses
+
+
+@pytest.mark.parametrize("turns, questions", [([NO_ANSWER, NO_ANSWER, '{"result": null, "code": 9201}'], 3), ([NO_ANSWER], 3), ([NO_ANSWER, 403], 2), ([403], 1), ([500], 2), ([NO_ANSWER, 500], 2), ([500, NO_ANSWER], 3)])
+def test_the_share_register_has_75_seconds_and_a_third_question_when_it_gives_no_answer(monkeypatch, turns, questions):
+    """Only no answer at all earns the third question; a refusal ends the host at once, and a host that is given up is not asked again."""
+    site, waited, pauses = patience(monkeypatch, *turns)
+    vendor = program.Network()
+    monkeypatch.setattr(program.share_capital, "normalise", lambda rows, read: pd.DataFrame(rows, columns=program.share_capital.COLUMNS))
+    for _ in range(2 if len(turns) < 3 else 1):
+        with pytest.raises(program.DatacenterError, match="is not asked any more") if len(turns) < 3 else nullcontext():
+            assert vendor.shares([OPEN]).empty
+    assert waited == [75.0] * questions and pauses == [30.0, 20.0][:questions - 1] and vendor.asked == {"datacenter-web.eastmoney.com": questions}
+
+
+def test_the_other_hosts_keep_30_seconds_and_two_questions(monkeypatch):
+    """Also after a question to the slow one, with the same client."""
+    _, waited, pauses = patience(monkeypatch, NO_ANSWER)
+    client = program.Careful({})
+    for host in (program.DATACENTER, "finance.sina.com.cn"):
+        assert not client.get(f"https://{host}/a").ok
+    assert waited == [75.0] * 3 + [30] * 2 and pauses == [30.0, 20.0, 30.0]
+
+
+def test_the_monthly_reading_is_as_patient(world, registers, monkeypatch):
+    _, waited, _ = patience(monkeypatch, NO_ANSWER, NO_ANSWER, "{}")
+    stored = program.share_capital.fetch_window
+
+    def window(client, first, last):
+        if not waited:
+            assert client.get(f"https://{program.DATACENTER}/a").ok
+        return stored(client, first, last)
+
+    monkeypatch.setattr(program.share_capital, "fetch_window", window)
+    code, said = monthly(world, only="shares")
+    assert code == 0 and said["tables"]["shares"]["complete"] and waited == [75.0] * 3
 
 
 def test_the_hosts_are_counted_by_their_names_and_one_ends_without_the_other(monkeypatch):
@@ -2084,6 +2488,23 @@ def test_both_registers_are_read_whole_once_a_month(world, registers):
     assert pd.read_parquet(place / "industry/industry_sw.parquet")["symbol"].tolist()[:1] == [OPEN] and len(list((place / "industry/_raw").iterdir())) == 3
     src = program.Sources.newest(world.data, forward=world.out, reports=world.out, lists=world.out, delistings=world.out)                                       # the evenings take it from now on
     assert src.shares == place / "shares/share_capital.parquet" and src.industry == place / "industry/industry_sw.parquet"
+
+
+def test_a_whole_reading_names_the_stocks_of_the_source_that_its_table_lacks(world, registers):
+    """Shenwan's raw list against the intervals made from it: no list of ours has the stock, its row may not be used yet, or nobody can name its industry. Other kinds of codes are not looked at."""
+    def row(code, inclusion="2020-01-01", industry="110000", updated="2020-01-01"):
+        return {"code": code, "inclusion": D(inclusion), "industry_code": industry, "updated": D(updated)}
+    registers.history = pd.concat([registers.history, pd.DataFrame([row("301777"), row("000001", "2025-06-15", updated="2025-09-01"), row("000002", industry="999999"), row("900957"), row("833171"), row("600009", "2025-06-01", updated="2025-06-20 16:00:00"),
+                                                                     row("301778", "2025-06-15", industry="999999", updated="2025-09-01"), row("301609", "2025-06-15", industry="999999", updated="2025-09-01"),                # several reasons: the first counts
+                                                                     row("600002", "2025-06-01", industry="999999", updated="2025-06-02")])], ignore_index=True)
+    registers.shares = pd.concat([registers.shares, share_rows(("688001.SH", "2024-05-01", np.nan), ("688002.SH", "2024-05-01", 1e8), ("920001.BJ", "2024-05-01", np.nan)),
+                                  share_rows(("688003.SH", "2024-05-01", 1e8)).assign(listed_a_shares=np.nan), share_rows(("688004.SH", "2024-05-01", 1e8)).assign(available_at=D("2025-06-21"))], ignore_index=True)
+    registers.shares = registers.shares[registers.shares["symbol"].ne(HALT)]
+    put(world.later / "shares.parquet", registers.shares)                                             # the reading before had none of it either
+    code, said = monthly(world)
+    assert code == 0 and said["tables"]["industry"][program.NOT_TAKEN] == {"not in the lists of stocks that the table is matched with": ["301777", "301778"], "no row that may be used yet": ["000001", "301609", "600009"],
+                                                                                  "an industry code that the code tables do not know": ["000002", "600002"]}          # the second had an industry until it moved to that code
+    assert said["tables"]["shares"][program.NOT_TAKEN] == {"no total that may be used yet": ["688001.SH", "688004.SH"], "no listed A shares that may be used yet": ["688001.SH", "688003.SH", "688004.SH"], "in our lists and not in the answer at all": [HALT]}
 
 
 def test_a_register_with_holes_is_not_written(world, registers):
