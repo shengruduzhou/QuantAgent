@@ -1020,7 +1020,10 @@ def test_the_status_names_what_the_record_takes_out_also_when_nothing_else_is_go
     record(_entry(one["rows gone"][0], "margin", **{"from": day}))
     one = second(lose, "22:31:00", day)[1]["tables"]["margin"]
     assert one["gone"] == [] and one["gone but recorded"] == [{"table": "margin", "session": session, "key": one["rows gone"][0]["key"], "rows": 1}]
-    assert tonight(_all_rows(day), f"{AFTER[3]} 12:00:00", day, "margin")[1]["gone but recorded"] == []      # the check of the month says so too
+    rows, named = _all_rows(day), one["gone but recorded"]
+    lose(rows)
+    assert tonight(rows, f"{AFTER[3]} 12:00:00", day, "margin")[1]["gone but recorded"] == named            # the check of the month says so too
+    assert tonight(_all_rows(day), f"{AFTER[3]} 13:00:00", day, "margin")[1]["gone but recorded"] == []     # and no longer when the row is there again
 
 
 def test_rows_that_went_on_evenings_that_were_not_whole_count_as_one_reading(second):
