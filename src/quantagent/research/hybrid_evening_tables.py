@@ -379,6 +379,10 @@ def _faults(raw: Raw, name: str, path: Path, digest: str) -> list[str]:
     return wrong
 
 
+#: in front of the rows that go on with a table, of which there may be none: the keys have their types all the same, or nothing can be joined to them
+NO_ROWS = pd.DataFrame({"symbol": pd.Series(dtype=object), "trade_date": pd.Series(dtype="datetime64[ns]")})
+
+
 def _twice(raw: Raw, name: str) -> list[str]:
     """Two rows with one name, among the files that go on or with the registered one."""
     table = TABLES[name]
@@ -396,9 +400,9 @@ def _twice(raw: Raw, name: str) -> list[str]:
     return out
 
 
-def _stepped(rows: pd.DataFrame, level: str) -> pd.Series:
-    """A row's factor over that of the stock's row before it; 1 for the first one. ``rows``: by stock and day."""
-    return (rows[level] / rows.groupby("symbol")[level].shift()).fillna(1.0)
+def _before(rows: pd.DataFrame, level: str) -> pd.Series:
+    """The factor in the stock's row before; missing for its first. ``rows``: by stock and day."""
+    return rows.groupby("symbol")[level].shift()
 
 
 def steps(raw: Raw, day: pd.Timestamp) -> pd.DataFrame:
@@ -407,19 +411,20 @@ def steps(raw: Raw, day: pd.Timestamp) -> pd.DataFrame:
     old = pd.read_parquet(raw.path("panel"), columns=columns, filters=[("trade_date", "<=", raw.end), ("trade_date", ">", raw.end - pd.Timedelta(days=n))]).sort_values("trade_date").drop_duplicates("symbol", keep="last")
     rows = pd.concat([old, *raw.later("panel", day, columns)], ignore_index=True)
     rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)].sort_values(["symbol", "trade_date"], ignore_index=True)
-    rows = rows.assign(step=_stepped(rows, "adjust_factor"))
+    rows = rows.assign(step=(rows["adjust_factor"] / _before(rows, "adjust_factor")).fillna(1.0))               # a stock's first row is no step
     return rows[(rows["trade_date"] > raw.end) & ~np.isclose(rows["step"], 1, rtol=1e-9, atol=0)].reset_index(drop=True)
 
 
 def _first_row(raw: Raw, when: pd.DataFrame, by: str, day: pd.Timestamp) -> pd.Series:
     """For each stock and day of ``when`` the stock's first row in the later panel on or after it, where a step of that day shows; NaT without one."""
-    rows = pd.concat([pd.DataFrame({"symbol": pd.Series(dtype=object), "trade_date": pd.Series(dtype="datetime64[ns]")}), *raw.later("panel", day, ["symbol", "trade_date"])], ignore_index=True).sort_values("trade_date")
+    rows = pd.concat([NO_ROWS, *raw.later("panel", day, ["symbol", "trade_date"])], ignore_index=True).sort_values("trade_date")
     asked = when[["symbol", by]].reset_index().sort_values(by)
     return pd.merge_asof(asked, rows.assign(row=rows["trade_date"]), left_on=by, right_on="trade_date", by="symbol", direction="forward").set_index("index")["row"].reindex(when.index)
 
 
 def _factors(raw: Raw, day: pd.Timestamp) -> list[str]:
-    """The adjustment goes on from the registered one. Each step of the panel has a reason in its own row, as everywhere else in it; and the table of factors, from which the library is made, has the same steps and no others."""
+    """The adjustment goes on from the registered one. Each step of the panel has a reason in its own row, as everywhere else in it; and the table of factors, from which the library is made, has the same steps and no others.
+    Before a stock's first row in that table its factor is 1, as the builder of the library takes it: 689009.SH has no page at the vendor, and its first row of all is the step of 2025-10-31."""
     mine, out = steps(raw, day), []
     if (bare := mine["ca_basis"].fillna("").eq("")).any():
         out.append(f"panel: the adjustment factor of {mine.loc[bare, 'symbol'].nunique()} stocks moves without a reason, {[f'{s} ({d.date()})' for s, d in mine.loc[bare, ['symbol', 'trade_date']].head(3).itertuples(index=False)]}")
@@ -428,7 +433,7 @@ def _factors(raw: Raw, day: pd.Timestamp) -> list[str]:
     old = old.loc[moments(old[EVENT]) <= raw.until(raw.end), columns].sort_values("effective_date").drop_duplicates("symbol", keep="last")
     rows = pd.concat([old, *raw.later("adjust_factors", day, columns)], ignore_index=True)
     rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)].sort_values(["symbol", "effective_date"], ignore_index=True)
-    theirs = rows.assign(step=_stepped(rows, "hfq_factor"))[lambda x: (x["effective_date"] > raw.end) & ~np.isclose(x["step"], 1, rtol=1e-9, atol=0)]
+    theirs = rows.assign(step=rows["hfq_factor"] / _before(rows, "hfq_factor").fillna(1.0))[lambda x: (x["effective_date"] > raw.end) & ~np.isclose(x["step"], 1, rtol=1e-9, atol=0)]
     theirs = theirs.assign(trade_date=_first_row(raw, theirs, "effective_date", day)).dropna(subset="trade_date").groupby(["symbol", "trade_date"], as_index=False)["step"].prod()
     both = mine.merge(theirs, on=["symbol", "trade_date"], how="outer", suffixes=("", "_factors")).fillna({"step": 1.0, "step_factors": 1.0})
     if (other := ~np.isclose(both["step"], both["step_factors"], rtol=1e-6, atol=0)).any():
@@ -470,13 +475,13 @@ def _holes(raw: Raw, day: pd.Timestamp) -> list[str]:
     number = both.groupby("trade_date").size()
     told("bars", both["bar"].eq("left_only").groupby(both["trade_date"]).sum(), number, "that traded have no raw bar")
     bare = both[both["bar"].eq("both") & both["amount"].isna()]
-    measured = pd.concat([pd.DataFrame({"symbol": [], "trade_date": pd.to_datetime([])}), *raw.later("measured_turnover", day, ["symbol", "trade_date"])], ignore_index=True)
+    measured = pd.concat([NO_ROWS, *raw.later("measured_turnover", day, ["symbol", "trade_date"])], ignore_index=True)
     bare = bare.drop(columns="bar").merge(measured, how="left", on=["symbol", "trade_date"], indicator="turnover")
     told("measured_turnover", bare["turnover"].eq("left_only").groupby(bare["trade_date"]).sum().reindex(number.index, fill_value=0), number, "that traded have no turnover in either table")
     recent = raw.sessions[raw.sessions <= day][-EVENT_SESSIONS:]
     for name, exchanges in ALWAYS.items():
         answered = recent[(recent > raw.end) & (recent <= raw.answers_for(name)) & ~recent.isin(raw.more[name].missing)]
-        rows = pd.concat([pd.DataFrame({"symbol": pd.Series(dtype=object), "trade_date": pd.to_datetime([])}), *raw.later(name, day, ["symbol", "trade_date"])], ignore_index=True)
+        rows = pd.concat([NO_ROWS, *raw.later(name, day, ["symbol", "trade_date"])], ignore_index=True)
         for exchange in exchanges:
             if len(empty := answered.difference(pd.DatetimeIndex(rows.loc[rows["symbol"].str.endswith(f".{exchange}"), "trade_date"]))):
                 out.append(f"{name}: no row of {exchange} on {len(empty)} sessions that are not named as missing, the last of them {empty[-1].date()}")

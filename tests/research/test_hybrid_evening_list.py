@@ -199,7 +199,7 @@ def test_the_next_list_goes_on_from_the_newest_that_is_not_void(tmp_path):
     _write(book, "2027-01-14", ["a", "c"])
     with pytest.raises(lists.Void) as why:
         _void(book, "2027-01-14")
-    assert why.value.code == 8 and "list.parquet" in why.value.pair["zh"] and str(why.value) == why.value.pair["en"]
+    assert why.value.code == 8 and "结果不同（名单）" in why.value.pair["zh"] and "another result (the list)" in why.value.pair["en"] and book.of(pd.Timestamp("2027-01-14"))["metrics"]["which differ"] == ["list.parquet"] and str(why.value) == why.value.pair["en"]
     assert book.last(pd.Timestamp("2027-01-21")) == ("2027-01-07", ["a", "b"]) and book.of(pd.Timestamp("2027-01-14"))["verdict"] == "VOID" and book.of(pd.Timestamp("2027-01-07"))["verdict"] == "LIST"
     assert [e["window"]["signal"] for e in book.standing()] == ["2027-01-07"]
     _write(book, "2027-01-21", ["a", "d"])
@@ -207,6 +207,15 @@ def test_the_next_list_goes_on_from_the_newest_that_is_not_void(tmp_path):
     for day, void in (("2027-01-07", False), ("2027-01-14", True), ("2027-01-28", False)):
         with pytest.raises(lists.Void, match="2027-01-14 is void") if void else nullcontext():
             book.not_void(pd.Timestamp(day))
+
+
+def test_what_differs_is_told_in_words_and_kept_by_its_file(tmp_path):
+    book = lists.Book(tmp_path)
+    _write(book, "2027-01-07", ["a", "b"])
+    with pytest.raises(lists.Void) as why:
+        _void(book, "2027-01-07", dict.fromkeys(lists.IN_WORDS, "2"))
+    assert "结果不同（分数构成、说明、名单、分数）" in why.value.pair["zh"] and "(the parts of the scores, the record, the list, the scores)" in why.value.pair["en"] and ".parquet" not in "".join(why.value.pair.values())
+    assert set(book.of(pd.Timestamp("2027-01-07"))["metrics"]["which differ"]) == set(lists.IN_WORDS)
 
 
 @pytest.mark.parametrize("lines", [["VOID"], ["LIST", "LIST"], ["LIST", "VOID", "VOID"], ["LIST", "VOID", "LIST"]])

@@ -36,7 +36,7 @@ How inputs, ask, score and list end, for the command that runs the evening:
   2  the command line is wrong
   3  refused by rule 3; the evening may be asked again with more data until 09:15 of the next session
   4  refused for now: the tables do not go on to the evening or hold less than they should, files were replaced meanwhile,
-     the card could not be opened, or it is not yet 22:00; the same again later
+     the card could not be opened or is full, or it is not yet 22:00; the same again later
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
@@ -74,6 +74,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import pyarrow as pa  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
+import torch  # noqa: E402
 
 from quantagent.data.manifest import hash_file, utc_now_iso  # noqa: E402
 from quantagent.factors import company_items as ci  # noqa: E402
@@ -538,7 +539,7 @@ REHEARSAL = rules.Reason("这是演练，不是某一晚的打分：没有写入
 
 
 def refusal(why: evening.Refused) -> rules.Answer:
-    if isinstance(why, (lists.Void, cards.NoCard)):
+    if isinstance(why, (lists.Void, cards.NoCard, cards.InUse)):
         return rules.Answer((rules.Reason(**why.pair),), (), ())
     zh, en = MEANS[why.code]
     return rules.Answer((rules.Reason(f"{zh}。程序的原话：{why}", f"{en[0].upper()}{en[1:]}. In the program's words: {why}"),), (), ())
@@ -951,8 +952,8 @@ def main(argv: list[str] | None = None) -> None:
             if args.device == "cuda" and args.command in ("compare", "late", "reference"):
                 this_machine(args)
             {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
-    except evening.Refused as why:
-        why = turned_down(args, why)
+    except (evening.Refused, torch.cuda.OutOfMemoryError) as why:
+        why = turned_down(args, why if isinstance(why, evening.Refused) else cards.InUse(str(why).split("\n")[0]))
         print(f"REFUSED: {why}", file=sys.stderr, flush=True)
         raise Ended(f"REFUSED: {why}", why.code) from None
 

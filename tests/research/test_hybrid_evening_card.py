@@ -94,15 +94,21 @@ def test_the_processor_needs_no_room(system, monkeypatch):
 
 
 def test_this_process_makes_room_before_it_opens_the_card(system, monkeypatch):
-    seen = []
-    monkeypatch.setattr(cards, "torch", SimpleNamespace(zeros=lambda n, device: seen.append((device, len(system.taken)))))
+    seen, real = [], cards.torch.cuda
+    monkeypatch.setattr(cards, "torch", SimpleNamespace(zeros=lambda n, device: seen.append((device, len(system.taken))), cuda=real))
     cards.opened("cuda")
     assert seen == [("cuda", 1)]
 
-    def shut(n, device):
-        raise RuntimeError("CUDA driver initialization failed, you might not have a CUDA gpu.\nmore")
+    shut_error = RuntimeError("CUDA driver initialization failed, you might not have a CUDA gpu.\nmore")
 
-    monkeypatch.setattr(cards, "torch", SimpleNamespace(zeros=shut))
+    def shut(n, device):
+        raise shut_error
+
+    monkeypatch.setattr(cards, "torch", SimpleNamespace(zeros=shut, cuda=real))
     with pytest.raises(cards.NoCard, match="could not be opened: CUDA driver initialization failed, you might not have a CUDA gpu.$") as why:
         cards.opened("cuda")
     assert why.value.code == 4
+    shut_error = real.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB.")
+    with pytest.raises(cards.InUse, match="in use by another program, nothing was kept: CUDA out of memory") as why:
+        cards.opened("cuda")
+    assert why.value.code == 4 and set(why.value.pair) == {"zh", "en"}
