@@ -865,15 +865,20 @@ test("the sentence on the model's age stands only beside a list of the model tha
   expect(fold("这一晚的说明").textContent).not.toContain(MODEL_AGE);
 });
 
-test("the sentence on the rounding stands once, in how to read the table, and only where the list's own words hold it", async () => {
+test.each([["desk", 1400], ["phone", 360]])("the sentence on the rounding stands once, under the table and in no fold, only where the list's own words hold it (%s)", async (_name, width) => {
+  const spy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
   expect(ROUNDED.zh).toBe(ROUNDING);
   open();
-  await table();
-  expect(fold("怎样读这张表").textContent).toContain(ROUNDING);
+  const rows = await screen.findByRole(width < 600 ? "list" : "table", { name: "名单上的股票" });
+  const line = screen.getByText(ROUNDING);
+  expect(line.closest("details")).toBeNull();
+  expect(follows(rows, line)).toBe(true);
+  expect(follows(line, fold("这一晚的说明"))).toBe(true);
   expect(text().split(ROUNDING).length).toBe(2);
   cleanup();
   const data = evening();
   open({ data: { ...data, list: data.list && { ...data.list, said: data.list.said.filter((one) => one.zh !== ROUNDING) } } });
-  await table();
+  await screen.findByRole(width < 600 ? "list" : "table", { name: "名单上的股票" });
   expect(text()).not.toContain(ROUNDING);
+  spy.mockRestore();
 });

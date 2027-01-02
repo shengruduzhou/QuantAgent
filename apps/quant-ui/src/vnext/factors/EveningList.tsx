@@ -117,7 +117,6 @@ function HowToRead({ list }: { list: Listed }): JSX.Element {
       <p>{t("市值档：小、中、大是把当晚能买的股票按总市值（总股本乘收盘价）从小到大分成三等份。")}</p>
       {list.before === null ? null : <><p>{t("新进：{0} 的名单上没有。", list.before)}</p><p>{t("保留：上一份名单里的股票，今晚除权除息数字没能核对清楚，模型没有打分，照旧留着，排在最后。")}</p></>}
       <p>{t("岭回归：把各个数乘上系数再相加的线性方法；LightGBM：许多棵决策树；前馈网络：小型神经网络；GRU：只读最近 60 天走势的神经网络。四种方法各排一次名次，分数是四个名次的平均。")}</p>
-      {list.said.some((one) => t(one.zh) === ROUNDING) ? <p>{ROUNDING}</p> : null}
     </details>
   );
 }
@@ -339,6 +338,8 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
           ]}
         />
       ) : <p className="atlas-surface-body">{t("没有符合的股票。")}</p>}
+      {/* beside every list whose own words hold it, as a note to the table: in no fold */}
+      {list.said.some((one) => t(one.zh) === ROUNDING) ? <p className="atlas-note evening-under">{ROUNDING}</p> : null}
       {shown.length < found.length ? (
         <div className="atlas-surface-body"><button type="button" className="atlas-action" onClick={() => { added.current = found[most].symbol; put({ shown: String(most + MORE) }); }}>{t("再显示 {0} 只", Math.min(MORE, found.length - shown.length))}</button></div>
       ) : null}

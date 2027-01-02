@@ -20,7 +20,7 @@ export const LEARNT = "2024-12-04";
 export const MODEL_AGE = t("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。");
 
 /** On the rounding of three inputs in the study (fifth supplement, point 6); the program writes it with every list of the model of test year 2025,
- * and the page shows it only where the list's own words hold it. */
+ * and the page shows it under the table, only where the list's own words hold it. */
 export const ROUNDING = t("研究时，模型的三项输入在一部分股票上受到计算机微小计算误差的影响；这里已经去掉。按 2025 年 1 至 8 月逐日比较，得分最高的 250 只平均有 4 至 5 只与研究时不同，最多 15 只。");
 
 /** Wherever contributions are shown, in sight at the same time. */

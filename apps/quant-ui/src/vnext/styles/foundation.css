@@ -534,6 +534,7 @@
 .vnext-shell .evening-first h2 { display: inline; margin-right: var(--vnx-space-3); line-height: inherit; }
 .vnext-shell .evening-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-1) var(--vnx-space-4); }
 .vnext-shell .evening-head p { flex: 1 1 40ch; }
+.vnext-shell .evening-under { margin: 0; padding: var(--vnx-space-2) var(--vnx-space-4); }
 .vnext-shell .evening-marks { margin: 0; line-height: 1.6; }
 .vnext-shell .evening-seek { padding: 0; border: 0; background: none; color: var(--vnx-primary); font: inherit; text-decoration: underline; cursor: pointer; }
 .vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }
