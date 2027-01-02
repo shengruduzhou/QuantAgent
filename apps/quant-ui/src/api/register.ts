@@ -43,6 +43,8 @@ export interface ResearchQuestion {
   excess?: { point: number; low: number; high: number };
   /** What the excess was measured against; there whenever `excess` is. */
   comparison?: string;
+  /** An auditor's estimate, no test, of what is to be had from here on, in the same points a year; the first limit says so in words. */
+  later?: { low: number; high: number };
   registration: string | null;
   /** Where it is written down as long as it is not registered. */
   source?: string;

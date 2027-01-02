@@ -527,11 +527,15 @@
 /* The list scrolls with the page, and its head stays at the top of it; only a table wider than its pane keeps a box of its own. An
  * opened box lies over that head, not under it. */
 .vnext-shell .evening-stocks { overflow: clip; }
-.vnext-shell .evening-result > div { max-width: 130ch; }
 .vnext-shell .evening-age { margin: 0; line-height: 1.6; }
 .vnext-shell .evening-kept { margin: 0; color: var(--vnx-text); font-size: var(--vnx-text-small); font-weight: 400; white-space: normal; }
-.vnext-shell .evening-result > h2 { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
-.vnext-shell .evening-result > div { display: flex; flex-direction: column; gap: var(--vnx-space-2); }
+.vnext-shell .evening-result h2 { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
+.vnext-shell .evening-first { font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .evening-first h2 { display: inline; margin-right: var(--vnx-space-3); line-height: inherit; }
+.vnext-shell .evening-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-1) var(--vnx-space-4); }
+.vnext-shell .evening-head p { flex: 1 1 40ch; }
+.vnext-shell .evening-marks { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-seek { padding: 0; border: 0; background: none; color: var(--vnx-primary); font: inherit; text-decoration: underline; cursor: pointer; }
 .vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }
 .vnext-shell .evening-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-4); }
 .vnext-shell .evening-count p { margin: 0; }
@@ -547,11 +551,13 @@
 .vnext-shell .evening-notes > * + * { margin-top: var(--vnx-space-2); }
 .vnext-shell .evening-notes p, .vnext-shell .evening-notes h3 { margin-block: var(--vnx-space-2) 0; line-height: 1.6; }
 .vnext-shell .evening-places { font-size: var(--vnx-text-small); }
+/* what stands above the list is set close, so that the list is seen */
+.vnext-shell .evening-view { gap: var(--vnx-space-2); }
+.vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-1); }
+.vnext-shell .evening-view .atlas-surface-body { gap: var(--vnx-space-1); padding-block: var(--vnx-space-2); }
+.vnext-shell .evening-view :is(.evening-result p, .evening-lead p, .evening-first, .evening-age, .evening-marks) { line-height: 1.5; }
 @container pane (min-width: 1000px) {
-  /* and what stands above the list is set close */
-  .vnext-shell .evening-view { gap: var(--vnx-space-3); }
-  .vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-2); }
-  .vnext-shell .evening-view .atlas-surface-body { gap: var(--vnx-space-2); padding-block: var(--vnx-space-3); }
+  .vnext-shell .evening-stocks .data-table > table > :is(thead, tbody) > tr > :is(th, td) { padding-block: var(--vnx-space-1); }
   /* each control beside its name, on one line */
   .vnext-shell .evening-stocks .atlas-field { flex-direction: row; align-items: center; white-space: nowrap; }
   .vnext-shell .evening-stocks .atlas-field > :is(input, select) { flex: 1; min-width: 0; }
@@ -568,6 +574,7 @@
 /* A finger needs 44 px. */
 @container pane (max-width: 600px) {
   .vnext-shell .evening-view :is(button, select, input, summary, a.ops-link), .vnext-shell .data-table .evening-open { min-height: 44px; }
+  .vnext-shell .evening-view .atlas-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--vnx-space-2); }
   .vnext-shell .evening-view :is(summary, a.ops-link) { display: inline-flex; align-items: center; }
   .vnext-shell .evening-view .evening-card a { min-height: 44px; min-width: 44px; }
   .vnext-shell .evening-view .evening-only-new { min-height: 44px; }

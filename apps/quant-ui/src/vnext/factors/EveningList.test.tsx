@@ -21,11 +21,11 @@ afterEach(() => {
 
 const Address = (): JSX.Element => <output aria-label="地址">{useLocation().search}</output>;
 
-function open({ data = evening(), result = RESULT, path = "/factors?view=list", fails = "", parts = CONTRIBUTIONS }: { data?: EveningList; result?: ModelResult | null; path?: string; fails?: string; parts?: typeof CONTRIBUTIONS } = {}): ReturnType<typeof vi.fn> {
+function open({ data = evening(), result = RESULT, path = "/factors?view=list", fails = "", parts = CONTRIBUTIONS, later: estimate }: { data?: EveningList; result?: ModelResult | null; path?: string; fails?: string; parts?: typeof CONTRIBUTIONS; later?: { low: number; high: number } } = {}): ReturnType<typeof vi.fn> {
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (fails && url.includes(fails)) return new Response("{}", { status: 503 });
-    const answer = url.includes("/contributions") ? parts : url.includes("/factors/evening-list") ? data : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [...(REGISTER.questions ?? []), { id: "ALPHA_C37", limits: ["限制甲", "限制乙"] }] } : null;
+    const answer = url.includes("/contributions") ? parts : url.includes("/factors/evening-list") ? data : url.includes("/factors/model-result") ? result : url.includes("/register") ? { ...REGISTER, questions: [...(REGISTER.questions ?? []), { id: "ALPHA_C37", limits: ["限制甲", "限制乙"], later: estimate }] } : null;
     return new Response(JSON.stringify({ status: "ready", data: answer, issues: [] }), { headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetch);
@@ -41,6 +41,8 @@ function open({ data = evening(), result = RESULT, path = "/factors?view=list", 
 const text = (): string => document.body.textContent ?? "";
 const table = (): Promise<HTMLElement> => screen.findByRole("table", { name: "名单上的股票" });
 const names = async (): Promise<string[]> => within(await table()).getAllByRole("link").map((link) => link.textContent ?? "");
+/** The list's own page names the next list in fewer words than the start page does. */
+const here = (words: string): string => words.replace(/^下一份名单按计划在(?: (\S+) 晚上生成。)?/, (_all, day) => (day ? `下一份按计划在 ${day} 晚上。` : "下一份按计划在"));
 
 test("the share from the top", () => {
   expect([0.5, 0.495, 0.49, 0.489, 0, -0.5].map(topShare)).toEqual([1, 1, 1, 2, 50, 100]);
@@ -50,18 +52,21 @@ test("a list: the verdict and what it did not pass, then the day, the counts, th
   open();
   await table();
   expect(await screen.findByText(EFFECTIVE)).toBeTruthy();
-  expect(text()).toContain("最差一年：没有达到（34%）");
-  expect(text()).not.toContain("区间下端高于 0：");
+  // one missed condition stands in the line of the goal, and no list repeats it
+  expect(text()).toContain("目标没有达到：2 项条件里有 1 项没有达到：最差一年（34%）。");
+  expect(text()).not.toContain("区间下端高于 0（");
+  expect(text()).not.toContain("最差一年：没有达到");
   expect(text()).toContain("扣除成本后每年比等权组合多 7.50 个百分点（95% 区间 +1.25 到 +13.50）");
   expect(screen.getByRole("heading", { name: "2027-01-12 晚上的名单" })).toBeTruthy();
   expect(text()).toContain("4 只，其中 2 只是新进的。");
   expect(text()).toContain("新进：2027-01-05 的名单上没有。");
-  expect(text()).toContain("下一份名单按计划在 2027-01-19 晚上生成。");
+  expect(text()).toContain("这是研究记录，不投入资金。模型每五个交易日选一次股票：得分高的优先，但各行业和大中小市值的比例贴近全市场，上一份名单里的股票有加分，所以选出的不是单纯得分最高的那些。下一份按计划在 2027-01-19 晚上。");
   for (const said of ["分钟线不全。", "一项公告缺。", "供应商晚录的增减持未计入。", "当晚打分 3000 只股票。"]) expect(text()).toContain(said);
   // the fixed words once each, though the program writes some of them into its notes; its older sentence for all is not shown
   for (const fixed of [EFFECTIVE, FOR_ALL, MODEL_AGE]) expect(text().split(fixed).length).toBe(2);
   expect(text()).not.toContain("不是交易建议");
-  expect(text()).toContain("不是分数最高的那些");
+  // said once, at the top: not again among the words on the table
+  expect(text().split("单纯得分最高").length).toBe(2);
   // The verdict stands above the list.
   expect(text().indexOf(EFFECTIVE)).toBeLessThan(text().indexOf("晚上的名单"));
 });
@@ -169,10 +174,10 @@ const states: Array<[string, Partial<EveningList>, Partial<EveningList["status"]
 
 test.each(states)("%s has its own words", async (_name, data, status, words) => {
   open({ data: evening(data, status) });
-  expect(await screen.findByText(words[0], { exact: false })).toBeTruthy();
-  for (const word of words) expect(text()).toContain(word);
+  expect(await screen.findByText(here(words[0]), { exact: false })).toBeTruthy();
+  for (const word of words) expect(text()).toContain(here(word));
   expect(screen.queryByRole("table", { name: "名单上的股票" }) === null).toBe(data.list === null);
-  if (data.broken === "ledger" || data.state === "noResult") expect(text()).not.toMatch(/还没有名单|下一份名单按计划在/);
+  if (data.broken === "ledger" || data.state === "noResult") expect(text()).not.toMatch(/还没有名单|下一份(名单)?按计划在/);
 });
 
 test.each(states)("the start page says it too: %s", async (_name, data, status, words) => {
@@ -188,7 +193,7 @@ test("the first list has nothing to compare with", async () => {
   open({ data: { ...data, list: data.list && { ...data.list, before: null, marks: [] } } });
   await table();
   expect(text()).toContain("4 只，这是第一份名单。");
-  expect(screen.queryByRole("heading", { name: "看这份名单要记住" })).toBeNull();
+  expect(text()).not.toContain("看这份名单要记住");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("combobox", { name: "看哪一天的名单" })).toBeNull();
 });
@@ -243,7 +248,9 @@ test("the page holds exactly these columns, controls and links", async () => {
   open();
   await table();
   await screen.findByText(EFFECTIVE);
-  expect(within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["股票名称", "分数构成", "名次", "分数", "行业", "市值档", "岭回归", "LightGBM", "前馈网络", "GRU", "新进"]);
+  expect(within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["名次", "股票名称", "分数构成", "分数", "行业", "市值档", "岭回归", "LightGBM", "前馈网络", "GRU", "新进"]);
+  // the place stands first and the name still names the row
+  expect(within((await table()).querySelector("tbody tr") as HTMLElement).getByRole("rowheader").textContent).toBe("样本0600000.SH");
   expect(screen.getAllByRole("button").map((one) => one.getAttribute("aria-label") ?? one.textContent)).toEqual([
     "单因子读数", "混合模型", "晚间名单", "分数构成：样本0", "分数构成：样本1", "分数构成：样本2", "分数构成：样本3",
   ]);
@@ -253,7 +260,7 @@ test("the page holds exactly these columns, controls and links", async () => {
   expect(screen.getAllByRole("combobox").map((one) => one.closest(".atlas-field")?.querySelector("label")?.textContent)).toEqual(["看哪一天的名单", "行业", "排序"]);
   expect(screen.getAllByRole("checkbox").map((one) => one.closest("label")?.textContent)).toEqual(["只看新进"]);
   expect(screen.getAllByRole("searchbox")).toHaveLength(1);
-  expect(within((await table()).querySelector("tbody tr") as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["分数构成", "1", "0.400", "电子", "小", "前 1%", "前 20%", "前 70%", "前 50%", "新进"]);
+  expect(within((await table()).querySelector("tbody tr") as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["1", "分数构成", "0.400", "电子", "小", "前 1%", "前 20%", "前 70%", "前 50%", "新进"]);
 });
 
 test("sorting by size and searching by name", async () => {
@@ -291,11 +298,11 @@ test("an older list says so at the top, leads to the newest one, and speaks of n
   open({ data: old(), path: "/factors?view=list&day=2027-01-05" });
   await table();
   expect(text()).toContain("这是 2027-01-05 的旧名单，最新一份是 2027-01-12。");
-  expect(text()).not.toMatch(/下一份名单按计划在|正在做/);
+  expect(text()).not.toMatch(/下一份(名单)?按计划在|正在做/);
   cleanup();
   open({ data: { ...old(), status: evening().status }, path: "/factors?view=list&day=2027-01-05" });
   await table();
-  expect(text()).not.toContain("下一份名单按计划在");
+  expect(text()).not.toMatch(/下一份(名单)?按计划在/);
   fireEvent.click(screen.getByRole("button", { name: "看最新一份" }));
   expect(screen.getByLabelText("地址").textContent).toBe("?view=list");
 });
@@ -309,7 +316,7 @@ test.each([
   expect(text()).toContain("2027-01-19 晚上没有生成名单。");
   expect(text()).toContain("下面是 2027-01-12 的旧名单。");
   expect(text()).toContain(`原因：${reason}`);
-  expect(text()).toContain("下一份名单按计划在");
+  expect(text()).toContain("下一份按计划在");
   expect(text()).not.toContain("沿用");
 });
 
@@ -334,7 +341,7 @@ const notice = (): string => screen.getByRole("status", { name: "先看这里" }
 test("a void evening shows no stock of its own: the chooser names the list that is shown, and the void day cannot be chosen", async () => {
   open({ data: evening(VOIDED) });
   await table();
-  expect(notice()).toBe("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
+  expect(notice()).toBe("2027-01-12 的名单已作废。第二遍的分数不同。下一份名单仍把 2027-01-05 的那份当作上一份。第一次的结果只留作查原因，不要使用。下面是 2027-01-05 的旧名单。");
   expect([...chooser().options].map((one) => [one.textContent, one.disabled])).toEqual([["2027-01-12（已作废）", true], ["2027-01-05", false]]);
   expect(chooser().value).toBe("2027-01-05");
   expect(screen.getByText("2027-01-05 的旧名单")).toBeTruthy();
@@ -343,7 +350,7 @@ test("a void evening shows no stock of its own: the chooser names the list that 
 test("the notice stays when the older day is chosen by hand, whatever became of the newest evening", async () => {
   open({ data: evening(VOIDED), path: "/factors?view=list&day=2027-01-05" });
   await table();
-  expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单。");
+  expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下一份名单仍把 2027-01-05 的那份当作上一份。第一次的结果只留作查原因，不要使用。下面是 2027-01-05 的旧名单。");
   expect(screen.getByText("2027-01-05 的旧名单")).toBeTruthy();
 });
 
@@ -374,7 +381,9 @@ test("an older void evening asked for by its address is said to be void, beside 
   expect(notice()).toContain("2027-01-12 的名单已作废。第二遍的分数不同。下面是 2027-01-05 的旧名单；最近一份名单是 2027-01-19 的。");
   expect(chooser().value).toBe("2027-01-05");
   // asked for by its address, not an old list chosen by hand: the next list is still named
-  expect(text()).toContain("下一份名单按计划在 2027-01-19 晚上生成。");
+  expect(text()).toContain("下一份按计划在 2027-01-19 晚上。");
+  // an evening that has a newer list after it says nothing of the next one's
+  expect(notice()).not.toContain("当作上一份");
 });
 
 test("of a void evening the command's state is not said beside the notice", () => {
@@ -497,11 +506,11 @@ test("with no next list day, collecting on another day names none", () => {
   expect(line({ calendar: "ends", nextListDay: null }, { state: "collecting", day: "2027-01-15", listDay: false })).toBe("2027-01-15 的数据正在收集。交易日历到这里就结束了，之后没有名单日。");
 });
 
-test("the result box: the goal first, then the excess, the sentence, the conditions and the register's limits", async () => {
+test("the result box: the fixed sentence, then the goal with what was missed and the excess, the sentence for all and the register's limits", async () => {
   open();
   await table();
   await screen.findByText("限制甲");
-  const order = ["目标没有达到：2 项条件里有 1 项没有达到。", "扣除成本后每年比等权组合多", EFFECTIVE, "最差一年：", "这不是买卖建议", "限制甲"].map((one) => text().indexOf(one));
+  const order = [EFFECTIVE, "目标没有达到：2 项条件里有 1 项没有达到：最差一年（34%）。", "扣除成本后每年比等权组合多", "这不是买卖建议", "限制甲"].map((one) => text().indexOf(one));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect([...order].sort((a, b) => a - b)).toEqual(order);
 });
@@ -539,10 +548,11 @@ test("the heading and the controls of the list come before what is to be known o
   const rows = await table();
   const title = screen.getByRole("heading", { name: "2027-01-12 晚上的名单" });
   const search = screen.getByRole("searchbox", { name: "查找股票" });
-  const marks = screen.getByRole("heading", { name: "看这份名单要记住" });
+  const marks = screen.getByText("看这份名单要记住：");
   const count = screen.getByText("4 只，其中 2 只是新进的。");
-  const notes = screen.getByText("怎样读这张表");
-  for (const [first, then] of [[title, screen.getByRole("combobox", { name: "看哪一天的名单" })], [search, count], [count, marks], [marks, rows], [rows, notes]]) {
+  const how = screen.getByText("怎样读这张表");
+  const notes = screen.getByText("这一晚的说明");
+  for (const [first, then] of [[title, screen.getByRole("combobox", { name: "看哪一天的名单" })], [search, count], [count, marks], [marks, how], [how, rows], [rows, notes]]) {
     expect(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
 });
@@ -564,8 +574,8 @@ test("a card gives all four places", async () => {
 });
 
 const LINES = [
-  "岭回归：推高最多的是公司财报，没有拉低它的组。", "LightGBM：没有推高它的组，拉低最多的是公司财报。",
-  "前馈网络：推高最多的是市场状态，没有拉低它的组。", "GRU：没有推高它的组，拉低最多的是最近 60 天的价量走势。",
+  "岭回归：加分最多的是公司财报，没有减分的组。", "LightGBM：没有加分的组，减分最多的是公司财报。",
+  "前馈网络：加分最多的是市场状态，没有减分的组。", "GRU：没有加分的组，减分最多的是最近 60 天的价量走势。",
 ];
 
 test("opened parts: of several groups the largest is named on each side, and a group of zero on none", async () => {
@@ -575,7 +585,9 @@ test("opened parts: of several groups the largest is named on each side, and a g
   fireEvent.click(screen.getByRole("button", { name: "分数构成：样本1" }));
   const box = await screen.findByRole("region", { name: "样本1（600001.SH）的分数构成" });
   await within(box).findByRole("table");
-  expect(within(box).getAllByRole("listitem").map((one) => one.textContent)).toEqual(["岭回归：推高最多的是公开研究里的价量与风险指标，拉低最多的是资金、持有人、公告。"]);
+  expect(within(box).getAllByRole("listitem").map((one) => one.textContent)).toEqual(["岭回归：加分最多的是公开研究里的价量与风险指标，减分最多的是资金与持有人。"]);
+  // no group of flags among the parts: nothing is said about them
+  expect(box.textContent).not.toContain("缺数标记只说明");
 });
 
 test("opened parts: one line for each method first, naming no group of zero and never the row for all stocks", async () => {
@@ -590,11 +602,12 @@ test("opened parts: one line for each method first, naming no group of zero and 
 });
 
 const AGAIN_ONCE = "2027-01-19 晚上的名单只算过一遍，第二遍还没有做成；两遍相同以后才展示。";
+const BY_ITSELF = "程序下次运行时会自动再算，最晚到下一个名单日的 22:00（北京时间）；到时仍没有算成，这一份作废。你不用做什么。";
 
 test("a list computed once: the notice says so and nothing else of it, beside the last list that two computations confirmed", async () => {
   open({ data: evening({ since: [later("once", "2027-01-19", [], true)], newest: { day: "2027-01-19", verdict: "once", holds: true } }, { state: "listed", day: "2027-01-19", why: [WHY] }) });
   await table();
-  expect(notice()).toBe(`${AGAIN_ONCE}下面是 2027-01-12 的旧名单。`);
+  expect(notice()).toBe(`${AGAIN_ONCE}${BY_ITSELF}下面是 2027-01-12 的旧名单。`);
   expect(text()).not.toContain(WHY.zh);
   expect([...chooser().options].map((one) => one.value)).toEqual(["2027-01-12", "2027-01-05"]);
 });
@@ -635,16 +648,17 @@ test("every opened breakdown has the sentence on contributions beside them, once
 });
 
 const withKept = (count = 4): EveningList => evening({ list: { ...evening().list!, rows: [keptStock(0), ...Array.from({ length: count - 1 }, (_, at) => stock(at + 1))] } });
-const KEPT_WORDS = "保留：除权变动还没有查明，不是按得分选的。";
+const KEPT_WORDS = "保留：除权变动还没有查明，不是按得分选的。它在上一份名单里。今晚它的除权除息数字没能核对清楚，模型没有给它打分，所以照旧留着；这不表示看好它。";
 
 test("a kept stock has no number and no breakdown, says in its row why it is there, and the count line names it", async () => {
   open({ data: withKept() });
   const rows = within(await table()).getAllByRole("row").slice(1);
   expect(await names()).toEqual(["样本1", "样本2", "样本3", "样本0"]);
-  expect(within(rows[3]).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["—", "保留的", "—", "电子", "小", "—", "—", "—", "—", ""]);
+  expect(within(rows[3]).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["保留的", "—", "—", "电子", "小", "—", "—", "—", "—", ""]);
   expect(rows[4].textContent).toBe(KEPT_WORDS);
   expect(screen.queryByRole("button", { name: "分数构成：样本0" })).toBeNull();
-  expect(screen.getByText("4 只，其中 1 只是新进的；名单里有 1 只是保留的，排在最后：样本0（600000.SH）。")).toBeTruthy();
+  const count = screen.getByRole("button", { name: "样本0（600000.SH）" }).closest("p");
+  expect(count?.textContent).toBe("4 只，其中 1 只是新进的。名单里有 1 只是保留的，排在最后：样本0（600000.SH）。");
 });
 
 test.each(["symbol", "industry", "size", "fresh", "ridge", "gru"])("in the order %s a kept stock stands last", async (order) => {
@@ -661,7 +675,23 @@ test("a kept stock is not among the new ones, and a search finds it and says tha
   fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "样本0" } });
   expect(await names()).toEqual(["样本0"]);
   expect(within(await table()).getAllByRole("row")[1].textContent).toContain("保留的");
-  expect(text()).toContain("排在最后：样本0（600000.SH）");
+  // while something is sought or filtered, the count line speaks of that only
+  expect(text()).not.toContain("只是保留的");
+});
+
+test("the kept stock's name in the count line puts its code into the search, and its row is the one shown", async () => {
+  open({ data: withKept() });
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "样本0（600000.SH）" }));
+  expect((screen.getByRole("searchbox", { name: "查找股票" }) as HTMLInputElement).value).toBe("600000.SH");
+  expect(screen.getByLabelText("地址").textContent).toBe("?view=list&find=600000.SH");
+  expect(await names()).toEqual(["样本0"]);
+  for (const filter of [["行业", "电子"]]) {
+    fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "" } });
+    expect(text()).toContain("只是保留的");
+    fireEvent.change(screen.getByRole("combobox", { name: filter[0] }), { target: { value: filter[1] } });
+    expect(text()).not.toContain("只是保留的");
+  }
 });
 
 test("on a narrow pane a kept card says so, with no place, score or places of the methods", async () => {
@@ -669,12 +699,144 @@ test("on a narrow pane a kept card says so, with no place, score or places of th
   open({ data: withKept() });
   await screen.findByRole("list", { name: "名单上的股票" });
   const card = screen.getAllByRole("listitem").find((one) => one.textContent?.includes("600000.SH") && one.closest("ul")?.getAttribute("aria-label") === "名单上的股票");
-  expect(card?.textContent).toBe(`样本0 600000.SH 保留的 · 电子 · 市值小${KEPT_WORDS}`);
+  expect(card?.textContent).toBe(`样本0 600000.SH 保留的 · 电子 · 市值档：小${KEPT_WORDS}`);
   vi.restoreAllMocks();
 });
 
 test("with no kept stock the count line says nothing of it", async () => {
   open();
   await table();
-  expect(text()).not.toContain("保留");
+  expect(text()).not.toContain("只是保留的");
+});
+
+const follows = (first: HTMLElement, then: HTMLElement): boolean => Boolean(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING);
+const fold = (name: string): HTMLDetailsElement => screen.getByText(name, { selector: "summary" }).closest("details") as HTMLDetailsElement;
+
+test("how to read the table stands closed above it; what belongs to the evening stands below it", async () => {
+  open();
+  const rows = await table();
+  const how = fold("怎样读这张表");
+  const evening_ = fold("这一晚的说明");
+  expect([how.open, evening_.open]).toEqual([false, false]);
+  expect(follows(how, rows)).toBe(true);
+  expect(follows(rows, evening_)).toBe(true);
+  expect(follows(screen.getByText("分钟线不全。", { exact: false }), how)).toBe(true);
+  for (const said of ["分数：四种方法给出的名次的平均", "名次和“前 x%”", "市值档：小、中、大", "新进：2027-01-05 的名单上没有。", "保留：上一份名单里的股票", "岭回归：把各个数乘上系数再相加的线性方法；LightGBM：许多棵决策树；前馈网络：小型神经网络；GRU：只读最近 60 天走势的神经网络。四种方法各排一次名次，分数是四个名次的平均。"]) expect(how.textContent).toContain(said);
+  for (const said of ["缺的数据（没有多到不能打分）", "一项公告缺。", "供应商晚录的增减持未计入。", "当晚打分 3000 只股票。"]) expect(evening_.textContent).toContain(said);
+  expect(how.textContent).not.toContain("一项公告缺。");
+});
+
+test("a first list has no column, box, order or words for what is new", async () => {
+  const data = evening({ days: ["2027-01-12"] });
+  open({ data: { ...data, list: data.list && { ...data.list, before: null } }, path: "/factors?view=list&order=fresh&new=1" });
+  const headers = within(await table()).getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(headers).not.toContain("新进");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  const order = screen.getByRole("combobox", { name: "排序" }) as HTMLSelectElement;
+  expect([...order.options].map((one) => one.textContent)).not.toContain("新进的在前");
+  expect(order.value).toBe("place");
+  expect(await names()).toHaveLength(4);
+  expect(text()).not.toContain("的名单上没有");
+  expect(text()).not.toContain("保留：上一份");
+});
+
+test("the size is one word everywhere", async () => {
+  open();
+  await table();
+  expect([...(screen.getByRole("combobox", { name: "排序" }) as HTMLSelectElement).options].map((one) => one.textContent)).toContain("市值档：小在前，档内按名次");
+  expect(text()).not.toContain("市值组");
+});
+
+test.each(["600001", "sh600001", "SH600001", "600001.sh", "样 本1", "样本１"])("search finds a stock typed as %s", async (typed) => {
+  open({ data: evening({ list: { ...evening().list!, rows: [stock(0), stock(1, { name: "样 本1" })] } }) });
+  await table();
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: typed } });
+  expect(await names()).toEqual(["样 本1"]);
+});
+
+test("a code with the wrong exchange finds nothing", async () => {
+  open();
+  await table();
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "sz600001" } });
+  expect(screen.getByText("没有符合的股票。")).toBeTruthy();
+});
+
+test.each([["desk", 1400], ["phone", 360]])("after more rows the focus goes to the first of them (%s)", async (_name, width) => {
+  const spy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+  open({ data: many(120) });
+  await screen.findByText("120 只，其中 60 只是新进的；显示前 50 只。");
+  fireEvent.click(screen.getByRole("button", { name: "再显示 50 只" }));
+  expect(document.activeElement?.textContent).toBe("样本50");
+  fireEvent.click(screen.getByRole("button", { name: "再显示 20 只" }));
+  expect(document.activeElement?.textContent).toBe("样本100");
+  spy.mockRestore();
+});
+
+test("Escape inside the opened parts closes them and goes back to their button", async () => {
+  open();
+  await table();
+  const button = screen.getByRole("button", { name: "分数构成：样本1" });
+  fireEvent.click(button);
+  const box = await screen.findByRole("region", { name: "样本1（600001.SH）的分数构成" });
+  fireEvent.keyDown(within(box).getByRole("heading"), { key: "Enter" });
+  expect(screen.getByRole("region", { name: /的分数构成/ })).toBeTruthy();
+  fireEvent.keyDown(within(box).getByRole("heading"), { key: "Escape" });
+  expect(screen.queryByRole("region", { name: /的分数构成/ })).toBeNull();
+  expect(document.activeElement).toBe(button);
+});
+
+test("the opened parts say what the flags are, and how the numbers are calculated without a programmer's word", async () => {
+  open({ parts: [{ learner: "ridge" as const, groupId: "flags", contribution: 0.02 }] });
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "分数构成：样本1" }));
+  const box = await screen.findByRole("region", { name: "样本1（600001.SH）的分数构成" });
+  await within(box).findByRole("table");
+  expect(box.textContent).toContain("岭回归：加分最多的是缺数标记，没有减分的组。");
+  expect(box.textContent).toContain("缺数标记只说明哪些输入当天没有数，这里看不出是哪几个。");
+  expect(within(box).getByText("这些数是怎么算的", { selector: "summary" })).toBeTruthy();
+  expect(box.textContent).not.toMatch(/SHAP|一无所知/);
+});
+
+test("the result's heading, its goal and the one missed condition are one line, under the fixed sentence", async () => {
+  open();
+  await table();
+  const heading = await screen.findByRole("heading", { name: /^登记检验的结论/ });
+  const line = heading.parentElement as HTMLElement;
+  expect(line.textContent).toContain("目标没有达到：2 项条件里有 1 项没有达到：最差一年（34%）。");
+  expect(line.textContent).toContain("扣除成本后每年比等权组合多 7.50");
+  expect(follows(screen.getByText(EFFECTIVE), heading)).toBe(true);
+});
+
+test("more than two missed conditions, or one nobody could judge, stay a list", async () => {
+  const conditions = (passed: Array<boolean | null>) => passed.map((one, at) => ({ id: `c${at}`, label: `条件${at}`, passed: one, measured: `${at}%` }));
+  for (const [given, inLine] of [[[false, false, true], true], [[false, false, false], false], [[false, null, true], false]] as const) {
+    open({ result: { ...(RESULT as object), conditions: conditions([...given]) } as ModelResult });
+    await table();
+    const heading = await screen.findByRole("heading", { name: /^登记检验的结论/ });
+    expect(screen.queryByText("条件0：没有达到（0%）") === null).toBe(inLine);
+    expect((heading.parentElement?.textContent ?? "").includes("条件0（0%）；条件1（1%）")).toBe(inLine);
+    cleanup();
+  }
+});
+
+test("the auditor's estimate stands in the line of the limits, and only where the register has one", async () => {
+  open({ later: { low: 5, high: 7 } });
+  expect(await screen.findByText("登记写明的限制（2 条）；审计估计以后每年多 5 至 7 个百分点", { selector: "summary" })).toBeTruthy();
+  cleanup();
+  open();
+  expect(await screen.findByText("登记写明的限制（2 条）", { selector: "summary" })).toBeTruthy();
+});
+
+test("a void evening says which list the next one takes for the one before, or that it starts from nothing", async () => {
+  open({ data: evening({ ...VOIDED, days: [], list: null }) });
+  expect(await screen.findByText("下一份从没有持仓开始。第一次的结果只留作查原因，不要使用。", { exact: false })).toBeTruthy();
+  cleanup();
+  // an evening that had no list has no first result either, and the start page says neither
+  open({ data: evening({ ...VOIDED, since: [later("void", "2027-01-12", [AGAIN], false)] }) });
+  await table();
+  expect(text()).not.toContain("不要使用");
+  cleanup();
+  open({ data: evening(VOIDED), path: "/" });
+  expect(await screen.findByText("2027-01-12 的名单已作废。", { exact: false })).toBeTruthy();
+  expect(text()).not.toContain("不要使用");
 });
