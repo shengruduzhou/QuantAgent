@@ -1060,6 +1060,18 @@ def test_every_stock_whose_page_was_not_read_is_named(world):
     assert reading.why == f"4 pages were not read, {sorted(names)}"
 
 
+@pytest.mark.parametrize("kind, when, gone", [("dividends", "ex_date", []), ("adjust_factors", "effective_date", ["600002.SH 2025-06-05"])])
+def test_only_a_distribution_may_change_its_day_before_it(kind, when, gone):
+    """A distribution that was read before its ex-day and has another one now, which lay ahead then too, is not a lost row of the page: it is not asked for twice. A step of the factors that moves is one."""
+    def page(day: str) -> pd.DataFrame:
+        return pd.DataFrame({"symbol": [CHAIN], when: [D(day)], "number": 0.5, **ORIGIN, "retrieved_at": "2025-06-03T01:00:00+00:00"})
+
+    asked = []
+    vendor = SimpleNamespace(pages=lambda _, symbols: asked.append(list(symbols)) or (page("2025-06-06"), {}))
+    reading, _ = program.whole_pages(vendor, kind, [CHAIN], page("2025-06-05"), when, SECOND, *NONE_GONE)
+    assert list(reading.gone) == gone and not reading.why and asked == [[CHAIN]] * (1 + len(gone))
+
+
 def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world, monkeypatch):
     def fails(self, symbols):
         raise program.DatacenterError("page 1: TRANSIENT timeout")
