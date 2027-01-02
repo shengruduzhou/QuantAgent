@@ -136,17 +136,17 @@ STEPS = {
 
 
 #: whom each step asks. One that refuses is not asked again by any step before 07:30 of the next morning
-SINA, EASTMONEY, TENCENT, TENCENT_MINUTES, SZSE, SSE, TICKFLOW = "finance.sina.com.cn", "datacenter-web.eastmoney.com", "qt.gtimg.cn", "web.ifzq.gtimg.cn", "www.szse.cn", "query.sse.com.cn", "TickFlow"
+SINA, EASTMONEY, TENCENT, TENCENT_MINUTES, SZSE, SSE, TICKFLOW = "finance.sina.com.cn", "datacenter-web.eastmoney.com", "qt.gtimg.cn", "web.ifzq.gtimg.cn", "www.szse.cn", "query.sse.com.cn", "api.tickflow.org"
 HOSTS = {"capture": (TENCENT,), "minutes": (TENCENT_MINUTES,), "register": (SZSE, SSE), "flows": (EASTMONEY,), "day": (EASTMONEY, SINA, "vip.stock.finance.sina.com.cn", TICKFLOW)}
-#: the fixed line of hybrid_later_tables.py, for each site that has refused, whatever the end
+#: the fixed line of hybrid_later_tables.py, for each site that has refused, whatever the end. It passes on what its flow tables and minute bars were told, so for the folder of the day nothing else counts
 REFUSED_BY = re.compile(r"^REFUSED BY ([^\s:]+): *\S")
 #: what the closing capture says of its questions: a plain refusal, and everything else that is no answer: too fast, a server that is not well, a connection that is cut or silent
 PLAIN = re.compile(r"ENTITLEMENT|HTTP (?:401|403|451)\b")
 NOT_NOW = re.compile(r"HTTP \d{3}\b|RATE_LIMITED|TRANSIENT|\bnot asked\b|no complete answer|Timeout|timed out|Connection")
 CUT = "the connection was cut, asked again in"   # a line of u0_pit_intervals.py for each question that it puts once more
-#: how the programs write that somebody has refused, and what tells in such a line who it was; otherwise it was the first one of the step
-REFUSAL = re.compile(r"HTTP (?:3\d\d|401|403|429|451|456|501|555)\b|\b(?:401|403|429|451|456|501|555) (?:Client|Server) Error|rate.?limit", re.I)
-WHO = re.compile(r"([\w-]+(?:\.[\w-]+)+) is not asked any more|(stock_info_sh)|(stock_info_sz)|(the source is not asked any more)")
+#: how the others write that somebody has refused, and what tells in such a line who it was; otherwise it was the first one of the step
+REFUSAL = re.compile(r"HTTP (?:3\d\d|401|403|429|451|456|501|555)\b|\b(?:401|403|429|451|456|501|555) (?:Client|Server) Error")
+WHO = re.compile(r"(stock_info_sh)|(stock_info_sz)")
 
 
 def pair(zh: str, en: str) -> dict[str, str]:
@@ -632,7 +632,7 @@ class Evening:
                 self.leave_alone(named[1].lower(), step, line)
             elif step == "capture":
                 continue
-            elif step in HOSTS and REFUSAL.search(line):
+            elif step != "day" and step in HOSTS and REFUSAL.search(line):
                 self.leave_alone(self.who(step, line), step, line)
         if step == "capture" and code:                                        # of one that has published, what failed first was answered afterwards
             if plain := [x for x in lines if PLAIN.search(x)]:
@@ -643,7 +643,7 @@ class Evening:
 
     def who(self, step: str, line: str) -> str:
         who = WHO.search(line)
-        return HOSTS[step][0] if who is None else who[1] or (SSE if who[2] else SZSE if who[3] else TICKFLOW)
+        return HOSTS[step][0] if who is None else SSE if who[1] else SZSE
 
     def leave_alone(self, host: str, step: str, line: str, much: pd.Timedelta | None = None) -> None:
         """After a refusal until 07:30 of the next morning; with ``much`` it was none, and the site is asked again after that time."""

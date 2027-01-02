@@ -95,7 +95,7 @@ def test_a_past_evening_does_not_take_the_status_of_a_later_one(world):
 
 def test_a_site_that_has_refused_is_left_alone_until_the_morning(world):
     """Over starts of the command; and then everything still goes on."""
-    world.plan(day=[{"lines": ["finance.sina.com.cn is not asked any more after HTTP 456"]}, {}], ask=[{"code": 3}, {}])
+    world.plan(day=[{"lines": ["REFUSED BY finance.sina.com.cn: 456", "finance.sina.com.cn is not asked any more after HTTP 456"]}, {}], ask=[{"code": 3}, {}])
     world.monkeypatch.setattr(tonight.Evening, "wait", until_refused := stop_at_a_refusal(tonight.Evening.wait))
     with pytest.raises(KeyboardInterrupt):
         world.run()
@@ -269,6 +269,13 @@ def test_how_often_the_exchange_may_be_asked_stands_in_two_places(world, most, a
     world.monkeypatch.setattr(tonight, "SZSE_A_RUN", a_run)
     world.plan(register=[{"lines": [*CUT, NO_LIST], "code": 3}])
     assert world.run() == 4 and world.steps.count("register") == runs
+
+
+@pytest.mark.parametrize("step, line", [("day", "rate limited to 1 question a second"), ("day", "the folder 2027-01-06 was made after HTTP 429 and is whole"), ("minutes", "600000.SH: the rate limit of 1 a second was kept"), ("flows", "rate-limit: 3 s")])
+def test_words_that_are_no_refusal(world, step, line):
+    """The folder of the day says who has refused in one fixed line, the others by a code; a pause between two questions is nothing of the kind."""
+    world.plan(**{step: [{"lines": [line]}]}, ask=[{"code": 3}, {}])
+    assert world.run() == 0 and not (world.work / "refused.json").exists() and world.at_hour("day") == ["01-07 22:35", "01-07 23:57"]
 
 
 @pytest.mark.parametrize("step, line, again", [("minutes", "600000.SH HTTP 451", []), ("flows", "margin 2027-01-06: stopped after 1 failures in a row, the last one: HTTP 451", []),
