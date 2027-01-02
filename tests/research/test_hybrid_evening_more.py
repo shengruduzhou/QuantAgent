@@ -4,11 +4,15 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute  # noqa: F401  pa.compute
+import pyarrow.parquet as pq
 import pytest
 
 pytest.importorskip("torch")
@@ -21,6 +25,7 @@ from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors import fields as F  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
+from quantagent.research import hybrid_sources  # noqa: E402
 from tests.data.test_panel_build import store  # noqa: E402, F401
 from tests.factors import test_company_items as companies  # noqa: E402
 from tests.factors import test_published_items as measures  # noqa: E402
@@ -269,10 +274,10 @@ def miniature(folder: Path, days: pd.DatetimeIndex, calendar: pd.DatetimeIndex) 
               "adjust_factors": pd.concat([dated.assign(effective_date=days), pd.DataFrame({"symbol": NAMES[1:], "x": 1.0, "effective_date": days[0], "available_at": days[0]})], ignore_index=True).assign(hfq_factor=1.0, available_at=lambda f: f["effective_date"].astype(str)), "measured_turnover": events.assign(amount=1.0),
               "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [long_ago] * 6 + [days[15]], "delisting_date": [days[14]] + [pd.NaT] * 6, "available_at": [long_ago] * 6 + [days[15]]}),
               "shares": dated.assign(effective_date=days), "industry": dated.assign(industry="SW2021:银行", start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
-              "reports": dated.assign(report_period=days), "readings": dated.assign(report_period=days), "rests": dated.assign(announcementId=days.astype(str), field="revenue"),
+              "reports": dated.assign(report_period=days, ann_date=days), "readings": dated.assign(report_period=days, ann_date=days), "rests": dated.assign(ann_date=days, announcementId=days.astype(str), field="revenue"),
               "margin": events, "block_trades": events.assign(rank_of_day=1.0), "unusual": pd.concat([events, events.assign(symbol="600004.SH")], ignore_index=True).assign(reason_code="1"), "institutions": events.assign(reason="1"),
               "holders": events.rename(columns={"trade_date": "notice_date"}).assign(first_trade=pd.NaT, last_trade=pd.NaT, holder="h", direction="增持", shares=1.0).pipe(_entered), "intraday": grid.assign(twap=1.0, available_at=grid["trade_date"] + pd.Timedelta(hours=21)),
-              "holder_counts": dated.assign(report_period=days)}
+              "holder_counts": dated.assign(report_period=days, ann_date=days)}
     assert set(frames) == set(tables.TABLES)
     _put(folder, {tables.TABLES[name].file: frame for name, frame in frames.items()} | {"calendar.parquet": pd.DataFrame({"trade_date": calendar, "is_open": True})})
     return hybrid_cut.cut(tables.Raw(folder, folder / "flows", folder / "calendar.parquet", {}), folder.parent, days[10], days[20])
@@ -298,6 +303,48 @@ def test_a_day_is_made_when_every_table_goes_on_to_it(complete):
     assert raw.behind(LAST) == {} and set(tables.hashes(raw, ("panel", "bars"), LAST)) == {f"later {name}, {path}" for name in ("panel", "bars") for path in raw.rest(name)}
     assert tables.hashes(raw, ("panel",), CUT) == {} and _asked(complete, day=CUT).later("panel", CUT) == []
     _asked(complete, lambda more: more["shares"].update(files=[]))                                               # a source that was asked and had nothing new
+
+
+#: tables that must go on with rows: of every session, or of an exchange that always has some; the ex-days are always one file. All others may have nothing new, and that is the normal evening of some
+NEVER_EMPTY = sorted({name for name, table in tables.TABLES.items() if table.sessions} | {*tables.ALWAYS, tables.EX_DAYS})
+MAY_BE_EMPTY = sorted({*tables.TABLES} - {*NEVER_EMPTY})
+
+
+def _nothing_new(tmp_path, names, how: str):
+    """No file at all, or one without a row, for some tables."""
+    def change(more):
+        for name in names:
+            files = []
+            if how == "no row":
+                path = tmp_path / f"{name}_without_rows.parquet"
+                pq.write_table(pq.read_table(more[name]["files"][0]["path"]).slice(0, 0), path)
+                files = [{"path": str(path), "sha256": hash_file(path)}]
+            more[name]["files"] = files
+    return change
+
+
+@pytest.mark.parametrize("how", ["no file", "no row"])
+@pytest.mark.parametrize("names", [*([name] for name in MAY_BE_EMPTY), MAY_BE_EMPTY], ids=lambda names: names[0] if len(names) == 1 else "all")
+def test_a_table_with_nothing_new_is_read_like_any_other(complete, tmp_path, names, how):
+    """Every bar here has an amount, so no turnover is measured elsewhere: a whole evening came to grief on that alone."""
+    assert {"measured_turnover", "shares", "industry", "master", "adjust_factors", "dividends", "reports", "readings", "rests", "holders", "holder_counts"} <= {*MAY_BE_EMPTY}
+    raw = _asked(complete, _nothing_new(tmp_path, names, how))
+    for name in names:
+        assert raw.later(name, LAST) == []
+        if name in (*hybrid_sources.FLOWS, "intraday", "shares", "dividends"):                      # what the program reads by ``known``
+            assert len(raw.known(name, LAST)) == len(raw.known(name, CUT))
+    assert len(raw.lacking(raw.sessions[raw.sessions <= LAST][-6:])[1]) == 6 and len(raw.membership) and len(raw.listed) and raw.ex_days(LAST) is not None and raw.behind(LAST) == {}
+    tables.hashes(raw, tuple(tables.TABLES), LAST)
+
+
+@pytest.mark.parametrize("how", ["no file", "no row"])
+@pytest.mark.parametrize("name", NEVER_EMPTY)
+def test_a_table_that_always_has_something_new_is_refused_without_it(complete, tmp_path, name, how):
+    if (name, how) == (tables.EX_DAYS, "no row"):                # no ex-day since the study: the panel has no step either
+        _asked(complete, _nothing_new(tmp_path, [name], how))
+        return
+    with pytest.raises(tables.Refused, match=f"{name}"):
+        _asked(complete, _nothing_new(tmp_path, [name], how))
 
 
 @pytest.mark.parametrize("name", [*tables.TABLES, tables.EX_DAYS])
@@ -387,6 +434,21 @@ def test_a_step_that_stands_in_both_tables_goes_on(complete, tmp_path):
     factors, twice = _with(tmp_path, "adjust_factors", rows, complete), _with(tmp_path, "dividends", lambda f: pd.concat([f, f.tail(1).assign(x=2.0)]), complete)
     raw = _asked(complete, lambda more: (panel(more), factors(more), twice(more)))
     assert tables.steps(raw, LAST)[["symbol", "trade_date", "step", "ca_basis"]].values.tolist() == [[NAMES[1], DAYS[86], 1.25, "corporate_action"]] and tables.steps(raw, DAYS[85]).empty
+
+
+@pytest.mark.parametrize("first", [1.25, 1.0])
+def test_before_its_first_row_in_the_table_of_factors_a_stock_has_the_factor_one(complete, tmp_path, first):
+    """A stock without a page at the vendor is not in the registered table; the first row that it gets is the step itself, and it must be that of the panel."""
+    raw, _ = complete
+    alone = tmp_path / "data"
+    shutil.copytree(raw.data, alone)
+    path = alone / tables.TABLES["adjust_factors"].file
+    old = pq.read_table(path)
+    pq.write_table(old.filter(pa.compute.not_equal(old["symbol"], NAMES[1])), path)
+    panel = _with(tmp_path, "panel", lambda f: _stepped(f, NAMES[1], DAYS[86], 1.25, "corporate_action"), complete)
+    factors = _with(tmp_path, "adjust_factors", lambda f: pd.concat([f, f.tail(1).assign(symbol=NAMES[1], effective_date=DAYS[86], available_at=str(DAYS[86].date()), hfq_factor=first)]), complete)
+    with nullcontext() if first == 1.25 else pytest.raises(tables.Incomplete, match=rf"adjust_factors: 1 steps are not those of the panel, \['{NAMES[1]}"):
+        _asked(complete, lambda more: (panel(more), factors(more)), data=alone)
 
 
 @pytest.mark.parametrize("at_the_seam", [DAYS[81], DAYS[84]])
@@ -588,6 +650,7 @@ def test_the_file_of_later_tables_has_one_form(more):
         tables.read_more(more)
 
 
+NUMBERS = {"symbol": "600001.SH", "total": [1e8, 2e8], "listed": [9e7, 90000000]}
 SIZE = {"symbol": "600001.SH", "ex_date": "2026-01-05", "vendor": 1.0123, "exchange": 1.0119}
 
 
@@ -595,13 +658,15 @@ def test_two_notes_may_stand_beside_a_table_and_need_not(complete):
     """Missing says nothing. An ex-day of tomorrow is not told today."""
     assert _asked(complete).still_different(LAST) == [] == _asked(complete).size_disputed(LAST)
     rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.5), (LAST, 2), (DAYS[85], 1.01))]
-    raw = _asked(complete, lambda more: (more["shares"].update({"still different": ["600002.SH", "000001.SZ"]}), more["adjust_factors"].update({"size disputed": rows})))
+    raw = _asked(complete, lambda more: (more["shares"].update({"still different": [{**NUMBERS, "symbol": "000001.SZ"}, {**NUMBERS, "symbol": "600002.SH"}]}), more["adjust_factors"].update({"size disputed": rows})))
     assert raw.still_different(LAST) == ["000001.SZ", "600002.SH"] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 2.0, 1.0119]]
+    assert raw.more["shares"].different[0] == ("000001.SZ", (1e8, 2e8), (9e7, 9e7))
     assert raw.still_different(CUT) == [] == raw.size_disputed(CUT)
 
 
 @pytest.mark.parametrize(("name", "key", "value"), [
-    *(("shares", "still different", x) for x in (None, "600001.SH", {"600001.SH": 1}, [1], ["600001"], ["600001.SH", "600001.SH"])),
+    *(("shares", "still different", x) for x in (None, "600001.SH", {"600001.SH": 1}, [1], ["600001.SH"], NUMBERS, [{**NUMBERS, "symbol": "600001"}], [NUMBERS, NUMBERS], [NUMBERS, {**NUMBERS, "symbol": "000001.SZ"}], [{**NUMBERS, "why": "x"}], [{"symbol": "600001.SH", "total": [1, 2]}],
+                                                     [{**NUMBERS, "total": [1e8]}], [{**NUMBERS, "total": 1e8}], [{**NUMBERS, "listed": [1e8, None]}], [{**NUMBERS, "listed": [1e8, 0]}], [{**NUMBERS, "listed": [True, 1e8]}], [{**NUMBERS, "listed": ["1", 1e8]}], [{**NUMBERS, "listed": [float("nan"), 1e8]}])),
     *(("adjust_factors", "size disputed", x) for x in (None, SIZE, [["600001.SH", "2026-01-05", 1.0, 1.1]], [{**SIZE, "why": "x"}], [{k: v for k, v in SIZE.items() if k != "vendor"}], [{**SIZE, "vendor": "1.0123"}], [{**SIZE, "vendor": True}], [{**SIZE, "exchange": 0}],
                                                       [{**SIZE, "exchange": float("nan")}], [{**SIZE, "ex_date": "20260105"}], [{**SIZE, "symbol": 600001}], [SIZE, {**SIZE, "vendor": 1.1}])),
     ("shares", "size disputed", []), ("adjust_factors", "still different", []), ("panel", "still different", []), ("shares", "still different ", [])])
@@ -641,3 +706,14 @@ def test_the_program_reads_the_file_for_a_later_day_only(complete, tmp_path, mon
     days.to_parquet(program.DAILY)
     with pytest.raises(tables.Refused, match="nobody names what goes on with: panel, bars"):
         program.raw_tables(LAST)
+
+
+def test_the_library_takes_the_factor_one_before_a_stocks_first_row():
+    """689009.SH across its first step: every price is what it would be with a row of 1 from 1900 on, which all other stocks have."""
+    bars = pd.DataFrame({"symbol": NAMES[1], "trade_date": DAYS[80:90], "open": 9.0, "high": 11.0, "low": 8.0, "close": np.arange(10.0, 20.0), "volume": 100.0, "amount": 1000.0})
+    first = pd.DataFrame({"symbol": [NAMES[1]], "effective_date": [DAYS[86]], "hfq_factor": [1.25]})
+    written = pd.concat([pd.DataFrame({"symbol": [NAMES[1]], "effective_date": [pd.Timestamp("1900-01-01")], "hfq_factor": [1.0]}), first])
+    adjust = program.cuts.gold.gold_bridge.apply_adjustment
+    out = adjust(bars, first, method="hfq")
+    pd.testing.assert_frame_equal(out, adjust(bars, written, method="hfq"))
+    assert out["adjust_factor"].tolist() == [1.0] * 6 + [1.25] * 4 and out["close"].iloc[5:7].tolist() == [15.0, 20.0]

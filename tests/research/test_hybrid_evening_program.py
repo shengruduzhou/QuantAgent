@@ -1043,6 +1043,7 @@ def test_two_runs_do_not_write_one_folder(evening_of):
 def test_the_formulas_come_from_the_file_that_the_study_pinned(tmp_path):
     keep_json(tmp_path / "first/sealed/found/2025.json", {"main": {"accepted": [{"text": "close"}]}})
     keep_json(tmp_path / "study/pins.json", {"files": {"sealed/found/2025.json": hash_file(tmp_path / "first/sealed/found/2025.json")}})
+    keep_json(tmp_path / "study/made_from.json", {"inputs": {"first round": hash_file(tmp_path / "study/pins.json")}})
     assert program.formulas(tmp_path / "study", 2025, tmp_path / "first") == ["close"]
     with pytest.raises(SystemExit, match="--first"):
         program.formulas(tmp_path / "study", 2025, None)
@@ -1100,6 +1101,17 @@ def _panel(s, more, change):
     more["panel"]["files"] = [{"path": str(path), "sha256": hash_file(path)}]
 
 
+def test_a_whole_run_when_every_table_that_may_has_nothing_new(after):
+    """The normal evening of some of them, here of all at once: no later file at all."""
+    s, more = after, json.loads(json.dumps(after.more))
+    for name in later.MAY_BE_EMPTY:
+        more[name]["files"] = []
+    s.prepare(s.day, more)
+    s.inputs()
+    said = program.read_json(s.evening / "manifest.json")
+    assert said["day"] == said["newest session of the later tables"] == s.day and "measured_turnover" in later.MAY_BE_EMPTY and not any(name.startswith("later measured_turnover") for name in said["inputs"])
+
+
 def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     """A source that is behind, missing sessions, ex-days of all four kinds and readings that are some days old: each has its place in the manifest, and from there in the answer."""
     s, more, days, names = after, json.loads(json.dumps(after.more)), after.days, later.NAMES
@@ -1111,7 +1123,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     more["ex_days"].update(hybrid_cut.ex_days(s.tmp / "ex.parquet", [(names[1], days[16], "stand-in", 1.25), (names[2], days[20], "unresolved"), (names[3], days[19], "known since")]))
     more["margin"].update({"fetched up to": hybrid_cut.at(days[19] + pd.Timedelta(hours=8)), "checked whole": hybrid_cut.at(days[18] + pd.Timedelta(hours=8))})
     more["unusual"]["missing sessions"] = [str(days[17].date())]
-    more["shares"]["still different"] = ["600002.SH"]
+    more["shares"]["still different"] = [{"symbol": "600002.SH", "total": [1e8, 1.1e8], "listed": [1e8, 1e8]}]
     more["adjust_factors"]["size disputed"] = [{"symbol": names[1], "ex_date": str(days[16].date()), "vendor": 1.25, "exchange": 1.24}]
     more["shares"]["fetched up to"] = hybrid_cut.at(days[15] + pd.Timedelta(hours=22))
     s.prepare(s.day, more)
@@ -1241,6 +1253,23 @@ def test_the_card_is_open_before_the_years_are_read_and_its_name_is_in_the_manif
     program.main(["keep", "--study", str(s.study), "--first", str(s.first), "--calibration", str(s.calibration), "--year", "2019", "--out", str(s.tmp / "kept"), "--device", "cuda"])
     said = program.read_json(s.tmp / "kept/manifest.json")
     assert told == ["asked", "opened", "fitted"] and (said["card"], said["device"]) == ("a card", "cuda")
+
+
+def test_a_card_that_is_full_while_it_computes_is_a_refusal_for_now(list_of, monkeypatch):
+    """Nothing is written before the card has done its part: no file, no line that it was scored; an hour later the list is made."""
+    s, say = list_of, list_of.tmp / "say.json"
+    command = lambda *more: program.main([*more, "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cpu"])  # noqa: E731
+    with monkeypatch.context() as patch:
+        patch.setattr(program.evening, "score", lambda *a: (_ for _ in ()).throw(program.torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 1.10 GiB.")))
+        with pytest.raises(SystemExit, match="in use by another program, nothing was kept") as ended:
+            command("list", "--say", str(say))
+        assert ended.value.code == 4 and program.read_json(say)["against"] == [program.cards.InUse("").pair]
+        with pytest.raises(SystemExit, match="in use by another program") as ended:
+            command("score", "--out", str(s.tmp / "scored"))
+        assert ended.value.code == 4 and not (s.tmp / "scored").exists()
+    assert [verdict for _, verdict in _tries(s) if verdict != "MAY BE SCORED"] == ["REFUSED"] * 2 and program.lists.Book(s.book).entries() == [] and not any((s.book / "lists").glob("2*"))
+    s.list()
+    assert [e["verdict"] for e in program.lists.Book(s.book).entries()] == ["LIST"]
 
 
 @pytest.mark.parametrize("what", ["no name", "shut for this process"])

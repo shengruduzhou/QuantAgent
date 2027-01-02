@@ -29,6 +29,14 @@ class NoCard(Incomplete):
         super().__init__(f"the card could not be opened: {what}")
 
 
+class InUse(Incomplete):
+    """The card is open and has too little memory left: another program holds it. What is computed on the card comes before anything is written."""
+
+    def __init__(self, what: str):
+        self.pair = {"zh": "显卡正被另一个程序占用，剩下的显存不够；这一次什么也没有留下，过一会儿可以再试。", "en": "The card is in use by another program and has too little memory left; nothing of this run was kept, and it may be tried again in a while."}
+        super().__init__(f"the card is in use by another program, nothing was kept: {what}")
+
+
 def blocks() -> int | None:
     """Free blocks of 4 MB in the zone Normal; None where the system does not say."""
     try:
@@ -77,8 +85,10 @@ def opened(device: str) -> None:
     room()
     try:
         torch.zeros(1, device=device)
+    except torch.cuda.OutOfMemoryError as why:
+        raise InUse(str(why).split("\n")[0]) from None
     except RuntimeError as why:
         raise NoCard(str(why).strip().split("\n")[0]) from None
 
 
-__all__ = ["NoCard", "available", "blocks", "named", "opened", "room"]
+__all__ = ["InUse", "NoCard", "available", "blocks", "named", "opened", "room"]

@@ -115,6 +115,10 @@ def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence
 
 # -- the folder and the ledger ---------------------------------------------------------------------------------
 
+#: what the files of an evening are called where somebody is told of them
+IN_WORDS = {"scores.parquet": ("分数", "the scores"), "contributions.parquet": ("分数构成", "the parts of the scores"), "list.parquet": ("名单", "the list"), "list.json": ("说明", "the record")}
+
+
 class Book:
     """``lists/2027-01-07/`` for each evening and the ledger beside it. A line of the ledger holds the sha256 of every file of its evening, and the hash of the line before."""
 
@@ -178,8 +182,9 @@ class Book:
     def void(self, day: pd.Timestamp, now: pd.Timestamp, what: str, git: str, was: Mapping[str, str], again: Mapping[str, str], about: Mapping) -> None:
         """The second computation gave other files: one line says so, the files of the first stay as they are, and the program ends. ``was`` and ``again``: sha256 by file of the two computations."""
         differ, line = sorted(name for name in {*was, *again} if was.get(name) != again.get(name)), self.of(day)
-        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(differ)}）。{day.date()} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
-                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(differ)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
+        zh, en = zip(*(IN_WORDS.get(name, (name, name)) for name in differ))
+        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(zh)}）。{day.date()} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
+                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
         said = {"again": dict(again), "which differ": differ, "why": pair, **about}
         if line:
             self.ledger.record_trial(FAMILY, f"{FAMILY}:{day.date()}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(said), {"signal": str(day.date())}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
