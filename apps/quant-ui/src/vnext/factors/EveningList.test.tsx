@@ -644,7 +644,7 @@ test("a kept stock has no number and no breakdown, says in its row why it is the
   expect(within(rows[3]).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["—", "保留的", "—", "电子", "小", "—", "—", "—", "—", ""]);
   expect(rows[4].textContent).toBe(KEPT_WORDS);
   expect(screen.queryByRole("button", { name: "分数构成：样本0" })).toBeNull();
-  expect(screen.getByText("4 只，其中 1 只是新进的；其中 1 只是保留的，排在最后：样本0（600000.SH）。")).toBeTruthy();
+  expect(screen.getByText("4 只，其中 1 只是新进的；名单里有 1 只是保留的，排在最后：样本0（600000.SH）。")).toBeTruthy();
 });
 
 test.each(["symbol", "industry", "size", "fresh", "ridge", "gru"])("in the order %s a kept stock stands last", async (order) => {

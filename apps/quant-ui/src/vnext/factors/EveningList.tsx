@@ -239,7 +239,7 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
       : list.before === null ? t("{0} 只，这是第一份名单", list.rows.length) : t("{0} 只，其中 {1} 只是新进的", list.rows.length, news),
     shown.length < found.length ? t("显示前 {0} 只", shown.length) : "",
     // they stand last, so nobody finds them otherwise
-    held.length ? t("其中 {0} 只是保留的，排在最后：{1}", held.length, held.map((row) => t("{0}（{1}）", row.name ?? row.symbol, row.symbol)).join(t("、"))) : "",
+    held.length ? t("名单里有 {0} 只是保留的，排在最后：{1}", held.length, held.map((row) => t("{0}（{1}）", row.name ?? row.symbol, row.symbol)).join(t("、"))) : "",
   ].filter(Boolean).join(t("；"));
   /** From the button at the foot of the box, back to the row it was opened from. */
   const close = (symbol: string): void => { setOpen(null); document.getElementById(openId(symbol))?.focus(); };
