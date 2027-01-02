@@ -39,7 +39,8 @@ def test_every_test_file_can_be_collected_without_torch():
     assert run.returncode == 0, "pytest's importorskip for torch must stand before the import:\n" + run.stdout[-4000:]
 
 
-@pytest.mark.parametrize(("first", "code"), [("import torch", 2), ("import pytest\npytest.importorskip('torch')\nimport torch", 5)])
+@pytest.mark.parametrize(("first", "code"), [("import torch", 2),
+                                             ("import pytest\npytest.importorskip({!r})\nimport torch".format("torch"), 5)])
 def test_the_check_sees_a_file_that_does_not_say_it(tmp_path, first, code):
     (tmp_path / "test_x.py").write_text(f"{first}\n\n\ndef test_it():\n    assert torch\n", encoding="utf-8")
     assert collected(str(tmp_path)).returncode == code
