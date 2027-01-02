@@ -296,10 +296,11 @@ class EveningListAdapter:
 
     @staticmethod
     def _expire(entries: list[dict[str, Any]], days: list[date], now: datetime) -> None:
-        """A list whose second computation did not come by 22:00 of the next signal day counts as void."""
+        """An evening, with a list or with the word that there is none, whose second computation did not come by 22:00 of the next signal
+        day counts as void, as the program makes it."""
         for entry in entries:
             after = next((one for one in days if one > date.fromisoformat(entry["day"])), None)
-            entry["expired"] = bool(entry["verdict"] == MADE and not entry["confirmed"] and not entry["void"]
+            entry["expired"] = bool(entry["verdict"] in (MADE, KEPT) and not entry["confirmed"] and not entry["void"]
                                     and after and now >= datetime.combine(after, SECOND_BY, CHINA))
 
     def _since(self, entries: list[dict[str, Any]], listed: list[str], said: dict[str, Any], status: dict[str, Any], recorded: set[str],
@@ -347,7 +348,7 @@ class EveningListAdapter:
         void = {entry["day"]: entry["void"] for entry in entries if entry["void"] or entry["expired"]}
         answer["days"], answer["void"] = sorted(listed, reverse=True), sorted(void, reverse=True)
         # a list that is waiting for its second computation may be asked for: the answer is the one before it, as the notice says
-        if day is not None and day not in {entry["day"] for entry in entries if entry["verdict"] == MADE or entry["void"]}:
+        if day is not None and day not in {entry["day"] for entry in entries if entry["verdict"] == MADE or entry["void"] or entry["expired"]}:
             raise KeyError(day)
         newest = entries[-1] if entries else None
         if newest:

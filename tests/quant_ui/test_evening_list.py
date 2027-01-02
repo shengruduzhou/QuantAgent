@@ -558,6 +558,22 @@ def test_from_ten_in_the_evening_of_the_next_signal_day_a_list_computed_once_cou
     assert view(home, "2027-01-19T22:00", day="2027-01-12")["voided"] == {"day": "2027-01-12", "why": None, "hadList": True}
 
 
+def test_an_evening_without_a_list_that_was_computed_once_runs_out_too(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05", confirmed=False)
+    assert ([one["what"] for one in view(home, "2027-01-19T21:59")["since"]], view(home, "2027-01-19T21:59")["void"]) == (["kept"], [])
+    after = view(home, "2027-01-19T22:00")
+    assert (after["void"], after["newest"]["verdict"], after["list"]["day"]) == (["2027-01-12"], "void", "2027-01-05")
+    assert after["since"][-1] == {"day": "2027-01-12", "what": "void", "why": [], "hadList": False}
+    assert view(home, "2027-01-19T22:00", day="2027-01-12")["voided"] == {"day": "2027-01-12", "why": None, "hadList": False}
+
+
+def test_an_evening_without_a_list_that_was_computed_twice_stays(home: ApiSettings) -> None:
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", verdict="NO LIST WITHIN THE LIMITS", before="2027-01-05")
+    assert view(home, "2027-01-26T22:00")["void"] == []
+
+
 def test_the_program_of_the_evenings_writes_these_lines() -> None:
     lists = pytest.importorskip("quantagent.research.hybrid_evening_list")
     from services.quant_api.adapters import evening_list as page
