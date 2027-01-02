@@ -889,6 +889,7 @@ def test_ten_lost_rows_together_pass_and_no_more_whichever_evening_lost_them(sec
     lose = [(TWENTY[3 * n:3 * n + 3], old[day]) for n, day in enumerate(AFTER)]
     one = _evenings(second, *((day, _lost(name, *lose[:n + 1])) for n, day in enumerate(AFTER[:3])))[name]
     assert one["complete"] and len(one["gone"]) == 9 and sorted(x["since"][:10] for x in one["rows gone"]) == [day for day in AFTER[:3] for _ in range(3)]
+    assert all(x["passed"] == x["since"][:10] for x in one["rows gone"])                # by the evening that lost it, and that stays
     two = _evenings(second, (AFTER[3], _lost(name, *lose[:3], (TWENTY[9:11], old[AFTER[3]]))))[name]
     assert not two["complete"] and "11 rows of the last 70 days are gone together, more than 10" in two["why not"] and f"600010.SH {old[AFTER[3]]}" in two["why not"]
     assert len(two["gone"]) == 11
@@ -944,6 +945,7 @@ def test_the_first_evening_of_all_is_held_against_what_was_collected_before(scri
     for name in ("block_trades", "holders"):
         assert not tables[name]["complete"] and "4 rows that were stored before are gone" in tables[name]["why not"] and tables[name]["gone"][0].startswith("600900.SH 2024-09-02")
     assert tables["unusual"]["settled"] and tables["unusual"]["gone"] == []             # of the evening's own day nothing counts yet
+    assert [x["row"][:20] for x in tables["unusual"]["rows gone"]] == [f"600900.SH {LAST}"]      # nor does a day that was not asked for, or one from before the seventy
 
 
 def test_two_collected_answers_of_the_same_days_count_a_row_once(script, tonight, tmp_path):
@@ -965,11 +967,25 @@ def test_a_reading_of_which_no_status_was_written_is_not_forgotten(second, tmp_p
     assert one["complete"] and [x[:20] for x in one["gone"]] == ["600900.SH 2024-09-02"] and one["rows gone"][0]["since"] == f"{AFTER[1]}T22:00:00+08:00"
 
 
+def test_what_a_later_evening_lost_is_no_loss_of_an_earlier_one(second, tonight):
+    second(_lost("unusual", (TWENTY[:4], "2024-09-02")))
+    code, said, vendor = tonight(_all_rows(), f"{NEXT} 23:30:00", LAST)
+    assert code == 0 and not vendor.asked and said["tables"]["unusual"]["rows gone"] == []
+
+
 def test_a_table_over_the_limit_stays_so_on_an_evening_without_an_answer(second, tonight):
     lose = _lost("unusual", (TWENTY[:4], "2024-09-02"))
     _evenings(second, (AFTER[0], lose))
     one = tonight(_all_rows(AFTER[1]), f"{AFTER[1]} 22:00:00", AFTER[1], serve=lambda answer, asked: {"message": "busy", "result": None})[1]["tables"]["unusual"]
     assert "4 rows that were stored before are gone" in one["why not"] and len(one["rows gone"]) == 4
+
+
+def test_a_lost_row_is_dropped_after_seventy_days(check, tonight):
+    """Of margin no evening reads the session again: the first of the seventy days leaves with the next evening."""
+    assert len(check(_less(MANY[:1], SINCE))[1]["rows gone"]) == 1
+    assert len(_evening(tonight, _all_rows(NEXT), NEXT)[1]["tables"]["margin"]["rows gone"]) == 1
+    one = _evening(tonight, _all_rows("2024-10-15"), "2024-10-15")[1]["tables"]["margin"]
+    assert one["rows gone"] == [] and min(path.split("_")[2] for path in one["last read"]) == "2024-08-06"
 
 
 def test_what_a_check_lost_counts_with_what_the_evenings_lost(check, tonight, record):
@@ -986,6 +1002,17 @@ def test_what_a_check_lost_counts_with_what_the_evenings_lost(check, tonight, re
     assert [("passed" in x) for x in said["rows gone"] if x["row"].endswith(LAST)] == [False, False]
     record(_entry(said["rows gone"][0], "margin", **{"from": NEXT}))
     assert check(lambda row: gone(row) and _less(MANY[:2], LAST)(row), at=f"{NEXT} 23:40:00")[0] == 0
+
+
+def test_what_a_check_lost_is_no_loss_of_the_evening_that_reads_the_session_again(check, tonight):
+    """Four rows of Friday: the check after Friday's evening is the newer of the two that read that session, and has passed them on."""
+    rows = {**_all_rows(NEXT), "margin": [row for day in _before_all(NEXT) for row in _evening_rows("margin", day, MANY, RZYE=1.0)]}
+    assert _evening(tonight, rows, NEXT)[1]["tables"]["margin"]["settled"]
+    gone = _less([*MANY[:2], *MANY[160:162]], LAST)
+    assert check(gone, at="2024-10-15 11:00:00")[0] == 0
+    after = {**_all_rows("2024-10-15"), "margin": [row for row in rows["margin"] if gone(row)] + _evening_rows("margin", NEXT, MANY)}
+    _, said, vendor = tonight(after, "2024-10-15 22:00:00", "2024-10-15")
+    assert f"(DATE='{LAST}')" in _asked(vendor, "margin") and "since the last whole evening" not in said["tables"]["margin"].get("why not", "") and len(said["tables"]["margin"]["gone"]) == 4
 
 
 def test_the_corrections_file_is_the_one_that_every_branch_has():
