@@ -11,12 +11,12 @@ export interface WorkbenchMetric {
 }
 
 /** Every page's head. */
-export function WorkbenchHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }): JSX.Element {
+export function WorkbenchHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }): JSX.Element {
   return (
     <header className="iw-header">
       <div>
         <h1>{title}</h1>
-        <p>{description}</p>
+        {description ? <p>{description}</p> : null}
       </div>
       {actions ? <div className="iw-header-actions">{actions}</div> : null}
     </header>

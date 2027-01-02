@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useOpened } from "./bring";
 import { reveal } from "./reveal";
 
@@ -16,6 +16,8 @@ export interface Column<Row> {
   minor?: boolean;
   /** A count or a size, not a result: stays as it is when the result is withdrawn. */
   fact?: boolean;
+  /** Stands before the name, which still names the row: a place in a ranking. */
+  ahead?: boolean;
 }
 
 interface Fit {
@@ -40,7 +42,7 @@ function fitOf(box: HTMLElement, last: Fit): Fit {
 }
 
 /** The one table. It asks how wide it is itself, so a side column, a split screen and a phone all get a form that fits. */
-export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, onSelect, opens, withdrawn, height, cards = true }: {
+export function DataTable<Row>({ label, rows, rowKey, columns, note, below, card, selected, onSelect, opens, withdrawn, height, cards = true }: {
   label: string;
   rows: readonly Row[];
   rowKey: (row: Row, index: number) => string;
@@ -48,14 +50,18 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   columns: Array<Column<Row>>;
   /** A second line under the name. */
   note?: (row: Row) => ReactNode;
+  /** What is opened under one row, over the whole width; nothing for the others. */
+  below?: (row: Row) => ReactNode;
+  /** A card of its own in place of the name and the labelled values, on a narrow pane. */
+  card?: (row: Row) => ReactNode;
   selected?: string;
   /** Makes rows choosable: by the name for the keyboard, anywhere in the row for the mouse. */
   onSelect?: (key: string) => void;
   /** The id of the block that shows the chosen row. A press leads there when it is out of sight. */
   opens?: string;
   withdrawn?: (row: Row) => boolean;
-  /** A long list scrolls in its own box: a short one, or one that fills the page. */
-  height?: "list" | "page";
+  /** A long list scrolls in its own box: a short one, or one that fills the page. "free": no box; the head stays at the top of the page. */
+  height?: "list" | "page" | "free";
   /** Off for a few short columns, and for figures compared in both directions: they stay a table on a phone. */
   cards?: boolean;
 }): JSX.Element {
@@ -106,37 +112,42 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
 
   return (
     // Focusable only while it scrolls: the keyboard needs it then, and it would be one more stop otherwise.
-    <div ref={box} className="data-table" data-height={height} data-more={fit.more || undefined} onScroll={measure} {...(fit.scrolls ? { tabIndex: 0, role: "group", "aria-label": label } : {})}>
+    <div ref={box} className="data-table" data-height={height} data-more={fit.more || undefined} data-wide={(height === "free" && fit.scrolls) || undefined} onScroll={measure} {...(fit.scrolls ? { tabIndex: 0, role: "group", "aria-label": label } : {})}>
       {stacked ? (
         <ul aria-label={label}>
           {rows.map((row, index) => {
             const key = rowKey(row, index);
             return (
               <li key={key} {...state(row, key)}>
-                <div>{nameOf(row, key)}</div>
+                {card ? card(row) : (<><div>{nameOf(row, key)}</div>
                 <dl>
                   {shown.map((column, at) => {
                     const value = column.cell(row);
                     return value === "" || value === null || value === undefined ? null
                       : <div key={at}><dt>{column.header}</dt><dd className={column.numeric && compared ? "num" : undefined} data-fact={column.fact}>{value}</dd></div>;
                   })}
-                </dl>
+                </dl></>)}
+                {below?.(row)}
               </li>
             );
           })}
         </ul>
       ) : (
         <table aria-label={label}>
-          <thead><tr>{[name, ...shown].map((column, index) => <th scope="col" key={index} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
+          <thead><tr>{[...shown.filter(({ ahead }) => ahead), name, ...shown.filter(({ ahead }) => !ahead)].map((column, index) => <th scope="col" key={index} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
           <tbody>
             {rows.map((row, index) => {
               const key = rowKey(row, index);
-              return (
-                <tr key={key} {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
+              const opened = below?.(row);
+              const cell = (column: Column<Row>, at: number): JSX.Element => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>;
+              return (<Fragment key={key}>
+                <tr {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
+                  {shown.filter(({ ahead }) => ahead).map(cell)}
                   <th scope="row" className={name.short ? "short" : undefined}>{nameOf(row, key)}</th>
-                  {shown.map((column, at) => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>)}
+                  {shown.filter(({ ahead }) => !ahead).map(cell)}
                 </tr>
-              );
+                {opened ? <tr><td colSpan={shown.length + 1}>{opened}</td></tr> : null}
+              </Fragment>);
             })}
           </tbody>
         </table>

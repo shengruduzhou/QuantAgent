@@ -33,7 +33,7 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     for draft in drafts:  # a file that is registered cannot stay among the questions in preparation
         assert re.search(r"^状态：\*\*草案，未登记", (ROOT / draft).read_text(encoding="utf-8"), re.MULTILINE), draft
     for row in real["questions"]:
-        assert set(row) - {"excess", "comparison", "source", "expected", "limits", "name", "title"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert set(row) - {"excess", "comparison", "later", "source", "expected", "limits", "name", "title"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
@@ -42,6 +42,13 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
             assert date.fromisoformat(row["expected"]) and row["status"] in {"registered", "running", "effective"}, row["id"]
         assert row.get("limits") != [] and not any(limit.endswith("。") for limit in row.get("limits", [])), row["id"]  # the first one also ends a sentence of the start page
         assert "excess" not in row or row.get("name"), row["id"]  # a figure says whose it is
+        if "later" in row:  # an estimate stands only beside the excess it shrinks, and the weightiest limit says the same two numbers
+            low, high = row["later"]["low"], row["later"]["high"]
+            assert "excess" in row and set(row["later"]) == {"low", "high"} and low < high, row["id"]
+            limit = row["limits"][0]
+            english = json.loads((ROOT / "services/quant_api/english.json").read_text(encoding="utf-8"))[limit]
+            for text, joined in ((limit, "到"), (english, "to")):  # whole numbers: "5 到 7.5" does not say "5 到 7"
+                assert re.search(rf"(?<![\d.,\-−]){re.escape(str(low))} {joined} {re.escape(str(high))}(?!\d|[.,]\d)", text), (row["id"], text)
         if "excess" in row:  # the chart shows the numbers that the sentence states
             low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
             said = row["result"].replace("−", "-")
@@ -79,7 +86,7 @@ def test_an_answer_names_what_it_costs(real) -> None:
         assert len(chances) == 6 and all(text in sealed for text in (*chances, "草案", "扣除成本后"))
         assert "约 2029-07）各看一次" in roadmap and "最后一次查看约在 2029 年 7 月，在那之前每日流程和这些模型都不能改，13 项检验也要等到那时" in sealed
     if scheduled := effects.get(("evening-capture-schedule", "同意")):
-        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-01-04", "Claude"))
+        assert all(text in scheduled for text in ("不会自动做", "推送", "北京时间 09:15 之前", "2027-02-01", "Claude"))
     if corrected := effects.get(("second-source-repair", "同意")):
         assert "完整性检查" in corrected and "255 根日线没有这样的对照" in corrected
         assert "揭盲至少还缺分红数据和评估程序；揭盲之前还要再重算一遍全部分数，重新回放第四个候选策略" in corrected  # ROADMAP P0-4

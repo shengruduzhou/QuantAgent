@@ -11,6 +11,8 @@
 | Web API | `python -m services.quant_api` | FastAPI，同时托管 `apps/quant-ui/dist`（React VNext） |
 | JobRunner | `services/quant_api/services/jobs.py` `COMMANDS` | 网页能启动的 7 个命令（4 个 CLI + 3 个脚本），统一经 `scripts/job_supervisor.py`；其余命令只从命令行运行 |
 | 定时任务 | 用户 crontab（8 条） | 见 OPERATIONS.md §定时任务；systemd 单元已删除 |
+| 混合模型的一晚 | `scripts/hybrid_tonight.py`（人工起，每个交易日） | 收齐当天数据 → `hybrid_later_tables.py`、`u0_flow_tables.py` 建表 → `hybrid_evening.py` 在名单日打分、出名单、重算核对；只供查看（LIST_C37），不经过委托路径 |
+| 财报组合的前向纸面账 | `scripts/fund_forward.py`（人工起，每月末） | 名单与账本（FUND_F33）；估值 `scripts/fund_forward_value.py` 在所有者同意以前拒绝运行（第 36、60 个月除外） |
 | CI | `.github/workflows/*.yml` | 全量 pytest（按 `requirements/ci-constraints.txt` 精确安装）+ 依赖审计 + 5 个 smoke 脚本；每周 `Dependency Drift` 用范围内最新版本跑全量 |
 | 规范评估器 | `scripts/baseline_protocol.py` variant C | 唯一可信收益数字入口 |
 
