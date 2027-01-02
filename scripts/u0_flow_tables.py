@@ -27,7 +27,9 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py evening --allow-network --day 2027-01-04 --out runtime/data/u0/flows/evenings
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py margin --allow-network --day 2027-01-04 --out runtime/data/u0/flows/evenings
 
-Evening and margin ask every 3 seconds and stop at the second failure in a row, and measure margin by runtime/data/u0/flows/_raw_present.
+Evening and margin ask every 3 seconds, and measure margin by runtime/data/u0/flows/_raw_present. Whatever the command: a page is waited for
+75 seconds, and one without an answer is asked for again by itself after 5, 20 and 60. The fourth failure of one page, the sixth of the
+run or a refusal ends the run. An evening asks for no page that could end after the 24th minute.
 
 Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
 written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
@@ -85,10 +87,18 @@ NOT_FINAL = "not_final"                          # under the folder of fetch: an
 NAMED = 20                                       # rows that a reason names; the status and check files hold all
 #: sessions drawn at random whose rows are compared with the exchange's own
 COMPARED, COMPARED_SEED = 20, 33
-#: A host that refuses is left alone: so many windows in a row may fail before the run ends.
+#: A host that refuses is left alone: so many questions in a row may be answered with something else than a whole table before the run ends.
 MAX_FAILURES = 3
-REFUSED = re.compile(r"HTTP (3\d\d|401|403|429|501|555)\b")      # answers that mean: go away, or: ask elsewhere
-PACE, AFTER_A_FAILURE = 1.0, 5.0                 # seconds between two requests to the vendor, and before the same question again
+REFUSED = re.compile(r"HTTP (3\d\d|401|403|429|451|456|501|555)\b|a page of words|the answer is a ")      # answers that mean: go away, or: ask elsewhere
+MOVED = re.compile(r"vendor declared|duplicate records")      # the table got or lost rows while its pages were read
+PACE = 1.0                                       # seconds between two requests to the vendor
+#: seconds that an answer is waited for. Measured on 2027-01-02, one page every 3 seconds: most came after 0.3 to 4 seconds, but at any depth some
+#: after 8, 14, 24 and 25, and about one in thirteen after more than 30
+PATIENCE = 75.0
+AGAIN_AFTER = (5.0, 20.0, 60.0)                  # seconds before a page without an answer is asked for again: the fourth failure of one page ends the run
+TOGETHER = 6                                     # so does this number of pages without an answer altogether
+LONGEST = 24 * 60.0                              # seconds after which the last answer of an evening's reading has to be there: slow answers alone could take an hour and a half
+VENDOR = "datacenter-web.eastmoney.com"
 PACE_OF_A_DAY, FAILURES_OF_A_DAY = 3.0, 2        # the same for evening and margin, when nothing else is said
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
 #: one process at a time asks the vendor, whatever folder it writes to and from whichever checkout it runs
@@ -177,34 +187,67 @@ def fetch_shanghai(client: HttpClient, days: list[pd.Timestamp], raw: Path) -> i
 
 
 class Stopped(DatacenterError):
-    """The vendor refused, or nothing came three times in a row."""
+    """The vendor refused or did not answer: nothing more is asked in this run."""
 
 
 class Vendor:
-    """Asks a question again when the connection failed; stops at a refusal and at the last of ``most`` failures in a row."""
+    """Asks a page again by itself when no answer came, and keeps those before it. Stops at a refusal, at the fourth failure of one page, at
+    TOGETHER pages without an answer, and at ``most`` questions in a row that were answered with something else than a whole table.
 
-    def __init__(self, pace: float = PACE, most: int = MAX_FAILURES) -> None:
-        http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = pace
-        self.most = most
-        self.client = HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+    ``longest``: seconds after which the last answer has to be there."""
+
+    def __init__(self, pace: float = PACE, most: int = MAX_FAILURES, longest: float | None = None) -> None:
+        http.HOST_MIN_INTERVAL[VENDOR] = pace
+        self.most, self.longest = most, longest
+        self.client = HttpClient(timeout=PATIENCE, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
         self.failures = self.requests = 0
+        self.silent = 0                              # requests without an answer
+        self.begun = time.monotonic()
 
-    def get_json(self, *what, **how):
-        self.requests += 1
-        return self.client.get_json(*what, **how)
+    def _in_time(self, wait: float = 0.0) -> None:
+        if self.longest is not None and time.monotonic() - self.begun + wait + PATIENCE > self.longest:
+            raise Stopped(f"stopped: this reading has taken {(time.monotonic() - self.begun) / 60:.0f} minutes, and another page could end after the {self.longest / 60:.0f} that it may take")
+
+    def get_json(self, url: str, params: dict, **how):
+        for wait in (*AGAIN_AFTER, None):
+            self._in_time()
+            self.requests += 1
+            answer = self.client.get_json(url, params=params, **how)
+            half = (answer.error or "").startswith("json decode") and (answer.text or "").lstrip()[:1] in ("", "{")      # cut off, or nothing at all
+            if (answer.error or "").startswith("json decode") and not half:
+                answer.error = f"a page of words instead of data: {answer.error}"
+            if answer.ok or REFUSED.search(answer.error or "") or not (half or answer.retry_class == RETRY_TRANSIENT):
+                return answer
+            self.silent += 1
+            what = f"{params['reportName']} {params['filter']} page {params['pageNumber']}: did not answer: {answer.retry_class} {answer.error}"
+            if wait is None:
+                raise Stopped(f"stopped after {len(AGAIN_AFTER) + 1} failures in a row, the last one: {what}")
+            if self.silent >= TOGETHER:
+                raise Stopped(f"stopped after {self.silent} failures altogether, the last one: {what}")
+            print(f"{what}; this page is asked for again in {wait:.0f} seconds", flush=True)
+            self._in_time(wait)
+            time.sleep(wait)
 
     def ask(self, name: str, window: tuple[str, str], **how) -> list[dict]:
+        moved = False
         while True:
             try:
                 rows = fetch(self, TABLES[name], *window, **how)
-            except DatacenterError as exc:
-                self.failures += 1
+            except Stopped as exc:
                 print(f"{name} {window[0]}: {exc}", flush=True)
-                if REFUSED.search(str(exc)) or self.failures >= self.most:
+                raise
+            except DatacenterError as exc:
+                print(f"{name} {window[0]}: {exc}", flush=True)
+                if refused := REFUSED.search(str(exc)):
+                    print(f"REFUSED BY {VENDOR}: {refused[1] or 'words-instead-of-data'}", flush=True)       # one word: the commands that run this one read the line
+                    raise Stopped(f"stopped after {self.failures + 1} failures in a row, the last one: refused: {exc}") from exc
+                if MOVED.search(str(exc)) and not moved:
+                    moved = True
+                    continue
+                self.failures += 1
+                if self.failures >= self.most:
                     raise Stopped(f"stopped after {self.failures} failures in a row, the last one: {exc}") from exc
-                if RETRY_TRANSIENT not in str(exc):          # an answer, but not a whole one: another run may ask again
-                    raise
-                time.sleep(AFTER_A_FAILURE)
+                raise                                    # an answer, but not a whole one: another run may ask again
             else:
                 self.failures = 0
                 return rows
@@ -591,7 +634,7 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     said = {name: known.table(name, failed[name], now) for name in TABLES}
     complete = all(one["settled"] for one in said.values())
     write_down(folder / f"{last}_status_{stamp}.json", {"day": last, "complete": complete, "retrieved_at": now.isoformat(), "requests": vendor.requests,
-                                                        "seconds": round(time.monotonic() - begun, 1), "tables": said})
+                                                        "without an answer": vendor.silent, "seconds": round(time.monotonic() - begun, 1), "tables": said})
     for name, one in said.items():
         missing = {d: what["why"] for d, what in one["sessions"].items() if not what["published"]}
         then = "settled" if one["settled"] else f"ask again from {one['ask again from']}" if one["ask again from"] else f"not settled, and the evening ends at {known.over:%Y-%m-%d %H:%M}"
@@ -664,7 +707,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
                      *ledger.too_many(recorded, of_an_evening=False)])
     write_down(folder / f"{last}_whole_{stamp}.json", {
         "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
-        "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
+        "without an answer": vendor.silent, "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
     print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
           f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, "
           f"{time.monotonic() - begun:.0f} seconds {why}{f'; ask again from {again_from}' if again_from else ''}")
@@ -746,7 +789,7 @@ def main() -> int:
     parser.add_argument("--day", help="evening, margin: the session")
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--pace", type=float, help=f"seconds between two requests to the vendor, at least {PACE:.0f}; default: {PACE:.0f}, of evening and margin {PACE_OF_A_DAY:.0f}")
-    parser.add_argument("--failures", type=int, choices=range(1, MAX_FAILURES + 1), help=f"failures in a row that end the run; default: {MAX_FAILURES}, of evening and margin {FAILURES_OF_A_DAY}")
+    parser.add_argument("--failures", type=int, choices=range(1, MAX_FAILURES + 1), help=f"questions in a row without a whole table that end the run; default: {MAX_FAILURES}, of evening and margin {FAILURES_OF_A_DAY}")
     parser.add_argument("--raw", type=Path, help=f"folder of the answers; default: {RAW.relative_to(REPO)}, never for days of a quarantined window; "
                         f"evening and margin measure by what it holds and do not write to it, default: {PRESENT}")
     parser.add_argument("--calendar", type=Path, default=CALENDAR)
@@ -828,7 +871,7 @@ def main() -> int:
             print("another run is asking the vendor")
             return 73
         written_down(target)
-        vendor = Vendor(args.pace, args.failures)
+        vendor = Vendor(args.pace, args.failures, LONGEST if args.what == "evening" else None)
         if args.what == "evening":
             return evening(names, sessions, day, args.out, args.raw, vendor)
         if args.what == "margin":

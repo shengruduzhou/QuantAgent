@@ -182,7 +182,8 @@ def script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("u0_flow_tables", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "AFTER_A_FAILURE", 0)
+    module.as_written = module.AGAIN_AFTER
+    monkeypatch.setattr(module, "AGAIN_AFTER", (0, 0, 0))
     monkeypatch.setattr(module, "HOST_LOCK", tmp_path / "host.lock")
     days = SESSIONS.append(pd.DatetimeIndex(["2025-12-31", "2026-02-27"]))
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
@@ -456,8 +457,8 @@ def test_a_check_inside_a_quarantined_window_takes_its_prices_from_the_named_tab
         script.run("check", *period, "--panel", str(panel), "--panel", str(panel))
 
 
-@pytest.mark.parametrize(("error", "asked"), [("HTTP 302", 1), ("HTTP 401", 1), ("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 501", 1), ("HTTP 555", 1), ("HTTP 500", 3), ("ConnectTimeout", 3)])
-def test_a_refusal_ends_the_run_at_once_and_other_failures_after_three(script, error, asked):
+@pytest.mark.parametrize(("error", "asked"), [("HTTP 302", 1), ("HTTP 401", 1), ("HTTP 403", 1), ("HTTP 429", 1), ("HTTP 501", 1), ("HTTP 555", 1), ("HTTP 500", 4), ("ConnectTimeout", 4)])
+def test_a_refusal_ends_the_run_at_once_and_no_answer_at_the_fourth(script, error, asked):
     class Refusing(Vendor):
         def get_json(self, url, params=None):
             self.asked.append(params)
@@ -1620,20 +1621,159 @@ def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
     assert not any(one["complete"] or one["settled"] for one in said["tables"].values())
 
 
-def test_a_lost_connection_is_asked_again_and_a_wrong_answer_is_not(script, tmp_path):
-    class Shaky(Vendor):
-        def get_json(self, url, params=None):
+def _silent(error="ReadTimeout: Read timed out. (read timeout=75)", klass="TRANSIENT", text=None):
+    return lambda url: FetchOutcome(ok=False, endpoint=url, retry_class=klass, error=error, text=text)
+
+
+class Flaky(Vendor):
+    """Answers as the vendor does, but for the requests that ``plan`` names by their number."""
+
+    def __init__(self, rows, plan, **changes):
+        super().__init__(rows)
+        self.plan, self.changes = plan, changes
+
+    def get_json(self, url, params=None):
+        if (answer := self.plan.get(len(self.asked) + 1)) is not None:
             self.asked.append(params)
-            if len(self.asked) in (1, 2, 4):
-                return FetchOutcome(ok=False, endpoint=url, retry_class="TRANSIENT", error="ReadTimeout")
-            self.asked, held = [], self.asked
-            try:
-                return super().get_json(url, params)
-            finally:
-                self.asked = held
-    vendor = Shaky([_notice("2024-09-10"), _notice("2024-10-09")])
-    assert script.run("fetch", "--allow-network", "--table", "holders", "--start", "2024-09-01", "--end", "2024-10-31", vendor=vendor) == 0
-    assert len(vendor.asked) == 5 and len(list((tmp_path / "raw/holders").glob("*.gz"))) == 2              # never three in a row
+            return answer(url)
+        return super().get_json(url, params)
+
+    @property
+    def pages(self):
+        return [int(one["pageNumber"]) for one in self.asked]
+
+
+TEN = [_notice(f"2024-09-{day:02d}") for day in range(10, 22)]                        # twelve rows, six pages
+
+
+@pytest.fixture
+def patient(script, monkeypatch):
+    """(what a vendor with this plan gives for one question, the waits); ``how``: what the program's own Vendor is told."""
+    waits = []
+    monkeypatch.setattr(script, "AGAIN_AFTER", script.as_written)
+    monkeypatch.setattr(script.time, "sleep", waits.append)
+
+    def run(plan, rows=TEN, questions=1, **how):
+        client = plan if isinstance(plan, Vendor) else Flaky(rows, plan)
+        monkeypatch.setattr(script, "HttpClient", lambda **what: client)
+        vendor = script.Vendor(3.0, 2, **how)
+        vendor.fake, vendor.waits = client, waits
+        vendor.run = lambda: [vendor.ask("holders", ("2024-09-01", "2024-09-30")) for _ in range(questions)]
+        return vendor
+    return run
+
+
+@pytest.mark.parametrize("no_answer", [_silent(), _silent("ConnectionError: reset"), _silent("HTTP 502"), _silent("HTTP 503"), _silent("json decode: x", "PERMANENT", '{"result": {"da'), _silent("json decode: x", "PERMANENT", "")])
+def test_a_page_without_an_answer_is_asked_for_again_and_those_before_it_are_kept(patient, no_answer, capsys):
+    vendor = patient({3: no_answer})
+    assert vendor.run() == [TEN] and vendor.fake.pages == [1, 2, 3, 3, 4, 5, 6] and vendor.waits == [5] and vendor.silent == 1
+    assert "page 3: did not answer: " in (said := capsys.readouterr().out) and "asked for again in 5 seconds" in said and "REFUSED" not in said
+
+
+def test_a_page_is_asked_for_three_times_more_and_then_no_more(script, patient, capsys):
+    vendor = patient(dict.fromkeys((3, 4, 5), _silent()))
+    assert vendor.run() == [TEN] and vendor.fake.pages == [1, 2, 3, 3, 3, 3, 4, 5, 6] and vendor.waits == [5, 20, 60]
+    vendor = patient(dict.fromkeys((3, 4, 5, 6), _silent()))
+    with pytest.raises(script.Stopped, match=r"^stopped after 4 failures in a row, the last one: RPT_SHARE_HOLDER_INCREASE .* page 3: did not answer: TRANSIENT ReadTimeout"):
+        vendor.run()
+    assert vendor.fake.pages == [1, 2, 3, 3, 3, 3] and "REFUSED" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sixth", [None, 20, 120])
+def test_the_sixth_page_without_an_answer_ends_a_reading(script, patient, sixth):
+    vendor = patient(dict.fromkeys((1, 3, 5, 10, 12, *([sixth] if sixth else [])), _silent()), questions=20)
+    if sixth is None:
+        assert vendor.run() == [TEN] * 20 and vendor.requests == 125
+    else:
+        with pytest.raises(script.Stopped, match="^stopped after 6 failures altogether, the last one: .*did not answer"):
+            vendor.run()
+        assert vendor.requests == sixth
+
+
+@pytest.mark.parametrize(("refusal", "code"), [
+    (_silent("HTTP 401", "ENTITLEMENT"), "401"), (_silent("HTTP 403", "ENTITLEMENT"), "403"), (_silent("HTTP 429", "RATE_LIMITED"), "429"), (_silent("HTTP 501", "RATE_LIMITED"), "501"),
+    (_silent("HTTP 555"), "555"), (_silent("HTTP 302", "PERMANENT"), "302"), (_silent("HTTP 456", "PERMANENT"), "456"),
+    (_silent("json decode: Expecting value", "PERMANENT", "<html>too fast</html>"), "words-instead-of-data"), (lambda url: FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload="busy"), "words-instead-of-data")])
+def test_a_refusal_on_a_later_page_ends_the_reading_at_once(script, patient, refusal, code, capsys):
+    vendor = patient({2: _silent(), 7: refusal})                                       # the page before it did not answer once
+    with pytest.raises(script.Stopped, match="^stopped after 1 failures in a row, the last one: refused: .* page 6: "):
+        vendor.run()
+    assert vendor.fake.pages == [1, 2, 2, 3, 4, 5, 6] and vendor.waits == [5]
+    assert f"REFUSED BY datacenter-web.eastmoney.com: {code}\n" in capsys.readouterr().out
+
+
+def test_an_evening_tells_a_refusal_from_no_answer_and_names_what_was_not_asked(script, patient, tmp_path):
+    rows = [row for day in ("2024-10-10", "2024-10-11") for row in _evening_rows("block_trades", day)]
+    for n, (answer, words, silent) in enumerate(((_silent(), "stopped after 4 failures in a row, the last one: ", 4), (_silent("HTTP 429", "RATE_LIMITED"), "stopped after 1 failures in a row, the last one: refused: ", 0))):
+        vendor = patient(dict.fromkeys(range(41, 49), answer), rows)
+        assert script.evening(["block_trades", "unusual", "margin"], DAYS, pd.Timestamp(LAST), tmp_path / f"out{n}", tmp_path / "raw", vendor) == 4
+        said = json.loads(next((tmp_path / f"out{n}").rglob("*_status_*.json")).read_text())
+        assert said["without an answer"] == silent and "failed" not in said["tables"]["block_trades"] and len(said["tables"]["block_trades"]["files"]) == 1
+        assert words in said["tables"]["unusual"]["failed"][0] and all(x.endswith("not asked, the source failed before") for x in said["tables"]["margin"]["failed"])
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_table_that_moves_while_a_page_is_asked_again_is_begun_again_once(script, patient, again):
+    """A thirteenth row comes while page 3 does not answer: the number that the vendor declares is another one then."""
+    class Moving(Flaky):
+        def get_json(self, url, params=None):
+            answer = super().get_json(url, params)
+            if len(self.asked) == 3 or (again and len(self.asked) == 6):
+                self.rows = [*self.rows, _notice(f"2024-09-{19 + len(self.asked)}")]
+            return answer
+    vendor = patient(Moving(TEN, {3: _silent()}))
+    if again:
+        with pytest.raises(script.DatacenterError, match="vendor declared 13 rows, now 14") as no:
+            vendor.run()
+        assert not isinstance(no.value, script.Stopped) and vendor.fake.pages == [1, 2, 3, 3, 1, 2, 3]
+    else:
+        assert len(vendor.run()[0]) == 13 and vendor.fake.pages == [1, 2, 3, 3, 1, 2, 3, 4, 5, 6, 7]
+
+
+def test_another_wrong_answer_is_not_asked_for_again_and_the_second_in_a_row_ends_the_reading(script, patient):
+    def busy(url):
+        return FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload={"message": "busy", "result": None})
+    vendor = patient({2: busy, 9: busy, 10: busy})
+    for requests, stopped in ((2, False), (8, None), (9, False), (10, True)):
+        if stopped is None:                          # a whole table between them: it is not in a row
+            vendor.run()
+        else:
+            with pytest.raises(script.DatacenterError, match="busy") as no:
+                vendor.run()
+            assert isinstance(no.value, script.Stopped) is stopped
+        assert vendor.requests == requests
+
+
+@pytest.mark.parametrize(("longest", "lost"), [(None, (18, 19)), (24 * 60, (18, 19)), (24 * 60, ())])
+def test_an_evenings_reading_ends_in_time_even_when_every_answer_is_slow(script, patient, monkeypatch, longest, lost):
+    clock = [0.0]
+
+    class Slow(Flaky):
+        def get_json(self, url, params=None):
+            clock[0] += 74
+            return super().get_json(url, params)
+    monkeypatch.setattr(script.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(script.time, "sleep", lambda wait: clock.__setitem__(0, clock[0] + wait))
+    vendor = patient(Slow(TEN, dict.fromkeys(lost, _silent())), questions=6, longest=longest)
+    if longest is None:
+        assert len(vendor.run()) == 6 and clock[0] > 40 * 60
+    else:
+        with pytest.raises(script.Stopped, match="^stopped: this reading has taken 2[234] minutes, and another page could end after the 24 that it may take"):
+            vendor.run()
+        assert 22 * 60 < clock[0] <= 24 * 60
+
+
+def test_how_long_an_answer_is_waited_for_and_what_ends_which_run(script, tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setattr(script, "HttpClient", lambda **how: made.append(how) or Vendor([]))
+    script.Vendor()
+    assert made[0]["timeout"] == 75 and made[0]["max_attempts"] == 1 and (script.TOGETHER, script.LONGEST) == (6, 1440)
+    (tmp_path / "raw").mkdir()
+    told, real = {}, script.Vendor
+    for what in ("evening", "margin", "fetch"):
+        monkeypatch.setattr(script, "Vendor", lambda *args, **how: told.__setitem__(what, args) or real(*args, **how))
+        script.run(what, "--allow-network", *(("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-09") if what == "fetch" else ("--day", "2024-10-10", "--out", str(tmp_path / "out"))), vendor=Vendor([]))
+    assert told == {"evening": (3, 2, 1440), "margin": (3, 2, None), "fetch": (1, 3, None)}
 
 
 def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeypatch):
@@ -1721,13 +1861,12 @@ def test_a_slower_pace_and_an_earlier_stop_can_be_asked_for_but_no_faster_one(sc
     monkeypatch.setitem(script.http.HOST_MIN_INTERVAL, "datacenter-web.eastmoney.com", 0.8)
     words, vendor = ("fetch", "--allow-network", "--table", "holders", "--start", "2024-10-01", "--end", "2024-10-09"), Refusing([])
     assert script.run(*words, "--pace", "3", "--failures", "2", vendor=vendor) == 4
-    assert len(vendor.asked) == 2 and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 3
-    for what, pace, most in (("fetch", 1, 3), ("evening", 3, 2), ("margin", 3, 2)):       # when nothing is said
-        monkeypatch.setattr(script, "AFTER_A_FAILURE", 0)
+    assert len(vendor.asked) == 4 and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == 3
+    for what, pace in (("fetch", 1), ("evening", 3), ("margin", 3)):                     # when nothing is said
         other = Refusing([])
         script.run(what, *(words[1:] if what == "fetch" else ("--allow-network", "--day", "2024-10-10")), *(("--out", str(tmp_path / "out")) if what != "fetch" else ()), vendor=other)
-        assert len(other.asked) == most and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == pace
+        assert len(other.asked) == 4 and script.http.HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] == pace
     for wrong in (("--pace", "0.9"), ("--pace", "nan"), ("--failures", "4"), ("--failures", "0")):
         with pytest.raises(SystemExit) as refused:
             script.run(*words, *wrong, vendor=vendor)
-        assert refused.value.code == 2 and len(vendor.asked) == 2
+        assert refused.value.code == 2 and len(vendor.asked) == 4
