@@ -528,15 +528,20 @@
  * opened box lies over that head, not under it. */
 .vnext-shell .evening-stocks { overflow: clip; }
 .vnext-shell .evening-result { display: grid; grid-template-columns: minmax(0, 1fr); }
+.vnext-shell .evening-result > h2 { grid-column: 1 / -1; margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
 .vnext-shell .evening-result > div { display: flex; flex-direction: column; gap: var(--vnx-space-2); }
+.vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .evening-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-4); }
+.vnext-shell .evening-count p { margin: 0; }
 .vnext-shell .evening-result p, .vnext-shell .evening-lead p { margin: 0; line-height: 1.6; }
 .vnext-shell .evening-lead { display: flex; flex-direction: column; gap: var(--vnx-space-1); }
 /* Column heads may take two lines, so that the table fits a pane of 1000 px without a box of its own. */
 .vnext-shell .evening-stocks .data-table > table > thead th { white-space: normal; }
+.vnext-shell .evening-stocks .data-table > table > thead th, .vnext-shell .evening-stocks .data-table > table > tbody > tr > :is(th, td) { padding-inline: var(--vnx-space-2); }
 /* An old list says so for as long as its rows are read: the words stay above the column heads. */
 .vnext-shell .evening-old { position: sticky; top: 0; z-index: 3; margin: 0; padding: var(--vnx-space-1) var(--vnx-space-4); background: var(--vnx-surface-1); border-block: 1px solid var(--vnx-line); color: var(--vnx-text-bright); font-size: var(--vnx-text-small); font-weight: 600; line-height: 20px; }
 .vnext-shell .evening-stocks[data-old] .data-table[data-height="free"] > table > thead th { top: 30px; }
-.vnext-shell .evening-only-new { display: flex; align-items: center; align-self: end; gap: var(--vnx-space-2); min-height: 32px; }
+.vnext-shell .evening-only-new { display: inline-flex; align-items: center; gap: var(--vnx-space-2); }
 .vnext-shell .evening-notes > * + * { margin-top: var(--vnx-space-2); }
 .vnext-shell .evening-notes p, .vnext-shell .evening-notes h3 { margin-block: var(--vnx-space-2) 0; line-height: 1.6; }
 .vnext-shell .evening-places { font-size: var(--vnx-text-small); }
@@ -546,6 +551,9 @@
   .vnext-shell .evening-view { gap: var(--vnx-space-3); }
   .vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-2); }
   .vnext-shell .evening-view .atlas-surface-body { gap: var(--vnx-space-2); padding-block: var(--vnx-space-3); }
+  /* each control beside its name, on one line */
+  .vnext-shell .evening-stocks .atlas-field { flex-direction: row; align-items: center; white-space: nowrap; }
+  .vnext-shell .evening-stocks .atlas-field > :is(input, select) { flex: 1; min-width: 0; }
 }
 .vnext-shell .data-table[data-height="free"], .vnext-shell .data-table[data-height="free"]:has(> ul) { max-height: none; overflow: visible; }
 .vnext-shell .data-table[data-height="free"][data-wide] { overflow-x: auto; }

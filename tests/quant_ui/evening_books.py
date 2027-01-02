@@ -18,7 +18,7 @@ def pair(zh: str, en: str) -> dict:
     return {"zh": zh, "en": en}
 
 
-SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade."),
+SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。", "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
         pair("模型只学到 2025-08-22，离这份名单的晚上 330 个交易日。", "The model learned up to 2025-08-22, 330 sessions before the evening of this list.")]
 
 
@@ -34,7 +34,7 @@ def symbol(at: int) -> str:
     return f"{600000 + at:06d}.SH"
 
 
-def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None) -> Path:
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None, scored: int | None = None) -> Path:
     """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
     book = runtime / "paper/hybrid_evening"
     folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
@@ -51,7 +51,11 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
         })
         table = change(table) if change else table
         table.to_parquet(folder / "list.parquet", index=False)
-        table[["symbol", "score"]].to_parquet(folder / "scores.parquet", index=False)
+        scores = table[["symbol", "score"]]
+        if scored:  # far more stocks are scored than chosen
+            more = pd.DataFrame({"symbol": [f"{900000 + i}.SZ" for i in range(scored - len(scores))], "score": -0.4})
+            scores = pd.concat([scores, more], ignore_index=True)
+        scores.to_parquet(folder / "scores.parquet", index=False)
         parts = pd.DataFrame([{"symbol": symbol(i), "learner": learner, "group": group, "contribution": 0.001 * (i + 1)}
                       for i in at for learner in LEARNERS[:3] for group in GROUPS]
                      + [{"symbol": symbol(i), "learner": "trees", "group": "the same for every stock", "contribution": 0.003} for i in at]

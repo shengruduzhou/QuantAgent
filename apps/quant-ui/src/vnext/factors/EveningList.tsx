@@ -1,5 +1,5 @@
 import { ArrowRight } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useRegister } from "../../api/register";
 import type { Contribution, EveningList, Learner, ListedStock } from "../../api/types";
@@ -16,7 +16,7 @@ import { brokenLine, eveningLine, said, shownIsOld, useEveningList, type Evening
 import { doNotQuoteAlone, goalLine, moreOrLess } from "./judged";
 import { MODEL, useModelResult } from "./modelState";
 import { AT_TOP, FOR_ALL, IN_PARTS, topSentence } from "./ruleFour";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 
 type Listed = NonNullable<EveningList["list"]>;
 
@@ -52,8 +52,8 @@ function Verdict(): JSX.Element {
   const span = result?.state === "published" && result.start && result.end ? t("登记检验的结论（检验区间 {0} 至 {1}）", result.start, result.end) : t("登记检验的结论");
   return (
     <section className="atlas-surface" data-rail="warning" aria-labelledby="evening-verdict-title">
-      <header className="atlas-surface-header"><h2 id="evening-verdict-title">{span}</h2></header>
       <div className="atlas-surface-body evening-result">
+        <h2 id="evening-verdict-title">{span}</h2>
         <div>
           {answer.error ? <p><strong>{t("读不到检验结论。")}</strong></p>
             : answer.data === undefined ? <p>{t("正在读取。")}</p>
@@ -72,8 +72,10 @@ function Verdict(): JSX.Element {
           {unmet.length ? <ul className="reason-list">{unmet.map(({ id, label, passed, measured }) => <li key={id}>{label}{t("：")}{t("{0}（{1}）", passed === null ? t("无法判定") : t("没有达到"), measured ?? t("没有记录"))}</li>)}</ul> : null}
           {result?.state === "published" && doNotQuoteAlone(result) ? <p><strong>{doNotQuoteAlone(result)}</strong></p> : null}
           <p>{AT_TOP}</p>
-          {result?.state === "published" && limits?.length ? <details><summary>{t("登记写明的限制（{0} 条）", limits.length)}</summary><Limits limits={limits} /></details> : null}
-          <p><Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link></p>
+          <div className="evening-more">
+            {result?.state === "published" && limits?.length ? <details><summary>{t("登记写明的限制（{0} 条）", limits.length)}</summary><Limits limits={limits} /></details> : null}
+            <Link className="ops-link" to="/factors?view=model">{t("看输入与结果")}<ArrowRight size={12} aria-hidden="true" /></Link>
+          </div>
         </div>
       </div>
     </section>
@@ -240,11 +242,13 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
           <Field label={t("查找股票")}>{(control) => <input {...control} type="search" value={needle} placeholder={t("名字或代码")} onChange={(event) => { setNeedle(event.target.value); put({ find: event.target.value, shown: "" }); }} />}</Field>
           <Field label={t("行业")}>{(control) => <select {...control} value={industry} onChange={(event) => put({ industry: event.target.value, shown: "" })}><option value="">{t("全部行业")}</option>{industries.map(([name, count]) => <option key={name} value={name}>{t("{0}（{1}）", name, count)}</option>)}</select>}</Field>
           <Field label={t("排序")}>{(control) => <select {...control} value={order} onChange={(event) => put({ order: event.target.value === "place" ? "" : event.target.value, shown: "" })}>{Object.entries(ORDERS).map(([id, { label }]) => <option key={id} value={id}>{label}</option>)}</select>}</Field>
+        </div>
+        <div className="evening-count">
+          <p role="status">{t("{0}。", count)}</p>
           {list.before === null ? null : (
             <label className="evening-only-new"><input type="checkbox" checked={newOnly} onChange={(event) => put({ new: event.target.checked ? "1" : "", shown: "" })} />{t("只看新进")}</label>
           )}
         </div>
-        <p role="status">{t("{0}。", count)}</p>
         <Sentences title={t("看这份名单要记住")} sentences={list.marks.map(said)} />
       </div>
       {/* while the rows are scrolled: that this list is not the newest */}
@@ -306,7 +310,7 @@ export function EveningListView(): JSX.Element {
       {words?.notice.length ? (
         <section className="atlas-surface" data-rail="warning" role="status" aria-label={t("先看这里")}>
           <div className="atlas-surface-body">
-            {words.notice.map((one, at) => <p key={one}>{at === 0 ? <strong>{one}</strong> : one}</p>)}
+            <p>{words.notice.map((one, at) => <Fragment key={one}>{at === 0 ? <strong>{one}</strong> : <>{gap}{one}</>}</Fragment>)}</p>
             {day && data?.list?.day !== data?.days[0] || day && data?.voided ? <p><button type="button" className="atlas-action" onClick={latest}>{t("看最新一份")}</button></p> : null}
           </div>
         </section>
