@@ -13,8 +13,9 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from quantagent.data.ashare.execution_panel import CA_BASIS_FACTOR_VALUE
+from quantagent.data.ashare.execution_panel import CA_BASIS_FACTOR_VALUE, GAP_NO_TRADE, GAP_TRADED
 from quantagent.data.ashare.http import RETRY_OK
+from quantagent.data.ashare.session_gaps import GAP_DELISTED, GAP_SUSPENDED
 from quantagent.data.ashare.symbols import identify
 
 KEYS = ["symbol", "trade_date"]
@@ -291,6 +292,15 @@ SESSIONS_ASKED = 5
 def nothing_open() -> pd.DataFrame:
     kinds = {"ex_date": "datetime64[ns]", "first_seen": "datetime64[ns]", **dict.fromkeys(AGAIN_COLUMNS[3:7], float)}
     return pd.DataFrame({c: pd.Series(dtype=kinds.get(c, object)) for c in AGAIN_COLUMNS})
+
+
+def unknown_states(panel: pd.DataFrame, stocks: str) -> pd.DataFrame:
+    """By session, how many of the ``stocks`` (a pattern) are listed and of how many it is not known whether they carry a risk warning, why they have no bar, or where their price limits lay although they traded; together each once."""
+    rows = panel[panel["symbol"].str.fullmatch(stocks) & ~panel["delisting_writeoff"].astype(bool)]
+    traded = rows["gap_classification"].eq(GAP_TRADED)
+    what = pd.DataFrame({"risk warning": rows["st_status"].eq("UNKNOWN"), "no bar and no halt on record": ~traded & (rows["suspension_status"].eq("UNKNOWN") | ~rows["gap_classification"].isin([GAP_NO_TRADE, GAP_SUSPENDED, GAP_DELISTED])),
+                         "price limits": traded & (rows["limit_up_status"].eq("UNKNOWN") | rows["limit_down_status"].eq("UNKNOWN"))})
+    return what.assign(together=what.any(axis=1), stocks=True).groupby(rows["trade_date"]).sum()
 
 
 def _table(rows: Sequence[Mapping], empty: pd.DataFrame) -> pd.DataFrame:
@@ -729,4 +739,4 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
 
 
 __all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "without"]
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without"]

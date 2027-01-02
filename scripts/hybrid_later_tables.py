@@ -88,6 +88,8 @@ MINUTES = (("collection", "u0/minute_1m/raw", "2026-08-06"), ("second", "u0/minu
 TOO_LATE = pd.Timedelta(hours=9, minutes=15)      # rule (4): on the next session nothing counts for an evening from then on
 #: rule (6): where the bar of a stock on an evening comes from. The first that has the stock counts, whole, and its name stands in the row (serving_provider). Measured on 2026-12-23 to 12-31 (docs/DATA.md).
 #: The minute bars are no third one: their highest and lowest minute is not the highest and lowest price of the day
+MARGIN_FALL = 0.98
+STATES_NAMED, STATES_AT_THE_END = 0.01, 0.03      # fourth supplement, point (2): from which share of unknown states on a session is named; a base does not end on one without the risk warnings of more stocks than the second
 PRICE_SOURCES = (later.PROVIDER, "tickflow")
 SECOND_PAUSE, SECOND_MOST = 7.5, 60      # its quota is ten questions a minute for everybody here; more stocks than this are no gap in the capture but no capture
 MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parquet", "industry": "industry/industry_sw.parquet"}
@@ -341,6 +343,15 @@ def older_rows(whole: pd.DataFrame, registered: pd.DataFrame, name: str, end: pd
 
 
 NO_ROWS_GONE = later.nothing_lost().assign(table=pd.Series(dtype=object))
+
+
+def states_not_known(panel: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """(the counts of every session, what the manifest says): the sessions on which more than one in a hundred A shares of Shanghai and Shenzhen have an unknown state, which the program that scores judges; and of Beijing, which is
+    never scored, on how many sessions nobody knows the risk warnings of more than that."""
+    counts, beijing = (later.unknown_states(panel, stocks) for stocks in (SH_SZ, r"\d{6}\.BJ"))
+    many, there = counts[counts["together"] > STATES_NAMED * counts["stocks"]], beijing[beijing["risk warning"] > STATES_NAMED * beijing["stocks"]].index
+    return counts, {"sessions with unknown states of more than 1 % of the A shares of Shanghai and Shenzhen": {str(d.date()): {k: int(v) for k, v in one.items()} for d, one in many.to_dict("index").items()},
+                    "risk warnings of Beijing unknown": {"sessions": len(there), **({"from": str(there[0].date()), "to": str(there[-1].date())} if len(there) else {})}}
 
 
 # -- base ---------------------------------------------------------------------------------------------------
@@ -794,6 +805,12 @@ def cmd_base(args) -> int:
     with new_folder(args.out) as work:
         folder = Folder(work, raw)
         join = base_prices(folder, src, to)
+        counts, unknown = states_not_known(pd.read_parquet(work / "panel.parquet", columns=["symbol", "trade_date", "st_status", "suspension_status", "limit_up_status", "limit_down_status", "gap_classification", "delisting_writeoff"]))
+        lacking = counts["risk warning"] > STATES_AT_THE_END * counts["stocks"]
+        if to not in counts.index or lacking[to]:
+            known = lacking.index[~lacking]
+            raise Refused(f"nobody knows on {to.date()} which stocks carry a risk warning ({int(counts['risk warning'].get(to, 0))} of {int(counts['stocks'].get(to, 0))} A shares of Shanghai and Shenzhen): a base can go on to "
+                          f"{known[-1].date() if len(known) else 'no session'}, and the sessions after it are made with `day`, one by one, from the closing captures")
         base_histories(folder, src, to)
         base_rests(folder, src, to, args.workers)
         base_turnovers(folder, to)
@@ -806,7 +823,7 @@ def cmd_base(args) -> int:
                 make(folder, src, to, args.workers)
         ex_days = together(pages_not_joined(folder, to), folder.ex_days).drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
         add_ex_days(folder, ex_days, end_of(to))
-        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to), to), **add_gone(folder, NO_ROWS_GONE))
+        manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **unknown, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to), to), **add_gone(folder, NO_ROWS_GONE))
     print(json.dumps({**{k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "size disputed", "steps without terms", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
@@ -949,7 +966,7 @@ class Stored(Vendor):
         path = self.pit / "second_bars.parquet"
         rows = pd.read_parquet(path, filters=[("symbol", "in", list(symbols) or [""]), ("trade_date", "==", day)]) if path.exists() else pd.DataFrame(columns=["symbol"])
         self.count("stored second bars", len(symbols))
-        return rows, {s: "no bar of the day" for s in sorted(set(symbols) - set(rows["symbol"]))}
+        return rows, {s: "no bar of the day" if path.exists() else f"nobody asked: {self.pit.name} holds no bars" for s in sorted(set(symbols) - set(rows["symbol"]))}
 
     def shares(self, symbols: Sequence[str]) -> pd.DataFrame:
         self.count("stored shares", -(-len(symbols) // AT_ONCE))
@@ -1258,7 +1275,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             else:
                 make(folder, src, files, day, args)
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
-            "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now,
+            "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now, **states_not_known(made["panel"])[1],
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
     print(json.dumps({k: shortly(manifest[k]) for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
@@ -1387,6 +1404,11 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
                 folder.add(name, None, prior.up_to, files[name], lacks=prior.missing, checked=prior.checked, **folder.read(name, later.Reading(pd.DataFrame(), one.get("why not") or "the command that asked says so")), **said)
                 continue
             whole, dated, since, holes = answers_in(folder, name, store, one["files"]), TABLES[name].late, pd.Timestamp(one["from"]), []
+            if name == "margin":
+                for d in raw.sessions[(raw.sessions > answered) & (raw.sessions < day)]:          # of which the status does not speak: read before the first evening, and nobody has handed it on
+                    if d not in sessions and not whole[dated].eq(d).any() and len(rows := stored_margin(folder, src.flow_answers, d, together(whole, *(pd.read_parquet(p) for p in raw.rest(name))))):
+                        whole, since, sessions = together(whole, rows), min(since, d), sessions | {d: True}
+                        said.setdefault("from the stored answers", []).append(str(d.date()))
             if name == "margin":                                 # a session counts when its rows are here, not when somebody says that they were published
                 wanted, had = raw.sessions[(raw.sessions > answered) & (raw.sessions < day)], [pd.read_parquet(p, columns=[dated])[dated] for p in raw.rest(name)]
                 holes = [d for d in wanted if sessions.get(d) and not any(x.eq(d).any() for x in (whole[dated], *had))]
@@ -1450,6 +1472,19 @@ def answers_of_earlier_evenings(folder: Folder, store: Path, evenings: Sequence[
             parts.append(rows[rows["trade_date"].isin(good)])
             left -= set(parts[-1]["trade_date"])
     return together(*parts)
+
+
+def stored_margin(folder: Folder, place: Path | None, d: pd.Timestamp, there: pd.DataFrame) -> pd.DataFrame:
+    """The margin rows of one session from the answers that the base was made from: read after they were published, for both exchanges, and by the rule of the command that reads an evening not fewer than 98 % of the session before."""
+    path, raw = (place or Path()) / "margin" / f"{d.date()}.json.gz", folder.raw
+    if not path.is_file():
+        return pd.DataFrame()
+    rows, before = answers_in(folder, "margin", path.parent, [path.name]), raw.sessions[raw.sessions < d][-1]
+    there = there if before > raw.end else pd.read_parquet(raw.path("margin"), filters=[("trade_date", "==", before)])
+    counts, stood = ([int((f["trade_date"].eq(at) & f["symbol"].str.endswith(f".{place_}")).sum()) for place_ in ("SH", "SZ")] for f, at in ((rows, d), (there, before)))
+    published = raw.sessions[raw.sessions > d][0] + pd.Timedelta(hours=9)
+    whole = rows["trade_date"].eq(d).all() and len(rows) and begun(rows["retrieved_at"]) >= published and all(n > 0 and m > 0 and n >= MARGIN_FALL * m for n, m in zip(counts, stood))
+    return rows if whole else rows.iloc[:0]
 
 
 def hour(x: object) -> pd.Timestamp | None:

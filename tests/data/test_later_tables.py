@@ -178,6 +178,17 @@ def test_only_the_rows_of_the_last_70_days_are_looked_for():
     assert later.no_longer_there(rows, rows.assign(number=9), ["symbol", "ex_date"], "ex_date", TO) == {}                  # another number is no other row
 
 
+# -- states that nobody knows -----------------------------------------------------------------------------------
+
+def test_unknown_states_are_counted_by_session_each_stock_once():
+    state = {"st_status": "FALSE", "suspension_status": "FALSE", "limit_up_status": "FALSE", "limit_down_status": "FALSE", "gap_classification": "TRADED", "delisting_writeoff": False}
+    cases = [{}, {"st_status": "UNKNOWN"}, {"st_status": "UNKNOWN", "limit_up_status": "UNKNOWN"}, {"limit_down_status": "UNKNOWN"}, {"gap_classification": "MISSING_UNEXPLAINED", "suspension_status": "UNKNOWN", "limit_up_status": "UNKNOWN"},
+             {"gap_classification": "SUSPENDED", "suspension_status": "TRUE", "limit_up_status": "UNKNOWN"}, {"gap_classification": "NO_TRADE_ZERO_VOLUME"}, {"st_status": "UNKNOWN", "delisting_writeoff": True}]
+    rows = pd.DataFrame([state | {"symbol": f"60000{n}.SH", "trade_date": TO} | one for n, one in enumerate(cases)] + [state | {"symbol": "920001.BJ", "trade_date": TO, "st_status": "UNKNOWN"}, state | {"symbol": "000001.SZ", "trade_date": END}])
+    found = later.unknown_states(rows, r"60\d{4}\.SH|00\d{4}\.SZ")
+    assert found.to_dict("index") == {TO: {"risk warning": 2, "no bar and no halt on record": 1, "price limits": 2, "together": 4, "stocks": 7}, END: {"risk warning": 0, "no bar and no halt on record": 0, "price limits": 0, "together": 0, "stocks": 1}}
+
+
 # -- the closing capture --------------------------------------------------------------------------------------
 
 UNTIL = D("2025-06-09 09:15")

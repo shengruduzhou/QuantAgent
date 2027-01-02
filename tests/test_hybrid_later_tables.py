@@ -1246,6 +1246,7 @@ def answers(world, monkeypatch):
 
     def told(table, rows, sessions, read):                                          # what normalise makes of the answer: here the test says it
         name = next(n for n, t in FLOW_TABLES.items() if t is table)
+        kept.update({token: {"margin": rows_} for token, rows_ in place.stored.items()})
         given = kept[str(dict(rows[0])["SCODE" if name == "margin" else "SECURITY_CODE"])][name] if rows else []
         frame = pd.DataFrame(given, columns=["symbol", "day", "value"]).astype({"day": "datetime64[ns]"})
         late = {FIRST: SECOND, END: FIRST, SECOND: THIRD}
@@ -1275,7 +1276,8 @@ def answers(world, monkeypatch):
 
     monkeypatch.setattr(program, "normalise", told)
     monkeypatch.setattr(program, "present", lambda *a, **k: pytest.fail("nobody is asked without --allow-network"))
-    return SimpleNamespace(store=store, put=put_evening, how={"present": Path("x"), "flow_store": store, "without": ["intraday"]})
+    place = SimpleNamespace(store=store, stored={}, put=put_evening, how={"present": Path("x"), "flow_store": store, "without": ["intraday"]})
+    return place
 
 
 def handed_on(out: Path, name: str, value: str) -> list:
@@ -1409,6 +1411,56 @@ def test_a_margin_session_counts_when_its_rows_are_there(world, answers, late, b
     else:
         assert code == 4 and handed_on(second, "margin", "loan_balance") == [(OPEN, "2025-06-05", 1.0)] and up_to == json.loads((base / "more.json").read_text())["margin"]["fetched up to"]
         assert said["not read completely"]["margin"].endswith("no answer here has a row of 2025-06-04") and "margin" in said["behind"]
+
+
+def stored_answer(world, answers, d: pd.Timestamp, rows, read: str) -> None:
+    """An answer of ``fetch``, as the base was made from: one file a session."""
+    columns, token = list(FLOW_TABLES["margin"].columns), f"stored {d.date()} {len(answers.stored)}"
+    answers.stored[token] = rows
+    place = world.later / "margin"
+    place.mkdir(exist_ok=True)
+    (place / f"{d.date()}.json.gz").write_bytes(gzip.compress(json.dumps({"columns": columns, "rows": [[token if c == "SCODE" else None for c in columns]], "retrieved_at": read}).encode()))
+
+
+def test_sessions_made_up_afterwards_are_whole_once_the_first_evening_has_read_the_tables(world, answers):
+    """A base to the fourth; the fifth and the sixth made later from the captures, without the flow tables; then an evening whose reading goes back far enough. Until it does, the sessions count as not read."""
+    base = start(world)
+    on, leave = base, {"without": ["intraday", *program.FLOWS]}
+    for day in (FIRST, SECOND):
+        code, on, said = evening(world, day, on, **answers.how | leave)
+        more = json.loads((on / "more.json").read_text())
+        assert code == 4 and said["the evening's program refuses"] is None and said["the next evening can stand on it"] and set(program.FLOWS) <= set(said["behind"])
+        assert {more[name]["fetched up to"] for name in program.FLOWS} == {"2025-06-05T00:00:00+08:00"}
+        raw = program.replace(program.raw_tables(args_of(world, "day", day=str(day.date()), pretended_end=str(END.date()))), more=program.read_more(program.as_read(more)))
+        assert {(name, str(d.date())) for name, d in raw.missing_days(day)} == {(name, str(d.date())) for name in tuple(program.FLOWS[1:]) for d in (FIRST, SECOND) if d <= day}                        # as the program that scores reads the folder
+    lacks = {"sessions": {"2025-06-05": {"published": True}, "2025-06-06": {"published": False, "why": "SZ has 12 rows"}, "2025-06-09": {"published": True}}}
+    events = {name: [(OPEN, FIRST, 1), (OPEN, SECOND, 1), (OPEN, THIRD, 1)] for name in program.FLOWS[1:]}
+    margin = [(OPEN, END, 1), (OPEN, FIRST, 1), (OPEN, SECOND, 1)]
+    for name, other, missing in (("whole", {}, []), ("one day is not whole", {"unusual": lacks}, ["2025-06-06"])):
+        answers.put(THIRD, events | {"margin": margin}, **other)
+        _, third, said = evening(world, THIRD, on, name=name, **answers.how)
+        assert not_there(third) == {"block_trades": [], "unusual": missing, "institutions": [], "holders": []} and len(handed_on(third, "block_trades", "rank_of_day")) == 3 and len(handed_on(third, "margin", "loan_balance")) == 3
+        assert not set(program.FLOWS) & set(said["behind"])
+
+
+@pytest.mark.parametrize("rows, read, taken", [
+    ([(OPEN, 1), (QUIET, 1)], "2025-06-06T09:00:00+08:00", True), ([(OPEN, 1), (QUIET, 1)], "2025-06-06T08:59:59+08:00", False), ([(OPEN, 1)], "2025-06-07T09:00:00+08:00", False), ([(OPEN, 1), (QUIET, 1), (CHAIN, 1)], "2025-06-07T09:00:00+08:00", True), (None, None, False)],
+    ids=["whole", "read too early", "no row of Shenzhen", "more rows", "no answer"])
+@pytest.mark.parametrize("stood", [2, 3])
+def test_margin_sessions_between_a_base_and_the_first_evening_come_from_the_stored_answers(world, answers, rows, read, taken, stood):
+    """The first evening asks from the newest session on that is stored, and the base did not have the one before it. It is taken from the answers that were stored, when they are whole by the rules of an evening."""
+    registered = pd.read_parquet(world.data / "u0/flows/v1/margin.parquet")
+    last = registered[registered["trade_date"].eq(END)]
+    put(world.data / "u0/flows/v1/margin.parquet", pd.concat([registered[registered["trade_date"].ne(END)], *(last.assign(symbol=s) for s in (OPEN, QUIET, CHAIN)[:stood])], ignore_index=True))
+    _, first, _ = evening(world, FIRST, start(world), **answers.how | {"without": ["intraday", *program.FLOWS]})
+    answers.stored = {}
+    if rows:
+        stored_answer(world, answers, FIRST, [(s, FIRST, n) for s, n in rows], read)
+    answers.put(SECOND, {"margin": [(OPEN, END, 1), (QUIET, END, 1)]}, margin={"sessions": {"2025-06-04": {"published": True}}})
+    code, second, said = evening(world, SECOND, first, name="second", **answers.how)
+    whole = taken and not (stood == 3 and len(rows) == 2)                                                                     # two rows after three: fewer than 98 %, on the exchange of the third
+    assert ("margin" not in said["behind"]) == whole and [r[1] for r in handed_on(second, "margin", "loan_balance")].count("2025-06-05") == (len(rows) if whole else 0)
+    assert said["tables"]["margin"].get("from the stored answers") == (["2025-06-05"] if whole else None)
 
 
 def test_a_margin_row_of_the_morning_after_waits_for_its_evening(world, answers):
@@ -1647,6 +1699,38 @@ def test_a_stock_whose_later_page_is_not_used_goes_on_as_unresolved(world):
     assert found[["symbol", "ex_date", "treated"]].values.tolist() == [[CHAIN, SECOND, "unresolved"]] and "no level at the join" in found["reason"].iloc[0]                # the second has left, the third is nowhere
     program.add_ex_days(folder, found, SECOND)
     assert len(pd.read_parquet(folder.at / "ex_days.parquet")) == 1 and program.later.to_ask(program.later.references(pd.Series({CHAIN: 1.0}), pd.DataFrame({"symbol": [CHAIN], "prev_close": [1.0]})), VENDOR_DIVIDENDS, program.later.asked_again(found, program.later.nothing_open(), [], [], SECOND), SECOND, THIRD, SESSIONS)["the vendor had no step for an ex-day"] == [CHAIN]
+
+
+@pytest.mark.parametrize("unknown, until, refused", [({SECOND: 3}, 100, None), ({SECOND: 4}, 100, "2025-06-05"), ({FIRST: 100, SECOND: 0}, 100, None), ({FIRST: 4, SECOND: 4}, 100, "no session"), ({SECOND: 50}, 50, None)])
+def test_a_base_does_not_end_on_a_session_without_risk_warnings(world, monkeypatch, unknown, until, refused):
+    """Three of a hundred may be unknown on its last day; an earlier day is named. Stocks of Beijing do not count (those from ``until`` on)."""
+    names = [f"{600100 + n}.SH" if n >= 100 - until else f"{920000 + n}.BJ" for n in range(100)]
+
+    def prices(folder, src, to):
+        row = panel_rows([FIRST, SECOND]).query("symbol == @OPEN")
+        panel = pd.concat([row.assign(symbol=s) for s in names]).reset_index(drop=True)
+        hit = [names.index(s) < unknown.get(d, 0) for s, d in zip(panel["symbol"], panel["trade_date"])]
+        folder.add("panel", panel.assign(st_status=np.where(hit, "UNKNOWN", "FALSE")), to)
+        return FIRST
+
+    def after(*a):
+        raise InterruptedError
+
+    monkeypatch.setattr(program, "base_prices", prices)
+    monkeypatch.setattr(program, "base_histories", after)
+    given = args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date()), out=world.out / "x", forward=world.out, present=None)
+    with pytest.raises(Refused, match=f"a base can go on to {refused}, and the sessions after it are made with `day`") if refused else pytest.raises(InterruptedError):
+        program.cmd_base(given)
+    assert not (world.out / "x").exists()
+
+
+def test_the_sessions_with_unknown_states_are_named():
+    """More than one in a hundred of Shanghai and Shenzhen, by what is unknown; of Beijing only how long it lasts."""
+    row = panel_rows([FIRST, SECOND]).query("symbol == @OPEN")
+    panel = pd.concat([row.assign(symbol=f"{600100 + n}.SH", st_status=np.where(row["trade_date"].eq(FIRST) & (n < 2) | (n < 1), "UNKNOWN", "FALSE")) for n in range(100)] + [row.assign(symbol="920001.BJ", st_status="UNKNOWN")], ignore_index=True)
+    counts, said = program.states_not_known(panel)
+    assert said == {"sessions with unknown states of more than 1 % of the A shares of Shanghai and Shenzhen": {"2025-06-05": {"risk warning": 2, "no bar and no halt on record": 0, "price limits": 0, "together": 2, "stocks": 100}},
+                    "risk warnings of Beijing unknown": {"sessions": 2, "from": "2025-06-05", "to": "2025-06-06"}} and counts["risk warning"].tolist() == [2, 1]
 
 
 def test_a_base_hands_on_the_stocks_whose_later_page_is_not_used(world, monkeypatch):
