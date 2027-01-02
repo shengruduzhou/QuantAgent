@@ -278,6 +278,7 @@ $PY scripts/hybrid_tonight.py --allow-network --rehearse    # 演练：任何交
 - **数据在哪里**：只由 `--data` 决定（默认是所在检出的 `runtime/data`），每个程序都按它读写；状态里的 `data` 和各步日志都写明用的是哪个文件夹。从别的工作树起，要写 `--data /home/shanhefu/QuantAgent/runtime/data --book /home/shanhefu/QuantAgent/runtime/paper/hybrid_evening`。
   `hybrid_evening.py` 固定读主检出的 `runtime/data`，当天数据程序调用的 `u0_flow_tables.py` 也固定读所属主检出的那一份；`--data` 指向别处时，取完收盘快照就停下并说明。
 - **模型**：只用 `configs/hybrid_evening_model.json` 写明的那一个，默认在 `runtime/data/u0/hybrid_evening/kept/<sha256 前 12 位>/`（`--model` 可另指）。没有它时照样收集全部数据，状态从一开始就写明不会有名单及原因。
+- **一晚进行时不要动程序**：各步是先后分别启动的。从起命令到它结束，不要在它所用的检出里合并、切换分支或改文件，否则前后几步用的不是同一版程序。
 - **被网站拒绝**：记在 `tonight/refused.json`，到次日 07:30 以前任何一步、任何一次启动都不再问它；早上那次若来得及（按最近五晚各步用过的最长时间估计，记在 `tonight/times.json`；还没有测过的步骤用脚本里 `MEASURED` 的试跑时间，那里也没有的按时限的一半算），名单仍可做出。
   例外是收盘快照，它不能补：除明确拒绝以外，不论怎样结束（“太快”或“现在不行”、程序出错、被杀、超时、磁盘不够）都再取，前六次每隔半小时，以后每隔一小时，到 23:30 为止；明确拒绝（401、403、451）就不再问，状态 `stopped`，数据链到此为止，须用 `hybrid_later_tables.py base` 重新开始。
   `www.szse.cn` 每晚最多问六个问题（按退市名单日志里实际问的次数，跨启动累计，记在 `tonight/counts/`，断线重问也算），其中两个留到次日 07:30；答回来的不是名单（例如一页文字）也当作拒绝。等它的时候先读资金流各表。
