@@ -740,12 +740,21 @@ JOBS = [(str(i), f"u{i}", "annual") for i in range(40)]
 PAGE = b"<html><body>text</body></html>"
 
 
-@pytest.mark.parametrize("error,limit", [(filing_store.HostRefused("HTTP 403"), 4), (OSError("reset"), 5 + 3)])
+@pytest.mark.parametrize("error,limit", [(filing_store.HostRefused("HTTP 403"), 4), (filing_store.HostRefused("HTTP 555"), 4), (OSError("reset"), 5 + 3)])
 def test_download_stops_when_the_host_refuses(tmp_path, monkeypatch, error, limit):
     calls = _fake_host(monkeypatch, lambda n: error)
     with pytest.raises(filing_store.HostRefused):
         filing_store.fetch_filings(JOBS, tmp_path / "s.sqlite", threads=2, workers=1)
     assert len(calls) <= limit
+
+
+def test_a_closed_door_ends_the_download_and_records_nothing_about_the_document(tmp_path, monkeypatch):
+    """As a failure it would count towards "five in a row", and a person would have to remove a marker for it."""
+    closed = filing_store.cninfo_door.NotNow("today's 2500 requests to cninfo are used up", refused=False)
+    calls = _fake_host(monkeypatch, lambda n: closed if n >= 3 else PAGE)
+    with pytest.raises(filing_store.cninfo_door.NotNow, match="used up"):
+        filing_store.fetch_filings(JOBS, tmp_path / "s.sqlite", workers=1)
+    assert len(calls) <= 4 and filing_store.check_store(tmp_path / "s.sqlite") == {"stored": 2, "with_error": 0}
 
 
 def test_a_failed_download_is_not_stored(tmp_path, monkeypatch):

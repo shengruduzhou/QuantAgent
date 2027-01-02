@@ -25,7 +25,6 @@ import numpy as np
 import pandas as pd
 
 from quantagent.data.ashare import disclosures, filing_store
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.ashare.slow_characteristics import quarter_number
 from quantagent.factors.company_items import _shares_then
 from quantagent.research import older_reports_check as check
@@ -41,7 +40,6 @@ SAMPLE, SAMPLE_SHA256 = build.CONFIGS / "fundamentals_older_sample.csv", "6911c1
 #: what reads a document; the draw writes down its commit
 READER = ("filing_values", "broken_figures", "filing_store", "disclosures")
 TRIAL = 50                                       # documents read on 2026-12-27 before the rules of the check were written: ``fetch --trial 50``
-PER_SECOND = 2.0                                 # another download asks cninfo twice a second as well; four are allowed
 
 
 def wanted(first: pd.DataFrame, announcements: pd.DataFrame) -> pd.DataFrame:
@@ -80,8 +78,6 @@ def cmd_fetch(args) -> None:
     f = fixed_list(args.root)
     if args.trial:
         f = f.sample(args.trial, random_state=1)
-    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1 / PER_SECOND
-    args.per_second = PER_SECOND
     build.guarded_fetch(args, list(zip(f["announcementId"], f["document_url"], f["report_type"])), args.root / STORE)
 
 

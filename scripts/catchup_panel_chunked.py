@@ -311,12 +311,13 @@ def _load_required_st_evidence(path: str | None):
         raise SystemExit(f"historical ST PIT evidence invalid: {exc}") from exc
 
 
-def _require_st_coverage(evidence, symbols, win_start, win_end) -> None:
+def _require_st_coverage(evidence, symbols, win_start, win_end, gone=None) -> None:
     """Refuse the catch-up before any vendor call when the dated ST evidence
     cannot cover every seed symbol for the whole window (the merge step would
-    refuse those rows anyway, after hours of fetching)."""
+    refuse those rows anyway, after hours of fetching). A stock delisted inside
+    the window (``gone``) needs a state only up to the day before."""
     try:
-        require_symbol_coverage(evidence, symbols, win_start, win_end)
+        require_symbol_coverage(evidence, symbols, win_start, win_end, gone)
     except HistoricalSTCoverageError as exc:
         raise SystemExit(f"historical ST evidence does not cover the catch-up window: {exc}") from exc
 
@@ -405,7 +406,7 @@ def main() -> int:
     seed_symbols = sorted(set(seed_symbols) & st_covered)
     seed_report["excluded_no_dated_st_evidence"] = no_st
     print(json.dumps({"seed": seed_report}, default=str), flush=True)
-    _require_st_coverage(evidence, seed_symbols, win_start, win_end)
+    _require_st_coverage(evidence, seed_symbols, win_start, win_end, dated_delistings(master, delistings))
     try:
         sessions = window_sessions(pd.read_parquet(CALENDAR), win_start, win_end)
     except WindowCoverageError as exc:

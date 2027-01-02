@@ -29,10 +29,9 @@ import unicodedata
 import pandas as pd
 import pypdf
 
-from quantagent.data.ashare import filing_store
+from quantagent.data.ashare import cninfo_door, filing_store
 from quantagent.data.ashare.earnings_events import READ
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.manifest import hash_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -311,7 +310,6 @@ def cmd_pages(args) -> None:
     if not args.allow_network:
         raise SystemExit("--allow-network")
     args.out.mkdir(parents=True, exist_ok=True)
-    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
     with sqlite3.connect(f"file:{args.store}?mode=ro", uri=True) as store:
         for row in sample(args.sample):
             path = args.out / f"{row['number']}.pdf"
@@ -325,6 +323,8 @@ def cmd_pages(args) -> None:
             except HostRefused as exc:
                 record_refusal(args.refused, str(exc))
                 raise SystemExit(f"the host refused: {exc}") from exc
+            except cninfo_door.NotNow as exc:
+                raise SystemExit(f"no downloads now: {exc}") from exc
             if hashlib.sha256(content).hexdigest() != sha256:
                 raise SystemExit(f"notice {row['number']} is no longer the document the program read")
             path.with_suffix(".txt").write_text(columns_apart(content), "utf-8")

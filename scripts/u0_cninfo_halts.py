@@ -12,7 +12,7 @@ TickFlow shows the trading too.
 
 ``u0/pit/halts_cninfo/``: ``raw/`` (answers, never overwritten) with its index,
 ``base/`` (report 1798 of 2026-04 to 06, copied once), ``halts.parquet`` and
-``manifest.json``. At most one request a second; a 403, a 429 or five failures in
+``manifest.json``. Every request goes through ``cninfo_door``; a refusal or five failures in
 a row (also an answer that is not the list's, such as a block page, and an empty
 one whose second request brings no list or cannot be made) write the shared
 ``HOST_REFUSED.json`` and stop.
@@ -40,6 +40,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import u0_eod_snapshot as eod_program  # noqa: E402
 from quantagent.config.paths import quant_paths  # noqa: E402
+from quantagent.data.ashare import cninfo_door  # noqa: E402
 from quantagent.data.ashare import cninfo_halts as halts  # noqa: E402
 from quantagent.data.ashare.eod_snapshot import HALTED  # noqa: E402
 from quantagent.data.ashare.fetch_window import JST, paused_reason, record_refusal, refusal  # noqa: E402
@@ -122,17 +123,25 @@ def fetch(client, store: halts.Store, days: list[str], *, gate=lambda: quiet_rea
         if sent:
             sleep(PACE)
         sent += 1
-        return client.post(f"{halts.URL}?queryDate={day}", data={},
-                           headers={"Referer": "https://www.cninfo.com.cn/new/index"})
+        try:
+            return client.post(f"{halts.URL}?queryDate={day}", data={},
+                               headers={"Referer": "https://www.cninfo.com.cn/new/index"})
+        except cninfo_door.Refused as why:
+            return refused(f"HTTP {why.status}")
+        except cninfo_door.NotNow as why:
+            raise SystemExit(f"nothing may be sent now: {why}") from why
+
+    def refused(what: str) -> None:
+        _marker().parent.mkdir(parents=True, exist_ok=True)
+        record_refusal(_marker(), f"cninfo-halts: {what}")
+        raise halts.NotRead(f"the host refused: {what}; {_marker()} written")
 
     def failed(day: str, status, why) -> None:
         nonlocal failures
         failures += 1
         print(f"{day} FAILED {failures}/{MAX_FAILURES} {status} {why}", flush=True)
-        if status in (403, 429) or failures >= MAX_FAILURES:
-            _marker().parent.mkdir(parents=True, exist_ok=True)
-            record_refusal(_marker(), f"cninfo-halts: HTTP {status} {why}")
-            raise halts.NotRead(f"the host refused: HTTP {status}; {_marker()} written")
+        if status in cninfo_door.REFUSALS or failures >= MAX_FAILURES:
+            refused(f"HTTP {status} {why}")
 
     def keep(day: str, answer, body: bytes, control: dict | None = None) -> dict:
         record = store.append(day, body, retrieved_at=answer.retrieved_at, http_status=200, origin="read",

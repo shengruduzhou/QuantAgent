@@ -35,10 +35,11 @@
 重取窗口内的空洞（`repair_panel_holes.py --apply`）→ 重打分、盲测、健康检查。退出码：6 = 日历不覆盖当天，不猜工作日；3 = 补数停止（带日期 ST 证据不足 93% 的名字时先看 `st_manifest_v2.json` 的 `eng_st31.status`）；4 = 没有补齐。
 `www.szse.cn` 拒绝连接时深市 ST 登记刷新不成，当天不合并新行情（限时后备见下）。
 
-**巨潮拒绝本机（HTTP 403、429、555）**：2026-12-30 起它对本机的每个请求都答 555，前几天的批量下载很可能是原因。晨链的 ST 刷新问一次就停（退出码 77），当天不再问，限时后备也不用（它同样要读巨潮），下一个工作日再问；链的其余步骤照走，补数因缺 ST 证据而停。
+**巨潮拒绝本机（HTTP 403、429、555）**：2026-12-30 至 2027-01-02 它对本机的每个请求都答 555，前几天的批量下载很可能是原因。再遇到时：晨链的 ST 刷新问一次就停（退出码 77；停之前仍向深交所读一次它的 ST 登记，只存不用，见 DATA.md），当天本机任何程序都不再问（DATA.md“下载纪律”），限时后备也不用（它同样要读巨潮），下一个工作日再问；链的其余步骤照走，补数因缺 ST 证据而停。
+三条命令（`PYTHONPATH=src AI_quant_venv/bin/python3 -m quantagent.data.ashare.cninfo_door …`，都不联网）：`status` 看标记、状态、当天次数和谁可以问；`close --reason "…"` 写下标记，此后只有晨链可问；`open` 在有人看过之后删去标记。
 行情和打分停在最后一天，网站恢复后由下一次晨链补齐。手工至多一天问一次；不换地址、不换浏览器名称、不借别的工具去取。恢复之后的速度见 DATA.md“下载纪律”。
 每次刷新在 `runtime/data/u0/pit/_st_announcements/refresh.log` 里以 `end <时间>` 或 `stopped <时间> rc=<码>` 结尾：77 = 被拒绝，75 = 某个网站没有应答，143 = 到了时限。
-到最后取公司简称时才被拒绝的，照旧用旧名单发布。被拒绝的若只是一份公告（日志写明地址，网站其余照常），查过之后在 `pdf_text/` 为它写一条带 `error` 的记录，就不再问它。
+到最后取公司简称时才被拒绝的，照旧用旧名单发布。被拒绝或被转向（HTTP 302 等，以 75 结束，每半小时重试）的若只是一份公告（日志写明编号与地址，网站其余照常）：查过、确认一直如此之后，为它写 `pdf_text/<编号>.json`，内容 `{"announcementId": "<编号>", "url": "<地址>", "error": "<原因，查看人与日期>"}`，就不再问它。
 
 **没有 cron 行、须手工运行的**（待所有者决定；下一次是哪天、上一次是哪天，看工作站 `/runtime?view=sources` 的「要你做的」）：
 
@@ -109,6 +110,10 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 - **运行**：06:00 链的登记尝试全部失败后再做最后一次刷新，此时才允许用后备（留出 25 分钟，仍在 `ST_DEADLINE` 前结束）。每次刷新先 `begin`：撤下前一天的后备行，恢复最后一次完整读取的表。所以拒绝、中断或关闭之后，生效的总是那张表。
 - 结果与拒绝原因写 `runtime/data/u0/pit/_st_sz_backup/status.json`。同目录的 `journal.parquet`、`last_read/`、`notices_seen.json` 不得手工删除：缺台账或公告记录即拒绝。
 - 登记恢复后自动逐行核对（`NOT_COMPARED` 表示有行没有可比状态，先查明再继续）。有不同：证据表已按登记更正；面板用 `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
+
+**两份当日名单（ENG_ST36，检验已通过，未启用）**：开关 `configs/st_two_lists.json`，格式与上面相同，只有项目所有者可以同意打开；`u0_st_two_lists.py publish` 另外要求 `replay` 的结果为 PASS，并要求 EXPERIMENT_LEDGER.md 里有填好日期的 D-F11，且两处列出第二结果的编号条目都写上了它（按代号找，改写措辞不影响）。深交所登记与两份名单的深市行有一行相反，它就写下 `_st_sz_backup/ended_ENG_ST36.json` 并停用，这个文件不得删除。打开后，06:00 链在刷新以 77 结束、或以 75 用完重试后调用它，
+不再调用 ENG_ST33 的后备。它离不开每个交易日当晚的收盘快照和次日早上的名单（06:00 之前至多试三次）：漏一份，行情就停在前一天，直到登记恢复。
+`status.json` 的 `needed_without_a_state` 列出补数程序还缺哪只股票、哪一天的状态；有日期的退市股票从退市日起不再需要。撤回、状态文件、核对与更正同上。
 
 ### 接受一次被拒绝的登记变更（人工判断）
 
@@ -220,6 +225,7 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - **没有查过更正的文件不能用于首读。** `s4_batch_replay.py` 要求数据文件旁有 `manifest.json`：两个数据文件的 sha256 相符、`quality_status` 为 OK、`looked_on`（查更正的日子）晚于最后一个打分的交易日；缺任何一项即 NOT_READY。
   `build` 生成的文件（如 `quality/v1`）没有 `looked_on`，在做过一次没有未处理命中的 `renew` 之前一律 NOT_READY，这是对的。没有新交易日时也可以运行。
 - `build` 只写到 2026-12-24；之后的交易日只能由 `renew` 续写。
+- **一天的次数不够用**：2,842 家每家问 1–2 次（2026-12-26 一次约 4,370 次：1,525 家期间没有公告，各多问一次），超过晨链以外每天的 2,500 次，而换了一天要全部重查。程序开始时说明要几次，当天剩余不足就一次也不问，并给出要先运行的那条 `cninfo_door allow … --reason …`（DATA.md“下载纪律”）；运行它，再重跑。
 - 约 80 分钟（巨潮每秒最多一次；平日 05:45–08:00 自行拒绝，退出码 3）。中断后同一天再运行，从断处继续；换了一天全部重查。写到 `<新文件夹>.partial`，全部写好才改名；中断留下的查明后自行移开。
 - **退出码 3**：查询失败、连续 5 次失败，或有未处理的命中；全部列出，什么都不写。命中的读原文后记入 `configs/s4_quality_notices.csv`：`finding` 必填；
   有更正的另写季度、生效日与金额（元，本年累计；银行券商的营业成本留空），三者要么齐全要么全空。季度须是已结束的季末，生效日不早于公告日、不晚于查询日。已写入文件的条目不得再改：改了就拒绝。
@@ -236,7 +242,7 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 ```bash
 PY=AI_quant_venv/bin/python3
 $PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
-$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
+$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，平常月份约 40 分钟（巨潮每秒 1 次，至多约 2,350 次）；其他日子只说明无事并以 0 退出
 $PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
 $PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
 $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的价值，约 10 分钟、约 15 GB 内存，不联网：先补齐当月离市股票的结果表、当月 `pit_<日期>` 与续接执行面板（须含月末后一个交易日）；所有者没有同意时拒绝（登记文件 §11）。全程占着本账的锁：月末当晚不得运行，否则 `list` 与 `month-end` 以 73 退出
@@ -246,15 +252,18 @@ $PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的
 
 - **首个月末之前（12-30 为止）**：把登记好的分支并入 main，在主文件夹运行 `status`，“would stop it now” 须为空。之后直到名单推送：不改 main 的六个程序文件（`fund_forward.py` 两个、`fund_c33.py`、`slow_characteristics.py`、`share_capital.py`、`industry_sw.py`），
   不动 venv，`docs/research`、`src`、`scripts`、`configs` 下不留未提交的文件（一个多余的文件就够拒绝）。
-- **每个月末前几个交易日**：`fund_forward.py inputs --signal <当天> --only listing statements --allow-network`，把新报告提前读掉，也提前看到障碍。4、8、10 月必做（2026 年 4 月有 8,318 份报告、8 月有 5,016 份）。
+- **每个月末前几个交易日**：`fund_forward.py inputs --signal <当天> --only listing statements --allow-network`，把新报告提前读掉，也提前看到障碍。4、8、10 月必做（2026 年 4 月有 8,318 份报告、8 月有 5,016 份），而且要分几天：晨链以外每天合计至多 2,500 个请求，到数即停。
+  **没读完就第二天用同一个 `--signal` 重跑，读完（`inputs` 正常结束）才换新的日子**：每个信号日有自己的下载库，没完成的文件夹不会被下一个日子读到，每天换日期等于每天从头来。
+  四月末：2026-04-28、29 两天各来 1,545、1,841 份，每换一个日子另需约 510 页目录。28 日之前把更早的全部读完，29、30 日才能各在一天的次数之内做完；来不及才用 `cninfo_door allow`（DATA.md“下载纪律”）。
 - **信号日当晚**：快照须在次日 01:00 之前取到，**不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝。
 - **下一份**：2027-01-29，需要 1-26 至 1-29 四晚的快照；名单截止 2027-02-01 10:15（第一份 2026-12-31 已按时做成）。400 行读数的核对（`scripts/fund_forward_check.py`）已通过：错 1 行，允许 2。
 
 出错时：
 
 - **`inputs` 停在某一项**：重跑同一命令，做完的项目保留。股本表中断后从头开始（约 12 分钟）。只缺行业或股本表时，可直接运行 `list --signal <日>`，它会用 35 天内的旧表。
-- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。程序不记住这个答复：只要那条公告的日期还在重问的 70 天之内，以后每次 `inputs` 和 `month-end` 都要再写一次，否则拒绝。
-- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。看过原因、停止其他下载、隔一段时间之后，人工删去 `status` 指出的那个文件再重跑。
+- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。只有同一天、同一种文件换了编号才自动算作找到；当天的摘要或更正后的版本不算。程序不记住这个答复：只要那条公告的日期还在重问的 70 天之内，以后每次 `inputs` 和 `month-end` 都要再写一次，否则拒绝。
+- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。当天不再问，也没有别的办法。次日早晨的次序：① 晨链的 ST 刷新问到了巨潮（日志以 `ST register refresh end` 结束）；② `cninfo_door status`：`refused` 为空；③ 看过原因，`cninfo_door open`，并删去 `fund_forward.py status` 指出的本月文件夹里的那个 `HOST_REFUSED.json`；④ 用**同一个** `--signal` 重跑 `inputs`；⑤ `list`；⑥ 10:15 之前推送。
+  “requests to cninfo are used up”不是拒绝：次日用同一个 `--signal` 重跑即可。
 - **退出码 73**：另一个 `fund_forward` 正在运行。等它结束，不要删锁文件；锁随进程结束而消失。
 - **“was changed after it was written”**：那个输入文件夹与清单不符。改名移开（不删），重跑 `inputs`。
 - **“the network belongs to the morning job”**：平日 05:45 起到 06:00 链用完巨潮为止不联网。17:00 以后只看它是否还占着锁，早上中途停下的链不再挡住当晚。
@@ -299,7 +308,7 @@ $PY scripts/hybrid_tonight.py --allow-network --rehearse    # 演练：任何交
 
 **现在不运行**：表 `v2` 没有通过最后两项检验，不用于研究；巨潮也拒绝本机（DATA.md“下载纪律”）。命令、闸门与以后再用的条件见 DATA.md“公告索引”。以后若再用：
 
-- 对巨潮一律每秒至多 1 次（程序不接受更大的数）、每天只取少量，平日 05:45–08:00（东京）不发请求；下载进行中不改 `u0_notice_index.py`，重启必须跑同一份代码。
+- 对巨潮每秒至多 1 次、每天的次数有上限（退出码 75：当天到此为止），平日 05:45–08:00（东京）不发请求；下载进行中不改 `u0_notice_index.py`，重启必须跑同一份代码。
 - 第一个非正常答复即停，留下 `HOST_REFUSED.json` 或 `REFUSED.marker`：人工查明原因、删掉之前不再请求。进程异常退出（应答格式意外）不留标记：看日志，不要以为它还在运行。
 
 ## 2. 任务控制 / Job control（JobRunner）

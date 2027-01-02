@@ -3,13 +3,16 @@
 Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3, Amendments A3 and A4.
 The rows of all three exchanges are those of the unchanged ENG_ST31 forward register
 (``st_forward``). This module decides whether they may be used, joins them to the
-evidence table, and compares them once the Shenzhen register answers. Pure functions;
-files and commands are in ``scripts/u0_st_sz_backup.py``.
+evidence table, and compares them once the Shenzhen register answers. Pure functions but
+for the reading of a switch; files and commands are in ``scripts/u0_st_sz_backup.py``.
 
 ``rows`` always means ``symbol, trade_date, state`` (TRUE / FALSE / UNKNOWN) and
 ``truth`` means ``symbol, trade_date, truth`` (bool) from a register.
 """
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pandas as pd
 
@@ -254,14 +257,20 @@ def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str
 
 
 def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> pd.DataFrame:
-    """The table of the last complete read up to the first backup session, ``rows`` from there on."""
+    """The table of the last complete read up to the first backup session, ``rows`` from there on.
+
+    ``rows`` carry ``source`` and ``evidence_id``; a run of one state ends where these change.
+    """
     first, kept = rows["trade_date"].min(), table.copy()
     kept[["start_date", "end_date"]] = kept[["start_date", "end_date"]].apply(pd.to_datetime)
     kept = kept[kept["start_date"].lt(first)]
     kept["end_date"] = kept["end_date"].clip(upper=first - pd.Timedelta(days=1))
-    backup = fwd.rows_to_intervals(rows, calendar, as_of=as_of, source=SOURCE)
-    backup["evidence_id"] = EVIDENCE_ID
-    return pd.concat([kept, backup], ignore_index=True)
+    newest, backup = rows["trade_date"].max(), []
+    for (source, evidence_id), own in rows.groupby(["source", "evidence_id"]):
+        last = own["trade_date"].max()
+        until = as_of if last == newest else calendar.next_session_after(last) - pd.Timedelta(days=1)
+        backup.append(fwd.rows_to_intervals(own, calendar, as_of=until, source=source).assign(evidence_id=evidence_id))
+    return pd.concat([kept, *backup], ignore_index=True)
 
 
 def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame:
@@ -284,6 +293,18 @@ def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame
     return out.drop(columns=["truth", "judge"])
 
 
+def decision_in(path: Path, registration: str) -> str:
+    """The owner's decision that turns a rule on for this registration; empty while it is off."""
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(config, dict) or not isinstance(config.get("decision"), str):
+        return ""
+    on = config.get("enabled") is True and config.get("registration") == registration
+    return config["decision"].strip() if on else ""
+
+
 # ---------------------------------------------------------------------------
 # Journal: one row per published backup row, kept with the register's verdict
 # ---------------------------------------------------------------------------
@@ -292,10 +313,10 @@ def with_status(journal: pd.DataFrame, status: str) -> pd.DataFrame:
     return journal[journal["quality_status"].eq(status)] if len(journal) else journal
 
 
-def wrong_rows(journal: pd.DataFrame) -> pd.DataFrame:
-    """Contradicted rows of this registration; any of them has ended the backup."""
+def wrong_rows(journal: pd.DataFrame, registration: str | None = None) -> pd.DataFrame:
+    """Contradicted rows, all or those of one registration, whose backup they have ended."""
     wrong = with_status(journal, CONTRADICTED)
-    return wrong[wrong["registration"].eq(REGISTRATION)] if len(wrong) else wrong
+    return wrong[wrong["registration"].eq(registration)] if registration and len(wrong) else wrong
 
 
 def uncorrected(panel_path, wrong: pd.DataFrame) -> pd.DataFrame:

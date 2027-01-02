@@ -53,7 +53,7 @@ import requests
 import quantagent
 from quantagent.data.ashare import (disclosures, earnings_events, filing_store, filing_values, fundamental_events,
                                     pit_fundamentals, slow_characteristics)
-from quantagent.data.ashare import holder_counts, holder_pages
+from quantagent.data.ashare import cninfo_door, holder_counts, holder_pages
 from quantagent.data.ashare.broken_figures import completed
 from quantagent.data.ashare.datacenter import ENDPOINT as DATACENTER, MAX_PAGE_BYTES, DatacenterError, fetch_rows
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
@@ -247,8 +247,6 @@ def guarded_fetch(args, jobs: list, store: Path) -> None:
     def log(message: str) -> None:
         print(f"{datetime.now(JST).isoformat(timespec='seconds')} {message}", flush=True)
 
-    if args.threads > 8 or args.per_second > 4:
-        raise SystemExit("cninfo downloads are limited to 8 threads and 4 per second")
     if known := refusal(marker):
         raise SystemExit(f"the host refused us at {known['at']} ({known['reason']}); {marker} must be "
                          "removed by hand after that has been looked at")
@@ -271,6 +269,8 @@ def guarded_fetch(args, jobs: list, store: Path) -> None:
             record_refusal(marker, str(exc))
             log(f"HOST_REFUSED {exc}; stopped, will not retry")
             raise SystemExit(5) from exc
+        except cninfo_door.NotNow as exc:
+            raise SystemExit(f"stopped, what has arrived is stored: {exc}") from exc
         log(f"SESSION END {stats}")
         if not stats["stopped"]:
             return
@@ -773,8 +773,7 @@ def cmd_addendum(args) -> None:
     first = listed.rename(columns={"announcement_id": "announcementId"}).assign(
         report_type=listed["report_period"].dt.strftime("%m-%d").map(kinds), first_doc_is_revised=False, source="cninfo",
         source_endpoint="hisAnnouncement/query by company", available_at=disclosures.next_session(listed["ann_date"], load_sessions()))
-    args = argparse.Namespace(**{**vars(args), "root": documents, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
-    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
+    args = argparse.Namespace(**{**vars(args), "root": documents, "version": Path("..") / args.version, "threads": 1})
     guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), documents / "_raw" / "filings.sqlite")
     readings, others = read_documents(args, first, load_corrections().iloc[:0])
     if others or len(readings) != len(first) or readings["document_sha256"].isna().any():
@@ -1721,6 +1720,8 @@ def _fetch_holder_pages(args) -> None:
             record_refusal(marker, f"holders-pages: {exc}")
         print(f"HOST_REFUSED {exc}; stopped, will not retry", flush=True)
         raise SystemExit(5) from exc
+    except cninfo_door.NotNow as exc:
+        raise SystemExit(f"stopped, what has arrived is stored: {exc}") from exc
     print(f"{utc_now()} holder pages done {counts}")
 
 
@@ -1790,9 +1791,8 @@ def main() -> int:
     parser.add_argument("command", choices=sorted(COMMANDS))
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--version", default=VERSION)
-    parser.add_argument("--threads", type=int, default=6)
+    parser.add_argument("--threads", type=int, default=1, help="fetch: open downloads at once; the pace is cninfo_door's in any case")
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--per-second", type=float, default=4.0, help="document downloads per second")
     parser.add_argument("--stop-at", type=time.fromisoformat, default=time(5, 45),
                         help="fetch: JST weekday time from which nothing is downloaded until the\n"
                              "morning supervisor has logged that day's end line")
@@ -1814,7 +1814,6 @@ def main() -> int:
         if args.command.startswith("holders"):
             parser.error(f"{args.command} needs --tag")
         args.tag = "v1"
-    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     return COMMANDS[args.command](args) or 0
 
 

@@ -20,7 +20,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from quantagent.data.ashare.fetch_window import JST, paused_reason
+from quantagent.data.ashare.cninfo_door import NotNow
+from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason
 from quantagent.data.ashare.fundamental_sources import (
     CNINFO_CATEGORIES,
     CninfoDisclosureSource,
@@ -73,6 +74,8 @@ def _guard(worker, job):
     try:
         worker(job)
         return job, None
+    except (HostRefused, NotNow):         # the others would not be answered either
+        raise
     except Exception as exc:  # noqa: BLE001 - reported per job; the unit stays un-cached
         return job, f"{type(exc).__name__}: {str(exc)[:200]}"
 
@@ -181,14 +184,17 @@ def main() -> int:
                        ("crawl-events", cmd_crawl_events)):
         cmd = sub.add_parser(name)
         cmd.set_defaults(func=func)
-        cmd.add_argument("--threads", type=int, default=4)
+        cmd.add_argument("--threads", type=int, default=1 if func is cmd_crawl_announcements else 4)
         cmd.add_argument("--start", default="2007-01-01")
         cmd.add_argument("--end", default=dt.date.today().isoformat())
         cmd.add_argument("--master", default=DEFAULT_MASTER)
     args = parser.parse_args()
     if args.command == "crawl-announcements" and (reason := paused_reason(dt.datetime.now(JST))):
         raise SystemExit(f"not now: {reason}")        # cninfo belongs to the morning job
-    return 1 if args.func(args) else 0
+    try:
+        return 1 if args.func(args) else 0
+    except (HostRefused, NotNow) as exc:
+        raise SystemExit(f"cninfo: {exc}; stopped, what has arrived is kept") from exc
 
 
 if __name__ == "__main__":

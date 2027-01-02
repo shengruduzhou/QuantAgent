@@ -35,8 +35,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare import quality_features as qf
+from quantagent.data.ashare import cninfo_door, quality_features as qf
 from quantagent.data.ashare.datacenter import ENDPOINT, MAX_PAGE_BYTES, fetch_rows
+from quantagent.data.ashare.fetch_window import HostRefused
 from quantagent.data.ashare.http import HttpClient, utc_now
 from quantagent.data.ashare.quality_features import sha256
 from quantagent.data.ashare.quality_filings import full_reports, pdf_text, read_statements
@@ -58,6 +59,8 @@ NOTICES = REPO / "configs/s4_quality_notices.csv"
 INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was taken on this day
 LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
 CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
+#: of one company in one renewal: its notices, and when there are none, the longer period that shows the known report
+QUERIES_EACH = 2
 CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
 #: a change of accounting policy, in whichever order its title puts it
 POLICY = "会计政策.*变更|变更.*会计政策"
@@ -84,8 +87,6 @@ KNOWN_DIFFERENCES = [
     "a corrected one counts from its correction."]
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
 SECONDS_BETWEEN_REQUESTS = 1.5        # Eastmoney
-SECONDS_BETWEEN_FILINGS = 1.0         # cninfo, filings and queries
-_last_request = 0.0
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
 INCOME = ("RPT_F10_FINANCE_GINCOME", (*KEYS, "OPERATE_INCOME", "OPERATE_COST", "NETPROFIT", "PARENT_NETPROFIT"))
 #: one balance table each for ordinary companies, banks, brokers and insurers
@@ -106,18 +107,18 @@ def source_a() -> Path:
     return path
 
 
-def cninfo(call, *args, **kwargs):
-    """One request to cninfo: at most one a second, none on weekdays from 05:45 to 08:00, when the daily jobs ask it."""
-    global _last_request
+def cninfo(call, address: str, **kwargs):
+    """One request to cninfo, through its door; none on weekdays from 05:45 to 08:00, when the daily jobs ask it."""
     now = tokyo_time()
     if now.dayofweek < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
         print("STOPPED: cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later", flush=True)
         raise SystemExit(3)
-    time.sleep(max(0.0, _last_request + SECONDS_BETWEEN_FILINGS - time.monotonic()))
-    _last_request = time.monotonic()
-    answer = call(*args, **kwargs)
-    answer.raise_for_status()
-    return answer
+    try:
+        answer = cninfo_door.ask(call, address, allow_redirects=False, **kwargs)
+    except (HostRefused, cninfo_door.NotNow) as error:
+        print(f"STOPPED: cninfo: {error}", flush=True)
+        raise SystemExit(3) from error
+    return cninfo_door.served(answer)
 
 
 def tokyo_time() -> pd.Timestamp:
@@ -256,7 +257,13 @@ def filings(data: dict, which: str, also: list[str]) -> int:
             raise SystemExit(f"{number!r} is no announcement id")
         path = folder / f"{number}.pdf"
         if not path.exists():
-            content = cninfo(requests.get, address, timeout=90).content
+            if number.startswith("AN"):                    # Eastmoney's archive
+                time.sleep(SECONDS_BETWEEN_REQUESTS)
+                answer = requests.get(address, timeout=90)
+                answer.raise_for_status()
+            else:
+                answer = cninfo(requests.get, address, timeout=90)
+            content = answer.content
             if not content.startswith(b"%PDF-"):
                 raise SystemExit(f"{address} is not a PDF")
             keep(path, content)
@@ -572,6 +579,11 @@ def ask_all(companies: pd.DataFrame, day: pd.Timestamp, folder: Path) -> dict[st
     ``day``; a run that broke off asks only for the rest. An empty answer counts when the same query, begun on the
     day of the known report, shows that report.
     """
+    rest = sum(not (folder / f"{symbol}.json").exists() for symbol in companies["symbol"])
+    print(f"{rest} of {len(companies)} companies are still to be asked: {rest} to {QUERIES_EACH * rest} requests to cninfo", flush=True)
+    if short := cninfo_door.too_few_for(QUERIES_EACH * rest, "renew of the quality figures for S4"):
+        print(f"STOPPED: {short}", flush=True)
+        raise SystemExit(3)
     answers, failed = {}, 0
     for company in companies.itertuples(index=False):
         path = folder / f"{company.symbol}.json"

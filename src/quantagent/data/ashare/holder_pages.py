@@ -7,7 +7,7 @@ with the words and the page after it, as running text and in pypdf's layout mode
 (where the columns of a table stay beside their labels). A file whose sha256 is not
 the one of the first download is another document: it is recorded and not read. If it is
 not even a PDF it is a page the host put in the file's place: that is a refusal,
-like a redirect, a 403 or a 429, and nothing is recorded for the document.
+like a redirect or a refusing status, and nothing is recorded for the document.
 """
 
 from __future__ import annotations
@@ -23,14 +23,13 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable
 
+from quantagent.data.ashare import cninfo_door
 from quantagent.data.ashare.fetch_window import HostRefused
 from quantagent.data.ashare.filing_store import PYPDF_VERSION
 from quantagent.data.ashare.holder_counts import WORDS
 from quantagent.data.ashare.http import utc_now
 
 URL_ROOT = "http://static.cninfo.com.cn/"
-#: one request at a time, and at least this long between the starts of two
-SECONDS_PER_REQUEST = 1.0
 MAX_FAILURES = 5
 #: no report is larger (the largest of the first download has 41 million bytes)
 MAX_BYTES = 128 * 1024 * 1024
@@ -74,10 +73,10 @@ def is_pdf(content: bytes) -> bool:
 
 def download(session, url: str, *, max_bytes: int = MAX_BYTES) -> bytes:
     """One GET of one file: no redirect is followed and no body larger than ``max_bytes`` is taken."""
-    response = session.get(URL_ROOT + url.strip().lstrip("/"), timeout=90, allow_redirects=False, stream=True)
+    response = cninfo_door.ask(session.get, URL_ROOT + url.strip().lstrip("/"), timeout=90, allow_redirects=False, stream=True)
     with response:
         status = response.status_code
-        if status in (403, 429) or 300 <= status < 400:
+        if 300 <= status < 400:
             raise HostRefused(f"HTTP {status}")
         response.raise_for_status()
         body = bytearray()
@@ -140,21 +139,20 @@ def _store(db: sqlite3.Connection, aid: str, url: str, expected: str, sha: str |
 
 def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, download: Callable[[str], bytes], *,
                 workers: int = 2, paused: Callable[[], str | None] = lambda: None,
-                sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print,
-                seconds_per_request: float = SECONDS_PER_REQUEST) -> dict[str, int]:
+                sleep: Callable[[float], None] = time.sleep, log: Callable[[str], None] = print) -> dict[str, int]:
     """Fetch (announcement_id, url, expected sha256) one after another and keep the pages with the words.
 
     Waits while ``paused`` names a reason. ``HostRefused`` (from ``download``, a
     file that is neither the one asked for nor a PDF, or MAX_FAILURES failed
     downloads in a row) ends the run after what is already downloaded has been
-    stored.
+    stored; so does ``cninfo_door.NotNow``, which leaves no record: nothing was asked.
     """
     db = open_store(store)
     done = {r[0] for r in db.execute(f"SELECT announcement_id FROM documents WHERE status IN ({','.join('?' * len(SETTLED))})",
                                      SETTLED)}
     queue = [j for j in jobs if str(j[0]) not in done]
     counts: dict[str, int] = {"asked": len(queue), "skipped": len(done)}
-    in_a_row, refused, last, pending, started = 0, None, 0.0, [], time.time()
+    in_a_row, refused, closed, pending, started = 0, None, None, [], time.time()
 
     def settle(wait: bool) -> None:
         while pending and (wait or pending[0][-1].done() or len(pending) > workers * 3):
@@ -171,11 +169,12 @@ def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, downloa
                         log(f"{utc_now()} PAUSED {reason}")
                     said = reason
                     sleep(60)
-                sleep(max(0.0, seconds_per_request - (time.monotonic() - last)))
-                last = time.monotonic()
                 content = download(url)
             except HostRefused as exc:
                 refused = str(exc)
+                break
+            except cninfo_door.NotNow as exc:
+                closed = exc
                 break
             except Exception as exc:  # noqa: BLE001 - asked again in a later run
                 _store(db, str(aid), url, expected, None, 0, str(exc)[:200], None, utc_now())
@@ -204,6 +203,8 @@ def fetch_pages(jobs: Iterable[tuple[str, str, str]], store: str | Path, downloa
     db.close()
     if refused:
         raise HostRefused(refused)
+    if closed:
+        raise closed
     return counts
 
 

@@ -21,10 +21,11 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Callable, Iterable
 
+from quantagent.data.ashare import cninfo_door
 from quantagent.data.ashare.disclosures import opening_identity
 from quantagent.data.ashare.fetch_window import HostRefused
 from quantagent.data.ashare.filing_values import FIELDS, parse_main_table
-from quantagent.data.ashare.http import _PACER, utc_now
+from quantagent.data.ashare.http import utc_now
 
 PYPDF_VERSION = version("pypdf")
 LEADING_PAGES = 10
@@ -105,13 +106,9 @@ def _download(url: str) -> bytes:
     """One request, no retry: a failed document is asked for again in a later session."""
     import requests
 
-    _PACER.wait("static.cninfo.com.cn")
-    response = requests.get("http://static.cninfo.com.cn/" + url.strip().lstrip("/"), timeout=90,
-                            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler"})
-    if response.status_code in (403, 429):
-        raise HostRefused(f"HTTP {response.status_code}")
-    response.raise_for_status()
-    return response.content
+    response = cninfo_door.ask(requests.get, "http://static.cninfo.com.cn/" + url.strip().lstrip("/"), timeout=90, allow_redirects=False,
+                               headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler"})
+    return cninfo_door.served(response).content
 
 
 def stored_ids(db: sqlite3.Connection) -> set[str]:
@@ -147,21 +144,22 @@ def check_store(path: str | Path) -> dict[str, int]:
     return counts
 
 
-def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, threads: int = 6,
+def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, threads: int = 1,
                   workers: int = 4, log_every: int = 200, paused: Callable[[], str | None] = lambda: None,
                   max_failures: int = 5) -> dict:
     """Download and parse (announcement_id, url, report_type) not yet stored without error.
 
     ``paused`` is asked before every request; once it names a reason no further
-    request starts and the call returns with ``stopped``. A 403/429, or
-    ``max_failures`` failed downloads in a row, raises :class:`HostRefused`.
+    request starts and the call returns with ``stopped``. A refusal, or
+    ``max_failures`` failed downloads in a row, raises :class:`HostRefused`;
+    a closed door raises ``cninfo_door.NotNow``. What has arrived is stored before either.
     """
     db = open_store(store)
     db.execute(_EXTRACTIONS)
     done = stored_ids(db)
     queue = [j for j in jobs if str(j[0]) not in done]
     stats = {"requested": len(queue), "stored": 0, "failed": 0, "bytes": 0, "stopped": None}
-    started, in_a_row, refused = time.time(), 0, None
+    started, in_a_row, refused, closed = time.time(), 0, None, []
     halt = threading.Event()
     with ThreadPoolExecutor(threads) as net, ProcessPoolExecutor(workers) as cpu:
         def job(item):
@@ -170,6 +168,10 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
                 return None
             try:
                 content = _download(url)
+            except cninfo_door.NotNow as exc:         # nothing was asked, so there is nothing to record
+                closed.append(exc)
+                halt.set()
+                return None
             except HostRefused as exc:
                 halt.set()
                 return announcement_id, url, report_type, None, 0, (None, None, None, 0.0, str(exc))
@@ -198,7 +200,7 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
                 stats["failed"] += error is not None
                 stats["bytes"] += size
                 in_a_row = in_a_row + 1 if sha is None else 0
-                if refused is None and (in_a_row >= max_failures or re.match(r"HTTP (?:403|429)", error or "")):
+                if refused is None and (in_a_row >= max_failures or re.fullmatch(r"HTTP (?:403|429|555)", error or "")):
                     refused = error if in_a_row < max_failures else f"{in_a_row} failures in a row, last: {error}"
                     halt.set()
                 if (stats["stored"] + stats["failed"]) % log_every == 0:
@@ -211,6 +213,8 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
     db.close()
     if refused:
         raise HostRefused(refused)
+    if closed:
+        raise closed[0]
     return stats
 
 

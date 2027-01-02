@@ -100,7 +100,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     out = CACHE / "instrument_snapshots"
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"instruments_{finished.astimezone(CST):%Y%m%dT%H%M%S}.parquet"
-    frame.to_parquet(target, index=False)
+    _st30()._store(frame, target)              # whole or not at all: a damaged list stops every later reader
     print(json.dumps({"written": str(target), "rows": int(len(frame)), "by_exchange": provenance,
                       "retrieval_started": started.isoformat(timespec="seconds"),
                       "retrieved_at": finished.isoformat(timespec="seconds")}, ensure_ascii=False))
@@ -289,8 +289,8 @@ def _org_ids() -> dict:
         path = out_dir / name
         fresh = path.exists() and (time.time() - path.stat().st_mtime) < 7 * 86400
         if not fresh:
-            resp = st30.answered(requests.get(f"http://www.cninfo.com.cn/new/data/{name}",
-                                              headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60))
+            resp = st30.ask(requests.get, f"http://www.cninfo.com.cn/new/data/{name}",
+                            headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
             path.write_bytes(resp.content)
         for row in json.loads(path.read_text(encoding="utf-8")).get("stockList", []):
             mapping.setdefault(str(row["code"]).zfill(6), row["orgId"])
@@ -375,7 +375,7 @@ def cmd_company_names(args: argparse.Namespace) -> int:
             continue
         try:
             rows = _fetch_company(symbol, org_id, fetch_lo, hi, args.sleep)
-        except _st30().SiteRefused:    # the others would be refused too, one request each
+        except (_st30().SiteRefused, _st30().cninfo_door.NotNow):    # the others would be refused too, one request each
             raise
         except Exception as exc:  # noqa: BLE001 - recorded; the symbol keeps its older cache
             failed += 1
@@ -650,6 +650,7 @@ MONITORED = ("V1", "V2", "V4", "V5")                       # ENG_ST31 §7
 
 def _seed_coverage(evidence_path: Path, as_of) -> dict:
     """Would the fresh-window catch-up accept the table? (reported, not gated)"""
+    import catchup_panel_chunked as cu
     import pandas as pd
 
     from quantagent.data.providers.st_pit import (
@@ -666,13 +667,16 @@ def _seed_coverage(evidence_path: Path, as_of) -> dict:
     pmax = panel["trade_date"].max()
     seed = sorted(panel.loc[panel["trade_date"] == pmax, "symbol"].astype(str).unique())
     evidence = load_historical_st_evidence(evidence_path)
+    gone = None                                  # from a dated delisting on no state is needed
+    if cu.MASTER.exists():
+        gone = cu.dated_delistings(pd.read_parquet(cu.MASTER), cu.load_delisting_evidence(cu.DELISTINGS))
     start = pmax + pd.Timedelta(days=1)
     report = {"panel_max": str(pmax.date()), "seed_symbols": len(seed),
               "window": [str(start.date()), str(pd.Timestamp(as_of).date())]}
     uncovered = []
     for symbol in seed:
         try:
-            require_symbol_coverage(evidence, [symbol], start, as_of)
+            require_symbol_coverage(evidence, [symbol], start, as_of, gone)
         except HistoricalSTCoverageError:
             uncovered.append(symbol)
     report["uncovered"] = len(uncovered)
@@ -789,6 +793,9 @@ def main() -> int:
     except st30.SiteRefused as exc:
         print(exc, file=sys.stderr, flush=True)
         return st30.REFUSED_EXIT
+    except st30.cninfo_door.NotNow as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return st30.NOT_NOW_EXIT
 
 
 if __name__ == "__main__":

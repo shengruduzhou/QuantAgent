@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import gzip
 import json
+import shlex
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 from quantagent.data.ashare import quality_features as qf
 from quantagent.data.ashare.quality_filings import full_reports, read_statements
@@ -481,12 +483,11 @@ class _Cninfo:
         body = {"totalAnnouncement": len(rows) if self.declared is None else self.declared(data["pageNum"]),
                 "announcements": [{"announcementId": i, "announcementTitle": title, "announcementTime": 1797264000000,
                                    "secCode": self.code or data["stock"][:6]} for i, title in page] or None}
-        return type("Answer", (), {"raise_for_status": lambda self: None, "json": lambda self: body})()
+        return type("Answer", (), {"status_code": 200, "raise_for_status": lambda self: None, "json": lambda self: body})()
 
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
-    monkeypatch.setattr(program, "SECONDS_BETWEEN_FILINGS", 0)
     monkeypatch.setattr(program, "tokyo_time", lambda: pd.Timestamp("2026-12-26 07:00", tz="Asia/Tokyo"))       # a Saturday
 
 
@@ -535,23 +536,44 @@ def test_five_failed_queries_in_a_row_end_the_run(monkeypatch, tmp_path, capsys)
     assert len(answer["600001.SH"]["notices"]) == 31 and answer["600001.SH"]["notices"]["30"] == ["2026-12-15", "a notice"]
 
 
-def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(monkeypatch, capsys):
-    answer, slept = type("Answer", (), {"raise_for_status": lambda self: None})(), []
-    monkeypatch.setattr(program, "SECONDS_BETWEEN_FILINGS", 1.0)
-    monkeypatch.setattr(program.time, "sleep", slept.append)
-    monkeypatch.setattr(program, "_last_request", 0.0)
-    for _ in range(2):
-        assert program.cninfo(lambda: answer) is answer
-    assert slept[1] > 0.9
+def test_cninfo_is_asked_through_its_door_and_never_while_the_daily_jobs_ask_it(monkeypatch, capsys):
+    answer = type("Answer", (), {"status_code": 200, "raise_for_status": lambda self: None})()
     for when, open_ in (("2026-12-28 05:44", True), ("2026-12-28 05:45", False), ("2026-12-28 07:59", False), ("2026-12-28 08:00", True),
                         ("2026-12-27 06:00", True)):
         monkeypatch.setattr(program, "tokyo_time", lambda when=when: pd.Timestamp(when, tz="Asia/Tokyo"))
         if open_:
-            program.cninfo(lambda: answer)
+            assert program.cninfo(lambda url, **_: answer, "u") is answer
             continue
         with pytest.raises(SystemExit) as stop:
-            program.cninfo(lambda: pytest.fail("asked"))
+            program.cninfo(lambda url, **_: pytest.fail("asked"), "u")
         assert stop.value.code == 3 and "daily jobs" in capsys.readouterr().out
+
+
+def test_a_renewal_that_does_not_fit_into_the_day_asks_nothing_and_says_what_to_type(monkeypatch, tmp_path, capsys):
+    """2,842 companies and a limit of 2,500: it stopped in the middle every day, and every day begins anew."""
+    door, companies = program.cninfo_door, pd.concat([COMPANY.assign(symbol=s) for s in NAMES[:6]])
+    answers = {"2026-12-22": [], "2026-10-30": [("77", "2026年第三季度报告")]}                 # two requests for each
+    monkeypatch.setattr(door, "LIMITS", {"morning": 0, "other": 8})
+    (tmp_path / f"{NAMES[0]}.json").write_text('{"notices": {}}')
+    with pytest.raises(SystemExit) as stop:
+        _ask(monkeypatch, tmp_path, answers, companies)
+    said = capsys.readouterr().out
+    assert stop.value.code == 3 and "5 of 6 companies" in said and "up to 10 requests" in said and door.why_not() is None
+    command = said[said.index("allow --requests"):].strip()
+    door.main(shlex.split(command))
+    answer, server = _ask(monkeypatch, tmp_path, answers, companies)
+    assert len(server.asked) == 10 and len(answer) == 6
+
+
+def test_the_first_refusal_ends_the_run_and_the_next_one_asks_nothing(monkeypatch, tmp_path, capsys):
+    """It counted as one failed company of five before, so a refusing site was asked five times."""
+    asked, refuses = [], requests.Response()
+    refuses.status_code = 555
+    monkeypatch.setattr("requests.post", lambda url, **_: asked.append(url) or refuses)
+    for said in ("cninfo: HTTP 555", "nobody asks again before"):
+        with pytest.raises(SystemExit) as stop:
+            program.ask_all(pd.concat([COMPANY.assign(symbol=s) for s in NAMES[:6]]), DAY, tmp_path)
+        assert stop.value.code == 3 and said in capsys.readouterr().out and len(asked) == 1
 
 
 @pytest.mark.parametrize("command", [["fetch"], ["filings", "needed"], ["filings", "sample"], ["renew", "--base", "a", "--out", "b"]])

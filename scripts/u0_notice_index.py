@@ -24,9 +24,10 @@ that our own company lists hid (``notice_gap``): one list per day, each code onc
 company that has rows that day as a control. It stops at the first answer that is not one,
 writes new files into raw_gap/ and changes nothing that is there.
 
-One process, one connection, at most 1 request a second. No requests on weekdays
-05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
-failures in a row, writes the shared HOST_REFUSED.json and stops.
+One process, one connection, every request through ``cninfo_door`` (one pace and one count
+a day for all programs). No requests on weekdays 05:45-08:00 Tokyo time or while the morning
+job needs cninfo. A 403, 429 or 555, or five failures in a row, writes the shared
+HOST_REFUSED.json and stops (exit code 5); a closed door stops too (75).
 
 The site's text is untrusted data: it is stored, never interpreted.
 """
@@ -49,7 +50,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from quantagent.data.ashare import notice_gap
+from quantagent.data.ashare import cninfo_door, notice_gap
 from quantagent.data.ashare.fetch_window import JST, paused_reason, record_refusal, refusal
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
@@ -132,15 +133,15 @@ class Site:
             self._wait()
             self.requests += 1
             try:
-                answer = self.session.request(method, url, data=data, headers=HEADERS, timeout=40,
-                                              allow_redirects=False)
-                if answer.status_code in (403, 429):
-                    self._refuse(f"HTTP {answer.status_code}")
+                answer = cninfo_door.ask(self.session.request, method, url, data=data, headers=HEADERS, timeout=40,
+                                         allow_redirects=False)
                 if answer.status_code != 200:
                     raise ValueError(f"HTTP {answer.status_code}")
                 body = answer.json()
                 if not isinstance(body, dict) or needs not in body:
                     raise ValueError(f"answer without {needs}")
+            except cninfo_door.Refused as exc:
+                self._refuse(str(exc))
             except (requests.RequestException, ValueError) as exc:
                 self.failures += 1
                 say(f"FAILED {self.failures}/5 {type(exc).__name__}: {str(exc)[:120]}")
@@ -438,8 +439,10 @@ class OneTry(Site):
         self._wait()
         self.requests += 1
         try:
-            answer = self.session.request(method, url, data=data, headers=HEADERS, timeout=40,
-                                          allow_redirects=False)
+            answer = cninfo_door.ask(self.session.request, method, url, data=data, headers=HEADERS, timeout=40,
+                                     allow_redirects=False)
+        except cninfo_door.Refused as exc:
+            self._refuse(str(exc))
         except requests.RequestException as exc:
             raise Refused(f"no answer: {type(exc).__name__}: {str(exc)[:120]}") from exc
         if answer.status_code != 200:
@@ -555,6 +558,9 @@ def main(argv=None) -> int:
     except Refused as exc:
         say(f"HOST_REFUSED {exc}; stopped, will not retry")
         return 5
+    except cninfo_door.NotNow as exc:
+        say(f"STOPPED {exc}")
+        return 75
     return 0
 
 

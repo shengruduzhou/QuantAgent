@@ -51,7 +51,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 
 **FUND_F33 每月输入**：2026-07-26 以后上市的公司，其 2026 年中报与三季报不在 `v6_20261226a`，由 `inputs` 补入（301699.SZ 没读出净利润）。巨潮会在原日期下给公告换编号（688012.SH、000761.SZ 三季报），程序列名并保留原读数。
 
-### ST / 风险警示证据（ENG_ST30、ENG_ST31、ENG_ST33）
+### ST / 风险警示证据（ENG_ST30、ENG_ST31、ENG_ST33、ENG_ST36）
 
 - **契约**：`quantagent.data.providers.st_pit` 区间表（`symbol, start_date, end_date(含), is_st, available_at`），ST 与非 ST 都必须显式给出；
   缺行即拒绝，不把“没有记录”读成“不是 ST”。默认 `pit/st_pit_evidence.parquet`，`QUANTAGENT_HISTORICAL_ST_PATH` 可覆盖。
@@ -65,6 +65,8 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   - 条件：当天的名称快照、当天读全的巨潮公告、与最后一次读取零矛盾；任何一项不满足就不发布，生效的是最后一次完整读取的表。沪/北同样处理，第 10 日后三市一起停。
   - 名称快照与推算状态不一致、或快照里没有的证券，不发布该行；收盘快照里的简称也算当日证据，同样须一致。
   - 后备行 `evidence_id = sz_backup_ENG_ST33`，记入 `pit/_st_sz_backup/journal.parquet`。登记恢复后逐行核对（沪/北只能与当天的 ENG_ST31 核对）；有一行不同即停用，直到重新预注册。
+- **两份当日名单**（ENG_ST36，`scripts/u0_st_two_lists.py`；**2027-01-02 检验通过，未启用**）：巨潮或深交所拒绝或不回答时，交易日 D 的状态取自 D 的收盘快照与 D 之后 05:00 至 06:00 之间取得的第一份 TickFlow 名单（不晚于下一交易日）；
+  两份一致才有行，缺一份的日子不能补。只用于 2027-03-31 及以前的交易日。刷新停在巨潮时，晨链仍读一次深交所登记（每天至多成功一次），另存 `_st_announcements/szse_without_cninfo/`；规则启用后深市用它，并先用它核对两份名单给出的深市行，开关关着时只存不用。缺了旧变更的登记只挡读到它的那一天，以后用最近一份不缺的。与 ENG_ST33 共用台账、撤回、核对与更正，启用后代替它。行的 `evidence_id = two_lists_ENG_ST36`。
 
 ### 第二来源对照 / Second source（ENG_DATA34、ENG_ST34、ENG_ST35）
 
@@ -598,9 +600,13 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - `title_mark` 是巨潮后来加在标题上的字，不得作为特征；标“更新后”的原文可能是换过的版本，换在哪天不知道。`outliers_to_check` 含日后的数，只供核对。
 - 2018-10 以后的正确率尚未检验：由 `notice-sample` 从全窗的表 v1 抽 300 份（只抽一次）交独立读者；读者只拿 `v1_for_readers/`。
 
-**下载纪律**：2026-12-30 起巨潮以 HTTP 555 拒绝本机，此前几天的批量下载很可能是原因。恢复后对它一律每秒至多 1 个请求（`fetch-filings --threads 1 --per-second 1`）、每天只取少量，几十万份的下载分到许多天；程序允许的上限更高，不要用。
-巨潮每晨供 06:00 JST 作业取风险警示证据。`fetch-*` 限 8 线程、4 份/秒；工作日 05:45 自停，直到 05:45 之后启动的当日晨链在日志中出现 `--- iter ` 或 `end` 才恢复；它以 `ABORT`/`end-incomplete` 结束则继续暂停。
-晨链持锁但尚未到 `--- iter ` 时，任何时刻都暂停；只读 `/proc/locks`，不去占锁。首个 403/429 或连续 5 次失败即停并写 `_raw/HOST_REFUSED.json`，须人工查看后删除才能再下载。
+**下载纪律**：2026-12-30 至 2027-01-02 巨潮以 HTTP 555 拒绝本机，此前几天的批量下载很可能是原因。此后所有程序只经过一道门 `quantagent.data.ashare.cninfo_door`（新程序用 `cninfo_door.ask(requests.get, url, allow_redirects=False, …)`，有测试检查；转向只报告，不跟随）：
+- **速度**：全机各进程合计每秒至多 1 个请求；晨链在问时，其他程序等它停下 30 秒。
+- **每天的次数**：晨链 1,000 次（平常 260–280 次，重来五次约 400 次），其余程序合计 2,500 次（月末名单在平常月份最多要 2,363 次；不够的有四处：4、8、10 月的名单约 8,800、5,400、3,900 次，S4 品质数据的 `renew` 须在一天内问完，至多约 5,700 次）。到数即停，次日再来。确需更多：`python -m quantagent.data.ashare.cninfo_door allow --requests N --reason "…"`，只管当天，理由留在状态文件里。`status` 看当天的数。
+- **拒绝**（403、429、555）：第一个就停，当天谁都不再问；次日由晨链的第一个请求探明。同时写 `u0/fundamentals/_raw/HOST_REFUSED.json`：人工看过并删除（`cninfo_door open`）之前，晨链以外的程序一直不问。状态在 `u0/cninfo_door.json`，各工作树共用。
+
+巨潮每晨供 06:00 JST 作业取风险警示证据。`fetch-*` 默认 1 线程；工作日 05:45 自停，直到 05:45 之后启动的当日晨链在日志中出现 `--- iter ` 或 `end` 才恢复；它以 `ABORT`/`end-incomplete` 结束则继续暂停。
+晨链持锁但尚未到 `--- iter ` 时，任何时刻都暂停；只读 `/proc/locks`，不去占锁。首个拒绝或连续 5 次失败即停并写 `_raw/HOST_REFUSED.json`，须人工查看后删除才能再下载。
 
 ```bash
 # 下载（可续跑，跳过已存）
@@ -649,7 +655,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 |---|---|---|
 | 日线 | TickFlow，腾讯 | TickFlow 含 `amount`；腾讯 `fqkline` **不提供成交额** |
 | 证券主表 | TickFlow `exchanges.get_instruments` | 含 name（带 ST/*ST 前缀）、listing_date、股本、涨跌停价 |
-| 退市名单 | 上交所 / 深交所（akshare） | 北交所没有带日期的来源 |
+| 退市名单 | 上交所 / 深交所（akshare） | 北交所没有带日期的来源。一家没有回答时，它的行保持上一次的，另一家照常更新；`last_read` 写明各自的日期，`accepted_at` 取较早的一个 |
 | 停复牌登记 | 深交所报表 1798、上交所 `GW_PL_JYTS_TFPXX` | 每只证券的**全部**历史停牌；东财 `stock_tfp_em` 只有最新一条 |
 | 复权因子；分红送转 | 新浪 `hfq.js`；新浪 F10 | 含退市股 |
 | 沪深 300 收盘价 | 新浪日 K（约四年） | 盲测打分唯一要用数值的指数输入：`runtime/data/v7/raw/index/csi300_daily.parquet` |
@@ -659,7 +665,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - **TickFlow 授权边界**：可用 `klines.get`（日线，单票）、`instruments.get`、`exchanges.list`、`exchanges.get_instruments`、`universes.list`、`quotes.get_by_symbols`；
   UNAUTHORIZED：`klines.batch`、`klines.intraday`、`intraday_batch`、`klines.ex_factors`、`depth.get`、`financials.*`。限速 **10 请求/分钟**。
 - **Level-2**（逐笔委托 / 逐笔成交 / 十档）没有合法可用通路，不做任何“已支持”的声明。
-- **`www.cninfo.com.cn`** 自 2026-12-30 起拒绝本机（HTTP 555）：见上面的“下载纪律”。
+- **`www.cninfo.com.cn`** 在 2026-12-30 至 2027-01-02 之间拒绝过本机（HTTP 555）：见上面的“下载纪律”。
 - **`www.szse.cn`** 在约 100 次请求（2 次/秒）后拒绝本机：现限 2.5 秒/次，遇拒绝即停、次日续读。腾讯用 HTTP **501** 表示限流，不是 429。
 
 ### 单位与复权口径

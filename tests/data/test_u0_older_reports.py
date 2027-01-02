@@ -9,7 +9,6 @@ from datetime import time
 import pandas as pd
 import pytest
 
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from scripts import u0_company_items as company_items
 from scripts import u0_older_reports as older
 
@@ -39,7 +38,7 @@ def test_the_list_is_the_older_reports_of_shanghai_and_shenzhen_the_newest_first
     assert found["document_url"].notna().all()
 
 
-def test_the_download_has_a_store_of_its_own_and_two_requests_a_second(tmp_path, monkeypatch):
+def test_the_download_has_a_store_of_its_own(tmp_path, monkeypatch):
     first, announcements = _index()
     (tmp_path / older.FOLDER).mkdir()
     older.wanted(first, announcements).to_parquet(tmp_path / older.FOLDER / "reports.parquet")
@@ -47,19 +46,18 @@ def test_the_download_has_a_store_of_its_own_and_two_requests_a_second(tmp_path,
         older.fixed_list(tmp_path)
     path = tmp_path / older.FOLDER / "reports.parquet"
     monkeypatch.setattr(older, "LISTED", (4, older.build.hash_file(path)))
-    monkeypatch.setitem(HOST_MIN_INTERVAL, "static.cninfo.com.cn", 0.25)
     asked = []
 
     def fetch(jobs, store, *, threads, workers, paused):
-        asked.append((list(jobs), store, HOST_MIN_INTERVAL["static.cninfo.com.cn"]))
+        asked.append((list(jobs), store))
         return {"stopped": None}
 
     monkeypatch.setattr(older.build.filing_store, "fetch_filings", fetch)
     monkeypatch.setattr(older.build, "paused_reason", lambda now, stop_at: None)
-    args = argparse.Namespace(root=tmp_path, trial=None, threads=3, workers=1, stop_at=time(5, 45))
+    args = argparse.Namespace(root=tmp_path, trial=None, threads=1, workers=1, stop_at=time(5, 45))
     older.cmd_fetch(args)
-    (jobs, store, interval), = asked
-    assert [j[0] for j in jobs] == ["a1", "a3", "a2", "b1"] and interval == 0.5
+    (jobs, store), = asked
+    assert [j[0] for j in jobs] == ["a1", "a3", "a2", "b1"]
     assert store == tmp_path / "_raw/filings_older.sqlite" and not (tmp_path / "_raw/filings.sqlite").exists()
     (tmp_path / "_raw/HOST_REFUSED.json").write_text(json.dumps({"at": "2026-12-27", "reason": "HTTP 403"}))
     with pytest.raises(SystemExit, match="HTTP 403"):

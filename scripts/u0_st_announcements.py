@@ -13,8 +13,8 @@ the session from which the warning applies. This script
   build     folds the events into dated episodes (see
             ``quantagent.data.ashare.st_announcements``);
 
-Every response is cached under ``--cache`` and the crawl is resumable. It is
-polite by construction: one request at a time with a sleep between requests.
+Every response is cached under ``--cache`` and the crawl is resumable. One request
+at a time, through ``quantagent.data.ashare.cninfo_door``.
 
 Method and acceptance thresholds are pre-registered in
 ``docs/research/preregistrations/ENG_ST30_preregistration.md``.
@@ -32,6 +32,10 @@ from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from quantagent.data.ashare import cninfo_door  # noqa: E402
+
 QUERY_URL = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
 STATIC_URL = "http://static.cninfo.com.cn/"
 CATEGORY = "category_tbclts_szsh"
@@ -41,22 +45,26 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 PAGE_SIZE = 30            # cninfo ignores larger values
-#: Answers that mean "not this machine" (555 is cninfo's own, 2026-12-30). Asking again makes that last
-#: longer: nothing is retried, the program ends with REFUSED_EXIT, and the next day's run asks again.
-REFUSALS = (403, 429, 555)
-REFUSED_EXIT = 77
+#: After a refusal (555 is cninfo's own, 2026-12-30) asking again makes it last longer: nothing is retried, the
+#: program ends with REFUSED_EXIT, and the next day's run asks again. NOT_NOW_EXIT: the day's limit is reached.
+REFUSED_EXIT, NOT_NOW_EXIT = 77, 75
 
 
 class SiteRefused(RuntimeError):
-    """The site answered that it does not serve this machine."""
+    """The site answered that it does not serve this machine, now or earlier today."""
 
 
-def answered(resp):
-    """The response of a request that cninfo served; SiteRefused or HTTPError otherwise."""
-    if resp.status_code in REFUSALS:
-        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {resp.status_code} for {resp.url}")
-    resp.raise_for_status()
-    return resp
+def ask(send, url: str, **how):
+    """The response of one request that cninfo served; SiteRefused, ``cninfo_door.NotNow`` or HTTPError otherwise."""
+    try:
+        resp = cninfo_door.ask(send, url, allow_redirects=False, **how)
+    except cninfo_door.Refused as exc:
+        raise SiteRefused(f"cninfo refused this machine, asked once: HTTPError: {exc.status} for {url}") from exc
+    except cninfo_door.NotNow as exc:
+        if exc.refused:
+            raise SiteRefused(str(exc)) from exc
+        raise
+    return cninfo_door.served(resp)
 
 
 def _months(start: str, end: str):
@@ -73,8 +81,8 @@ def _post(payload: dict, sleep: float, retries: int = 4) -> dict:
     for attempt in range(retries):
         time.sleep(sleep * (1 + 2 * attempt))
         try:
-            return answered(requests.post(QUERY_URL, data=payload, headers=HEADERS, timeout=40)).json()
-        except SiteRefused:
+            return ask(requests.post, QUERY_URL, data=payload, headers=HEADERS, timeout=40).json()
+        except (SiteRefused, cninfo_door.NotNow):
             raise
         except Exception as exc:  # noqa: BLE001 - recorded and retried
             err = f"{type(exc).__name__}: {str(exc)[:160]}"
@@ -247,7 +255,7 @@ def cmd_pdf(args: argparse.Namespace) -> int:
         record = {"announcementId": row.announcementId, "url": url}
         try:
             time.sleep(args.sleep)
-            resp = answered(requests.get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60))
+            resp = ask(requests.get, url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=60)
             record["sha256_16"] = hashlib.sha256(resp.content).hexdigest()[:16]
             record["bytes"] = len(resp.content)
             if str(row.adjunctType).upper() == "PDF" or resp.content[:4] == b"%PDF":
@@ -257,7 +265,9 @@ def cmd_pdf(args: argparse.Namespace) -> int:
             else:
                 record["text"] = _html_text(resp.content)
             fetched += 1
-        except SiteRefused:            # says nothing about this document: no record, or it would never be asked again
+        except cninfo_door.Redirected as exc:          # stops the refresh, until a person has written a record if it is for good
+            raise cninfo_door.Redirected(f"notice {row.announcementId} at {url}: {exc}; if it stays so, see docs/OPERATIONS.md, `pdf_text/`") from exc
+        except (SiteRefused, cninfo_door.NotNow):      # says nothing about this document: no record, or it would never be asked again
             raise
         except Exception as exc:  # noqa: BLE001 - recorded, not hidden
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -767,14 +777,55 @@ def cmd_checks(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Registers read on a morning on which cninfo did not answer (ENG_ST36 §3.3). Kept apart: every
+#: reader of the crawl cache takes the newest register there for one read together with cninfo.
+SZSE_ALONE = "szse_without_cninfo"
+
+
+def _stored_today(folder: Path, now: dt.datetime) -> Path | None:
+    path = folder / f"szse_register_{now:%Y%m%d}.parquet"
+    return path if path.exists() else None
+
+
+def _store(frame, target: Path) -> None:
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    try:
+        frame.to_parquet(tmp, index=False)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def cmd_refresh_szse(args: argparse.Namespace) -> int:
     """Fetch the SZSE dated short-name register now (forward coverage).
 
     The certified ``pit/st_intervals.parquet`` (retrieved 2026-07-26) is never
-    overwritten; the fresh register is written next to the crawl cache.
+    overwritten; the fresh register is written next to the crawl cache, or with
+    ``--alone`` into a folder of its own. www.szse.cn is asked for it once a day: ``--alone``
+    asks for nothing that is stored already, and the ordinary read takes over what
+    ``--alone`` stored the same morning, unless rows were published since: only a register
+    read after that can be compared with them.
     """
     import pandas as pd
 
+    cst = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    cache, alone = Path(args.cache), Path(args.cache) / SZSE_ALONE
+    stored = _stored_today(alone, cst)
+    if getattr(args, "alone", False):
+        if stored := stored or _stored_today(cache, cst):
+            print(f"the Shenzhen register was read today: {stored}")
+            return 0
+        alone.mkdir(parents=True, exist_ok=True)
+    elif stored:
+        read = pd.to_datetime(pd.read_parquet(stored)["retrieved_at"].iloc[0]).tz_convert(cst.tzinfo)
+        journal = cache.parent / "_st_sz_backup/journal.parquet"
+        published_since = journal.exists() and journal.stat().st_mtime > read.timestamp()
+        # a read before the pre-open does not vouch for the session of that day, one after it does
+        if not published_since and ((read.hour, read.minute) < (9, 25)) == ((cst.hour, cst.minute) < (9, 25)):
+            for name in (stored.name.replace("szse_register_", "szse_name_history_"), stored.name):
+                _store(pd.read_parquet(alone / name), cache / name)
+            print(f"the Shenzhen register was read this morning: {stored}")
+            return 0
     sys.path.insert(0, str(REPO / "scripts"))
     import u0_pit_intervals as pit
 
@@ -789,9 +840,9 @@ def cmd_refresh_szse(args: argparse.Namespace) -> int:
     intervals["source_endpoint"] = provenance.get("endpoint", "")
     intervals["retrieved_at"] = now
     stamp = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    target = Path(args.cache) / f"szse_register_{stamp:%Y%m%d}.parquet"
-    intervals.to_parquet(target, index=False)
-    history.to_parquet(Path(args.cache) / f"szse_name_history_{stamp:%Y%m%d}.parquet", index=False)
+    target = (alone if getattr(args, "alone", False) else cache) / f"szse_register_{stamp:%Y%m%d}.parquet"
+    _store(history, target.with_name(f"szse_name_history_{stamp:%Y%m%d}.parquet"))
+    _store(intervals, target)                  # last: whoever finds it finds its history too
     print(json.dumps({"episodes": int(len(intervals)), "name_changes": int(len(history)),
                       "latest_change": str(history["change_date"].max().date()),
                       "written": str(target)}, ensure_ascii=False))
@@ -938,6 +989,7 @@ def main() -> int:
     ck.set_defaults(func=cmd_checks)
     rs = sub.add_parser("refresh-szse")
     rs.add_argument("--cache", required=True)
+    rs.add_argument("--alone", action="store_true", help="cninfo did not answer: only store the register, at most once a day")
     rs.set_defaults(func=cmd_refresh_szse)
     pb = sub.add_parser("publish")
     pb.add_argument("--cache", required=True)
@@ -950,6 +1002,9 @@ def main() -> int:
     except SiteRefused as exc:
         print(exc, file=sys.stderr, flush=True)
         return REFUSED_EXIT
+    except cninfo_door.NotNow as exc:
+        print(exc, file=sys.stderr, flush=True)
+        return NOT_NOW_EXIT
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import hashlib
 import pytest
 
 from quantagent.data.ashare import holder_pages
+from quantagent.data.ashare.cninfo_door import NotNow
 from quantagent.data.ashare.fetch_window import HostRefused
 
 
@@ -105,14 +106,19 @@ def test_a_failed_download_is_asked_again_and_a_success_resets_the_count(tmp_pat
     assert _run(tmp_path, jobs, {str(i): b"words" for i in range(9)})["asked"] == 8
 
 
-def test_requests_are_paced_and_wait_while_paused(tmp_path, reader):
+def test_it_waits_while_paused(tmp_path, reader):
     events, reasons = [], iter(["morning run", None, None])
     holder_pages.fetch_pages([("a", "ua", _sha(b"words")), ("b", "ub", _sha(b"words"))], tmp_path / "pages.sqlite",
                              lambda url: events.append(url) or b"words", sleep=events.append,
                              paused=lambda: next(reasons), log=lambda _: None)
-    # waits out the pause, then keeps the two starts a whole interval apart
-    assert events[0] == 60 and events[2] == "ua" and events[4] == "ub"
-    assert events[3] == pytest.approx(holder_pages.SECONDS_PER_REQUEST, abs=0.2)
+    assert events == [60, "ua", "ub"]                # the pace between the two is cninfo_door's
+
+
+def test_a_closed_door_ends_the_run_and_records_no_failure(tmp_path, reader):
+    jobs = [("ok", "ok", _sha(b"words"))] + [(str(i), str(i), "x") for i in range(9)]
+    with pytest.raises(NotNow, match="used up"):
+        _run(tmp_path, jobs, {"ok": b"words", "0": NotNow("used up", refused=False)})
+    assert _stored(tmp_path) == {"ok": [("words", "layout")]} and _statuses(tmp_path) == {"ok": "stored"}
 
 
 class _Answer:
@@ -139,7 +145,7 @@ class _Session:
         return self.answer
 
 
-@pytest.mark.parametrize("status", [403, 429, 301, 302])
+@pytest.mark.parametrize("status", [403, 429, 555, 301, 302])
 def test_a_refusal_or_a_redirect_is_not_followed(status):
     session = _Session(_Answer(status))
     with pytest.raises(HostRefused, match=str(status)):

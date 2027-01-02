@@ -417,6 +417,25 @@ def test_a_document_that_cninfo_replaced_or_withdrew(cninfo):
     assert json.loads((tables / "manifest.json").read_text())["withdrawn_according_to_a_person"] == ["1"]
 
 
+@pytest.mark.parametrize("title", ["2025年半年度报告（更正后）", "2025年半年度报告摘要", "关于2025年半年度报告的更正公告"])
+def test_another_document_of_the_day_is_not_the_report_that_is_gone(cninfo, capsys, title):
+    """The abstract is put up on the same day as the report, and in April so are corrections."""
+    other = announcement(9, D.NAMES[0], title, "2025-07-25")
+    cninfo.rows = {"semiannual": [other, NEW]}
+    with pytest.raises(SystemExit):
+        cninfo.read()
+    assert "1 of the 1 stored announcements" in capsys.readouterr().out
+    cninfo.rows = {"semiannual": [STORED | {"announcementId": "8"}, other, NEW]}       # the report itself, renumbered
+    cninfo.read()
+
+
+def test_the_list_is_told_when_cninfo_may_not_be_asked(store, monkeypatch):
+    monkeypatch.setattr(app, "missing_inputs", lambda signal: ["statements"])
+    monkeypatch.setattr(app.cninfo_door, "LIMITS", {"morning": 0, "other": 0})
+    stops, _ = app.blockers(SIGNAL, app.sessions(), pd.Timestamp("2025-08-01 09:00", tz="Asia/Shanghai"))
+    assert any("today's 0 requests to cninfo are used up" in stop for stop in stops)
+
+
 def test_an_incomplete_window_of_an_earlier_try_is_asked_again(cninfo):
     raw = app.statement_root(NEXT) / "_raw/announcements"
     raw.mkdir(parents=True)

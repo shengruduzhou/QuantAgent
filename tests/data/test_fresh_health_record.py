@@ -180,6 +180,50 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
 
 
+def test_an_exchange_that_did_not_answer_keeps_its_delistings_and_their_age(tmp_path, monkeypatch, health) -> None:
+    """www.szse.cn reset the connection three mornings in a row, and Shanghai's new delistings were lost with it."""
+    import argparse
+    import types
+
+    import scripts.u0_pit_intervals as pit
+
+    served = {"sh": ["600001"], "sz": ["000003"]}
+
+    def register(codes):
+        if codes is None:
+            raise ConnectionError("reset")
+        return pd.DataFrame({"公司代码": codes, "暂停上市日期": "2020-01-02", "终止上市日期": "2020-01-02"})
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(
+        stock_info_sh_delist=lambda symbol: register(served["sh"]), stock_info_sz_delist=lambda symbol: register(served["sz"])))
+    out = health.PIT / "delisting_fresh"
+    table = out / "delisting_intervals.parquet"
+
+    def run(day, **answers):
+        served.update(answers)
+        monkeypatch.setattr(pit, "_now", lambda: f"2026-12-{day}T00:00:00+00:00")
+        code = pit.cmd_delistings(argparse.Namespace(out_dir=str(out)))
+        return code, json.loads((out / "delisting_manifest.json").read_text()) if table.exists() else None
+    sh, sz = "akshare.stock_info_sh_delist", "akshare.stock_info_sz_delist"
+    assert run("01", sz=None) == (pit.EXIT_SUSPENSION_NOTHING_FETCHED, None)      # half a table is not a first table
+    assert run("02", sz=["000003"])[0] == 0
+    whole = pd.read_parquet(table)
+    code, manifest = run("20", sh=["600001", "600002"], sz=None)
+    assert code == pit.EXIT_SUSPENSION_PARTIAL and manifest["unread"] == {sz: "ConnectionError"}
+    now = pd.read_parquet(table)
+    assert list(now.columns) == list(whole.columns) and set(now["symbol"]) == {"600001.SH", "600002.SH", "000003.SZ"}
+    assert now.set_index("symbol")["retrieved_at"]["000003.SZ"] == "2026-12-02T00:00:00+00:00"
+    assert manifest["last_read"] == {sh: "2026-12-20T00:00:00+00:00", sz: "2026-12-02T00:00:00+00:00"}
+    assert manifest["accepted_at"] == "2026-12-02T00:00:00+00:00"                 # the table is as old as its older half
+    said = health.evidence_check(TODAY)
+    assert "EVIDENCE_READ_FAILED delistings SZSE" in json.dumps(said) and said["evidence"]["as_of"]["delistings"] == "2026-12-02"
+    code, manifest = run("21", sh=["600001"])                                     # a loss is refused all the same
+    assert code == pit.EXIT_CALENDAR_CONFLICT and "600002.SH" in manifest["refused"]
+    assert manifest["accepted_at"] == "2026-12-02T00:00:00+00:00" and pd.read_parquet(table).equals(now)
+    before = (out / "delisting_manifest.json").read_bytes()
+    assert run("22", sh=None, sz=None)[0] == pit.EXIT_SUSPENSION_NOTHING_FETCHED
+    assert (out / "delisting_manifest.json").read_bytes() == before
+
+
 def test_a_cut_connection_to_the_register_is_asked_again_and_a_refusal_or_an_answer_is_not(tmp_path, monkeypatch, capsys) -> None:
     """On three mornings from 2026-12-30 on the exchange cut the first connection, and its delistings stayed unread."""
     import argparse
@@ -208,11 +252,11 @@ def test_a_cut_connection_to_the_register_is_asked_again_and_a_refusal_or_an_ans
     assert pit.cmd_delistings(args) == 0 and waited == [3, 8]
     assert capsys.readouterr().out.count("asked again in") == 2
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
-    answers[:] = [cut, cut, cut, rows]
-    assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
+    answers[:] = [cut, cut, cut, rows]                            # Shenzhen's rows in force stay, and the end says so
+    assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_PARTIAL and len(answers) == 1
     for no in (refused, requests.exceptions.ConnectionError(), ValueError("a page that says no")):
         answers[:] = [no, rows]
-        assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_NOTHING_FETCHED and len(answers) == 1
+        assert pit.cmd_delistings(args) == pit.EXIT_SUSPENSION_PARTIAL and len(answers) == 1
 
 
 def test_a_known_delisting_may_not_vanish_or_move() -> None:
@@ -611,6 +655,21 @@ def test_the_backup_gets_one_last_attempt_only_when_switched_on(tmp_path, code, 
     assert ("backup allowed: rc=0" in log) == (attempts == ["0", "1"])
 
 
+@pytest.mark.parametrize(("code", "off", "used"), [
+    (77, "0", True), (75, "0", True), (0, "0", False), (3, "0", False), (77, "1", False), (75, "1", False)])
+def test_the_two_name_lists_are_used_only_when_switched_on_and_a_site_was_silent(tmp_path, code, off, used) -> None:
+    """ENG_ST36: never beside a register that was read, nor for a failure of our own; ENG_ST33 is then not asked."""
+    refresh = f'echo "${{ST_SZ_BACKUP:-0}}" >> refreshes\nexit {code}\n'
+    done, _, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh, ST_RETRY_WAIT="0",
+                                ST_DEADLINE="20" if off == "0" else "1520", BACKUP_OFF="0", TWO_LISTS_OFF=off)
+    attempts = (tmp_path / "refreshes").read_text().split()
+    assert done.returncode == 0 and ("scripts/u0_st_two_lists.py publish" in calls) == used
+    assert attempts == (["0", "1"] if (code, off) == (75, "1") else ["0"])
+    if used:                                               # before the prices, which read the table
+        assert calls.index("scripts/u0_st_two_lists.py publish") < next(
+            i for i, call in enumerate(calls) if "--print-target" in call)
+
+
 def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) -> None:
     """The day's prices take seven hours; 1500 seconds of the deadline are kept for the backup."""
     (tmp_path / "bin").mkdir()
@@ -627,7 +686,7 @@ def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) 
     ("nothing", "1", 0, "u0_st_sz_backup.py reconcile"),       # the register answered after all
     ("refresh-szse", "1", 0, "u0_st_sz_backup.py publish"),
     ("refresh-szse", "0", 75, "refresh-szse"),
-    ("crawl", "1", 75, "crawl"),                               # the backup needs the announcements
+    ("crawl", "1", 75, "refresh-szse --alone"),                # the backup needs the announcements; only a file is kept
     ("backup.py begin", "1", 0, "u0_st_sz_backup.py reconcile"),    # the backup never stops the register
     ("reconcile", "0", 0, "u0_st_sz_backup.py reconcile")])    # the table is published already
 def test_the_refresh_uses_the_backup_only_for_a_silent_register(tmp_path, failing, allowed, code, last) -> None:
@@ -672,7 +731,33 @@ def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
     assert calls[:3] == ["sleep", "sleep", "scripts/u0_st_forward.py snapshot"]
     # then yesterday's backup rows leave the table, before the first site can end this attempt
     assert calls[3] == "scripts/u0_st_sz_backup.py begin"
-    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 5
+    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 6
+    assert calls[5].startswith("scripts/u0_st_announcements.py refresh-szse --alone")
+
+
+@pytest.mark.parametrize(("fails", "clock", "tries", "waits"), [
+    (1, "0501", 2, 1), (2, "0503", 3, 2), (9, "0501", 3, 2), (9, "0558", 3, 2),
+    (9, "0559", 1, 0), (9, "0600", 1, 0), (9, "1606", 1, 0), (9, "0430", 1, 0), (0, "0501", 1, 0)])
+def test_the_morning_list_is_tried_three_times_before_six(tmp_path, fails, clock, tries, waits):
+    """On a morning that ends with cninfo's refusal there is no later attempt, and the day's list cannot be fetched afterwards."""
+    import os
+    import subprocess
+
+    for name in ("scripts", "bin"):
+        (tmp_path / name).mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    stubs = {"python": f'echo "$*" >> calls\ncase "$*" in *crawl*) exit 77 ;; *snapshot) [ "$(grep -c snapshot calls)" -gt {fails} ] ;; esac\n',
+             "sleep": 'echo "sleep $*" >> calls\n',
+             "date": f'case "$*" in *%H%M*) echo {clock} ;; *) exec /bin/date "$@" ;; esac\n'}
+    for name, body in stubs.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/bash\n" + body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "PY": "python"})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert done.returncode == 77 and sum("snapshot" in c for c in calls) == tries and calls.count("sleep 60") == waits
+    assert ("instrument snapshot failed" in done.stdout) == (fails >= tries) and calls[tries + waits].endswith("begin")
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
@@ -692,6 +777,7 @@ def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
                       'case "$*" in *--print-target*) cat printed ;;\n'
+                      '*"u0_st_two_lists.py enabled"*) exit "${TWO_LISTS_OFF:-1}" ;;\n'
                       '*"u0_st_sz_backup.py enabled"*) exit "${BACKUP_OFF:-1}" ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,
