@@ -166,6 +166,10 @@ def pair(zh: str, en: str) -> dict[str, str]:
     return {"zh": zh, "en": en}
 
 
+#: every verdict that a line of the book may have; another one is no reason to go on as if it were not there
+VERDICTS = {lists.FAMILY: {lists.MADE, lists.KEPT, lists.VOID}, lists.TRIES: {lists.ALLOWED, lists.REFUSED, lists.SCORED, lists.SAME, lists.LATE, lists.VOID}}
+
+
 UNCHECKED = pair("名单还没有重算核对；两遍相同以前不展示。", "The list has not been computed a second time yet; until both agree it is not shown.")
 
 
@@ -471,7 +475,7 @@ FORMS: dict[str, Callable[[dict], object]] = {
     "refused": lambda said: [(china(one["not before"]) > china(one["at"]), one["refused"] is True, one["step"] + one["words"], [x["zh"] + x["en"] for x in one.get("why", [])]) for one in said.values()],
     "counts": lambda said: [much + 0 for much in said.values()],
     "times": lambda said: [(pd.Timestamp(day), 0.0 + much) for of_a_step in said.values() for day, much in of_a_step.items()],
-    "steps": lambda said: (said["code"] is None or said["code"] + 0, china(said["ended"]), said["step"] + ""),
+    "steps": lambda said: (china(said["ended"]), said["step"] + "", said["step"] == "again" or (0, 3, 4, 5, 7).index(said["code"]), said["code"] is None or said["code"] + 0),
 }
 #: a name that stands for every site, for when nobody knows who has refused; and the mark of a count that nobody knows
 EVERYBODY, ALL_USED = "*", "all questions of this evening count as asked"
@@ -565,7 +569,7 @@ class Evening:
                 for name, one in read(path)["tables"].items():
                     if one["complete"] and china(one["retrieved_at"]) < self.day + pd.Timedelta(days=1):
                         last[name] = max(china(one["retrieved_at"]).normalize(), last.get(name, self.day - pd.Timedelta(days=9999)))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError):
             return [pair("读不出各表上次整张重读是哪天。", "It cannot be read when the tables were last read whole.")]
         said = []
         for name, day in last.items():
@@ -1026,7 +1030,9 @@ class Evening:
         found = []
         for path in self.chain.glob("[!.]*/manifest.json"):
             said = read(path)
-            if said.get("kind") in ("base", "day") and (path.parent / "more.json").is_file():
+            if said.get("kind") not in ("base", "day") or said.get("the next evening can stand on it") not in (True, False, None):
+                raise Stop(pair(f"数据文件夹 {path.parent.name} 的 manifest.json 写着这个命令不认识的内容。", f"The manifest.json of the folder {path.parent.name} says what this command does not know."), step="day")
+            if (path.parent / "more.json").is_file():
                 found.append((pd.Timestamp(said["day"]), china(said["made at"]), path.parent, said.get("the next evening can stand on it") is True))
         return sorted(found)
 
@@ -1082,6 +1088,9 @@ class Evening:
     def readings(self) -> list[dict]:
         """What the flow tables said of this evening from 22:00 on, oldest first."""
         found = [read(path) for path in (self.data / "u0/flows/evenings").glob(f"*/{self.day.date()}_status_*.json")]
+        for name, one in (x for said in found for x in said["tables"].items()):
+            if name not in rules.NAMED or not isinstance(one.get("settled"), bool):
+                raise Stop(pair(f"资金流的状态里有这个命令不认识的表或写法：{name}。", f"The status of the money-flow tables holds a table, or says something of it, that this command does not know: {name}."), step="flows")
         return sorted((one for one in found if china(one["retrieved_at"]) >= self.day + FLOWS_FROM), key=lambda one: china(one["retrieved_at"]))
 
     def first_reading(self) -> None:
@@ -1189,7 +1198,13 @@ class Evening:
     # the list, as the ledger has it
 
     def lines(self, family: str) -> list[dict]:
-        return [one for one in TrialLedger(self.book / lists.LEDGER).read(family) if one["window"]["signal"] == str(self.day.date())]
+        return self.lines_of(self.day, family)
+
+    def lines_of(self, day: pd.Timestamp, family: str) -> list[dict]:
+        found = [one for one in TrialLedger(self.book / lists.LEDGER).read(family) if one["window"]["signal"] == str(day.date())]
+        if strange := sorted({str(one["verdict"]) for one in found} - VERDICTS[family]):
+            raise Stop(pair(f"账本里 {day.date()} 有这个命令不认识的结论：{'、'.join(strange)}。", f"The book says of {day.date()} what this command does not know: {', '.join(strange)}."))
+        return found
 
     def line(self) -> dict | None:
         """That there is a list of this day, or that none was within the limits."""
@@ -1388,7 +1403,7 @@ class Evening:
         return (pd.Timestamp(made[-1]["window"]["signal"]), made[-1]) if made else (None, None)
 
     def tries_of(self, day: pd.Timestamp) -> set[str]:
-        return {one["verdict"] for one in TrialLedger(self.book / lists.LEDGER).read(lists.TRIES) if one["window"]["signal"] == str(day.date())}
+        return {one["verdict"] for one in self.lines_of(day, lists.TRIES)}
 
     def say_what_was_dropped(self) -> None:
         last, _ = self.last_list()

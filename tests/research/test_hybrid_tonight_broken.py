@@ -126,3 +126,28 @@ def test_what_an_earlier_start_has_left_cannot_be_looked_up(world):
 def test_a_model_that_cannot_be_read(world):
     world.monkeypatch.setattr(tonight, "hash_file", lambda path: (_ for _ in ()).throw(PermissionError("closed")))
     assert world.run() == 0 and world.steps == QUIET[:5] and "cannot be read" in english(world.status)
+
+
+@pytest.mark.parametrize("what", ["a kind of folder", "whether it goes on", "a flow table", "a word about a flow table", "a verdict", "a verdict of a try", "a code"])
+def test_what_it_does_not_know_is_a_refusal_with_its_reason(world, what):
+    """Never taken for the nearest thing that it does know. Only a code in a file of its own means that the file is broken, and that the step is done again."""
+    chain, flows = world.data / "u0/hybrid_evening", world.data / f"u0/flows/evenings/{LIST_DAY}/{LIST_DAY}_status_220500.json"
+    if what == "a kind of folder":
+        world.write(chain / "2027-01-07_x/manifest.json", {"kind": "sketch", "day": LIST_DAY})
+    elif what == "whether it goes on":
+        about = json.loads((chain / "base_2027-01-06/manifest.json").read_text())
+        world.write(chain / "base_2027-01-06/manifest.json", {**about, "the next evening can stand on it": "perhaps"})
+    elif what.endswith("a flow table"):
+        said = {"settled": "nearly"} if "word" in what else {"settled": True}
+        world.write(flows, {"retrieved_at": "2027-01-07T22:05:00+08:00", "tables": {"margin" if "word" in what else "moons": said}})
+    elif "verdict" in what:
+        ledger = tonight.TrialLedger(world.book / "ledger.jsonl")
+        ledger.record_trial(tonight.lists.TRIES if "try" in what else tonight.lists.FAMILY, "x", "list", "abc", "def", {"signal": LIST_DAY}, {"sha256": {}}, "PERHAPS", trials=0)
+    else:
+        world.write(world.work / STEP, {"step": "ask", "code": 9, "began": "2027-01-07T23:00:00+08:00", "ended": "2027-01-07T23:01:00+08:00"})
+    code = world.run()
+    if what == "a code":
+        assert code == 0 and world.steps == QUIET and f"The file {STEP} of this command was broken" in english(world.status)
+        return
+    assert code == 4 and world.status["state"] == "stopped" and world.steps[0] == "capture" and "list" not in world.steps
+    assert any(x in english(world.status) for x in ("does not know", "PERHAPS"))
