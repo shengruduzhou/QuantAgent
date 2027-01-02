@@ -27,6 +27,10 @@ OF_THE_REPORTS = ("reports", "readings", "rests")         # the figures of the c
 DECISION = pd.Timedelta(hours=22)
 
 
+#: fourth supplement, (7): the scored stocks of the evening against those of so many sessions before, both by the study's rules from the tables of this evening; more than the share of the earlier ones gone, or new: no score
+EARLIER, CHANGED = 5, 0.03
+
+
 UNRESOLVED = "unresolved"
 #: what is not known of a stock on a session
 NOT_KNOWN = {"bar": ("缺日线或成交额、又没有停牌记录", "without a daily bar or its turnover and without a record of a halt"), "risk warning": ("不知道是否风险警示", "with an unknown risk warning"),
@@ -59,6 +63,9 @@ class Seen:
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
     no_industry: Sequence[str] = ()              # stocks that are scored and have no industry, or no market value
     no_market_value: Sequence[str] = ()
+    earlier: int | None = None                   # stocks that would have been scored ``EARLIER`` sessions before; of them those that are not now, and who is new
+    left: Sequence[str] = ()
+    new: Sequence[str] = ()
     no_margin_list: Sequence[str] = ()           # the exchanges of whose list of margin stocks the evening has nothing: that of the session before, which is the newest one that is out
 
 
@@ -160,6 +167,18 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         figures = [f"{name} {_share(few[name])} / {_share(lowest[name])}" for name in some]
         against.append(Reason(f"有 {len(few)} 列数据，今天有数的股票太少：不到 60%，也低于研究期间最低的一天。最少的是（今天 / 研究期间最低）：{'；'.join(figures)}。",
                               f"{len(few)} columns have a value for too few stocks today: below 60%, and below the lowest day of the study. The fewest (today / lowest of the study): {'; '.join(figures)}."))
+
+    if thin := {name: x for name, x in seen.coverage.items() if COVERED <= x < lowest[name]}:          # fourth supplement, (7): scored as usual, and every list says which
+        figures = [f"{name} {_share(thin[name])} / {_share(lowest[name])}" for name in sorted(thin, key=thin.get)]
+        marks.append(Reason(f"{len(thin)} 列数据今天的覆盖低于研究期间最低的一天，但不低于 60%，照常打分（今天 / 研究期间最低）：{'；'.join(figures)}。",
+                            f"{len(thin)} columns have a value for fewer stocks today than on the lowest day of the study, but for at least 60%; they are scored as usual (today / lowest of the study): {'; '.join(figures)}."))
+    if seen.earlier is not None:
+        far = max(len(seen.left), len(seen.new)) > CHANGED * seen.earlier
+        gone, came = (_share(len(x) / max(seen.earlier, 1)) for x in (seen.left, seen.new))
+        (against if far else told).append(Reason(f"与 {EARLIER} 个交易日以前的打分宇宙（{seen.earlier} 只，用今晚的表重算）相比，离开 {len(seen.left)} 只（{gone}），新进 {len(seen.new)} 只（{came}），上限各 3%"
+                                                 + (f"。离开的：{_first(seen.left, '、', '等')}；新进的：{_first(seen.new, '、', '等')}。" if far else "。"),
+                                                 f"Against the stocks that could be scored {EARLIER} sessions before ({seen.earlier}, computed again from this evening's tables) {len(seen.left)} have left ({gone}) and {len(seen.new)} are new ({came}), limit 3% each"
+                                                 + (f". Left: {_first(seen.left, ', ', 'and others') or 'none'}; new: {_first(seen.new, ', ', 'and others') or 'none'}." if far else ".")))
 
     for name in (REPORTS, COUNTS):
         zh, en = NAMED[name]

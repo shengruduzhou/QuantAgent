@@ -22,9 +22,12 @@
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
   list     --model KEPT --inputs DAY --book FOLDER
-           the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
+           the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger.
+           A stock of the last list that cannot be scored only because its ex-day is not settled stays without a score (``kept``). Only for the present
            evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
            with the same files the ledger gets a line THE SAME AGAIN (among the tries), with another one the line VOID (among the lists): from then on the evening counts as one without a list
+           Without THE SAME AGAIN it is no list for any reader. A second computation that the machine has cut short may be made after the evening, from the same inputs, until 22:00 of the next signal
+           day; the list of that day writes VOID, with the reason, for an earlier evening that has neither by then
   late     --inputs DAY --more FILE --book FOLDER
            after the next complete fetch: for how many stocks the trades of large shareholders that were entered late change the columns of the evening of the last list; the list stays
   reference  --study FOLDER --first FOLDER --out NEW.json [--year 2025, whose formulas]
@@ -363,7 +366,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     if about and (other := sorted(name for name in read if about["inputs of the study"].get(name) != hashes[name])):
         raise evening.Refused(f"these files are not those that the model of the study was fitted from: {other}")
     known = evening.fields_on(raw, day)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
+    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, raw.may_stay(day))
     given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {}):
         raise tables.Incomplete("an input changed meanwhile; nothing was written")
@@ -509,12 +512,13 @@ def wanted_in(said: Mapping) -> evening.Wanted:
 
 #: what rule 3 asks of the manifest of an evening
 ASKED = ("sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
+OF_THE_DAY = ("universe_before", "may_stay")     # and of its arrays, those that not every version has written
 
 
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
     """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
-    if absent := [name for name in ASKED if name not in said]:
-        raise evening.Refused(f"these inputs were made by another version of this program, their manifest lacks {', '.join(absent)}: make them again")
+    if absent := [name for name in ASKED if name not in said] + [name for name in OF_THE_DAY if name not in day]:
+        raise evening.Refused(f"these inputs were made by another version of this program, they lack {', '.join(absent)}: make them again")
     wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise evening.Refused("the inputs do not hold the columns that their manifest names")
@@ -755,9 +759,22 @@ def checked(args: argparse.Namespace, later: bool = False) -> dict:
     return about
 
 
-def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray], folder: Path) -> tuple[rules.Answer, lists.Book | None, dict, pd.DataFrame]:
+def is_second(book: lists.Book, when: pd.Timestamp) -> bool:
+    """Fourth supplement, (8): after 09:15 and until 22:00 of the next signal day only the second computation of a written evening may still be made, which the machine had cut short. It says THE SAME AGAIN or VOID and nothing else."""
+    return lists.is_over(when, sessions(), now()) and str(when.date()) in {e["window"]["signal"] for e in book.without_an_end()} and now().tz_convert(IN_CHINA).tz_localize(None) < lists.second_until(when, sessions())
+
+
+def the_same_inputs(args: argparse.Namespace, said: Mapping, book: lists.Book) -> tuple[rules.Answer, lists.Book, dict]:
+    """What a second computation after 09:15 asks instead of rule 3, which has spoken before the first: the inputs and the model of the first."""
+    line, mine = book.of(pd.Timestamp(said["day"])), {"inputs": said["files"][DAY], "model": hash_file(args.model / MANIFEST)}
+    if other := [name for name, digest in mine.items() if line["metrics"][name] != digest]:
+        raise evening.Refused(f"the second computation of {said['day']} is made from what the first was made from, and not from other {' and another '.join(other)}")
+    return rules.Answer((), (), ()), book, {}
+
+
+def scored(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray], folder: Path, cut_short: bool = False) -> tuple[rules.Answer, lists.Book | None, dict, pd.DataFrame]:
     """Rule 3 first; without its leave the model is not opened. The two tables go to ``folder``. An evening that has been scored before gives the same bits again, or nothing."""
-    found, book, by = rule_3(args, said, day)
+    found, book, by = the_same_inputs(args, said, the_book(args.book) if after_the_study(said) else lists.Book(args.book)) if cut_short else rule_3(args, said, day)
     if not found.score:
         raise NotByRule3("rule 3 does not let this evening be scored; the list stays the one before. Until 09:15 of the next session it may be asked again with more data")
     this_machine(args)
@@ -794,16 +811,22 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit(f"more has moved than rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
 
 
+#: fourth supplement, (9), word for word: what stands beside every list, for the model that it names, and wherever contributions are given. The page shows the sentences at its top by itself
+LEARNT, AGE = "2024-12-04", rules.Reason("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。",
+                                         "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year).")
+CONTRIBUTIONS = rules.Reason("贡献只说明分数在算术上来自哪些输入，不是股票涨跌的原因。四种方法各算各的，贡献不能相加。",
+                             "A contribution only shows, as arithmetic, which inputs the score comes from. It is not a reason why a stock rises or falls. The four methods are calculated separately, and their contributions cannot be added together.")
+
+
 def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before: str | None) -> list[rules.Reason]:
     """What stands on every list, whatever the verdict of the registered test (rules 2 and 4 of section 12)."""
     learnt = pd.Timestamp(about["last session of the training"])
-    gap, longest = int(((sessions > learnt) & (sessions <= day)).sum()), about["longest way from the training in the study, sessions"]
+    old = ((sessions > learnt) & (sessions <= day)).sum() > about["longest way from the training in the study, sessions"]
+    if old and str(learnt.date()) != LEARNT:
+        raise evening.Refused(f"the fixed sentence on the age of the model speaks of {LEARNT}, and this model has learned up to {learnt.date()}")
     days = lists.list_days(sessions)
     between = [str(d.date()) for d in days[(days > pd.Timestamp(before)) & (days < day)]] if before else []
-    return [rules.Reason("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
-                         "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
-            rules.Reason(f"模型只学到 {learnt.date()}，离这份名单的晚上 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
-                         f"The model learned up to {learnt.date()}, {gap} sessions before the evening of this list; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
+    return [CONTRIBUTIONS, *([AGE] if old else []),
             rules.Reason("供应商晚录的增减持未计入。", "Trades of large shareholders that the source enters late are not counted."),
             rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
             rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
@@ -824,12 +847,16 @@ def cmd_list(args: argparse.Namespace) -> None:
     started, (said, day) = time.perf_counter(), read_day(args.inputs)
     when = pd.Timestamp(said["day"])
     evening.may_read(when, read_json(DECISION))
-    lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
     later = after_the_study(said)
-    book, about = the_book(args.book) if later else lists.Book(args.book), checked(args, later)
+    book = the_book(args.book) if later else lists.Book(args.book)
+    if not (cut_short := is_second(book, when)):
+        lists.may_be_listed(when, sessions(), None if (newest := said["newest session of the later tables"]) is None else pd.Timestamp(newest), now())
+    about = checked(args, later)
+    for one in book.end_what_is_open(when, current_git_hash()):
+        print(f"{one}: no second computation was made in time, the evening is void", flush=True)
     (before, held), there = book.last(when), book.of(when)
     with aside(args.book / "again") as work:
-        found, _, by, table = scored(args, said, day, work)
+        found, _, by, table = scored(args, said, day, work, cut_short)
         verdict, why = lists.MADE, None
         try:
             names = lists.the_list(day, table, held)
@@ -847,7 +874,7 @@ def cmd_list(args: argparse.Namespace) -> None:
         for path in sorted(work.iterdir()):
             os.replace(path, new / path.name)
     code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"], **by, "model": hash_file(args.model / MANIFEST), "inputs": said["files"][DAY]}
-    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
+    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, "kept": [{"symbol": x, "why": lists.STAYS} for x in (() if names is None else names.loc[names["kept"], "symbol"])], **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "files of the model": about["files"],
                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **this_machine(args), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short, lambda: lists.still(when, sessions(), now()))       # it has taken a while
@@ -930,7 +957,7 @@ def turned_down(args: argparse.Namespace, why: evening.Refused) -> evening.Refus
         why = tables.Incomplete(f"{why}; and without --book nobody writes this try down")
     if args.book and day and not isinstance(why, lists.NoBook):
         try:
-            if isinstance(why, tables.Incomplete) and lists.is_over(pd.Timestamp(day), sessions(), now()):                # there is no later try
+            if isinstance(why, tables.Incomplete) and lists.is_over(pd.Timestamp(day), sessions(), now()) and not (args.command == "list" and is_second(lists.Book(args.book), pd.Timestamp(day))):      # there is no later try
                 why = lists.Over(str(why))
             asked = {"inputs": hash_file(args.inputs / DAY), "raw": said["inputs"]} if said and (args.inputs / DAY).is_file() else {"raw": {name: one.get("files") for name, one in read_json(args.more).items()} if args.more else {}}
             lists.Book(args.book).tried(pd.Timestamp(day), now(), args.command, lists.REFUSED, current_git_hash(), {"why": str(why), "rule 3": refusal(why).as_dict(), **asked})

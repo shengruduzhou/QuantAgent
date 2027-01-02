@@ -139,8 +139,8 @@ def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, swi
     return *(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)), np.where(universe.T, states, 0).astype(np.float32), torn
 
 
-def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu") -> dict[str, np.ndarray]:
-    """Everything the model is given on the evening with which ``known`` ends, by stock. ``library``: a file with the values of its factors on that day."""
+def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu", may_stay: Sequence[str] = ()) -> dict[str, np.ndarray]:
+    """Everything the model is given on the evening with which ``known`` ends, by stock. ``library``: a file with the values of its factors on that day; ``may_stay``: the stocks that stay on a list although they are not scored."""
     universe, at = known.universe[:, -1:], len(known.sessions) - 1
     names = {library: list(wanted.library)}
     ranks = library_ranks(names, known.symbols, known.sessions[-1:], universe)
@@ -151,7 +151,8 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
             "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
             "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32),
-            **about_the_evening(known, store, wanted, device), **for_the_list(store, device), "torn": torn}
+            "universe_before": known.universe[:, -1 - rules.EARLIER] if known.universe.shape[1] > rules.EARLIER else np.zeros(len(universe), dtype=bool),
+            **about_the_evening(known, store, wanted, device), **for_the_list(store, device, known.symbols.isin(may_stay)), "torn": torn}
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
@@ -173,12 +174,19 @@ def minutes_there(known: Fields) -> np.ndarray:
     return np.logical_and.reduce(out) & traded.any(0)
 
 
-def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
-    """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session."""
+def for_the_list(store: Store, device: str, stay: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session.
+    ``stay``: who stays on a list without a score; such a stock has a beta too, which the programme needs of it and which is missing for every other stock outside the universe."""
     at = len(store.sessions) - 1
     there = np.zeros(len(store.symbols), dtype=bool)
     there[books.eligible(store, at)] = True
-    return {"eligible": there, "beta": store.engine(at, at, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()[:, 0], "market_cap": np.asarray(store["market_cap"][:, at])}
+    stay = np.zeros(len(there), dtype=bool) if stay is None else stay & ~np.asarray(store["universe"][:, at])
+    beta = store.engine(at, at, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()[:, 0]
+    if stay.any():
+        every = store.engine(at, at, 1, device, ("ret1", "market_ret1"))
+        every.universe = every.universe | True                                            # beta looks at a stock and the market alone; the universe only says of whom it is told
+        beta = np.where(stay, every.signals(parse(BETA)).cpu().numpy()[:, 0], beta)
+    return {"eligible": there, "may_stay": stay, "beta": beta, "market_cap": np.asarray(store["market_cap"][:, at])}
 
 
 def leaves(texts: Sequence[str]) -> set[str]:
@@ -223,6 +231,8 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
     scored = set(day["symbols"][universe])
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    was = day["universe_before"]
+    about_the_sources |= {"earlier": int(was.sum()), "left": day["symbols"][was & ~universe].tolist(), "new": day["symbols"][universe & ~was].tolist()}
     about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_market_value", ~np.isfinite(day["market_cap"])))}
     told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
     about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
