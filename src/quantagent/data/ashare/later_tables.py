@@ -338,9 +338,14 @@ def _table(rows: Sequence[Mapping], empty: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(empty)).astype(empty.dtypes.to_dict()) if len(rows) else empty
 
 
+def off_by(one: pd.Series | float, other: pd.Series | float) -> pd.Series | float:
+    """How far a ratio is from 1, for every comparison with a limit, rounded as the evening's program rounds it: 1.134 to 1.08 is 5% and comes out a little less in binary. On which side the limit itself lies, each rule says."""
+    return round(abs(one / other - 1), 9)
+
+
 def too_far(vendor: pd.Series | float, exchange: pd.Series | float) -> pd.Series | bool:
     """Whether the vendor's step is so far from the exchange's that the stock is unresolved."""
-    return abs(vendor / exchange - 1) >= SIZE_UNRESOLVED_FROM
+    return off_by(vendor, exchange) >= SIZE_UNRESOLVED_FROM
 
 
 def asked_again(ex_days: pd.DataFrame, steps: pd.DataFrame, shares: Sequence[str], gone: Sequence[str], day: pd.Timestamp) -> pd.DataFrame:
@@ -468,7 +473,7 @@ def stand_in(close: float, published: float, terms: tuple[float, float] | None, 
         return step, by_terms, f"the dividend table of the evening is not complete: {incomplete}"
     if terms is None or terms == (0.0, 0.0):
         return step, by_terms, "the dividend table of the evening has no distribution of this day"
-    if not abs(by_terms / step - 1) < NEAR:
+    if not off_by(by_terms, step) < NEAR:
         return step, by_terms, f"the terms give another step, {abs(by_terms / step - 1):.1%} away" if np.isfinite(by_terms) else "the terms give no step"
     return step, by_terms, ""
 
@@ -547,7 +552,7 @@ def _changed(theirs: pd.Series, have: pd.Series, own: pd.DataFrame, more: Sequen
     out = [f"{d.date()} is new" for d in more if d not in settled and d not in beside]
     out += [f"{d.date()} is gone" for d in vendors.index if d not in _real(theirs).index and d not in settled and d not in beside]
     there = have[have.index.isin(own.loc[~own["source"].isin([EXCHANGE, ERRATA, NOTICES]), "effective_date"]) & have.index.isin(_real(theirs).index)]
-    return out + [f"{d.date()} has another size" for d, x in there.items() if abs(theirs[d] / x - 1) > OTHER_SIZE and d not in settled and not (d in disputed and abs(theirs[d] / disputed[d] - 1) < SIZE_MENDED)]
+    return out + [f"{d.date()} has another size" for d, x in there.items() if off_by(theirs[d], x) > OTHER_SIZE and d not in settled and not (d in disputed and off_by(theirs[d], disputed[d]) < SIZE_MENDED)]
 
 
 def steps_of_tonight(before: Before, pages: pd.DataFrame, unread: Mapping[str, str], given: pd.DataFrame, pair: pd.DataFrame, asked: Sequence[str], records: pd.DataFrame, incomplete: str,
@@ -638,7 +643,7 @@ def _one_stock(s: str, own: pd.DataFrame, page: pd.DataFrame, unread: str, given
         if (e in shown.index and e not in loose) or e in settled or unread:
             continue
         near = [d for d in beside(e) if d in loose or (d > day and d in shown.index)]
-        fit = [d for d in near if size is not None and abs(shown[d] / size - 1) < NEAR and d not in in_table and not incomplete]
+        fit = [d for d in near if size is not None and off_by(shown[d], size) < NEAR and d not in in_table and not incomplete]
         if len(fit) == 1:
             dated[fit[0]] = e
             loose = [d for d in loose if d != fit[0]]
@@ -770,4 +775,4 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
 
 
 __all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "MARKET_OPENS", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "codes_in", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without", "without_a_day"]
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "off_by", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without", "without_a_day"]

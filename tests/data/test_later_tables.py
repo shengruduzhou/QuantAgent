@@ -136,6 +136,36 @@ def test_an_industry_holds_on_its_last_day(end, named):
     assert sum(later.not_taken(history, table, {"600001"}, r"60\d{4}", TO).values(), []) == named
 
 
+@pytest.mark.parametrize("one, other, limit", [(1.134, 1.08, 0.05), (1.176, 1.12, 0.05), (1.2075, 1.15, 0.05), (1.0605, 1.01, 0.05), (1.0261, 1.08, 0.05 - 1e-9), (1.1055, 1.1, 0.005), (1.1011, 1.1, 0.001)])
+def test_a_ratio_is_rounded_before_a_limit_sees_it(one, other, limit):
+    """Exactly on the limit by the decimal numbers, whatever binary makes of them."""
+    far = later.off_by(one, other)
+    assert far == pytest.approx(round(limit, 9), abs=1e-12) if limit != 0.05 - 1e-9 else far == 0.049907407
+    assert later.off_by(pd.Series([one]), pd.Series([other])).tolist() == [far]
+    assert not later.off_by(np.nan, other) >= 0 and later.too_far(one, other) == (limit == 0.05)
+
+
+EXACT = [(1.134, 1.08), (1.176, 1.12), (1.2075, 1.15)]
+
+
+@pytest.mark.parametrize("vendor, exchange", EXACT)
+def test_a_step_exactly_five_percent_off_is_unresolved_and_no_dispute(vendor, exchange):
+    assert later.too_far(vendor, exchange) and later.too_far(pd.Series([vendor]), pd.Series([exchange])).all() and not later.too_far(vendor - 1e-6, exchange)
+
+
+def test_terms_exactly_five_percent_off_give_no_stand_in():
+    assert "another step, 5.0% away" in later.stand_in(9.3, 5.25, (4.3, 0.0))[2] and later.stand_in(9.3, 5.25, (4.299, 0.0))[2] == ""
+
+
+def test_an_earlier_step_exactly_a_thousandth_off_is_the_same():
+    """Third supplement, (3): more than 0.1%. Fourth, (4): a mended size is less than 0.5% from the exchange's."""
+    day = D("2025-05-20")
+    for have, now, disputed, changed in ((1.02, 1.02102, {}, False), (1.02, 1.02103, {}, True), (1.3, 1.01505, {day: 1.01}, True), (1.3, 1.01504, {day: 1.01}, False)):
+        own = pd.DataFrame({"effective_date": [day], "source": "vendor"})
+        got = later._changed(pd.Series({day: now}), pd.Series({day: have}), own, [], [], [], disputed)
+        assert bool(got) == changed, (have, now)
+
+
 def test_the_market_opens_on_one_day():
     from quantagent.research import hybrid_evening_tables
     assert later.MARKET_OPENS == hybrid_evening_tables.MARKET_OPENS
@@ -551,7 +581,7 @@ def test_a_step_on_the_session_beside_the_ex_day_is_the_same_event(day):
 
 @pytest.mark.parametrize("pages, terms, settles", [
     (((NIGHTS[NIGHTS > EX][1], 1.1),), (), False), (((NIGHTS[NIGHTS < EX][-2], 1.1),), (), False),                            # two sessions away
-    (((NEXT, 1.0449),), (), False), (((NEXT, 1.0451),), (), True),                                                          # 5 per cent of the stand-in
+    (((NEXT, 1.0449),), (), False), (((NEXT, 1.045),), (), False), (((NEXT, 1.0451),), (), True), (((NEXT, 1.155),), (), False), (((NEXT, 1.1549),), (), True),                                                          # 5 per cent of the stand-in
     (((NEXT, 1.1),), (("b", NEXT, 0.0, 0.0),), False),                                                                      # the dividend table has an ex-day of its own there
     (((LAST, 1.1), (NEXT, 1.21)), (), False)])                                                                              # both sessions beside it
 def test_a_step_on_another_day_counts_as_the_same_only_within_the_bounds(pages, terms, settles):
