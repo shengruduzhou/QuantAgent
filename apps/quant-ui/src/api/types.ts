@@ -989,12 +989,15 @@ export interface ListedStock {
   name: string | null;
   industry: string | null;
   sizeThird: "small" | "middle" | "large" | null;
-  place: number;
-  score: number;
+  /** null, as the score and the ranks: a kept stock, which was not chosen by its score. */
+  place: number | null;
+  score: number | null;
   /** From -0.5, the lowest of the scored stocks, to 0.5. */
-  ranks: Record<Learner, number>;
+  ranks: Record<Learner, number> | null;
   /** Not on the list before this one. */
   isNew: boolean;
+  /** Why a stock of the last list stands on this one although it was not chosen: its ex-rights step is not settled. */
+  kept: Sentence | null;
 }
 
 export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "halted" | "missing" | "torn" | "stale";

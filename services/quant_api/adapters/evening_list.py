@@ -193,21 +193,32 @@ class EveningListAdapter:
 
     # -- one list --------------------------------------------------------------------------------------------
 
-    def _rows(self, folder: Path) -> list[dict[str, Any]]:
+    def _rows(self, folder: Path, kept: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+        """``kept``: the stocks of the last list that stand on this one because their ex-rights step is not settled, each with why. They
+        have no place, score or rank, and every other stock has all of them."""
+        table = pd.read_parquet(folder / "list.parquet")
+        if "kept" not in table or table["kept"].dtype != bool or set(table.loc[table["kept"], "symbol"].astype(str)) != set(kept):
+            raise Unreadable("the kept stocks of the list are not those list.json names")
         rows = []
-        for one in pd.read_parquet(folder / "list.parquet").to_dict("records"):
-            ranks = {learner: _number(one[f"rank_{learner}"]) for learner in LEARNERS}
-            if any(not -0.5 <= rank <= 0.5 for rank in ranks.values()):
-                raise Unreadable("a rank outside -0.5 to 0.5")
+        for one in table.to_dict("records"):
             symbol, industry, size = str(one["symbol"]), one["industry"], one["size_third"]
+            place = score = ranks = None
+            if one["kept"]:
+                if not (bool(one["on_the_last_list"]) and all(pd.isna(one[column]) for column in ("place", "score", *(f"rank_{learner}" for learner in LEARNERS)))):
+                    raise Unreadable(f"a kept stock with a figure, or not of the last list: {symbol}")
+            else:
+                ranks = {learner: _number(one[f"rank_{learner}"]) for learner in LEARNERS}
+                if any(not -0.5 <= rank <= 0.5 for rank in ranks.values()):
+                    raise Unreadable("a rank outside -0.5 to 0.5")
+                place, score = int(_number(one["place"])), _number(one["score"])
             name = industry.removeprefix(SYSTEM) if isinstance(industry, str) and industry.startswith(SYSTEM) else None
             if not (industry == "" or name in INDUSTRIES):
                 raise Unreadable(f"an industry that is none of the classification: {industry!r}")
             rows.append({
                 "symbol": symbol, "name": self._securities.name(symbol),
                 "industry": name, "sizeThird": size if size in SIZES else None,
-                "place": int(_number(one["place"])), "score": _number(one["score"]), "ranks": ranks,
-                "isNew": not bool(one["on_the_last_list"]),
+                "place": place, "score": score, "ranks": ranks,
+                "isNew": not bool(one["on_the_last_list"]), "kept": kept.get(symbol),
             })
         if len({row["symbol"] for row in rows}) != len(rows):
             raise Unreadable("a stock twice")
@@ -217,7 +228,7 @@ class EveningListAdapter:
         folder, said = self._evening(entry)
         try:
             before, rule = said["the list before"], said["rule 3"]
-            rows = self._rows(folder)
+            rows = self._rows(folder, {str(one["symbol"]): _pair(one["why"]) for one in said["kept"]})
             if len(rows) != said["names"]:
                 raise Unreadable(f"{len(rows)} rows, list.json says {said['names']}")
             scored = len(pd.read_parquet(folder / "scores.parquet", columns=["symbol"])) if (folder / "scores.parquet").is_file() else None
@@ -370,15 +381,19 @@ class EveningListAdapter:
         answer["calendar"] = "unreadable" if not days else "ends" if coming is None else "ok"
         return answer
 
-    def contributions(self, day: str, symbol: str) -> list[dict[str, Any]]:
-        """What the groups of inputs gave each learner for one stock of the list of that day."""
+    def contributions(self, day: str, symbol: str) -> list[dict[str, Any]] | dict[str, Any]:
+        """What the groups of inputs gave each learner for one stock of the list of that day; of a kept stock, which has no score, why it
+        is kept."""
         if not self._may_show():
             raise NoResult("no published result that a list may be shown under")
         entry = next((one for one in self._entries() if one["day"] == day and self._shows(one) and not one["unfinished"]), None)
         if entry is None:
             raise KeyError(day)
-        if symbol not in {row["symbol"] for row in self._list(entry)["rows"]}:
+        row = next((row for row in self._list(entry)["rows"] if row["symbol"] == symbol), None)
+        if row is None:
             raise KeyError(symbol)
+        if row["kept"]:
+            return {"kept": row["kept"]}
         try:
             table = pd.read_parquet(self._folder / "lists" / day / "contributions.parquet", filters=[("symbol", "==", symbol)])
             rows = [{"learner": str(one["learner"]), "groupId": GROUPS.get(str(one["group"]), str(one["group"])), "contribution": _number(one["contribution"])}

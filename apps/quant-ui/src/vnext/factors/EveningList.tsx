@@ -151,7 +151,7 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
   });
   return box(
     <>
-      <p>{t("分数 {0}。各方法单独给它的位置：{1}。", formatNumber(row.score, 3), LEARNERS.map(({ id, name: learner }) => t("{0} {1}", learner, top(row.ranks[id]))).join(t("；")))}</p>
+      <p>{t("分数 {0}。各方法单独给它的位置：{1}。", formatNumber(row.score!, 3), LEARNERS.map(({ id, name: learner }) => t("{0} {1}", learner, top(row.ranks![id]))).join(t("；")))}</p>
       <p><strong>{ON_PARTS}</strong></p>
       <ul className="reason-list">{moved.map(({ id, text }) => <li key={id}>{text}</li>)}</ul>
       <DataTable
@@ -169,13 +169,18 @@ function Contributions({ day, row, close }: { day: string; row: ListedStock; clo
   );
 }
 
+/** A kept stock has no place and no rank: it stands after all that have, by its symbol, whatever the order. */
+function byPlace(a: ListedStock, b: ListedStock): number { return (a.place ?? 0) - (b.place ?? 0) || a.symbol.localeCompare(b.symbol); }
+const keptLast = (by: (a: ListedStock, b: ListedStock) => number) => (a: ListedStock, b: ListedStock): number =>
+  Number(Boolean(a.kept)) - Number(Boolean(b.kept)) || (a.kept ? a.symbol.localeCompare(b.symbol) : by(a, b));
+
 const ORDERS = {
-  place: { label: t("名次"), by: (a: ListedStock, b: ListedStock) => a.place - b.place },
+  place: { label: t("名次"), by: byPlace },
   symbol: { label: t("股票代码"), by: (a: ListedStock, b: ListedStock) => a.symbol.localeCompare(b.symbol) },
-  industry: { label: t("行业"), by: (a: ListedStock, b: ListedStock) => industryOf(a).localeCompare(industryOf(b)) || a.place - b.place },
-  size: { label: t("小市值组在前"), by: (a: ListedStock, b: ListedStock) => sizeAt(a) - sizeAt(b) || a.place - b.place },
-  fresh: { label: t("新进的在前"), by: (a: ListedStock, b: ListedStock) => Number(b.isNew) - Number(a.isNew) || a.place - b.place },
-  ...Object.fromEntries(LEARNERS.map(({ id, name }) => [id, { label: name, by: (a: ListedStock, b: ListedStock) => b.ranks[id] - a.ranks[id] || a.place - b.place }])) as Record<Learner, { label: string; by: (a: ListedStock, b: ListedStock) => number }>,
+  industry: { label: t("行业"), by: (a: ListedStock, b: ListedStock) => industryOf(a).localeCompare(industryOf(b)) || byPlace(a, b) },
+  size: { label: t("小市值组在前"), by: (a: ListedStock, b: ListedStock) => sizeAt(a) - sizeAt(b) || byPlace(a, b) },
+  fresh: { label: t("新进的在前"), by: (a: ListedStock, b: ListedStock) => Number(b.isNew) - Number(a.isNew) || byPlace(a, b) },
+  ...Object.fromEntries(LEARNERS.map(({ id, name }) => [id, { label: name, by: (a: ListedStock, b: ListedStock) => (b.ranks?.[id] ?? 0) - (a.ranks?.[id] ?? 0) || byPlace(a, b) }])) as Record<Learner, { label: string; by: (a: ListedStock, b: ListedStock) => number }>,
 };
 function sizeAt({ sizeThird }: ListedStock): number { return sizeThird === null ? 3 : ["small", "middle", "large"].indexOf(sizeThird); }
 
@@ -210,14 +215,18 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
   for (const row of list.rows) counts.set(industryOf(row), (counts.get(industryOf(row)) ?? 0) + 1);
   const industries = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const sought = needle.trim().toLowerCase();
-  const found = list.rows.filter((row) => (!newOnly || row.isNew) && (!industry || industryOf(row) === industry) && (!sought || `${row.symbol} ${row.name ?? ""}`.toLowerCase().includes(sought))).sort(ORDERS[order].by);
+  const found = list.rows.filter((row) => (!newOnly || row.isNew) && (!industry || industryOf(row) === industry) && (!sought || `${row.symbol} ${row.name ?? ""}`.toLowerCase().includes(sought))).sort(keptLast(ORDERS[order].by));
   const shown = found.slice(0, most);
-  const ranked = LEARNERS.map(({ id, name }) => ({ header: name, numeric: true, cell: (row: ListedStock) => top(row.ranks[id]) }));
+  const ranked = LEARNERS.map(({ id, name }) => ({ header: name, numeric: true, cell: (row: ListedStock) => (row.ranks ? top(row.ranks[id]) : "—") }));
+  const held = list.rows.filter(({ kept }) => kept).sort((a, b) => a.symbol.localeCompare(b.symbol));
+  const keptWords = <p className="evening-kept">{t("保留：除权变动还没有查明，不是按得分选的。")}</p>;
   const size = ({ sizeThird }: ListedStock): string => (sizeThird ? SIZES[sizeThird] : t("没有记录"));
   const link = (row: ListedStock): JSX.Element => <Link className="ops-link" to={`/stock-replay?symbol=${row.symbol}`}>{row.name ?? row.symbol}</Link>;
   const fresh = (row: ListedStock): JSX.Element | string => (list.before === null ? "—" : row.isNew ? <span className="atlas-chip">{t("新进")}</span> : "");
+  /** No breakdown for a kept stock: it has no score. */
   const toggle = (row: ListedStock): JSX.Element => {
     const opened = open === row.symbol;
+    if (row.kept) return <span>—</span>;
     return (
       <button type="button" id={openId(row.symbol)} className="atlas-action evening-open" aria-expanded={opened} aria-controls={opened ? partsId(row.symbol) : undefined}
         aria-label={opened ? t("收起分数构成：{0}", row.name ?? row.symbol) : t("分数构成：{0}", row.name ?? row.symbol)}
@@ -229,6 +238,8 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
     sought || industry || newOnly ? t("符合的有 {0} 只（名单共 {1} 只）", found.length, list.rows.length)
       : list.before === null ? t("{0} 只，这是第一份名单", list.rows.length) : t("{0} 只，其中 {1} 只是新进的", list.rows.length, news),
     shown.length < found.length ? t("显示前 {0} 只", shown.length) : "",
+    // they stand last, so nobody finds them otherwise
+    held.length ? t("其中 {0} 只是保留的，排在最后：{1}", held.length, held.map((row) => t("{0}（{1}）", row.name ?? row.symbol, row.symbol)).join(t("、"))) : "",
   ].filter(Boolean).join(t("；"));
   /** From the button at the foot of the box, back to the row it was opened from. */
   const close = (symbol: string): void => { setOpen(null); document.getElementById(openId(symbol))?.focus(); };
@@ -256,20 +267,20 @@ function Stocks({ list, chooser, old, notes }: { list: Listed; chooser: ReactNod
       {shown.length ? (
         <DataTable
           label={t("名单上的股票")} rows={shown} rowKey={({ symbol }) => symbol} height="free"
-          below={(row) => (open === row.symbol ? <Contributions day={list.day} row={row} close={() => close(row.symbol)} /> : null)}
+          below={(row) => (row.kept ? keptWords : open === row.symbol ? <Contributions day={list.day} row={row} close={() => close(row.symbol)} /> : null)}
           card={(row) => (
             <div className="evening-card">
               <p>{link(row)} <code>{row.symbol}</code> {row.isNew && list.before !== null ? fresh(row) : null}</p>
-              <p>{[t("第 {0} 名", row.place), t("分数 {0}", formatNumber(row.score, 3)), industryOf(row), t("市值{0}", size(row))].join(" · ")}</p>
-              <p className="evening-places">{LEARNERS.map(({ id, name }) => t("{0} {1}", name, top(row.ranks[id]))).join(" · ")}</p>
-              {toggle(row)}
+              <p>{[...(row.kept ? [t("保留的")] : [t("第 {0} 名", row.place), t("分数 {0}", formatNumber(row.score, 3))]), industryOf(row), t("市值{0}", size(row))].join(" · ")}</p>
+              {row.ranks ? <p className="evening-places">{LEARNERS.map(({ id, name }) => t("{0} {1}", name, top(row.ranks![id]))).join(" · ")}</p> : null}
+              {row.kept ? null : toggle(row)}
             </div>
           )}
           columns={[
             { header: t("股票名称"), short: true, cell: (row) => <span className="evening-name">{link(row)}<code>{row.symbol}</code></span> },
             { header: t("分数构成"), short: true, cell: toggle },
-            { header: t("名次"), numeric: true, fact: true, cell: ({ place }) => place },
-            { header: t("分数"), numeric: true, cell: ({ score }) => formatNumber(score, 3) },
+            { header: t("名次"), numeric: true, fact: true, cell: ({ place }) => place ?? <span className="atlas-chip">{t("保留的")}</span> },
+            { header: t("分数"), numeric: true, cell: ({ score }) => (score === null ? "—" : formatNumber(score, 3)) },
             { header: t("行业"), short: true, cell: industryOf },
             { header: t("市值档"), short: true, cell: size },
             ...ranked,

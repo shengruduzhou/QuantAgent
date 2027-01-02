@@ -56,7 +56,7 @@ def test_a_list_gives_its_rows_and_only_the_fields_the_rules_allow(home: ApiSett
     assert (found["state"], found["days"], found["newest"]) == ("listed", ["2027-01-12", "2027-01-05"], {"day": "2027-01-12", "verdict": "list", "holds": True})
     shown = found["list"]
     assert (shown["day"], shown["before"], shown["lastTraining"], shown["scored"]) == ("2027-01-12", "2027-01-05", "2025-08-22", 6)
-    assert set(shown["rows"][0]) == {"symbol", "name", "industry", "sizeThird", "place", "score", "ranks", "isNew"}
+    assert set(shown["rows"][0]) == {"symbol", "name", "industry", "sizeThird", "place", "score", "ranks", "isNew", "kept"}
     assert "12.34" not in json.dumps(found)                                         # a price in the file never leaves it
     assert [row["isNew"] for row in shown["rows"]] == [False, True, False, True, False, True]
     assert [row["industry"] for row in shown["rows"][:2]] == ["电子", "银行"]
@@ -563,3 +563,53 @@ def test_the_program_of_the_evenings_writes_these_lines() -> None:
     from services.quant_api.adapters import evening_list as page
 
     assert (lists.FAMILY, lists.TRIES, lists.MADE, lists.VOID, lists.SAME) == (page.FAMILY, page.TRIES, page.MADE, page.VOID, page.SAME)
+
+
+def test_a_kept_stock_has_no_figure_and_its_contributions_are_why_it_is_kept(home: ApiSettings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("services.quant_api.services.container.published_result", lambda _backtests: PUBLISHED)
+    books.evening(home.runtime_root, "2027-01-05")
+    books.evening(home.runtime_root, "2027-01-12", before="2027-01-05", kept=2)
+    found = view(home, "2027-01-12T23:30")["list"]
+    kept = [row for row in found["rows"] if row["kept"]]
+    assert [(row["place"], row["score"], row["ranks"], row["isNew"], row["kept"]) for row in kept] == [(None, None, None, False, books.KEPT_WHY)] * 2
+    assert all(row["place"] and row["ranks"] and row["kept"] is None for row in found["rows"] if row not in kept) and len(found["rows"]) == 6
+    assert found["scored"] == 4 and kept[0]["industry"] and kept[0]["sizeThird"]
+    one = adapter(home)
+    assert one.contributions("2027-01-12", kept[0]["symbol"]) == {"kept": books.KEPT_WHY}
+    assert one.contributions("2027-01-12", books.symbol(0))
+    answer = TestClient(create_app(home)).get("/api/factors/evening-list/contributions", params={"day": "2027-01-12", "symbol": kept[0]["symbol"]})
+    assert (answer.status_code, answer.json()["data"]) == (200, {"kept": books.KEPT_WHY})
+
+
+@pytest.mark.parametrize("damage", ["no column", "kept with a score", "kept with a place", "kept with a rank", "kept and new", "unkept without a score",
+                                    "unkept without a rank", "not named", "named and not kept", "no reason"])
+def test_a_list_whose_kept_stocks_are_not_in_the_program_s_form_is_refused(home: ApiSettings, damage: str) -> None:
+    def change(table: pd.DataFrame) -> pd.DataFrame:
+        if damage == "no column":
+            return table.drop(columns=["kept"])
+        held = table.index[-1]
+        table["place"] = table["place"].astype("float")
+        table.loc[held, ["place", "score", "rank_ridge", "rank_trees", "rank_small", "rank_gru"]] = None
+        table.loc[held, ["on_the_last_list", "kept"]] = True
+        figure = {"kept with a score": "score", "kept with a place": "place", "kept with a rank": "rank_gru"}.get(damage)
+        if figure:
+            table.loc[held, figure] = 0.1
+        if damage == "kept and new":
+            table.loc[held, "on_the_last_list"] = False
+        if damage.startswith("unkept"):
+            table.loc[0, "score" if damage.endswith("score") else "rank_trees"] = None
+        return table
+
+    def said(record: dict) -> dict:
+        named = [{"symbol": books.symbol(5), "why": books.KEPT_WHY}]
+        if damage == "not named":
+            named = []
+        if damage == "named and not kept":
+            named.append({"symbol": books.symbol(0), "why": books.KEPT_WHY})
+        if damage == "no reason":
+            named = [{"symbol": books.symbol(5)}]
+        return record | {"kept": named}
+
+    books.evening(home.runtime_root, "2027-01-05", change=change, change_said=said)
+    found = view(home, "2027-01-06T12:00")
+    assert (found["state"], found["broken"], found["list"]) == ("unreadable", "files", None)

@@ -3,8 +3,11 @@ import type { Contribution, EveningList, ListedStock, ModelResult } from "../api
 /** Made-up evening lists for the tests: no real stock score, place or result. */
 export const stock = (at: number, over: Partial<ListedStock> = {}): ListedStock => ({
   symbol: `60000${at}.SH`, name: `样本${at}`, industry: at % 2 ? "银行" : "电子", sizeThird: (["small", "middle", "large"] as const)[at % 3], place: at + 1, score: 0.4 - at / 100,
-  ranks: { ridge: 0.495 - at / 100, trees: 0.3 - at / 10, small: -0.2, gru: at / 10 }, isNew: at % 2 === 0, ...over,
+  ranks: { ridge: 0.495 - at / 100, trees: 0.3 - at / 10, small: -0.2, gru: at / 10 }, isNew: at % 2 === 0, kept: null, ...over,
 });
+
+/** A stock of the last list that stands on this one without having been chosen. */
+export const keptStock = (at: number): ListedStock => stock(at, { place: null, score: null, ranks: null, isNew: false, kept: { zh: "除权变动还没有查明。", en: "Its ex-rights step is not settled yet." } });
 
 export const pair = (zh: string, en: string): { zh: string; en: string } => ({ zh, en });
 export const NO_ADVICE = pair("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",

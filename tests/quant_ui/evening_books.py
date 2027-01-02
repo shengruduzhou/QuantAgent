@@ -24,6 +24,9 @@ SAID = [pair("不是交易建议，不进入任何下单程序；贡献是模型
              "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year).")]
 
 
+KEPT_WHY = pair("除权变动还没有查明。", "Its ex-rights step is not settled yet.")
+
+
 def calendar(runtime: Path) -> None:
     """Weekdays as sessions: the list days counted from 2019-01-08 are then Tuesdays."""
     days = pd.bdate_range("2019-01-02", "2027-12-31")
@@ -36,11 +39,12 @@ def symbol(at: int) -> str:
     return f"{600000 + at:06d}.SH"
 
 
-def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None, scored: int | None = None, confirmed: bool = True) -> Path:
+def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", before: str | None = None, unfinished: bool = False, marks=(), told=(), change=None, change_said=None, change_parts=None, scored: int | None = None, confirmed: bool = True, kept: int = 0) -> Path:
     """One evening: its files, and its line in the ledger. ``unfinished``: the line is there and the folder still has its first name."""
     book = runtime / "paper/hybrid_evening"
     folder = book / "lists" / (f".{day}.unfinished" if unfinished else day)
     folder.mkdir(parents=True)
+    held: list[str] = []
     if verdict == "LIST":
         at = range(names)
         table = pd.DataFrame({
@@ -51,9 +55,17 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
             # a column the page must never pass on
             "close_price": [12.34] * names,
         })
+        # the program's form: the last ``kept`` of the names were not chosen. They are on the last list, have no place, score or rank, and
+        # no row of scores or parts
+        table.insert(table.columns.get_loc("on_the_last_list") + 1, "kept", False)
+        if kept:
+            table["place"] = table["place"].astype("float")
+            table.loc[table.index[-kept:], ["place", "score", *(f"rank_{learner}" for learner in LEARNERS)]] = None
+            table.loc[table.index[-kept:], ["on_the_last_list", "kept"]] = True
         table = change(table) if change else table
+        held = table.loc[table["kept"], "symbol"].tolist() if "kept" in table else []
         table.to_parquet(folder / "list.parquet", index=False)
-        scores = table[["symbol", "score"]]
+        scores = table.loc[~table["symbol"].isin(held), ["symbol", "score"]]
         if scored:  # far more stocks are scored than chosen
             more = pd.DataFrame({"symbol": [f"{900000 + i}.SZ" for i in range(scored - len(scores))], "score": -0.4})
             scores = pd.concat([scores, more], ignore_index=True)
@@ -62,9 +74,11 @@ def evening(runtime: Path, day: str, *, names: int = 6, verdict: str = "LIST", b
                       for i in at for learner in LEARNERS[:3] for group in GROUPS]
                      + [{"symbol": symbol(i), "learner": "trees", "group": "the same for every stock", "contribution": 0.003} for i in at]
                      + [{"symbol": symbol(i), "learner": "gru", "group": "the price path of sixty days", "contribution": -0.002} for i in at])
+        parts = parts[~parts["symbol"].isin(held)]
         (change_parts(parts) if change_parts else parts).to_parquet(folder / "contributions.parquet", index=False)
     said = {
         "day": day, "verdict": verdict, "why there is no list": None if verdict == "LIST" else "no selection", "names": names, "the list before": before,
+        "kept": [{"symbol": one, "why": KEPT_WHY} for one in (held if verdict == "LIST" else [])],
         "last session of its training": "2025-08-22", "to be said": SAID, "rule 3": {"score": True, "against": [], "marks": list(marks), "told": list(told)},
         "made at": f"{day}T14:30:00+00:00"}
     (folder / "list.json").write_text(json.dumps(change_said(said) if change_said else said, ensure_ascii=False), encoding="utf-8")

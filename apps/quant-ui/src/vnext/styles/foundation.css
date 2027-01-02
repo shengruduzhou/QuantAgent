@@ -529,6 +529,7 @@
 .vnext-shell .evening-stocks { overflow: clip; }
 .vnext-shell .evening-result > div { max-width: 130ch; }
 .vnext-shell .evening-age { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-kept { margin: 0; color: var(--vnx-text); font-size: var(--vnx-text-small); font-weight: 400; white-space: normal; }
 .vnext-shell .evening-result > h2 { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
 .vnext-shell .evening-result > div { display: flex; flex-direction: column; gap: var(--vnx-space-2); }
 .vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }

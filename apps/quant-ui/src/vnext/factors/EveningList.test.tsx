@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { EveningList, ModelResult } from "../../api/types";
 import { FactorCenterPage } from "../../pages/FactorCenterPage";
-import { CONTRIBUTIONS, evening, NOTHING, pair, RESULT, stock } from "../../test/evening";
+import { CONTRIBUTIONS, evening, keptStock, NOTHING, pair, RESULT, stock } from "../../test/evening";
 import { REGISTER } from "../../test/register";
 import { HybridLine } from "../dashboard/HybridLine";
 import { topShare } from "./EveningList";
@@ -632,4 +632,49 @@ test("every opened breakdown has the sentence on contributions beside them, once
     expect(within(box).getByText(ON_PARTS).closest("details")).toBeNull();
     expect(box.textContent).not.toContain("不能相加，");
   }
+});
+
+const withKept = (count = 4): EveningList => evening({ list: { ...evening().list!, rows: [keptStock(0), ...Array.from({ length: count - 1 }, (_, at) => stock(at + 1))] } });
+const KEPT_WORDS = "保留：除权变动还没有查明，不是按得分选的。";
+
+test("a kept stock has no number and no breakdown, says in its row why it is there, and the count line names it", async () => {
+  open({ data: withKept() });
+  const rows = within(await table()).getAllByRole("row").slice(1);
+  expect(await names()).toEqual(["样本1", "样本2", "样本3", "样本0"]);
+  expect(within(rows[3]).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["—", "保留的", "—", "电子", "小", "—", "—", "—", "—", ""]);
+  expect(rows[4].textContent).toBe(KEPT_WORDS);
+  expect(screen.queryByRole("button", { name: "分数构成：样本0" })).toBeNull();
+  expect(screen.getByText("4 只，其中 1 只是新进的；其中 1 只是保留的，排在最后：样本0（600000.SH）。")).toBeTruthy();
+});
+
+test.each(["symbol", "industry", "size", "fresh", "ridge", "gru"])("in the order %s a kept stock stands last", async (order) => {
+  open({ data: withKept(), path: `/factors?view=list&order=${order}` });
+  expect((await names()).at(-1)).toBe("样本0");
+});
+
+test("a kept stock is not among the new ones, and a search finds it and says that it is kept", async () => {
+  open({ data: withKept() });
+  await table();
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看新进" }));
+  expect(await names()).not.toContain("样本0");
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看新进" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "查找股票" }), { target: { value: "样本0" } });
+  expect(await names()).toEqual(["样本0"]);
+  expect(within(await table()).getAllByRole("row")[1].textContent).toContain("保留的");
+  expect(text()).toContain("排在最后：样本0（600000.SH）");
+});
+
+test("on a narrow pane a kept card says so, with no place, score or places of the methods", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(360);
+  open({ data: withKept() });
+  await screen.findByRole("list", { name: "名单上的股票" });
+  const card = screen.getAllByRole("listitem").find((one) => one.textContent?.includes("600000.SH") && one.closest("ul")?.getAttribute("aria-label") === "名单上的股票");
+  expect(card?.textContent).toBe(`样本0 600000.SH 保留的 · 电子 · 市值小${KEPT_WORDS}`);
+  vi.restoreAllMocks();
+});
+
+test("with no kept stock the count line says nothing of it", async () => {
+  open();
+  await table();
+  expect(text()).not.toContain("保留");
 });
