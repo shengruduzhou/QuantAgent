@@ -70,6 +70,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext, suppress
@@ -342,6 +343,27 @@ def library_names() -> tuple[str, ...]:
     return tuple(name for own in first.LIBRARY.values() for name in own)
 
 
+def told_by(command: list[str]) -> tuple[int, str]:
+    """How a program of ours ended, and the last line that it wrote to its error output, which goes on to ours as it comes. Whatever it has started and left behind may hold that output open: nobody waits for that."""
+    last = [""]
+
+    def pass_on() -> None:
+        for line in one.stderr:
+            sys.stderr.write(line)
+            sys.stderr.flush()
+            last[0] = line.strip() or last[0]
+
+    one = subprocess.Popen(command, stderr=subprocess.PIPE, text=True, errors="replace")                        # not closed here: that would wait for the reader
+    (reader := threading.Thread(target=pass_on, daemon=True)).start()
+    try:
+        code = one.wait()
+    except BaseException:
+        one.kill()
+        raise
+    reader.join(5)
+    return code, last[0]
+
+
 def cmd_inputs(args: argparse.Namespace) -> None:
     """The parts first, each in a process of its own, then the fields, and from all of them the inputs of the day."""
     started, day = time.perf_counter(), pd.Timestamp(args.day)
@@ -362,9 +384,9 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     for name in PARTS:
         if not may_be_taken_over(work, name, raw, day):
             (work / f"{name}.json").unlink(missing_ok=True)
-            code = subprocess.run([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work), *(["--more", str(args.more)] if args.more else [])]).returncode
+            code, last = told_by([sys.executable, str(Path(__file__).resolve()), "part", "--name", name, "--day", str(day.date()), "--out", str(work), *(["--more", str(args.more)] if args.more else [])])
             if code:
-                raise {4: tables.Incomplete, 8: evening.Refused}.get(code, RuntimeError)(f"the builder of {name} ended with {code}; its own words are above")
+                raise {4: tables.Incomplete, 8: evening.Refused}.get(code, RuntimeError)(f"the builder of {name} ended with {code}{': ' + last if last else ', without a word'}")
     parts = {name: read_json(work / f"{name}.json") for name in PARTS}
     if other := [name for name, one in parts.items() if one["day"] != str(day.date()) or one["sha256"] != hash_file(work / f"{name}.parquet")]:
         raise tables.Incomplete(f"these parts in {work} are of another day, or not as their builder left them: {', '.join(other)}; the next try makes them anew")

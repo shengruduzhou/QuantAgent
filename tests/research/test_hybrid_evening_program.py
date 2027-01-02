@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -1289,9 +1290,9 @@ def test_a_finished_part_is_taken_over_only_if_it_would_come_out_the_same(evenin
         assert not path.exists()
         (work / "published.parquet").write_bytes(now)
         keep_json(path, said)
-        return SimpleNamespace(returncode=0)
+        return 0, ""
 
-    monkeypatch.setattr(program.subprocess, "run", again)
+    monkeypatch.setattr(program, "told_by", again)
     if what == "values":
         (work / "published.parquet").write_bytes(b"another")
     else:
@@ -1561,10 +1562,37 @@ def test_a_builder_that_refuses_gives_its_code_on(after, monkeypatch, code, ends
     s = after
     s.prepare(s.day, s.more)
     monkeypatch.setattr(program, "may_be_taken_over", lambda *a: False)
-    monkeypatch.setattr(program.subprocess, "run", lambda *a, was=subprocess.run, **k: SimpleNamespace(returncode=code) if "part" in a[0] else was(*a, **k))
-    with pytest.raises(SystemExit, match="the builder of library ended with") as ended:
+    monkeypatch.setattr(program, "told_by", lambda command: (code, "REFUSED: why"))
+    with pytest.raises(SystemExit, match=f"the builder of library ended with {code}: REFUSED: why") as ended:
         s.inputs()
     assert ended.value.code == ends and _tries(s) == [("inputs", "REFUSED")]
+
+
+@pytest.mark.parametrize(("what", "code", "last"), [("print('x'); print('a\\nb', file=sys.stderr); raise ValueError('the panel enters another')", 1, "ValueError: the panel enters another"), ("sys.exit('REFUSED: one')", 1, "REFUSED: one"),
+                                                   ("sys.exit(4)", 4, ""), ("sys.stderr.write('no end'); sys.stderr.flush(); os.kill(os.getpid(), 9)", -9, "no end")])
+def test_the_last_line_of_a_builder_is_known_and_all_of_it_goes_on(capsys, what, code, last):
+    assert program.told_by([sys.executable, "-c", f"import os, sys; {what}"]) == (code, last)
+    said = capsys.readouterr().err
+    assert said.strip().endswith(last) and ("a\nb\n" in said) == ("nb" in what)
+
+
+def test_nobody_waits_for_what_a_builder_has_left_behind():
+    """A process of its own that still holds the error output, as those of a pool do when the builder was killed."""
+    started = time.monotonic()
+    left = "import subprocess, sys; one = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)']); print(one.pid, file=sys.stderr)"
+    code, pid = program.told_by([sys.executable, "-c", left])
+    assert code == 0 and time.monotonic() - started < 15
+    os.kill(int(pid), 9)
+
+
+def test_a_builder_that_fails_says_why_in_the_last_line(after, monkeypatch):
+    s = after
+    s.prepare(s.day, s.more)
+    monkeypatch.setattr(program, "may_be_taken_over", lambda *a: False)
+    monkeypatch.setattr(program, "told_by", lambda command: (1, "ValueError: the panel enters another dividend than the table has"))
+    with pytest.raises(RuntimeError, match="^the builder of library ended with 1: ValueError: the panel enters another dividend than the table has$"):
+        s.inputs()
+    assert not s.evening.exists()
 
 
 @pytest.mark.parametrize("what", ["nobody has named it", "another one", "none at all", "another year", "its year is not stored"])

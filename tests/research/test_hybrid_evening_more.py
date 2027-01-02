@@ -535,6 +535,24 @@ def test_a_stock_that_is_traded_without_a_listing_day_is_named(complete, tmp_pat
     assert replace(raw, data=tmp_path / "data").states(LAST)["without a listing day"] == [NAMES[1]]
 
 
+@pytest.mark.parametrize(("name", "day", "told"), [(NAMES[1], LAST, True), ("200002.SZ", LAST, False), (None, LAST, False)])
+def test_a_stock_of_the_later_panel_without_a_listing_day_stops_the_evening_at_once(complete, tmp_path, name, day, told):
+    """Before any builder: one of them stopped at its dividend after half an hour. 1970 is no day, a later row may tell it, and B shares are nobody's."""
+    raw = complete[0]
+    (tmp_path / "data/u0").mkdir(parents=True)
+    for one in raw.data.rglob("*.parquet"):
+        (to := tmp_path / "data" / one.relative_to(raw.data)).parent.mkdir(parents=True, exist_ok=True)
+        to.symlink_to(one)
+    master, here = pd.read_parquet(raw.path("master")), tmp_path / "data" / tables.TABLES["master"].file
+    here.unlink()
+    master.assign(listing_date=master["listing_date"].mask(master["symbol"].eq(NAMES[1]), pd.Timestamp("1970-01-01"))).to_parquet(here, index=False)
+    dated = lambda f: pd.concat([f, f.iloc[[0]].assign(symbol=NAMES[1], listing_date=DAYS[82], available_at=DAYS[82], delisting_date=pd.NaT)], ignore_index=True)  # noqa: E731
+    more = _with(tmp_path, "master", dated, complete) if name != NAMES[1] else _with(tmp_path, "panel", lambda f: f[f["symbol"].ne(NAMES[1]) | f["trade_date"].le(DAYS[83])], complete)          # the last one still has a row, an early one
+    other = _with(tmp_path, "panel", lambda f: pd.concat([f, f.iloc[[0]].assign(symbol="200002.SZ")], ignore_index=True), complete) if name == "200002.SZ" else lambda m: None
+    with pytest.raises(tables.Incomplete, match=f"master: no day of listing of 1 stocks that the later panel has: {NAMES[1]}") if told else nullcontext():
+        _asked(complete, lambda m: (more(m), other(m)), day=day, data=tmp_path / "data")
+
+
 @pytest.mark.skipif(not (real := tables.Raw(Path("/home/shanhefu/QuantAgent/runtime/data"), Path("/home/shanhefu/QuantAgent/runtime/data/u0/flows/v1"), Path(), {})).path("panel").is_file(), reason="no data here")
 def test_every_column_whose_words_are_asked_is_in_the_registered_tables():
     assert set(tables.WORDS) == set(tables.TABLES)

@@ -671,6 +671,14 @@ def _holes(raw: Raw, day: pd.Timestamp) -> list[str]:
     return out
 
 
+def _undated(raw: Raw, day: pd.Timestamp) -> list[str]:
+    """Stocks with a row in the later panel of which neither the registered master nor a later row tells the day of listing (its 1970 is none). Nobody knows how long they have been listed, and the builders, one of them
+    after half an hour, stop at their dividends."""
+    rows = pd.concat([NO_ROWS, *raw.later("panel", day, ["symbol", "trade_date"])], ignore_index=True)
+    who = sorted(s for s in set(rows["symbol"]) - set(raw.listed.dropna().index) if re.fullmatch(fields.A_SHARE, s))
+    return [f"master: no day of listing of {len(who)} stocks that the later panel has: {', '.join(who)}"] if who else []
+
+
 def _ex_days_faults(raw: Raw) -> list[str]:
     listed = raw.more[EX_DAYS].files
     if len(listed) != 1:
@@ -722,7 +730,7 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
         elif not table.late and table.read != "monthly" and raw.answers_for(name) < day:
             wrong.append(f"{name}: fetched only up to {raw.more[name].up_to}, which does not answer for this evening" + (f" (the rules, third supplement, (1): {DIVIDENDS})" if name == "dividends" else ""))
     if not wrong:                                # what follows reads them together, and each of them must be sound for that
-        wrong = [*_holes(raw, day), *_factors(raw, day), *_unsettled(raw, day)]
+        wrong = [*_holes(raw, day), *_undated(raw, day), *_factors(raw, day), *_unsettled(raw, day)]
     if wrong:
         raise Incomplete(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
 
