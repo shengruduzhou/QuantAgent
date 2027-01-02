@@ -468,7 +468,7 @@ def test_the_list_of_a_signal_day(list_of):
     folder = s.book / "lists" / s.day
     names, about, scores = pd.read_parquet(folder / "list.parquet"), read(folder / "list.json"), pd.read_parquet(folder / "scores.parquet")
     assert sorted(p.name for p in folder.iterdir()) == ["contributions.parquet", "list.json", "list.parquet", "scores.parquet"]
-    assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list", "industry", "size_third"] and len(names) == 30 and not names["on_the_last_list"].any()
+    assert list(names) == ["symbol", "score", "place", *(f"rank_{x}" for x in model.LEARNERS), "on_the_last_list", "kept", "industry", "size_third"] and len(names) == 30 and not names["on_the_last_list"].any()
     assert about["verdict"] == "LIST" and about["the list before"] is None and "从空仓开始" in about["to be said"][2]["zh"] and "供应商晚录的增减持未计入。" == about["to be said"][1]["zh"] and about["to be said"][0] == vars(program.CONTRIBUTIONS)
     learnt = read(s.tmp / "kept/manifest.json")["last session of the training"]
     assert about["last session of its training"] == learnt and about["rule 3"]["score"] and about["inputs"]["files"]["inputs.npz"] == hash_file(s.out / "inputs.npz")
@@ -810,6 +810,43 @@ def test_a_later_list_goes_on_from_the_last_and_names_the_days_without_one(list_
     assert about["to be said"][2] == {"zh": f"接续 {s.before[0]} 的名单。其间没有名单的信号日：{s.before[1]}。", "en": f"Goes on from the list of {s.before[0]}. Signal days between without a list: {s.before[1]}."}
 
 
+def _unsettled(s, n):
+    """``n`` stocks of the last list cannot be scored this evening, because their ex-day is not settled."""
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    who = np.flatnonzero(day["eligible"])[:n]
+    day["universe"][who], day["universe_before"][who], day["eligible"][who], day["may_stay"][who] = False, False, False, True
+    _inputs(s, **day)
+    names = day["symbols"][who].tolist()
+    book = program.lists.Book(s.book)
+    pd.DataFrame({"symbol": [*names, "a"]}).to_parquet(book.new(pd.Timestamp(s.before[1])) / "list.parquet")
+    book.add(pd.Timestamp(s.before[1]), "LIST", "test", "git", "config", s.first_evening())
+    _twice(s, s.before[1])
+    return sorted(names)
+
+
+def test_a_held_stock_whose_ex_day_is_not_settled_stays_and_says_why(list_of):
+    s = list_of
+    who = _unsettled(s, 2)
+    s.list()
+    s.list()                                                                 # bit for bit, with the missing values too
+    folder = s.book / "lists" / s.day
+    names, about = pd.read_parquet(folder / "list.parquet"), program.read_json(folder / "list.json")
+    assert len(names) == 30 and names["symbol"].tail(2).tolist() == who and names["kept"].tolist() == [False] * 28 + [True] * 2 and names.tail(2)[["score", "place", *(f"rank_{x}" for x in model.LEARNERS)]].isna().all(axis=None)
+    assert about["kept"] == [{"symbol": x, "why": {"zh": "保留：除权变动还没有查明，不是按得分选的。", "en": "Kept: its ex-rights step is not settled yet; it was not chosen by its score."}} for x in who]
+    assert not any(set(who) & set(pd.read_parquet(folder / name)["symbol"]) for name in ("scores.parquet", "contributions.parquet")) and "THE SAME AGAIN" in [v for _, v in _tries(s)]
+    assert set(who) < set(program.lists.Book(s.book).last(s.store.sessions[s.store.sessions > s.day][4])[1])       # the next evening holds them too
+
+
+def test_too_many_that_stay_end_an_evening_without_a_list(list_of):
+    s = list_of
+    _unsettled(s, 31)
+    with pytest.raises(SystemExit) as ended:
+        s.list()
+    about = program.read_json(s.book / "lists" / s.day / "list.json")
+    assert ended.value.code == 7 and about["verdict"] == "NO LIST WITHIN THE LIMITS" and about["kept"] == [] and "31 that stay, 30 wanted" in about["why there is no list"]["en"]
+
+
 def test_without_a_list_within_the_limits_the_last_one_stays(list_of):
     s = list_of
     book = program.lists.Book(s.book)
@@ -975,7 +1012,7 @@ def test_every_file_of_an_evening_has_the_form_that_the_page_reads(list_of):
         out[name] = pd.read_parquet(folder / f"{name}.parquet")
     listed, every, parts = out["list"], out["scores"], out["contributions"]
     numbers = ["symbol", "score", "place", "rank_ridge", "rank_trees", "rank_small", "rank_gru"]
-    assert list(listed) == [*numbers, "on_the_last_list", "industry", "size_third"] and list(every) == [*numbers, *(f"output_{x}" for x in ("ridge", "trees", "small", "gru")), "industry", "size_third"]
+    assert list(listed) == [*numbers, "on_the_last_list", "kept", "industry", "size_third"] and list(every) == [*numbers, *(f"output_{x}" for x in ("ridge", "trees", "small", "gru")), "industry", "size_third"]
     assert listed.merge(every, how="left", on=["symbol", "score", "place", "industry", "size_third"])["output_gru"].notna().all() and set(listed["size_third"]) == {"small", "middle", "large"} and listed["industry"].str.len().gt(0).all()
     assert all(x["score"].is_monotonic_decreasing for x in (listed, every)) and every["place"].min() == 1 and every.filter(like="rank_").abs().max().max() <= 0.5
     assert list(parts) == ["symbol", "learner", "group", "contribution"] and set(parts["learner"]) == {"ridge", "trees", "small", "gru"} and set(parts["symbol"]) == set(every["symbol"])
@@ -1038,7 +1075,7 @@ def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):
         scores = {name: own[name][:, 5] for name in own.files}
     there = np.asarray(store["universe"][:, first_ + 5])
     table = pd.DataFrame({"symbol": store.symbols, "score": scores["main"], "place": 1, **{f"rank_{x}": scores[f"main_{x}"] for x in model.LEARNERS}})[there]
-    day = {"symbols": store.symbols.to_numpy(dtype=str), "eligible": there, "industry": store["industry"][:, first_ + 5], "industry_names": np.array([*map(str, range(store["industry"].max() + 1)), ""]), "market_cap": store["market_cap"][:, first_ + 5], "beta": np.ones(len(there))}
+    day = {"symbols": store.symbols.to_numpy(dtype=str), "eligible": there, "may_stay": ~there, "industry": store["industry"][:, first_ + 5], "industry_names": np.array([*map(str, range(store["industry"].max() + 1)), ""]), "market_cap": store["market_cap"][:, first_ + 5], "beta": np.ones(len(there))}
 
     def held(when=first_ + 5, table=table):
         return program.against_the_study(args, 2019, store.sessions[when], table, day)

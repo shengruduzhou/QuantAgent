@@ -22,7 +22,8 @@
            score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
            1 at the end when more places have moved than rule 1 allows
   list     --model KEPT --inputs DAY --book FOLDER
-           the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger. Only for the present
+           the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger.
+           A stock of the last list that cannot be scored only because its ex-day is not settled stays without a score (``kept``). Only for the present
            evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
            with the same files the ledger gets a line THE SAME AGAIN (among the tries), with another one the line VOID (among the lists): from then on the evening counts as one without a list
            Without THE SAME AGAIN it is no list for any reader. A second computation that the machine has cut short may be made after the evening, from the same inputs, until 22:00 of the next signal
@@ -365,7 +366,7 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     if about and (other := sorted(name for name in read if about["inputs of the study"].get(name) != hashes[name])):
         raise evening.Refused(f"these files are not those that the model of the study was fitted from: {other}")
     known = evening.fields_on(raw, day)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device)
+    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, raw.may_stay(day))
     given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {}):
         raise tables.Incomplete("an input changed meanwhile; nothing was written")
@@ -872,7 +873,7 @@ def cmd_list(args: argparse.Namespace) -> None:
         for path in sorted(work.iterdir()):
             os.replace(path, new / path.name)
     code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"], **by, "model": hash_file(args.model / MANIFEST), "inputs": said["files"][DAY]}
-    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
+    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, "kept": [{"symbol": x, "why": lists.STAYS} for x in (() if names is None else names.loc[names["kept"], "symbol"])], **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "files of the model": about["files"],
                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **this_machine(args), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short, lambda: lists.still(when, sessions(), now()))       # it has taken a while

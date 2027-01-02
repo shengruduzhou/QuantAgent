@@ -175,6 +175,19 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
+def test_a_stock_that_stays_has_a_beta_and_every_other_one_outside_the_universe_has_none(made, day):
+    store, _, sources, folder, *_ = made
+    at, given, path = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    a, b = np.flatnonzero(known.universe[:, -1] & np.isfinite(given["beta"]))[:2]
+    universe = known.universe.copy()
+    universe[[a, b], -1] = False
+    found = evening.day_of(replace(known, universe=universe), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, wanted, "cpu", [known.symbols[a], *known.symbols[given["universe"]][-1:]])
+    assert np.flatnonzero(found["may_stay"]).tolist() == [a] and found["beta"][a] == given["beta"][a] and np.isnan(found["beta"][b]) and not found["eligible"][[a, b]].any() and not given["may_stay"].any()
+    same = np.arange(len(universe)) != b
+    np.testing.assert_array_equal(found["beta"][same], given["beta"][same])
+
+
 def test_scored_stocks_without_an_industry_or_a_market_value_are_named(made, day):
     store, _, _, folder, *_ = made
     at, given, _ = day

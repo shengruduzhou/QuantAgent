@@ -433,6 +433,19 @@ class Raw:
         rows = rows[rows["symbol"].str.fullmatch(fields.A_SHARE)]                 # a Beijing stock is never scored
         return {how: [f"{symbol} ({ex.date()})" for symbol, ex in zip(one["symbol"], one["ex_date"])] for how, one in rows.groupby("treated")}
 
+    def may_stay(self, day: pd.Timestamp) -> list[str]:
+        """The stocks that cannot be scored on ``day`` for one reason alone: their ex-day is not settled. Everything else that the universe asks for holds: traded and not halted, known to be under no risk warning,
+        not in a delisting period, listed for so many sessions. One that is on the last list stays on the new one."""
+        if day <= self.end:
+            return []
+        table = pd.read_parquet(self.rest(EX_DAYS)[0], columns=["symbol", "ex_date", "treated"]).query("ex_date <= @day and treated == @UNRESOLVED")
+        rows = _joined(self.later("panel", day, ["symbol", "trade_date", "volume", "is_suspended", "buy_excluded_reason", "delisting_writeoff"])).merge(self.warnings(day).rows, on=["symbol", "trade_date"])
+        rows = rows[(rows["trade_date"] == day) & rows["symbol"].isin(table["symbol"]) & rows["volume"].gt(0) & rows["is_suspended"].eq(False) & rows["now"].eq(FALSE) & rows["buy_excluded_reason"].isin(("", WARNING_UNKNOWN, "adjustment_unknown"))
+                    & ~rows["delisting_writeoff"].fillna(False).astype(bool)]
+        listed = self.listed.reindex(rows["symbol"])
+        age = self.sessions.get_loc(day) - self.sessions.searchsorted(listed.to_numpy(dtype="datetime64[ns]"))
+        return sorted(rows.loc[listed.notna().to_numpy() & (age >= fields.SEASONING), "symbol"])
+
     def without_answer(self, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
         """Of each event table the sessions for which its source has not answered, or had not published them: there no row means nothing, and a row is not all of them."""
         return {name: np.asarray((sessions > self.end) & ((sessions > self.answers_for(name)) | sessions.isin(self.more[name].missing))) for name in EVENT_FIELDS if name in self.more}

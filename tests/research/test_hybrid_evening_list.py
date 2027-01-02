@@ -97,7 +97,7 @@ def test_one_day_alone_gives_the_list_of_the_registered_function(store):
         assert set(mine["symbol"]) == set(store.symbols[theirs[int(t)]]) and len(mine) == 30
         assert mine["on_the_last_list"].tolist() == mine["symbol"].isin(held).tolist() and mine["score"].is_monotonic_decreasing
         held = mine["symbol"].tolist()
-    assert list(mine) == ["symbol", "score", "place", "rank_ridge", "on_the_last_list", "industry", "size_third"] and mine["on_the_last_list"].any()
+    assert list(mine) == ["symbol", "score", "place", "rank_ridge", "on_the_last_list", "kept", "industry", "size_third"] and mine["on_the_last_list"].any() and not mine["kept"].any()
     without = lists.the_list(alone, _table(store, t, scores[:, t - first]), [], names=30)
     assert set(without["symbol"]) != set(mine["symbol"])                                                                                       # the bonus is at work
 
@@ -129,6 +129,66 @@ def test_the_thirds_and_industries_are_those_that_the_programme_uses(store):
     assert found["size_third"].iloc[there].tolist() == thirds.tolist() and found["size_third"].isna().sum() == len(found) - len(there) > 0
     assert day["market_cap"][there][(thirds == "small").to_numpy()].max() <= day["market_cap"][there][(thirds == "large").to_numpy()].min()
     assert found["industry"].iloc[5] == "" and found["industry"].iloc[4] == f"SW:{day['industry'][4]}"
+
+
+def _evening(store, seed=0):
+    """A signal day on which the limits can be met, with a score of every stock."""
+    t = books.signal_days(store, 0)[0]
+    day = _alone(store, t)
+    draw = np.random.default_rng(seed)
+    return day | {"beta": draw.uniform(0.7, 1.3, len(day["symbols"]))}, draw.normal(size=len(day["symbols"])).round(1)
+
+
+def _kept(store, day, score, stay, names=30):
+    """The list of an evening on which the stocks at ``stay`` are on the last one and cannot be scored, and another one could stay but is not held."""
+    day = {**day, "eligible": day["eligible"].copy(), "may_stay": np.zeros(len(day["symbols"]), dtype=bool)}
+    other = np.flatnonzero(day["eligible"] & ~np.isin(np.arange(len(score)), stay))
+    day["eligible"][[*stay, other[-1]]], day["may_stay"][[*stay, other[-1]]] = False, True
+    who = np.flatnonzero(day["eligible"])
+    table = pd.DataFrame({"symbol": day["symbols"][who], "score": score[who], "place": 1, "rank_ridge": score[who]}).sort_values(["score", "symbol"], ascending=[False, True], ignore_index=True)
+    return day, lists.the_list(day, table, [*day["symbols"][stay], day["symbols"][other[0]]], names=names)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_when_nobody_stays_the_places_are_those_of_the_registered_function(store, seed):
+    day, score = _evening(store, seed)
+    there, held = np.flatnonzero(day["eligible"]), np.random.default_rng(seed).random(len(score)) < 0.3
+    asked = (there, score, held, day["industry"], day["market_cap"], day["beta"], 30)
+    a, b = lists.choose(*asked), lists.choose_beside(np.array([], dtype=int), *asked)
+    worth = lambda x: (pd.Series(score[there], there).rank(pct=True) + books.BONUS * held[there])[x].sum()  # noqa: E731
+    assert len(a) == len(b) == 30 and worth(a) == pytest.approx(worth(b), abs=1e-9)
+
+
+def test_a_held_stock_whose_ex_day_is_not_settled_stays_without_a_score(store):
+    """It takes one of the places, and the limits count it; it stands behind the others, by symbol."""
+    day, score = _evening(store)
+    there = np.flatnonzero(day["eligible"])
+    stay = there[[40, 3, 17]]
+    now, mine = _kept(store, day, score, stay)
+    last = mine.tail(3)
+    assert len(mine) == 30 == mine["symbol"].nunique() and last["symbol"].tolist() == sorted(day["symbols"][stay]) and last["kept"].all() and last["on_the_last_list"].all() and not mine["kept"].iloc[:-3].any()
+    assert last[["score", "place", "rank_ridge"]].isna().all(axis=None) and last[["industry", "size_third"]].notna().all(axis=None) and mine["score"].iloc[:-3].is_monotonic_decreasing and mine["kept"].dtype == bool
+    row, of = pd.Index(day["symbols"]).get_indexer(mine["symbol"]), np.flatnonzero(now["eligible"])
+    assert 0.9 - 1e-9 <= day["beta"][row].mean() <= 1.1 + 1e-9
+    for code in np.unique(day["industry"][of]):
+        assert abs((day["industry"][row] == code).mean() - (day["industry"][of] == code).mean()) <= books.INDUSTRY_SLACK + 1e-9
+    assert all(abs((mine["size_third"] == third).mean() - 1 / 3) <= books.SIZE_SLACK + 0.5 / len(of) for third in lists.SIZES)
+    cap = day["market_cap"]
+    assert lists.third_of(of, cap, of).tolist() == lists.thirds(of, cap).tolist() and np.isnan(lists.third_of(of, np.where(np.arange(len(cap)) == stay[0], np.nan, cap), stay[:1]))
+
+
+def test_too_many_that_stay_leave_no_list_and_one_without_a_beta_is_not_guessed(store):
+    """More of one industry than the limit allows, more than there are places; no limit is widened for them."""
+    day, score = _evening(store)
+    there = np.flatnonzero(day["eligible"])
+    code = pd.Series(day["industry"][there]).value_counts().index[-1]
+    same = there[day["industry"][there] == code]
+    with pytest.raises(lists.NoList, match="more than the limits allow|within the limits with"):
+        _kept(store, day, score, same)
+    with pytest.raises(lists.NoList, match="that stay, 2 wanted"):
+        _kept(store, day, score, there[:3], names=2)
+    with pytest.raises(Refused, match="1 stocks that stay have no beta"):
+        _kept(store, day | {"beta": np.where(np.arange(len(score)) == there[3], np.nan, day["beta"])}, score, there[[3, 5]])
 
 
 def test_limits_that_cannot_be_met_are_not_loosened(store):

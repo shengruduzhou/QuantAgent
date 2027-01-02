@@ -13,7 +13,9 @@ import numpy as np
 import pandas as pd
 
 from quantagent.data.manifest import hash_file
-from quantagent.portfolio.limited_selection import NoList, select
+from scipy.optimize import Bounds, LinearConstraint, milp
+
+from quantagent.portfolio.limited_selection import SECONDS, NoList, select
 from quantagent.research import alpha_books as books
 from quantagent.research.alpha_steps import EVERY
 from quantagent.research.hybrid_evening_tables import Refused
@@ -106,6 +108,46 @@ def groups_of(day: Mapping[str, np.ndarray]) -> pd.DataFrame:
     return pd.DataFrame({"symbol": day["symbols"], "industry": day["industry_names"][day["industry"]], "size_third": size})
 
 
+#: what stands beside a stock that stays without a score, in the words of the rule
+STAYS = {"zh": "保留：除权变动还没有查明，不是按得分选的。", "en": "Kept: its ex-rights step is not settled yet; it was not chosen by its score."}
+
+
+def third_of(there: np.ndarray, cap: np.ndarray, who: np.ndarray) -> np.ndarray:
+    """In which third of the benchmark's stocks by market value some others would lie; NaN without a market value."""
+    own, known = thirds(there, cap), cap[there]
+    most = [known[own == n].max() for n in (0, 1)]
+    return np.where(np.isfinite(cap[who]), (cap[who] > most[0]).astype(float) + (cap[who] > most[1]), np.nan)
+
+
+def choose_beside(stay: np.ndarray, there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
+    """``choose`` when the stocks at the positions ``stay`` have their places already: the others are chosen by the same sum under the same limits, which are those of the whole list. The shares and the percentiles are of the
+    benchmark's stocks, as always; those that stay are none of them, since nobody can buy them. Nothing is widened for them: where no list with all of them meets the limits there is none."""
+    if not np.isfinite(beta[stay]).all():
+        raise Refused(f"{int((~np.isfinite(beta[stay])).sum())} stocks that stay have no beta, and the limit on the beta of the list cannot be asked")
+    usable, own = np.isfinite(score[there]) & np.isfinite(beta[there]), beta[there]
+    if usable.sum() < names - len(stay) or len(stay) > names:
+        raise NoList(f"{int(usable.sum())} stocks with a score and a beta beside {len(stay)} that stay, {names} wanted")
+    percentile = pd.Series(score[there]).where(usable).rank(pct=True).fillna(0.0).to_numpy()
+    rows, low, high = [np.ones(len(there))], [names - len(stay)], [names - len(stay)]
+    for codes, theirs, slack in ((industry[there], industry[stay], books.INDUSTRY_SLACK), (thirds(there, cap), third_of(there, cap, stay), books.SIZE_SLACK)):
+        for code in np.unique(np.concatenate([codes, theirs])):
+            member, taken = codes == code, (theirs == code).sum()
+            rows.append(member.astype(float))
+            low.append(np.ceil(names * (member.mean() - slack) - 1e-9) - taken)
+            high.append(np.floor(names * (member.mean() + slack) + 1e-9) - taken)
+    rows.append(np.where(usable, own, 0.0))
+    low.append(names * books.BETA_RANGE[0] - beta[stay].sum())
+    high.append(names * books.BETA_RANGE[1] - beta[stay].sum())
+    if (np.array(high) < 0).any():
+        raise NoList(f"the {len(stay)} stocks that stay are more than the limits allow for a list of {names}")
+    found = milp(-(percentile + books.BONUS * held[there]), integrality=np.ones(len(there)), bounds=Bounds(0, usable.astype(float)), constraints=LinearConstraint(np.stack(rows), low, high), options={"time_limit": SECONDS, "mip_rel_gap": 0.0})
+    if found.message.startswith(("The problem is infeasible.", "The problem is unbounded or infeasible.")):
+        raise NoList(f"no list of {names} stocks within the limits with {len(stay)} that stay: {found.message}")
+    if found.status != 0:
+        raise RuntimeError(f"no answer about the lists of {names} stocks: {found.message}")
+    return there[found.x > 0.5]
+
+
 def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
     """One step of ``alpha_books.lists`` for a day that stands alone: positions of the stocks to hold. ``there``: positions of the benchmark's stocks; the others: one value a stock."""
     return there[select(score[there], held[there], {"industry": (industry[there], books.INDUSTRY_SLACK), "size": (thirds(there, cap), books.SIZE_SLACK)}, beta[there],
@@ -113,12 +155,18 @@ def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.
 
 
 def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence[str], names: int = books.NAMES) -> pd.DataFrame:
-    """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list."""
+    """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list.
+    One of these that cannot be scored only because its ex-day is not settled stays and is ``kept``, without a score, behind the others (the entry on 不得买入，已持有的保留 in section 12)."""
     symbols = pd.Index(day["symbols"])
     score = scores.set_index("symbol")["score"].reindex(symbols).to_numpy()
-    chosen = symbols[choose(np.flatnonzero(day["eligible"]), score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)]
+    there, stay, asked = np.flatnonzero(day["eligible"]), np.flatnonzero(day["may_stay"] & symbols.isin(held)), (score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)
+    chosen = symbols[choose_beside(stay, there, *asked) if len(stay) else choose(there, *asked)]
     out = scores[scores["symbol"].isin(chosen)][["symbol", "score", "place", *(c for c in scores if c.startswith("rank_"))]].reset_index(drop=True)
-    return out.assign(on_the_last_list=out["symbol"].isin(held)).merge(groups_of(day), how="left", on="symbol")
+    groups = groups_of(day)
+    if len(stay):                                # in the order of their symbols, which is that of ``day``
+        out = pd.concat([out, pd.DataFrame({"symbol": symbols[stay]})], ignore_index=True)
+        groups.loc[stay, "size_third"] = [None if np.isnan(x) else SIZES[int(x)] for x in third_of(there, day["market_cap"], stay)]
+    return out.assign(on_the_last_list=out["symbol"].isin(held), kept=out["symbol"].isin(symbols[stay])).merge(groups, how="left", on="symbol")
 
 
 # -- the folder and the ledger ---------------------------------------------------------------------------------
@@ -282,4 +330,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "Void", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "second_until", "still", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "STAYS", "Void", "choose", "choose_beside", "groups_of", "is_over", "list_days", "may_be_listed", "second_until", "still", "the_list", "third_of"]

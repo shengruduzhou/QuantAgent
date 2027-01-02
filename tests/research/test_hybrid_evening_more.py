@@ -861,3 +861,33 @@ def test_the_library_takes_the_factor_one_before_a_stocks_first_row():
     out = adjust(bars, first, method="hfq")
     pd.testing.assert_frame_equal(out, adjust(bars, written, method="hfq"))
     assert out["adjust_factor"].tolist() == [1.0] * 6 + [1.25] * 4 and out["close"].iloc[5:7].tolist() == [15.0, 20.0]
+
+
+@pytest.mark.parametrize(("change", "stays"), [
+    (lambda f: f, True), (lambda f: f.assign(buy_excluded_reason="st_unknown"), True), (lambda f: f.assign(is_limit_up=True, limit_up_status="TRUE"), True), (lambda f: f.assign(is_limit_up=True, limit_up_status="UNKNOWN"), True),
+    (lambda f: f.assign(volume=0.0), False), (lambda f: f.assign(is_suspended=True), False), (lambda f: f.assign(st_status="TRUE", is_st=True), False), (lambda f: f.assign(st_status="UNKNOWN"), False),
+    (lambda f: f.assign(buy_excluded_reason="delisting_period"), False), (lambda f: f.assign(delisting_writeoff=True), False)])
+def test_who_stays_on_a_list_although_its_ex_day_is_not_settled(complete, tmp_path, change, stays):
+    """Every other condition of the scored universe holds, and only these: neither a price at its limit nor an unknown one takes it off."""
+    def row(f):
+        mine = f["symbol"].eq(NAMES[1]) & f["trade_date"].eq(LAST)
+        return pd.concat([f[~mine], change(f[mine].assign(buy_excluded=True, buy_excluded_reason="adjustment_unknown"))]).sort_values(["symbol", "trade_date"], ignore_index=True)
+
+    def all_of(more):
+        _with(tmp_path, "panel", row, complete)(more)
+        more["ex_days"].update(hybrid_cut.ex_days(tmp_path / "ex_days.parquet", [(NAMES[1], LAST, "unresolved"), (NAMES[2], LAST, "known since")]))
+
+    raw = _asked(complete, all_of)
+    assert raw.may_stay(LAST) == ([NAMES[1]] if stays else []) and raw.may_stay(CUT) == []
+
+
+def test_a_young_stock_does_not_stay(complete, tmp_path, monkeypatch):
+    def all_of(more):
+        _with(tmp_path, "panel", lambda f: f.assign(buy_excluded=f["buy_excluded"] | f["symbol"].eq(NAMES[1]), buy_excluded_reason=f["buy_excluded_reason"].mask(f["symbol"].eq(NAMES[1]), "adjustment_unknown")), complete)(more)
+        more["ex_days"].update(hybrid_cut.ex_days(tmp_path / "ex_days.parquet", [(NAMES[1], LAST, "unresolved")]))
+
+    raw = _asked(complete, all_of)
+    age = raw.sessions.get_loc(LAST) - raw.sessions.searchsorted(raw.listed[NAMES[1]])
+    for least, stays in ((age, True), (age + 1, False)):
+        monkeypatch.setattr(tables.fields, "SEASONING", least)
+        assert raw.may_stay(LAST) == ([NAMES[1]] if stays else [])
