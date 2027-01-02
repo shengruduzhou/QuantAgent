@@ -107,10 +107,13 @@ OTHER_TERMS = "the vendor's terms do not give its step"          # the panel's c
 SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares", "still different")
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
+DATACENTER = "datacenter-web.eastmoney.com"
+SLOW_ANSWERS = {DATACENTER: 75.0}      # seconds to wait for an answer: most come in 0.3 to 4, about one in thirteen needs more than 30, at random (first rehearsal of a real evening, 2027-01-02). The other hosts keep 30
+BEFORE_THE_THIRD = 20.0          # seconds before one of these hosts, which did not answer twice, is asked a third and last time
 REFUSALS = (401, 403, 429, 451, 456, 501, 555)      # 501 is Tencent's and 456 Sina's way of saying 429; 555 is cninfo's. After one the host is asked nothing more in this run, and the evening's command is told
 IN_A_MESSAGE = re.compile(rf"\bHTTP ({'|'.join(map(str, REFUSALS))})\b")
 #: whom a command of the other program asks, where its message names no address
-ASKED_BY = {"u0_flow_tables.py": "datacenter-web.eastmoney.com", "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
+ASKED_BY = {"u0_flow_tables.py": DATACENTER, "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
 HANDSHAKES = 8                   # Shenwan's: some of its servers show an incomplete chain of certificates; nothing was asked then, and nothing is skipped
 TICKFLOW = "https://api.tickflow.org"
 AT_ONCE = 50                     # stocks in one question to it
@@ -840,24 +843,27 @@ def raw_tables(args) -> Raw:
 # -- day ----------------------------------------------------------------------------------------------------
 
 class Careful(HttpClient):
-    """One question a second and host, no answer from another host, none without an end, and no host is asked any more after its first refusal or the second failure in a row. ``asked``: the questions by host."""
+    """One question a second and host, no answer from another host, none without an end, and no host is asked any more after its first refusal or the second failure in a row;
+    one of ``SLOW_ANSWERS`` has more time, and is asked a third time when it gave no answer at all. ``asked``: the questions by host."""
 
     def __init__(self, asked: dict[str, int], timeout: float = 30, max_bytes: int = MAX_PAGE_BYTES, handshakes: int = 2) -> None:
         super().__init__(timeout=timeout, max_attempts=1, follow_redirects=False, max_bytes=max_bytes)
-        self.asked, self.handshakes, self.ended = asked, handshakes, {}
+        self.asked, self.handshakes, self.ended, self.usual = asked, handshakes, {}, timeout
 
     def _request(self, method: str, url: str, **how) -> FetchOutcome:
         host, n = urlparse(url).netloc, 0
         HOST_MIN_INTERVAL[host] = max(HOST_MIN_INTERVAL.get(host, 0.0), PAUSE)
+        self.timeout = SLOW_ANSWERS.get(host, self.usual)
         while host not in self.ended:
-            time.sleep(AFTER_A_FAILURE if n else 0)
+            time.sleep(0 if not n else BEFORE_THE_THIRD if n == 2 and host in SLOW_ANSWERS else AFTER_A_FAILURE)
             self.asked[host], n = self.asked.get(host, 0) + 1, n + 1
             answer = super()._request(method, url, **how)
             if answer.status_code in REFUSALS:
                 refused_by(host, answer.status_code)
             if answer.ok:
                 return answer
-            if answer.status_code in REFUSALS or n >= (self.handshakes if "SSLError" in (answer.error or "") else 2):
+            most = self.handshakes if "SSLError" in (answer.error or "") else 3 if host in SLOW_ANSWERS and answer.status_code is None else 2
+            if answer.status_code in REFUSALS or n >= most:
                 self.ended[host] = f"{host} is not asked any more after {answer.error}"
         return FetchOutcome(False, url, RETRY_RATE_LIMITED, error=self.ended[host])
 

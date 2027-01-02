@@ -2084,6 +2084,52 @@ def test_a_host_is_not_asked_any_more_after_a_refusal_or_two_failures_in_a_row(m
     assert vendor.asked == {"finance.sina.com.cn": questions} and set(site.waits) == {1.0} and not vendor.client.follow_redirects and vendor.client.max_bytes == program.MAX_PAGE_BYTES
 
 
+NO_ANSWER = requests.exceptions.ReadTimeout("Read timed out.")
+
+
+def patience(monkeypatch, *turns) -> tuple[Site, list[float], list[float]]:
+    """(the made-up host, how long each of its answers was waited for, the long pauses between the questions)."""
+    site, waited, pauses = Site(monkeypatch, *turns), [], []
+    monkeypatch.setattr(program.HttpClient, "_send", lambda client, method, url, *how: waited.append(client.timeout) or site.send(url))
+    monkeypatch.setattr(program.time, "sleep", lambda s: pauses.append(s) if s >= 10 else None)
+    return site, waited, pauses
+
+
+@pytest.mark.parametrize("turns, questions", [([NO_ANSWER, NO_ANSWER, '{"result": null, "code": 9201}'], 3), ([NO_ANSWER], 3), ([NO_ANSWER, 403], 2), ([403], 1), ([500], 2), ([NO_ANSWER, 500], 2), ([500, NO_ANSWER], 3)])
+def test_the_share_register_has_75_seconds_and_a_third_question_when_it_gives_no_answer(monkeypatch, turns, questions):
+    """Only no answer at all earns the third question; a refusal ends the host at once, and a host that is given up is not asked again."""
+    site, waited, pauses = patience(monkeypatch, *turns)
+    vendor = program.Network()
+    monkeypatch.setattr(program.share_capital, "normalise", lambda rows, read: pd.DataFrame(rows, columns=program.share_capital.COLUMNS))
+    for _ in range(2 if len(turns) < 3 else 1):
+        with pytest.raises(program.DatacenterError, match="is not asked any more") if len(turns) < 3 else nullcontext():
+            assert vendor.shares([OPEN]).empty
+    assert waited == [75.0] * questions and pauses == [30.0, 20.0][:questions - 1] and vendor.asked == {"datacenter-web.eastmoney.com": questions}
+
+
+def test_the_other_hosts_keep_30_seconds_and_two_questions(monkeypatch):
+    """Also after a question to the slow one, with the same client."""
+    _, waited, pauses = patience(monkeypatch, NO_ANSWER)
+    client = program.Careful({})
+    for host in (program.DATACENTER, "finance.sina.com.cn"):
+        assert not client.get(f"https://{host}/a").ok
+    assert waited == [75.0] * 3 + [30] * 2 and pauses == [30.0, 20.0, 30.0]
+
+
+def test_the_monthly_reading_is_as_patient(world, registers, monkeypatch):
+    _, waited, _ = patience(monkeypatch, NO_ANSWER, NO_ANSWER, "{}")
+    stored = program.share_capital.fetch_window
+
+    def window(client, first, last):
+        if not waited:
+            assert client.get(f"https://{program.DATACENTER}/a").ok
+        return stored(client, first, last)
+
+    monkeypatch.setattr(program.share_capital, "fetch_window", window)
+    code, said = monthly(world, only="shares")
+    assert code == 0 and said["tables"]["shares"]["complete"] and waited == [75.0] * 3
+
+
 def test_the_hosts_are_counted_by_their_names_and_one_ends_without_the_other(monkeypatch):
     site, vendor = Site(monkeypatch, 403), program.Network()
     vendor.pages("dividends", STRANGE)
