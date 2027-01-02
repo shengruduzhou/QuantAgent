@@ -177,6 +177,26 @@ def test_a_held_stock_whose_ex_day_is_not_settled_stays_without_a_score(store):
     assert lists.third_of(of, cap, of).tolist() == lists.thirds(of, cap).tolist() and np.isnan(lists.third_of(of, np.where(np.arange(len(cap)) == stay[0], np.nan, cap), stay[:1]))
 
 
+@pytest.mark.parametrize("towards", ["many of its industry", "few of its industry", "much beta", "little beta"])
+def test_the_limits_count_those_that_stay(store, towards):
+    """The scores press against one limit, on which the list without its kept stock would stand already."""
+    day, score = _evening(store)
+    there = np.flatnonzero(day["eligible"])
+    code = pd.Series(day["industry"][there]).value_counts().index[0]
+    member = day["industry"] == code
+    if "industry" in towards:
+        score, stay = member * (1.0 if "many" in towards else -1.0), there[member[there]][:2]
+    else:
+        score = day["beta"] * (1 if "much" in towards else -1)
+        stay = there[np.argsort(-score[there])[:2]]
+    now, mine = _kept(store, day, score, stay)
+    row, of = pd.Index(day["symbols"]).get_indexer(mine["symbol"]), np.flatnonzero(now["eligible"])
+    wide, mean = member[of].mean(), day["beta"][row].mean()
+    low, high = np.ceil(30 * (wide - books.INDUSTRY_SLACK) - 1e-9), np.floor(30 * (wide + books.INDUSTRY_SLACK) + 1e-9)
+    assert mine["kept"].sum() == 2 and low <= member[row].sum() <= high and 0.9 - 1e-9 <= mean <= 1.1 + 1e-9
+    assert {"many of its industry": member[row].sum() == high, "few of its industry": member[row].sum() == low, "much beta": mean > 1.09, "little beta": mean < 0.91}[towards]
+
+
 def test_too_many_that_stay_leave_no_list_and_one_without_a_beta_is_not_guessed(store):
     """More of one industry than the limit allows, more than there are places; no limit is widened for them."""
     day, score = _evening(store)
