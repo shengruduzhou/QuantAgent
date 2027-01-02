@@ -10,11 +10,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, PLAIN, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: F401
+from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, OF_THE_TRIAL, PLAIN, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: F401
 
 from quantagent.research import hybrid_evening_list as lists
-
-OF_THE_TRIAL = dict(tonight.MEASURED)            # the world of a test begins without it
 
 # -- whole evenings ------------------------------------------------------------------------------------------------
 

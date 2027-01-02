@@ -24,6 +24,9 @@ spec = importlib.util.spec_from_file_location("hybrid_tonight", REPO / "scripts/
 tonight = importlib.util.module_from_spec(spec)
 sys.modules["hybrid_tonight"] = tonight
 spec.loader.exec_module(tonight)
+OF_THE_TRIAL = dict(tonight.MEASURED)            # the world of a test begins without it
+#: times.json of an earlier evening, in seconds
+FAST = {"flows": {"2026-12-31": 60}, "day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}, "list": {"2026-12-31": 60}, "again": {"2026-12-31": 60}}
 
 LIST_DAY, BEFORE = "2027-01-07", "2027-01-06"
 QUIET = ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "list"]
@@ -37,6 +40,7 @@ HEARTBEAT = tonight.HEARTBEAT
 #: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
 #: a step may also print "lines"; "slowly": lines with a pause after each; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no answer until": the hour until which the source of one flow table breaks off before it is asked for that;
+#: "whole readings": [28, 6]: so many minutes take the first and every later folder of the day that reads the tables after that hour;
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses; "rows gone": days
 #: that it refuses too, but on whose folder the next one can stand.
 STAND_IN = r'''
@@ -57,7 +61,7 @@ def write(path, what):
     os.replace(partial, path)
 def pass_(minutes):
     write(world / "clock", (now() + dt.timedelta(minutes=minutes)).isoformat())
-calls = [json.loads(x) for x in (world / "calls.jsonl").read_text().splitlines()] if (world / "calls.jsonl").exists() else []
+calls = [json.loads(x) for x in (world / "calls.jsonl").read_text().split("\n")[:-1]] if (world / "calls.jsonl").exists() else []       # the last piece is empty, or half a line of another one
 before = len([x for x in calls if x["step"] == step])
 mine = plan.get(step, [{}])
 do = mine[min(before, len(mine) - 1)]
@@ -65,9 +69,9 @@ below = None
 if do.get("hang"):
     import signal, subprocess
     below = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)", str(data)] if do.get("named") else ["/bin/sleep", "600"])
-with (world / "calls.jsonl").open("a") as log:
-    log.write(json.dumps({"step": step, "at": now().isoformat(), "argv": argv, "pid": os.getpid(), "keeper": os.getppid(), "below": below and below.pid, "nice": os.nice(0), "secret": os.environ.get("SOME_API_KEY"),
-                          "env": sorted(os.environ), "free lock": [x for x in os.listdir("/proc/self/fd") if os.path.realpath("/proc/self/fd/" + x).endswith("tonight.lock")]}) + "\n")
+with (world / "calls.jsonl").open("ab", buffering=0) as log:                                  # the whole line at once
+    log.write((json.dumps({"step": step, "at": now().isoformat(), "argv": argv, "pid": os.getpid(), "keeper": os.getppid(), "below": below and below.pid, "nice": os.nice(0), "secret": os.environ.get("SOME_API_KEY"),
+                          "env": sorted(os.environ), "free lock": [x for x in os.listdir("/proc/self/fd") if os.path.realpath("/proc/self/fd/" + x).endswith("tonight.lock")]}) + "\n").encode())
 day = given("day") or now().date().isoformat()
 half = None
 if step in ("day", "inputs"):
@@ -98,6 +102,10 @@ for _ in range(do.get("crawl", 0)):
 if "asleep" in do:
     write(world / "clock.asleep", str(do["asleep"]))
     pass_(do["asleep"])
+whole = plan.get("whole readings")                        # minutes of the folders of the day whose source gives an answer
+if whole and step == "day" and now() >= dt.datetime.fromisoformat(plan["no answer until"]):
+    read = [path for path in (data / "u0/flows/evenings").glob(f"*/{day}_status_*.json") if not json.loads(path.read_text())["tables"]["block_trades"].get("failed")]
+    do = {**do, "minutes": whole[min(len(read), len(whole) - 1)]}
 pass_(do.get("minutes", {"capture": 1, "minutes": 95, "register": 1, "flows": 5, "day": 8, "inputs": 28, "ask": 1, "list": 2, "late": 3}[step]))
 code = do.get("code", 0)
 closed = plan.get("no rows until")
@@ -264,7 +272,9 @@ class World:
     @staticmethod
     def write(path: Path, what: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(what), encoding="utf-8")
+        half = path.with_name(f".{path.name}.world")                         # whole or not at all: a command that the test has started may be reading it
+        half.write_text(json.dumps(what), encoding="utf-8")
+        os.replace(half, path)
 
     def name_the_model(self, digest: str | None) -> None:
         self.write(self.at / "checkout/configs/hybrid_evening_model.json", {"sha256 of its manifest.json": digest})
@@ -288,7 +298,8 @@ class World:
         self.write(place / "manifest.json", {"kind": kind, "day": day, "made at": f"{day}T15:00:00+00:00", "the evening's program refuses": None, "the next evening can stand on it": True})
 
     def clock(self, at: str) -> None:
-        (self.at / "clock").write_text(at, encoding="utf-8")
+        (self.at / ".clock").write_text(at, encoding="utf-8")
+        os.replace(self.at / ".clock", self.at / "clock")
 
     def plan(self, **what) -> None:
         self.write(self.at / "plan.json", {name.replace("_", " "): one for name, one in what.items()})
@@ -313,8 +324,9 @@ class World:
 
     @property
     def calls(self) -> list[dict]:
+        """Whole lines only: a stand-in may be writing the last one."""
         path = self.at / "calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [json.loads(line) for line in path.read_text().split("\n")[:-1]] if path.exists() else []
 
     @property
     def steps(self) -> list[str]:

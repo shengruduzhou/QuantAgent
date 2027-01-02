@@ -211,3 +211,12 @@ def test_an_error_of_its_own_is_said(world):
     (world.data / "u0/pit/delisting_fresh").mkdir()
     (world.data / "u0/pit/delisting_fresh/delisting_manifest.json").write_text("{half")
     assert world.run() == 4 and world.status["state"] == "stopped" and "This command itself has failed" in english(world.status)
+
+
+def test_a_line_that_is_still_being_written_is_no_call_yet(world):
+    """Neither for a test nor for the next stand-in."""
+    world.at.joinpath("calls.jsonl").write_text('{"step": "capture", "at": "2027-01-07T16:00:00+08:00", "pid": 0, "below": null}\n{"step": "capt')
+    assert world.steps == ["capture"]
+    with (world.at / "calls.jsonl").open("a") as log:
+        log.write('ure", "at": "2027-01-07T16:00:00+08:00", "pid": 0, "below": null}\n')
+    assert world.steps == ["capture", "capture"]
