@@ -254,14 +254,16 @@ def gone_by(path: Path, name: str) -> pd.DataFrame:
 
 
 def recorded_gone(day: pd.Timestamp) -> dict[str, set[str]]:
-    """By table of this program, the rows that no longer count as gone on the evening of ``day``, because both reviews have written down that the source corrected itself. An entry of another form, of whatever table, stops the program."""
+    """By table of this program, the rows that no longer count as gone on the evening of ``day``, because both reviews have written down that the source corrected itself. An entry of another form, of whatever table, stops the program, and so
+    does one without two different reviews, or that counts from the day on which it was recorded: the rules of ``recorded_gone`` in ``flow_tables``, which reads the same file."""
     whole, out = json.loads(CORRECTIONS.read_text(encoding="utf-8")), {name: set() for name in OWN_TABLES}
     if not isinstance(whole, dict) or set(whole) != {"note", "rows gone"} or not isinstance(whole["rows gone"], list):
         raise Refused(f"{CORRECTIONS}: another form than a note and the rows gone")
     words = lambda x: isinstance(x, str) and bool(x.strip())  # noqa: E731
     for one in whole["rows gone"]:
-        fits = isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "from"} and one["table"] in TABLES and isinstance(one["key"], dict) and one["key"] and all(map(words, [*one["key"].values(), one["reason"]]))
-        fits = fits and isinstance(one["reviews"], list) and len(one["reviews"]) >= 2 and all(map(words, one["reviews"])) and tables._a_day(one["from"])
+        fits = isinstance(one, dict) and set(one) == {"table", "key", "reason", "reviews", "recorded", "from"} and one["table"] in (*OWN_TABLES, *FLOW_TABLES) and isinstance(one["key"], dict) and one["key"] and all(map(words, [*one["key"].values(), one["reason"]]))
+        fits = fits and isinstance(one["reviews"], list) and all(map(words, one["reviews"])) and len({" ".join(x.split()).casefold() for x in one["reviews"]}) >= 2
+        fits = fits and tables._a_day(one["recorded"]) and tables._a_day(one["from"]) and one["from"] > one["recorded"]
         if fits and one["table"] in out:
             stock, own = TABLES[one["table"]].keys
             fits = set(one["key"]) == {stock, own} and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", one["key"][stock]) and tables._a_day(one["key"][own])

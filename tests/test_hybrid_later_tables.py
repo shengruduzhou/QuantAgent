@@ -18,7 +18,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hybrid_later_tables as program  # noqa: E402
 
-from quantagent.data.ashare import notice_distributions  # noqa: E402
+from quantagent.data.ashare import flow_tables, notice_distributions  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time, read_more  # noqa: E402
@@ -937,12 +937,13 @@ def corrections(tmp_path, monkeypatch, *entries, **other) -> None:
 
 
 def entry(**other) -> dict:
-    return {"table": "dividends", "key": {"symbol": CHAIN, "ex_date": "2025-06-05"}, "reason": "the company called it off", "reviews": ["a 1", "b 2"], "from": "2025-06-09"} | other
+    return {"table": "dividends", "key": {"symbol": CHAIN, "ex_date": "2025-06-05"}, "reason": "the company called it off", "reviews": ["a 1", "b 2"], "recorded": "2025-06-08", "from": "2025-06-09"} | other
 
 
 def test_the_file_of_the_corrections_is_the_one_of_the_form():
-    """The same bytes in every branch."""
-    assert hash_file(program.CORRECTIONS) == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" and program.recorded_gone(THIRD) == dict.fromkeys(program.OWN_TABLES, set())
+    """The same bytes in every branch, until the first row is recorded."""
+    assert program.recorded_gone(THIRD) == dict.fromkeys(program.OWN_TABLES, set())
+    assert hash_file(program.CORRECTIONS) == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" or json.loads(program.CORRECTIONS.read_text(encoding="utf-8"))["rows gone"]
 
 
 @pytest.mark.parametrize("given, day, counted_no_more", [
@@ -953,16 +954,30 @@ def test_a_recorded_row_counts_no_more_from_its_evening_on(tmp_path, monkeypatch
     assert {name: rows for name, rows in program.recorded_gone(day).items() if rows} == counted_no_more
 
 
+#: what both programs that read the file refuse, whatever the table; the first is what both take
+SHARED = [{}, {"table": "panel"}, {"recorded": "2025-06-09"}, {"recorded": "2025-06-10"}, {"recorded": None}, {"recorded": "8 June"}, {"recorded": "2025-06-31"}, {"reviews": ["a 1", "a 1"]}, {"reviews": ["a 1", " A  1"]}, {"reviews": ["a 1", "b 2", " "]}, {"reviews": ["a 1", 2]}]
+
+
+@pytest.mark.parametrize("table, key", [("dividends", {"symbol": CHAIN, "ex_date": "2025-06-05"}), ("shares", {"symbol": CHAIN, "effective_date": "2025-06-05"}), ("block_trades", {"symbol": CHAIN, "trade_date": "2025-06-05", "rank_of_day": "1"})])
+@pytest.mark.parametrize("other", SHARED)
+def test_both_readers_of_the_corrections_take_and_refuse_the_same(tmp_path, monkeypatch, table, key, other):
+    """The other one is ``flow_tables.recorded_gone``, in every branch that has it."""
+    one = entry(**{"table": table, "key": key} | other)
+    corrections(tmp_path, monkeypatch, one)
+    for read in (lambda: program.recorded_gone(THIRD), *([lambda: flow_tables.recorded_gone({"note": "x", "rows gone": [one]}, THIRD)] if hasattr(flow_tables, "recorded_gone") else [])):
+        with pytest.raises((Refused, ValueError), match="an entry of another form") if other else nullcontext():
+            read()
+
+
 @pytest.mark.parametrize("bad", [{"table": "dividend"}, {"key": {"symbol": CHAIN}}, {"key": {"symbol": CHAIN, "ex_date": "2025/06/05"}}, {"key": {"symbol": "600002", "ex_date": "2025-06-05"}}, {"key": {"symbol": CHAIN, "ex_date": 20250605}}, {"key": {"symbol": CHAIN, "trade_date": "2025-06-05"}},
-                                 {"key": {}, "table": "margin"}, {"reason": " "}, {"reviews": ["a 1"]}, {"reviews": "a 1, b 2"}, {"from": "2025-06-09T22:00:00+08:00"}, {"commit": "x"}])
+                                 {"key": {}, "table": "margin"}, {"reason": " "}, {"reviews": ["a 1"]}, {"reviews": "a 1, b 2"}, {"from": "2025-06-09T22:00:00+08:00"}, {"commit": "x"}, *SHARED[1:]])
 def test_an_entry_of_another_form_stops_the_program(world, tmp_path, monkeypatch, bad):
     base = start(world)
     corrections(tmp_path, monkeypatch, entry(), entry(**bad))
     with pytest.raises(Refused, match="an entry of another form"):
         evening(world, FIRST, base)
-    without = entry()
-    del without["reviews"]
-    for entries, other in (([without], {}), ([], {"rows gone": {}}), ([], {"more": 1})):
+    without = [{k: v for k, v in entry().items() if k != name} for name in entry()]
+    for entries, other in (*(([one], {}) for one in without), ([], {"rows gone": {}}), ([], {"more": 1})):
         corrections(tmp_path, monkeypatch, *entries, **other)
         with pytest.raises(Refused, match="form"):
             program.recorded_gone(FIRST)
