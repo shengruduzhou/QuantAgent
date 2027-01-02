@@ -5,6 +5,7 @@ writes the files. A row that the builder of the registered table would not write
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -15,6 +16,7 @@ import pyarrow as pa
 
 from quantagent.data.ashare.execution_panel import CA_BASIS_FACTOR_VALUE, GAP_NO_TRADE, GAP_TRADED
 from quantagent.data.ashare.http import RETRY_OK
+from quantagent.data.ashare.industry_sw import attach_availability
 from quantagent.data.ashare.session_gaps import GAP_DELISTED, GAP_SUSPENDED
 from quantagent.data.ashare.symbols import identify
 
@@ -201,6 +203,21 @@ def industry_after(whole: pd.DataFrame, end: pd.Timestamp, to: pd.Timestamp) -> 
     """Later memberships. One that ended after ``to`` was still in force then. An older one that was closed by them is not written: the reader closes it on the day before its successor."""
     rows = after(whole, "available_at", end, to)
     return rows.assign(end_date=rows["end_date"].where(rows["end_date"] <= to))
+
+
+def codes_in(history: pd.DataFrame, day: pd.Timestamp) -> tuple[set[str], set[str]]:
+    """Of Shenwan's raw list, by six-digit code: (the stocks that it names, those of them with a row that the study's rule on time lets us use on ``day``). What the row calls the industry does not matter."""
+    rows = attach_availability(history.assign(symbol=history["code"]))
+    return set(rows["code"]), set(rows.loc[rows["usable_from"] <= day, "code"])
+
+
+def not_taken(history: pd.DataFrame, table: pd.DataFrame, known: Collection[str], stocks: str, day: pd.Timestamp) -> dict[str, list[str]]:
+    """Why a stock of the raw list, whose code fits ``stocks``, has no industry on ``day`` in the table made from it. ``known``: the codes that the list was matched with."""
+    named, usable = codes_in(history, day)
+    out = {"not in the lists of stocks that the table is matched with": [], "no row that may be used yet": [], "an industry code that the code tables do not know": []}
+    for code in sorted(c for c in named - set(table.loc[table["start_date"] <= day, "symbol"].str[:6]) if re.fullmatch(stocks, c)):
+        out[list(out)[0 if code not in known else 1 if code not in usable else 2]].append(code)
+    return out
 
 
 def closed_otherwise(registered: pd.DataFrame, whole: pd.DataFrame, end: pd.Timestamp) -> list[str]:
@@ -739,5 +756,5 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
     return {str(s): [None if pd.isna(x) else float(x) for x in row] for s, row in sorted(zip(frame.index[other], frame[other].to_numpy()), key=lambda one: one[0])}
 
 
-__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
+__all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "codes_in", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
            "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_far", "too_many", "unknown_states", "without"]

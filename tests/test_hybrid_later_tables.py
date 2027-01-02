@@ -2086,6 +2086,17 @@ def test_both_registers_are_read_whole_once_a_month(world, registers):
     assert src.shares == place / "shares/share_capital.parquet" and src.industry == place / "industry/industry_sw.parquet"
 
 
+def test_a_whole_reading_names_the_stocks_of_the_source_that_its_table_lacks(world, registers):
+    """Shenwan's raw list against the intervals made from it: no list of ours has the stock, its row may not be used yet, or nobody can name its industry. Other kinds of codes are not looked at."""
+    def row(code, inclusion="2020-01-01", industry="110000", updated="2020-01-01"):
+        return {"code": code, "inclusion": D(inclusion), "industry_code": industry, "updated": D(updated)}
+    registers.history = pd.concat([registers.history, pd.DataFrame([row("301777"), row("000001", "2025-06-15", updated="2025-09-01"), row("000002", industry="999999"), row("900957"), row("833171"), row("600009", "2025-06-01", updated="2025-06-20 16:00:00")])], ignore_index=True)
+    registers.shares = pd.concat([registers.shares, share_rows(("688001.SH", "2024-05-01", np.nan), ("688002.SH", "2024-05-01", 1e8), ("920001.BJ", "2024-05-01", np.nan))], ignore_index=True)
+    code, said = monthly(world)
+    assert code == 0 and said["tables"]["industry"][program.NOT_TAKEN] == {"not in the lists of stocks that the table is matched with": ["301777"], "no row that may be used yet": ["000001", "600009"], "an industry code that the code tables do not know": ["000002"]}
+    assert said["tables"]["shares"][program.NOT_TAKEN] == {"no entry with a number that may be used yet": ["688001.SH"]}
+
+
 def test_a_register_with_holes_is_not_written(world, registers):
     registers.shares = registers.shares[~registers.shares["effective_date"].eq(FIRST)]                                              # one entry of the last weeks is gone, in both readings
     put(world.later / "shares.parquet", pd.concat([pd.read_parquet(world.later / "shares.parquet"), share_rows(*((f"A2519{n}.BJ", "2025-06-10", 1e8) for n in range(5)))]))              # and five that only applied for a listing: no stocks

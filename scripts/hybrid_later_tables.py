@@ -81,6 +81,8 @@ ORIGIN = ("source", "source_endpoint", "retrieved_at", "available_at", "serving_
 DIVIDENDS = ["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]
 #: what of a panel row follows from the steps of the stock; the price of a halted one is carried over them
 OF_A_STEP = ["open", "high", "low", "close", "adjust_factor", "is_limit_up", "is_limit_down", "limit_up_status", "limit_down_status", "ca_cash_per_share", "ca_share_ratio", "ca_basis", "buy_excluded", "buy_excluded_reason"]
+NOT_TAKEN = "stocks of the source for which the table has nothing"
+SH_SZ_CODES = r"(60|68|00|30)\d{4}"                     # the same as Shenwan's list writes them
 SH_SZ = r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ"      # A shares of both exchanges, as the command of the flow tables counts them
 BARS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "serving_provider", "available_at"]
 #: the three collections of one-minute bars, each from the session after the last one of the one before it
@@ -1620,7 +1622,12 @@ def cmd_monthly(args) -> int:
                 (target.parent / "_raw").mkdir()
                 for key, content in books.items():
                     (target.parent / "_raw" / industry_sw.FILES[key]).write_bytes(content)
-            about["tables"][name] |= {"retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}
+            if name == "shares":                                 # the answer is taken whole, and a stock of which it says nothing that can be used stands without a number
+                answered = pd.Index(table["symbol"].unique())
+                left = {"no entry with a number that may be used yet": sorted(s for s in answered.difference(later.shares_on(table, until, "total_shares").index) if re.fullmatch(SH_SZ, s))}
+            else:
+                left = later.not_taken(reading.frame, table, {s[:6] for s in symbols}, SH_SZ_CODES, until)
+            about["tables"][name] |= {NOT_TAKEN: left, "retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}
         (work / "manifest.json").write_text(json.dumps(about, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print(json.dumps(about, indent=1, ensure_ascii=False, default=str))
     return 0 if all(one["complete"] for one in about["tables"].values()) else 4
