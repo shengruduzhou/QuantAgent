@@ -21,6 +21,7 @@ pytest.importorskip("lightgbm")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import hybrid_evening as program  # noqa: E402
 
+from quantagent.data.ashare import later_tables  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors import fields as F  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
@@ -879,6 +880,16 @@ def test_a_step_that_is_far_off_is_no_dispute_about_its_size(complete, vendor, e
     with nullcontext() if taken else pytest.raises(tables.Refused, match='an error of the program that fetched them.*"unresolved": 600001.SH') as ended:
         _asked(complete, lambda more: more["adjust_factors"].update({"size disputed": rows}))
     assert taken or ended.value.code == 8
+
+
+def test_the_evening_and_the_program_that_fetches_agree_on_what_is_5_percent_off():
+    """Every two prices from 1.00 to 30.00 of which one is exactly 5% off the other, and one cent to both sides: in whole cents nobody can be wrong about it. Binary numbers without the rounding are."""
+    pairs = [(a + cent, b) for b in range(100, 3001) if b % 20 == 0 for a in (b * 21 // 20, b * 19 // 20) for cent in (-1, 0, 1) if 100 <= a + cent <= 3000]
+    steps = pd.DataFrame(pairs, columns=["vendor", "exchange"]) / 100
+    truth = [20 * abs(a - b) >= b for a, b in pairs]
+    mine = [bool(tables.off(a, b) >= tables.STEP_OFF) for a, b in steps.itertuples(index=False)]
+    assert mine == truth == later_tables.too_far(steps["vendor"], steps["exchange"]).tolist() == [bool(later_tables.too_far(a, b)) for a, b in steps.itertuples(index=False)]
+    assert len(pairs) > 800 and (abs(steps["vendor"] / steps["exchange"] - 1) >= tables.STEP_OFF).tolist() != truth
 
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):
