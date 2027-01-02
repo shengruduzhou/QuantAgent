@@ -97,9 +97,8 @@ REMEMBERED, PUBLISHED, AGAIN = "ex_days_remembered.parquet", "published_during_a
 SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares", "still different")
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
-REFUSALS = (401, 403, 429, 456, 501)      # 501 is Tencent's and 456 Sina's way of saying 429
-GO_AWAY = (*REFUSALS, 451, 555)  # every code that is told to the evening's command; 555 is cninfo's
-IN_A_MESSAGE = re.compile(rf"\bHTTP ({'|'.join(map(str, GO_AWAY))})\b")
+REFUSALS = (401, 403, 429, 451, 456, 501, 555)      # 501 is Tencent's and 456 Sina's way of saying 429; 555 is cninfo's. After one the host is asked nothing more in this run, and the evening's command is told
+IN_A_MESSAGE = re.compile(rf"\bHTTP ({'|'.join(map(str, REFUSALS))})\b")
 #: whom a command of the other program asks, where its message names no address
 ASKED_BY = {"u0_flow_tables.py": "datacenter-web.eastmoney.com", "u0_minute_bars.py": "web.ifzq.gtimg.cn"}
 HANDSHAKES = 8                   # Shenwan's: some of its servers show an incomplete chain of certificates; nothing was asked then, and nothing is skipped
@@ -770,7 +769,7 @@ class Careful(HttpClient):
             time.sleep(AFTER_A_FAILURE if n else 0)
             self.asked[host], n = self.asked.get(host, 0) + 1, n + 1
             answer = super()._request(method, url, **how)
-            if answer.status_code in GO_AWAY:
+            if answer.status_code in REFUSALS:
                 refused_by(host, answer.status_code)
             if answer.ok:
                 return answer
@@ -834,10 +833,10 @@ class Network(Vendor):
                     time.sleep(SECOND_PAUSE if n or again else 0)
                     answer = source.daily_bars(symbol, day - pd.Timedelta(days=3), day)                                           # its bounds are midnights of another zone
                     self.count("tickflow")
-                    if (code := (getattr(answer, "metadata", None) or {}).get("status_code")) in GO_AWAY:
+                    if (code := (getattr(answer, "metadata", None) or {}).get("status_code")) in REFUSALS:
                         refused_by(urlparse(getattr(getattr(source, "client", None), "base_url", None) or TICKFLOW).netloc, code)
                     failed = not answer.rows and answer.retry_class != RETRY_EMPTY
-                    if not failed or answer.retry_class in (RETRY_RATE_LIMITED, RETRY_ENTITLEMENT):
+                    if not failed or code in REFUSALS or answer.retry_class in (RETRY_RATE_LIMITED, RETRY_ENTITLEMENT):
                         break
                 if failed:
                     none |= dict.fromkeys(symbols[n:], f"not read: the source is not asked any more after {answer.error}")
@@ -1282,10 +1281,16 @@ def evening_flows(folder: Folder, src: Sources, files: dict, day: pd.Timestamp, 
     """
     raw = folder.raw
     with folder.timed("flows"):
-        store = args.flow_store or raw.data / "u0/flows/evenings"
-        if args.allow_network:
+        store, host = args.flow_store or raw.data / "u0/flows/evenings", ASKED_BY["u0_flow_tables.py"]
+        refused = host in _TOLD                                  # by the question for the numbers of shares, a moment ago: what was stored before still counts
+        if args.allow_network and not refused:
             present(src, "u0_flow_tables.py", "evening", "--allow-network", "--day", day.date(), "--out", store, "--calendar", raw.calendar, *reason(raw, day), allowed=(0, 4))
         found = sorted(store.glob(f"*/{day.date()}_status_*.json"))
+        if not found and refused:
+            for name in FLOWS:
+                folder.incomplete[name] = f"{host} refused in this run and was not asked again"
+                folder.said[name] = {"new rows": 0, "reason": folder.incomplete[name]}
+            return
         if not found:
             raise Refused(f"no answers of {day.date()} in {store}")
         status = json.loads(folder.source(found[-1]).read_text(encoding="utf-8"))["tables"]

@@ -1075,6 +1075,20 @@ def test_the_source_counts_as_it_is_now_row_by_row(world, answers):
     assert before == {p: hash_file(p) for p in first.iterdir()}
 
 
+@pytest.mark.parametrize("read_before", [False, True])
+def test_the_command_of_the_flows_is_not_started_when_its_host_has_refused(world, answers, monkeypatch, lines, read_before):
+    """The same host gives the numbers of shares. What it answered earlier this evening still counts; without that the tables stay behind, and the folder says why."""
+    Site(monkeypatch, 403)
+    monkeypatch.setattr(program.Stored, "shares", lambda self, symbols: program.Network().shares(symbols))
+    if read_before:
+        answers.put(FIRST, {"margin": [(OPEN, END, 1)]})
+    code, out, said = evening(world, FIRST, start(world), allow_network=True, **answers.how)                     # the fixture fails when the command is started
+    assert code == 4 and lines() == ["REFUSED BY datacenter-web.eastmoney.com: 403"]
+    why = "datacenter-web.eastmoney.com refused in this run and was not asked again"
+    assert {k: v for k, v in said["not read completely"].items() if k != "shares"} == ({} if read_before else dict.fromkeys(program.FLOWS, why))
+    assert {said["tables"][name].get("reason") for name in program.FLOWS} == ({None} if read_before else {why}) and (set(program.FLOWS) <= set(said["behind"])) != read_before
+
+
 @pytest.mark.parametrize("sh, sz, here", [(45, 0, 1), (0, 0, 1), (1, 3, 0)])
 def test_an_event_table_has_as_many_rows_as_the_status_says_or_the_session_is_missing(world, answers, sh, sz, here):
     """The command counted when it read: fewer or more here, on either exchange, and nobody knows what was lost. The stored rows of the day stay as they are, those of other days go on."""
@@ -1529,7 +1543,7 @@ STRANGE = [f"60{n:04d}.SH" for n in range(170)]
 
 
 @pytest.mark.parametrize("turns, questions, read", [
-    ([403], 1, 0), ([429], 1, 0), ([501], 1, 0), ([456], 1, 0), ([302], 2, 0), ([500], 2, 0),                                           # a refusal; an answer from elsewhere, or none, twice
+    *(([code], 1, 0) for code in (401, 403, 429, 451, 456, 501, 555)), ([302], 2, 0), ([500], 2, 0),                                           # a refusal; an answer from elsewhere, or none, twice
     ([PAGE, 500, PAGE, 500, PAGE], 172, 170), ([PAGE, 403], 2, 1), (["please wait"], 2, 0), ([PAGE, "please wait", PAGE], 170, 169)])                  # one failure is made good; two pages of words in a row
 def test_a_host_is_not_asked_any_more_after_a_refusal_or_two_failures_in_a_row(monkeypatch, turns, questions, read):
     site, vendor = Site(monkeypatch, *turns), program.Network()
@@ -1567,22 +1581,24 @@ def test_a_host_that_refuses_is_named_in_one_line(monkeypatch, lines, host, ask,
     assert lines() == [f"REFUSED BY {host}: {code}"]
 
 
-def test_a_host_that_refuses_once_and_then_answers_is_named_and_one_that_only_fails_is_not(monkeypatch, lines):
-    Site(monkeypatch, 555, PAGE)
-    assert not program.Network().pages("adjust_factors", [OPEN])[1] and lines() == ["REFUSED BY finance.sina.com.cn: 555"]
-    program._TOLD.clear()
+def test_a_host_that_only_fails_is_not_named(monkeypatch, lines):
+    Site(monkeypatch, 500, PAGE)
+    assert not program.Network().pages("adjust_factors", [OPEN])[1] and lines() == []
     for nothing in (500, 404, 302, "please wait", requests.exceptions.ConnectionError("HTTP 403")):
         Site(monkeypatch, nothing)
         program.Network().pages("adjust_factors", STRANGE[:3])
     assert lines() == []
 
 
-@pytest.mark.parametrize("code, told", [(401, True), (403, True), (429, True), (555, True), (404, False), (None, False)])
+@pytest.mark.parametrize("code, told", [(401, True), (403, True), (429, True), (451, True), (555, True), (404, False), (None, False)])
 def test_the_second_source_of_bars_is_named_when_it_refuses(monkeypatch, tmp_path, lines, code, told):
+    asked = []
+
     class No(Exception):
         status_code = code
 
     def get(symbol, **how):
+        asked.append(symbol)
         raise No("429 is no code here, 300429.SZ")
 
     (tmp_path / "u0/bars").mkdir(parents=True)
@@ -1593,7 +1609,7 @@ def test_the_second_source_of_bars_is_named_when_it_refuses(monkeypatch, tmp_pat
     monkeypatch.setattr(program.extend, "quota_owner_running", lambda: None)
     monkeypatch.setattr(program.extend, "in_reserved_window", lambda now: False)
     program.Network().bars([OPEN, QUIET], FIRST)
-    assert lines() == ([f"REFUSED BY api.tickflow.org: {code}"] if told else [])
+    assert lines() == ([f"REFUSED BY api.tickflow.org: {code}"] if told else []) and len(asked) == (1 if told else 2)
 
 
 @pytest.mark.parametrize("script, message, line", [
