@@ -809,16 +809,22 @@ def cmd_score(args: argparse.Namespace) -> None:
         raise SystemExit(f"more has moved than rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
 
 
+#: fourth supplement, (9), word for word: what stands beside every list, for the model that it names, and wherever contributions are given. The page shows the sentences at its top by itself
+LEARNT, AGE = "2024-12-04", rules.Reason("这个模型只学到 2024 年 12 月 4 日为止的数据；这份名单的日子离那一天，已经超过研究检验过的最长间隔（约一年）。",
+                                         "This model has learned only from data up to 4 December 2024. The day of this list is further from that date than the longest gap the study tested (about one year).")
+CONTRIBUTIONS = rules.Reason("贡献只说明分数在算术上来自哪些输入，不是股票涨跌的原因。四种方法各算各的，贡献不能相加。",
+                             "A contribution only shows, as arithmetic, which inputs the score comes from. It is not a reason why a stock rises or falls. The four methods are calculated separately, and their contributions cannot be added together.")
+
+
 def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before: str | None) -> list[rules.Reason]:
     """What stands on every list, whatever the verdict of the registered test (rules 2 and 4 of section 12)."""
     learnt = pd.Timestamp(about["last session of the training"])
-    gap, longest = int(((sessions > learnt) & (sessions <= day)).sum()), about["longest way from the training in the study, sessions"]
+    old = ((sessions > learnt) & (sessions <= day)).sum() > about["longest way from the training in the study, sessions"]
+    if old and str(learnt.date()) != LEARNT:
+        raise evening.Refused(f"the fixed sentence on the age of the model speaks of {LEARNT}, and this model has learned up to {learnt.date()}")
     days = lists.list_days(sessions)
     between = [str(d.date()) for d in days[(days > pd.Timestamp(before)) & (days < day)]] if before else []
-    return [rules.Reason("不是交易建议，不进入任何下单程序；贡献是模型的算术来源，不是原因，也不能跨学习器相加。",
-                         "This is no advice to trade and goes into no order program; the contributions are where the model's numbers come from, not causes, and must not be added across learners."),
-            rules.Reason(f"模型只学到 {learnt.date()}，离这份名单的晚上 {gap} 个交易日；研究里最长只到 {longest} 个交易日{'，更久的情况没有量过' if gap > longest else ''}。",
-                         f"The model learned up to {learnt.date()}, {gap} sessions before the evening of this list; the longest in the study was {longest}{': nobody has measured what happens after more' if gap > longest else ''}."),
+    return [CONTRIBUTIONS, *([AGE] if old else []),
             rules.Reason("供应商晚录的增减持未计入。", "Trades of large shareholders that the source enters late are not counted."),
             rules.Reason("第一份名单从空仓开始，没有加分，因此与研究里连续的账本不同。", "The first list starts from nothing held and without a bonus, so it differs from the study's continuous book.") if before is None else
             rules.Reason(f"接续 {before} 的名单。" + (f"其间没有名单的信号日：{'、'.join(between)}。" if between else ""), f"Goes on from the list of {before}." + (f" Signal days between without a list: {', '.join(between)}." if between else ""))]
