@@ -28,8 +28,8 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
   AI_quant_venv/bin/python3 scripts/u0_flow_tables.py margin --allow-network --day 2027-01-04 --out runtime/data/u0/flows/evenings
 
 Evening and margin ask every 3 seconds, and measure margin by runtime/data/u0/flows/_raw_present. Whatever the command: a page is waited for
-75 seconds, and one without an answer is asked for again by itself after 5, 20 and 60. The fourth failure of one page, the sixth of the
-run or a refusal ends the run. An evening asks for no page that could end after the 24th minute.
+75 seconds, and one without an answer is asked for again by itself after 5, 20 and 60. The fourth failure of one page, a refusal, and the
+sixth failure altogether of an evening, or among the last 100 requests of another command, end the run. An evening asks for no page that could end after the 24th minute.
 
 Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
 written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
@@ -96,7 +96,7 @@ PACE = 1.0                                       # seconds between two requests 
 #: after 8, 14, 24 and 25, and about one in thirteen after more than 30
 PATIENCE = 75.0
 AGAIN_AFTER = (5.0, 20.0, 60.0)                  # seconds before a page without an answer is asked for again: the fourth failure of one page ends the run
-TOGETHER = 6                                     # so does this number of pages without an answer altogether
+TOGETHER, AMONG = 6, 100                         # so does this number of pages without an answer: of an evening altogether, of fetch and margin, which ask hundreds, among the last 100 requests
 LONGEST = 24 * 60.0                              # seconds after which the last answer of an evening's reading has to be there: slow answers alone could take an hour and a half
 VENDOR = "datacenter-web.eastmoney.com"
 PACE_OF_A_DAY, FAILURES_OF_A_DAY = 3.0, 2        # the same for evening and margin, when nothing else is said
@@ -194,14 +194,14 @@ class Vendor:
     """Asks a page again by itself when no answer came, and keeps those before it. Stops at a refusal, at the fourth failure of one page, at
     TOGETHER pages without an answer, and at ``most`` questions in a row that were answered with something else than a whole table.
 
-    ``longest``: seconds after which the last answer has to be there."""
+    ``among``: of how many last requests the TOGETHER are counted, None: of all. ``longest``: seconds after which the last answer has to be there."""
 
-    def __init__(self, pace: float = PACE, most: int = MAX_FAILURES, longest: float | None = None) -> None:
+    def __init__(self, pace: float = PACE, most: int = MAX_FAILURES, among: int | None = None, longest: float | None = None) -> None:
         http.HOST_MIN_INTERVAL[VENDOR] = pace
-        self.most, self.longest = most, longest
+        self.most, self.among, self.longest = most, among, longest
         self.client = HttpClient(timeout=PATIENCE, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
         self.failures = self.requests = 0
-        self.silent = 0                              # requests without an answer
+        self.silent: list[int] = []                  # the numbers of the requests without an answer
         self.begun = time.monotonic()
 
     def _in_time(self, wait: float = 0.0) -> None:
@@ -218,12 +218,12 @@ class Vendor:
                 answer.error = f"a page of words instead of data: {answer.error}"
             if answer.ok or REFUSED.search(answer.error or "") or not (half or answer.retry_class == RETRY_TRANSIENT):
                 return answer
-            self.silent += 1
+            self.silent.append(self.requests)
             what = f"{params['reportName']} {params['filter']} page {params['pageNumber']}: did not answer: {answer.retry_class} {answer.error}"
             if wait is None:
                 raise Stopped(f"stopped after {len(AGAIN_AFTER) + 1} failures in a row, the last one: {what}")
-            if self.silent >= TOGETHER:
-                raise Stopped(f"stopped after {self.silent} failures altogether, the last one: {what}")
+            if sum(self.among is None or n > self.requests - self.among for n in self.silent) >= TOGETHER:
+                raise Stopped(f"stopped after {TOGETHER} failures {f'among the last {self.among} requests' if self.among else 'altogether'}, the last one: {what}")
             print(f"{what}; this page is asked for again in {wait:.0f} seconds", flush=True)
             self._in_time(wait)
             time.sleep(wait)
@@ -634,7 +634,7 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     said = {name: known.table(name, failed[name], now) for name in TABLES}
     complete = all(one["settled"] for one in said.values())
     write_down(folder / f"{last}_status_{stamp}.json", {"day": last, "complete": complete, "retrieved_at": now.isoformat(), "requests": vendor.requests,
-                                                        "without an answer": vendor.silent, "seconds": round(time.monotonic() - begun, 1), "tables": said})
+                                                        "without an answer": len(vendor.silent), "seconds": round(time.monotonic() - begun, 1), "tables": said})
     for name, one in said.items():
         missing = {d: what["why"] for d, what in one["sessions"].items() if not what["published"]}
         then = "settled" if one["settled"] else f"ask again from {one['ask again from']}" if one["ask again from"] else f"not settled, and the evening ends at {known.over:%Y-%m-%d %H:%M}"
@@ -707,7 +707,7 @@ def margin_whole(sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: 
                      *ledger.too_many(recorded, of_an_evening=False)])
     write_down(folder / f"{last}_whole_{stamp}.json", {
         "day": last, "complete": not why, "why not": why, "began": now.isoformat(), "ended": ended.isoformat(), "requests": vendor.requests,
-        "without an answer": vendor.silent, "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
+        "without an answer": len(vendor.silent), "seconds": round(time.monotonic() - begun, 1), **({"ask again from": again_from.isoformat()} if again_from else {}), **ledger.said(None), "sessions": said})
     print(f"{len(said)} of {len(days)} sessions read, {sum(one['compared with'] is None for one in said.values())} of them with nothing to compare; rows gone {gone}, changed "
           f"{sum(len(one['changed']) for one in said.values())}, new {sum(one['came'] for one in said.values() if one['compared with'])}; {vendor.requests} requests, "
           f"{time.monotonic() - begun:.0f} seconds {why}{f'; ask again from {again_from}' if again_from else ''}")
@@ -871,7 +871,7 @@ def main() -> int:
             print("another run is asking the vendor")
             return 73
         written_down(target)
-        vendor = Vendor(args.pace, args.failures, LONGEST if args.what == "evening" else None)
+        vendor = Vendor(args.pace, args.failures, **({"longest": LONGEST} if args.what == "evening" else {"among": AMONG}))
         if args.what == "evening":
             return evening(names, sessions, day, args.out, args.raw, vendor)
         if args.what == "margin":

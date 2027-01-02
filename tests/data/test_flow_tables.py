@@ -1666,7 +1666,7 @@ def patient(script, monkeypatch):
 @pytest.mark.parametrize("no_answer", [_silent(), _silent("ConnectionError: reset"), _silent("HTTP 502"), _silent("HTTP 503"), _silent("json decode: x", "PERMANENT", '{"result": {"da'), _silent("json decode: x", "PERMANENT", "")])
 def test_a_page_without_an_answer_is_asked_for_again_and_those_before_it_are_kept(patient, no_answer, capsys):
     vendor = patient({3: no_answer})
-    assert vendor.run() == [TEN] and vendor.fake.pages == [1, 2, 3, 3, 4, 5, 6] and vendor.waits == [5] and vendor.silent == 1
+    assert vendor.run() == [TEN] and vendor.fake.pages == [1, 2, 3, 3, 4, 5, 6] and vendor.waits == [5] and vendor.silent == [3]
     assert "page 3: did not answer: " in (said := capsys.readouterr().out) and "asked for again in 5 seconds" in said and "REFUSED" not in said
 
 
@@ -1679,13 +1679,14 @@ def test_a_page_is_asked_for_three_times_more_and_then_no_more(script, patient, 
     assert vendor.fake.pages == [1, 2, 3, 3, 3, 3] and "REFUSED" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("sixth", [None, 20, 120])
-def test_the_sixth_page_without_an_answer_ends_a_reading(script, patient, sixth):
-    vendor = patient(dict.fromkeys((1, 3, 5, 10, 12, *([sixth] if sixth else [])), _silent()), questions=20)
-    if sixth is None:
-        assert vendor.run() == [TEN] * 20 and vendor.requests == 125
+@pytest.mark.parametrize(("sixth", "among", "ends"), [(None, None, False), (20, None, True), (120, None, True), (20, 100, True), (100, 100, True), (101, 100, False)])
+def test_the_sixth_page_without_an_answer_ends_a_reading(script, patient, sixth, among, ends):
+    """Of an evening altogether; of the commands that ask hundreds of pages among the last hundred."""
+    vendor = patient(dict.fromkeys((1, 3, 5, 10, 12, *([sixth] if sixth else [])), _silent()), questions=20, among=among)
+    if not ends:
+        assert vendor.run() == [TEN] * 20 and vendor.requests == 125 + (sixth is not None)
     else:
-        with pytest.raises(script.Stopped, match="^stopped after 6 failures altogether, the last one: .*did not answer"):
+        with pytest.raises(script.Stopped, match=f"^stopped after 6 failures {'among the last 100 requests' if among else 'altogether'}, the last one: .*did not answer"):
             vendor.run()
         assert vendor.requests == sixth
 
@@ -1767,13 +1768,13 @@ def test_how_long_an_answer_is_waited_for_and_what_ends_which_run(script, tmp_pa
     made = []
     monkeypatch.setattr(script, "HttpClient", lambda **how: made.append(how) or Vendor([]))
     script.Vendor()
-    assert made[0]["timeout"] == 75 and made[0]["max_attempts"] == 1 and (script.TOGETHER, script.LONGEST) == (6, 1440)
+    assert made[0]["timeout"] == 75 and made[0]["max_attempts"] == 1 and (script.TOGETHER, script.AMONG, script.LONGEST) == (6, 100, 1440)
     (tmp_path / "raw").mkdir()
     told, real = {}, script.Vendor
     for what in ("evening", "margin", "fetch"):
-        monkeypatch.setattr(script, "Vendor", lambda *args, **how: told.__setitem__(what, args) or real(*args, **how))
+        monkeypatch.setattr(script, "Vendor", lambda *args, **how: told.__setitem__(what, (*args, how)) or real(*args, **how))
         script.run(what, "--allow-network", *(("--table", "holders", "--start", "2024-09-30", "--end", "2024-10-09") if what == "fetch" else ("--day", "2024-10-10", "--out", str(tmp_path / "out"))), vendor=Vendor([]))
-    assert told == {"evening": (3, 2, 1440), "margin": (3, 2, None), "fetch": (1, 3, None)}
+    assert told == {"evening": (3, 2, {"longest": 1440}), "margin": (3, 2, {"among": 100}), "fetch": (1, 3, {"among": 100})}
 
 
 def test_a_day_that_is_not_over_is_not_stored_as_final(script, tmp_path, monkeypatch):
