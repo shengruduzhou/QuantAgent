@@ -178,6 +178,14 @@ def test_how_long_a_step_is_taken_to_last(world):
     assert minutes("day") == 25
 
 
+def test_before_the_first_evening_the_times_of_the_trial_count(world):
+    """Half the limits of the list and its second computation would forbid the try of half past seven."""
+    world.write(world.work / "times.json", {"day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}})
+    world.plan(no_rows_until="2027-01-08T07:30:00+08:00")
+    world.monkeypatch.setattr(tonight, "MEASURED", {step: pd.Timedelta(minutes=6) for step in ("list", "again")})
+    assert world.run() == 0 and world.at_hour("day")[-1] == "01-08 07:30" and world.status["state"] == "listed"
+
+
 def test_the_times_of_an_evening_are_kept(world):
     world.plan(inputs=[{"code": 4, "minutes": 80}, {}], ask=[{"minutes": 2}])
     assert world.run() == 0

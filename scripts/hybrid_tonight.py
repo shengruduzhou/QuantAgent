@@ -107,6 +107,8 @@ APART = 30 * MINUTE                              # between the end of the first 
 ANOTHER_TRY = 45 * MINUTE                        # when the flow tables name no hour
 INPUTS_TAKE = 35 * MINUTE                        # at least
 EVENINGS_MEASURED = 5                            # a step is taken to last as long as the longest time on so many earlier evenings, or tonight; where there is none, half its limit
+#: what steps have taken in the coordinator's trials with the real programs, for evenings before the first one that is measured here; where nothing is known, half the limit
+MEASURED: dict[str, pd.Timedelta] = {}
 LONG_EVENING = 6 * HOUR                          # between two tries after the first morning, when the market is closed for days
 DAY_RUNS, DAY_RUNS_WHEN_LONG = 6, 12             # how often the folder of a day is made on its evening, and when days without a session follow
 VENDORS_AGAIN = 6                                # how often in one start a program that asks a vendor is begun again after it was killed or has reached its limit
@@ -734,12 +736,12 @@ class Evening:
         put(self.args.work / "times.json", json.dumps(times, indent=1))
 
     def need(self, *steps: str) -> pd.Timedelta:
-        """How long these steps take: the longest time of the last evenings that have one, or of tonight; half the limit when nobody has measured it."""
+        """How long these steps take: the longest time of the last evenings that have one, or of tonight; then what a trial has taken, and half the limit when nobody has measured it."""
         out, times, today = 0 * MINUTE, self.times(), str(self.day.date())
         for step in steps:
             mine = times.get(step, {})
             known = [mine[day] for day in sorted(day for day in mine if day < today)[-EVENINGS_MEASURED:]] + [mine[day] for day in mine if day == today]
-            takes = pd.Timedelta(seconds=max(known)) if known else STEPS[step].limit / 2
+            takes = pd.Timedelta(seconds=max(known)) if known else MEASURED.get(step, STEPS[step].limit / 2)
             out += max(takes, INPUTS_TAKE) if step == "inputs" else takes
         return out
 
