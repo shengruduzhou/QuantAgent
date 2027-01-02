@@ -30,44 +30,90 @@ def test_no_late_entries_of_a_void_list(world):
     assert world.run() == 0 and "late" not in world.steps and world.status["state"] == "waiting"
 
 
-def test_another_refusal_of_the_second_list_stops_the_evening(world):
-    world.plan(list=[{}, {"code": 8, "words": "REFUSED: another card"}, {}])
-    assert world.run() == 4 and world.steps == QUIET and world.status["state"] == "stopped" and world.status["step"]["en"] == "computing the list again to check it"
-    assert world.run() == 0 and world.status["state"] == "listed"
+ONCE = "The list has not been computed a second time yet; until both agree it is not shown."
 
 
-def test_only_the_ledger_proves_the_second_computation(world):
-    """That the program has ended well, and a note of this command about it, are not enough."""
-    world.plan(list=[{}, {"nothing": True}, {}])
-    assert world.run() == 4 and (world.work / LIST_DAY / "steps/again.json").is_file() and "does not say what came of the second computation" in english(world.status)
-    assert world.run() == 0 and world.steps == [*QUIET, "list"]
+@pytest.mark.parametrize("how, words", [({"code": 8, "words": "REFUSED: another card"}, "another card"), ({"code": 1, "words": "ValueError: no"}, "ValueError: no"), ({"nothing": True}, "does not say what came of the second computation")])
+def test_a_second_computation_that_has_ended_by_itself_without_an_answer(world, how, words):
+    """Nobody foresaw that. It is not begun again, neither tonight nor by the next evening, which goes on all the same; only the ledger proves it, and not that the program has ended well."""
+    world.plan(list=[{}, how, {}])
+    assert world.run() == 4 and world.steps == QUIET and world.status["state"] == "stopped" and world.status["step"]["en"] == "computing the list again to check it" and words in english(world.status)
+    code = how.get("code", 0)
+    last = f"The program of the second computation has ended by itself with exit code {code} and is not begun again, until 22:00 on 01-14; what is not done by then is void."
+    for now in (None, "2027-01-08T09:20:00+08:00"):
+        if now:
+            world.clock(now)
+        assert world.run() == 75 and world.steps == QUIET and world.status["state"] == "stopped" and english(world.status) == f"{ONCE} {last}"
+    world.clock("2027-01-08T16:30:00+08:00")
+    assert world.run() == 0 and world.steps.count("list") == 2 and "late" not in world.steps and f"{LIST_DAY}: {last}" in english(world.status)
 
 
-@pytest.mark.parametrize("now", ["2027-01-08T09:20:00+08:00", "2027-01-08T16:00:00+08:00"])
-def test_killed_during_the_second_computation_and_started_after_the_end(world, now):
-    """What the code says and what the status says are decided in one place: not finished until it has been computed twice."""
-    world.plan(list=[{}, {"hang": True}, {"code": 5}])
+def cut_short(world) -> None:
+    """The computer goes out during the second computation."""
     pid = world.start()
     world.until("list", 2)
-    assert world.status["state"] == "collecting" and "has not been computed a second time yet" in english(world.status)
+    assert world.status["state"] == "collecting" and ONCE in english(world.status)
     os.kill(pid, signal.SIGKILL)
     ended(pid)
+    assert json.loads((world.work / LIST_DAY / "steps/again.json").read_text())["code"] is None                 # written down before it began
+
+
+@pytest.mark.parametrize("now, first", [("2027-01-07T23:30:00+08:00", "list"), ("2027-01-08T09:20:00+08:00", "list"), ("2027-01-08T12:00:00+08:00", "list"), ("2027-01-08T16:30:00+08:00", "capture"), ("2027-01-14T16:30:00+08:00", "capture")])
+def test_a_second_computation_that_was_cut_short_is_made_by_the_next_start(world, now, first):
+    """With the same inputs, and before anything else but the closing capture, until 22:00 of the next signal day; nobody is asked. Cut short once more it is begun once more."""
+    world.plan(list=[{}, {"hang": True}, {"code": 137}, {}])
+    for day in ("2027-01-08", "2027-01-11", "2027-01-12", "2027-01-13") if now > "2027-01-14" else ():
+        world.publish(day)
+    cut_short(world)
     world.clock(now)
-    for _ in range(2):
-        assert world.run("--day", LIST_DAY) == 75 and world.status["state"] == "listed" and "has not been computed a second time yet" in english(world.status)
-    assert world.steps == [*QUIET, "list"]                 # once it was begun after the end, and the program has said no
+    before, seen = len(world.steps), world.watch()
+    world.run()
+    if world.steps[before:].count("list") < 2:               # started after 09:15 nobody waits ten minutes: the start after that one makes it
+        assert now.startswith("2027-01-08") and world.status["state"] == "stopped" and "The next start makes it by itself before anything else, until 22:00 on 01-14" in english(world.status)
+        world.run()
+    after = world.steps[before:]
+    assert after[:2 + (first == "capture")] == ([first] if first == "capture" else []) + ["list", "list"] and {one["argv"][one["argv"].index("--inputs") + 1] for one in world.calls if one["step"] == "list"} >= {str(world.work / LIST_DAY / "inputs_1")}
+    told = [english(one) for one in seen]
+    if first == "capture":
+        assert any("First the second computation of the list of 2027-01-07, which was not finished." in one for one in told) and "The list of 2027-01-07 has now been computed a second time, and both agree." in english(world.status)
+        assert ("late" in after) is (now < "2027-01-14")     # it counts now; on a list day nobody looks at late entries
+    else:
+        assert world.status["state"] == "listed" and world.status["why"] == []
 
 
-@pytest.mark.parametrize("may", [True, False])
-def test_whether_the_second_computation_may_end_after_the_evening_stands_in_one_place(world, may):
-    world.monkeypatch.setattr(tonight, "SECOND_AFTER_THE_END", may)
+def test_a_second_computation_that_nobody_made_in_time(world):
+    """From 22:00 of the next signal day on the evening is void; the program of that day's list writes the line."""
+    world.plan(list=[{}, {"hang": True}, {}])
+    cut_short(world)
+    world.clock("2027-01-14T22:00:00+08:00")
+    assert world.run("--day", LIST_DAY) == 75 and world.steps == QUIET and world.status["state"] == "no list" and "was not made by 22:00 of the next signal day. That evening is void" in english(world.status)
+
+
+def test_a_late_second_computation_that_gives_another_result(world):
+    world.plan(list=[{}, {"hang": True}, {"code": 8, "void": True}])
+    cut_short(world)
+    world.clock("2027-01-08T16:30:00+08:00")
+    assert world.run() == 0 and "late" not in world.steps and "The second computation of the list of 2027-01-07 gave another result. That evening is void" in english(world.status)
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_nobody_is_told_of_a_list_before_both_computations_agree(world, code):
+    """Not even whether there is one; also when the evening ends in between."""
+    world.plan(list=[{"code": code}, {"code": code, "minutes": 9}])
+    seen = world.watch()
+    assert world.run() == 0 and world.status["state"] == ("kept" if code else "listed")
+    whole = [(one["state"], english(one)) for one in seen]
+    assert all(state == "collecting" and "within the limits" not in words for state, words in whole[:-1]) and [words for _, words in whole[:-1]][-1] == ONCE
+
+
+def test_a_second_computation_that_ends_after_the_evening(world):
     world.publish(LIST_DAY)
     world.minutes("2027-01-07", [LIST_DAY])
     world.folder(LIST_DAY)
     world.clock("2027-01-08T07:00:00+08:00")
     world.plan(inputs=[{"minutes": 80}], list=[{"minutes": 44}, {"minutes": 20, "crawl": 4, "status": str(world.book / "status.json")}])
     world.monkeypatch.setattr(tonight, "HEARTBEAT", HEARTBEAT)
-    assert world.run() == (0 if may else 75) and world.status["state"] == "listed" and ("second time yet" in english(world.status)) is not may
+    assert world.run() == 0 and world.status["state"] == "listed" and world.status["at"] > "2027-01-08T09:15"
 
 
 def test_a_hard_stop_before_the_list_and_a_start_after_the_end(world):

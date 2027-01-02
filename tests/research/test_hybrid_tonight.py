@@ -216,7 +216,7 @@ def test_a_program_that_says_that_the_evening_is_over(world, step, steps, words)
 
 def test_a_list_without_time_for_the_second_one(world):
     world.plan(list=[{}, {"code": 5}])
-    assert world.run() == 75 and world.status["state"] == "listed" and "has not been computed a second time yet" in english(world.status)
+    assert world.run() == 75 and world.status["state"] == "stopped" and "has not been computed a second time yet" in english(world.status)
 
 
 def test_a_step_that_goes_on_past_the_end_is_ended(world):

@@ -176,13 +176,15 @@ if step in ("list", "late") and (code in (0, 7) or do.get("void")):
         line("tries", "LATE ENTRIES")
     elif do.get("void"):
         why = {"zh": "这一晚作废", "en": "the evening is void"}
-        line("lists" if file.exists() else "tries", "VOID", why=why, **({"sha256": {"list.json": hashlib.sha256(file.read_bytes()).hexdigest()}} if file.exists() else {}))
+        line("lists" if file.exists() else "tries", "VOID", why=why, **({"sha256": {one.name: hashlib.sha256(one.read_bytes()).hexdigest() for one in file.parent.iterdir()}} if file.exists() else {}))
         say([why])
     elif file.exists():
-        line("tries", "THE SAME AGAIN")
+        line("tries", "THE SAME AGAIN", sha256={} if code else {"list.parquet": hashlib.sha256(b"names").hexdigest()})
     else:
         write(file, {"verdict": "NO LIST WITHIN THE LIMITS" if code else "LIST", "why there is no list": {"zh": "没有名单能满足限制", "en": "no list is within the limits"} if code else None})
-        line("lists", "NO LIST WITHIN THE LIMITS" if code else "LIST", sha256={"list.json": hashlib.sha256(file.read_bytes()).hexdigest()})
+        if not code:
+            write(file.with_name("list.parquet"), "names")
+        line("lists", "NO LIST WITHIN THE LIMITS" if code else "LIST", sha256={"list.json": hashlib.sha256(file.read_bytes()).hexdigest(), **({} if code else {"list.parquet": hashlib.sha256(b"names").hexdigest()})})
 sys.exit(do.get("after", code))
 '''
 

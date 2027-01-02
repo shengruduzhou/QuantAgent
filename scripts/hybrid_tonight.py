@@ -14,6 +14,9 @@ minutes, or after six hours once the first morning is over, as long as a try wit
 a list day: how the trades of large shareholders that were entered late change the columns of the last list, once; and on every session without a list the inputs and the question of rule 3 all the same, once, with
 `ask --rehearse`: nothing is scored and nothing goes into the book, and the status says what would stand against a list.
 
+Until both computations agree the status does not even say whether there is a list. A second one that the machine has cut short is made by the next start of this command, before anything else but the closing capture, with the same
+inputs, also after 09:15, until 22:00 of the next signal day; what is not done by then is void. One that has ended by itself without confirming the list is not begun again.
+
 What the machine has ended before there is a score is begun again with the same inputs after ten minutes, as long as it can still be ready by 09:15, also by a new start: when `list` or `late` ends with 4 (the card cannot be opened,
 or is full), when a signal has ended a program (exit codes from 128 on, as when the memory was full), and when it has reached its limit; what asks a vendor then six times in one start at most. After the score is written nothing is
 begun again but the second computation.
@@ -115,8 +118,6 @@ VENDOR_KEEPS = 5                                 # sessions of minute bars
 WARN_OF_THE_CALENDAR = pd.Timedelta(days=30)     # before its last session; the flow tables want 15 more days than the evening
 FREE_DISK, FREE_MEMORY = 8e9, 26e9               # bytes
 FREE_FOR_THE_CAPTURE = 1e9                       # it takes a few megabytes, and cannot be made up
-#: May the second computation of a list end after 09:15, or begin after it? It writes nothing but one of the lines VOID and THE SAME AGAIN. The statistician has been asked; until the answer it may.
-SECOND_AFTER_THE_END = True
 HEARTBEAT = 4 * MINUTE                           # the status file says at least every five minutes that somebody is at work
 GRACE = 20.0                                     # seconds from SIGTERM to SIGKILL
 AFTER_THE_TABLES = ("inputs", "ask", "list", "again")     # what a try still has before it once the folder of the day is there
@@ -164,7 +165,7 @@ def pair(zh: str, en: str) -> dict[str, str]:
     return {"zh": zh, "en": en}
 
 
-UNCHECKED = pair("名单还没有重算核对。", "The list has not been computed a second time yet.")
+UNCHECKED = pair("名单还没有重算核对；两遍相同以前不展示。", "The list has not been computed a second time yet; until both agree it is not shown.")
 
 
 class Stop(Exception):
@@ -465,7 +466,7 @@ FORMS: dict[str, Callable[[dict], object]] = {
     "refused": lambda said: [(china(one["not before"]) > china(one["at"]), one["refused"] is True, one["step"] + one["words"], [x["zh"] + x["en"] for x in one.get("why", [])]) for one in said.values()],
     "counts": lambda said: [much + 0 for much in said.values()],
     "times": lambda said: [(pd.Timestamp(day), 0.0 + much) for of_a_step in said.values() for day, much in of_a_step.items()],
-    "steps": lambda said: (said["code"] + 0, china(said["ended"]), said["step"] + ""),
+    "steps": lambda said: (said["code"] is None or said["code"] + 0, china(said["ended"]), said["step"] + ""),
 }
 #: a name that stands for every site, for when nobody knows who has refused; and the mark of a count that nobody knows
 EVERYBODY, ALL_USED = "*", "all questions of this evening count as asked"
@@ -1131,7 +1132,7 @@ class Evening:
 
     def list_day(self) -> int:
         if self.void() or self.line():
-            return self.second(self.inputs_of(self.day, self.line()))
+            return self.ended()
         self.model, self.no_model = named_model(self.args.model, self.data)   # somebody may have named it meanwhile
         if self.model is None:
             self.usable_folder()
@@ -1216,19 +1217,79 @@ class Evening:
         return self.second(inputs)
 
     def second(self, inputs: Path | None) -> int:
-        """The same inputs computed once more, which confirms the list or makes the evening void."""
-        if not self.void() and not self.computed_twice() and inputs is not None and self.model is not None:
-            try:
-                code = self.compute("again", inputs, why=[UNCHECKED], goes_on=SECOND_AFTER_THE_END)
-            except Over:
-                return self.ended()
-            if code in (0, 7) and not self.computed_twice():
-                raise Stop(pair("程序结束了，但账本里没有重算的结果。", "The program has ended, but the ledger does not say what came of the second computation."), step="again")
+        self.confirm(inputs)
         return self.ended()
+
+    def second_until(self) -> pd.Timestamp | None:
+        """After that hour an evening that was computed only once is void; the list of the next signal day writes that down."""
+        return None if self.next_list_day is None else lists.second_until(self.day, self.sessions)
+
+    def cut_short(self) -> bool:
+        """Was the second computation never begun, or ended by the machine and not by itself? That one is made by the next start, whoever starts it and whatever for. One that has ended by itself without confirming the list
+        or making it void has met something that nobody foresaw: it is not begun again."""
+        one = self.record("again")
+        return one is None or one["code"] is None or one["code"] == 4 or one["code"] >= 128
+
+    def confirm(self, inputs: Path | None) -> None:
+        """The same inputs computed once more (fourth supplement, point (8)), which confirms the list or makes the evening void. Nobody decides whether. It is written down before it begins, so that a power cut shows; it may end
+        after 09:15, for it writes nothing but one of those two lines."""
+        if self.void() or self.computed_twice() or self.model is None or not self.cut_short():
+            return
+        if inputs is None:
+            self.notes.append(pair(f"{self.day.date()} 名单的输入不在了，不能重算核对。", f"The inputs of the list of {self.day.date()} are gone, so it cannot be computed a second time."))
+            return
+        def write(code: int | None) -> None:
+            put(self.place / "steps/again.json", json.dumps({"step": "again", "code": code, "began": told(began), "ended": told(self.clock.now())}))
+
+        began = self.clock.now()
+        write(None)
+        try:
+            code = self.compute("again", inputs, why=[UNCHECKED], goes_on=True)
+        except Over:
+            return
+        except Failed as no:
+            write(no.code)
+            raise
+        if code in (0, 7) and not self.computed_twice():
+            raise Stop(pair("程序结束了，但账本里没有重算的结果。", "The program has ended, but the ledger does not say what came of the second computation."), step="again")
+
+    def not_confirmed(self) -> list[dict]:
+        """Of a list that was computed only once: what will become of it, without a word about what is on it."""
+        until = self.second_until()
+        if until is not None and self.clock.now() >= until:
+            return [pair(f"{self.day.date()} 的第二遍到下一个信号日 22:00 还没有做成，这一晚作废，算没有名单。", f"The second computation of {self.day.date()} was not made by 22:00 of the next signal day. That evening is void and counts as one without a list.")]
+        zh, en = ("", "") if until is None else (f"，最迟到 {until:%m-%d %H:%M}，到时没有做成的按作废处理", f", until {until:%H:%M} on {until:%m-%d}; what is not done by then is void")
+        if self.cut_short():
+            return [UNCHECKED, pair(f"下一次启动先自动补做{zh}。", f"The next start makes it by itself before anything else{en}.")]
+        return [UNCHECKED, pair(f"重算的程序自己以退出码 {self.record('again')['code']} 结束，不再重做{zh}。", f"The program of the second computation has ended by itself with exit code {self.record('again')['code']} and is not begun again{en}.")]
+
+    def owed(self) -> None:
+        """Before anything else of an evening but its closing capture: the second computation of an earlier list, if the machine has cut it short. Whatever comes of it, the evening goes on."""
+        try:
+            open_ = [pd.Timestamp(line["window"]["signal"]) for line in lists.Book(self.book).without_an_end()]
+        except tables.Refused:
+            return                                                            # said when the book is needed
+        for day in (day for day in open_ if day < self.day):
+            one = Owed(self, day)
+            until = one.second_until()
+            if until is None or self.clock.now() < until:
+                try:
+                    one.confirm(one.inputs_of(day, one.line()))
+                except Stop as no:
+                    if self.asked_to_end:
+                        raise
+                    self.notes += [pair(f"补做 {day.date()} 名单的重算核对没有成功。", f"The second computation of the list of {day.date()} did not succeed."), *no.why]
+            if one.computed_twice():
+                self.notes.append(pair(f"{day.date()} 的名单已补做重算核对，两遍相同。", f"The list of {day.date()} has now been computed a second time, and both agree."))
+            elif one.void():
+                self.notes.append(pair(f"{day.date()} 的名单重算的结果不同，那一晚作废，算没有名单。", f"The second computation of the list of {day.date()} gave another result. That evening is void and counts as one without a list."))
+            else:
+                self.notes += [pair(f"{day.date()}：{said['zh']}", f"{day.date()}: {said['en']}") for said in one.not_confirmed()]
 
     def after_the_end(self) -> int:
         """Started when the evening was over already."""
-        if self.line() and not self.void() and not self.computed_twice() and SECOND_AFTER_THE_END and not self.record("again"):
+        until = self.second_until()
+        if self.is_list_day and self.line() and (until is None or self.clock.now() < until):
             return self.second(self.inputs_of(self.day, self.line()))
         return self.ended()
 
@@ -1245,9 +1306,14 @@ class Evening:
             state, why, code = "no list", void, 75
         elif line := self.line():
             file = self.book / f"lists/{self.day.date()}/list.json"
-            reason = read(file).get("why there is no list") if file.is_file() else None
-            state, why = ("kept", of_a_program([reason]) if reason else []) if line["verdict"] == lists.KEPT else ("listed", [])
-            why, code = (why, 0) if self.computed_twice() else ([*why, UNCHECKED], 75)
+            if not self.computed_twice():                                     # until both agree nobody is shown the list, nor told whether there is one
+                why, code = self.not_confirmed(), 75
+                state = "stopped" if UNCHECKED in why else "no list"
+            elif line["verdict"] == lists.KEPT:
+                reason = read(file).get("why there is no list") if file.is_file() else None
+                state, why, code = "kept", of_a_program([reason]) if reason else [], 0
+            else:
+                state, why, code = "listed", [], 0
         elif any((one := self.record(f"ask_{n}")) and one["code"] == 0 for n in range(1, len(refused) + 2)):
             state, why, code = "no list", [pair("今晚可以打分，但到 09:15 名单还没有算完。", "Tonight could be scored, but at 09:15 the list was not finished."), *earlier], 75
         elif refused:                                                         # 0 only when rule 3 itself was asked and has said no
@@ -1306,9 +1372,7 @@ class Evening:
         last, line = self.last_list()
         if last is None:
             return
-        if lists.SAME not in (tries := self.tries_of(last)):
-            self.notes.append(pair(f"{last.date()} 的名单没有重算核对过。", f"The list of {last.date()} was never computed a second time."))
-        if lists.LATE in tries:
+        if lists.LATE in self.tries_of(last):
             return
         if china(read(folder / "more.json")["holders"]["fetched up to"]) < self.sessions[self.sessions > last][0] + FLOWS_FROM:
             self.notes.append(pair("股东增减持今晚没有取全，晚录入的下次再查。", "The shareholder trades were not read completely tonight; the late entries are looked at next time."))
@@ -1339,6 +1403,10 @@ class Evening:
         """The whole evening; gives the exit code."""
         try:
             self.capture()                                                    # before anything else that can fail: it cannot be made up
+            if not self.args.rehearse:
+                self.owed()
+                if self.is_list_day and self.line() and not self.void() and not self.computed_twice():
+                    return self.second(self.inputs_of(self.day, self.line()))
             self.unknown_tables()
             try:
                 tables.may_read(self.day, read(PROGRAMS / "configs/hybrid_evening.json"))
@@ -1364,6 +1432,24 @@ class Evening:
             if self.is_list_day and not self.args.rehearse and self.refusal(1):
                 return self.ended()
             raise
+
+
+class Owed(Evening):
+    """An earlier evening whose list was computed only once, looked at from a later one: that one's status, signals and end count."""
+
+    def __init__(self, of: Evening, day: pd.Timestamp):
+        super().__init__(day, of.sessions, of.args, of.clock, of.lock)
+        self.of, self.notes = of, of.notes
+        self.end = min(x for x in (of.end, self.second_until()) if x is not None)
+
+    def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None) -> None:
+        self.of.say(state, step, [pair(f"先补做 {self.day.date()} 名单的重算核对，上次没有做成。", f"First the second computation of the list of {self.day.date()}, which was not finished."), *why], next_try)
+
+    def still_there(self) -> None:
+        self.of.still_there()
+
+    def check_end(self, goes_on: bool = False) -> None:
+        self.of.check_end(goes_on)
 
 
 def new_chain(day: pd.Timestamp) -> dict[str, str]:

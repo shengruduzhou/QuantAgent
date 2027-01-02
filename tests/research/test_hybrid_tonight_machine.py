@@ -127,7 +127,7 @@ def test_a_card_that_cannot_be_opened_just_now(world):
     assert times["list"] == times["again"] == {LIST_DAY: 540.0}
 
 
-@pytest.mark.parametrize("before, state, last", [(0, "no list", "01-08 08:24"), (1, "listed", "01-08 09:14")])
+@pytest.mark.parametrize("before, state, last", [(0, "no list", "01-08 08:24"), (1, "stopped", "01-08 09:14")])
 def test_a_card_that_stays_shut(world, before, state, last):
     """Every ten minutes as long as the list and its second computation can still end by 09:15, or the second one alone; then the status names the card."""
     world.plan(list=[*[{}] * before, {"code": 4}])
