@@ -145,7 +145,7 @@ PLAIN = re.compile(r"ENTITLEMENT|HTTP (?:401|403|451)\b")
 NOT_NOW = re.compile(r"HTTP \d{3}\b|RATE_LIMITED|TRANSIENT|\bnot asked\b|no complete answer|Timeout|timed out|Connection")
 CUT = "the connection was cut, asked again in"   # a line of u0_pit_intervals.py for each question that it puts once more
 #: how the programs write that somebody has refused, and what tells in such a line who it was; otherwise it was the first one of the step
-REFUSAL = re.compile(r"HTTP (?:3\d\d|401|403|429|456|501|555)\b|\b(?:401|403|429|456|501|555) (?:Client|Server) Error|rate.?limit", re.I)
+REFUSAL = re.compile(r"HTTP (?:3\d\d|401|403|429|451|456|501|555)\b|\b(?:401|403|429|451|456|501|555) (?:Client|Server) Error|rate.?limit", re.I)
 WHO = re.compile(r"([\w-]+(?:\.[\w-]+)+) is not asked any more|(stock_info_sh)|(stock_info_sz)|(the source is not asked any more)")
 
 

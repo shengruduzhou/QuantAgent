@@ -271,6 +271,16 @@ def test_how_often_the_exchange_may_be_asked_stands_in_two_places(world, most, a
     assert world.run() == 4 and world.steps.count("register") == runs
 
 
+@pytest.mark.parametrize("step, line, again", [("minutes", "600000.SH HTTP 451", []), ("flows", "margin 2027-01-06: stopped after 1 failures in a row, the last one: HTTP 451", []),
+                                               ("register", "stock_info_sz_delist failed: HTTPError: 451 Client Error: Unavailable For Legal Reasons for url", ["01-08 07:30"])])
+def test_451_is_a_refusal_like_any_other(world, step, line, again):
+    """Nobody asks that site again before the morning: neither the same step nor, for the flow tables, the folder of the day, which asks the same one."""
+    world.plan(**{step: [{"code": {"minutes": 1, "flows": 4, "register": 3}[step], "lines": [line]}, {}]})
+    world.run()
+    assert world.at_hour(step)[1:] == again and [one["refused"] for one in json.loads((world.work / "refused.json").read_text()).values()] == [True]
+    assert step != "flows" or world.at_hour("day") == ["01-08 07:30"]
+
+
 def test_minute_bars_whose_site_refuses(world):
     world.plan(minutes=[{"code": 1, "lines": ["600000.SH HTTP 501"]}])
     assert world.run() == 0 and world.steps == QUIET and "web.ifzq.gtimg.cn has refused" in english(world.status)
