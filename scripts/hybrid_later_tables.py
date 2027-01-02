@@ -94,6 +94,7 @@ MONTHLY, WHOLE = "hybrid_evening/monthly", {"shares": "shares/share_capital.parq
 FIRST_SHARES = "1984-01-01"      # the register has nothing older
 REMEMBERED, PUBLISHED, AGAIN = "ex_days_remembered.parquet", "published_during_a_halt.parquet", "asked_again.parquet"
 #: names that more.json carries for the evening's program, in the folders of every evening, also when there is none: that program decides what they mean, here they change no exit code
+OTHER_TERMS = "the vendor's terms do not give its step"          # the panel's credit follows the step there, and the table of distributions keeps what the vendor says
 SIZE_DISPUTED, STILL_DIFFERENT = ("adjust_factors", "size disputed"), ("shares", "still different")
 PAUSE = 1.0                      # seconds between two questions to one host, whoever it is
 AFTER_A_FAILURE = 30.0           # before the one repetition of a question that failed; the second failure in a row ends the host
@@ -204,14 +205,15 @@ class Folder:
 
 
 def add_again(folder: Folder, rows: pd.DataFrame, day: pd.Timestamp) -> dict:
-    """The one list of what is open after the evening of ``day`` (``later.asked_again``), and how a manifest names it: what is asked on the next evening, and every step of another size."""
+    """The one list of what is open after the evening of ``day`` (``later.asked_again``), and how a manifest names it: what is asked on the next evening, every step of another size and every step
+    without terms."""
     rows.to_parquet(folder.at / AGAIN, index=False)
-    disputed = rows[rows["why"].eq(later.SIZE)]
+    disputed, without = rows[rows["why"].eq(later.SIZE)], rows[rows["why"].eq(later.NO_TERMS)]
     sizes = [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]
     for (table, field_), names in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, sorted(rows.loc[rows["why"].eq(later.OTHER_SHARES), "symbol"]))):
         folder.more.setdefault(table, {})[field_] = names
     return {"asked again on the next evening": {str(why): [s if pd.isna(d) else f"{s} {d.date()}" for s, d in zip(one["symbol"], one["ex_date"])] for why, one in rows[later.asked_next(rows, day, folder.raw.sessions)].groupby("why")},
-            "size disputed": sizes}
+            "size disputed": sizes, "steps without terms": [f"{s} {d.date()}" for s, d in zip(without["symbol"], without["ex_date"])]}
 
 
 def add_ex_days(folder: Folder, rows: pd.DataFrame | None, up_to: pd.Timestamp, published: pd.Series | None = None) -> None:
@@ -324,7 +326,7 @@ def base_prices(folder: Folder, src: Sources, to: pd.Timestamp) -> pd.Timestamp:
         errata_files(folder)
         rows_of_prices = rows[["symbol", "trade_date", "close", "delisting_writeoff"]]
         folder.add("panel", rows, end_of(min(last, to)), from_the_errata=added, certified_rows=len(certified), corrected=mended, without_a_measured_amount=int((~rows["amount_measured"]).sum()),
-                   holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()}, **named_differences(differences, end, to))
+                   holes={what: {"names": len(names), **({"which": sorted(names)} if len(names) <= 40 else {})} for what, names in open_gaps.items()}, **{OTHER_TERMS: later.other_terms(rows, paid)}, **named_differences(differences, end, to))
     with folder.timed("bars"):
         old = pl.scan_parquet(raw.path("bars")).filter(pl.col("trade_date") <= end)
         pair = old.select(BARS[:8]).join(bars.filter(pl.col("trade_date") <= end).select(BARS[:8]), on=later.KEYS, how="full", suffix="_later")
@@ -353,27 +355,27 @@ def named_differences(differences: pd.DataFrame, end: pd.Timestamp, to: pd.Times
 
 
 def left_by_the_panel(raw: Raw, differences: pd.DataFrame, rows: pd.DataFrame, chain: pd.DataFrame, paid: pd.DataFrame, settled: pd.DataFrame, to: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(the days of the base on which the exchange's previous close moved and the vendor shows no step; the steps that are there with another size or, of the last sessions, without terms), as an evening leaves them.
+    """(the days of the base on which the exchange's previous close moved and the vendor shows no step; the steps that are there with another size or without terms), as an evening leaves them.
 
-    Only what the forward panel's own comparison with the exchange names is looked at. ``rows``: stock, day, close and write-off of the panel; ``chain``, ``paid``: its steps and distributions."""
+    For the size only what the forward panel's own comparison with the exchange names is looked at. ``rows``: stock, day, close and write-off of the panel; ``chain``, ``paid``: its steps and distributions."""
     sessions, listed = raw.sessions[raw.sessions <= to], set(rows.loc[rows["trade_date"].eq(to) & ~rows["delisting_writeoff"].astype(bool), "symbol"])
     moved = differences[differences["check"].eq("previous_close")] if len(differences) else pd.DataFrame(columns=["symbol", "trade_date", "published"])
     moved = moved[moved["trade_date"].gt(raw.end) & moved["trade_date"].le(to) & moved["symbol"].isin(listed)]
-    recent = chain[chain["effective_date"].isin(sessions[sessions > raw.end][-later.SESSIONS_ASKED:]) & chain["symbol"].isin(listed)]
-    names = sorted({*moved["symbol"], *recent["symbol"]})
+    stepped = chain[chain["effective_date"].isin(sessions[sessions > raw.end]) & chain["symbol"].isin(listed)]
+    names = sorted({*moved["symbol"], *stepped["symbol"]})
     closes = pd.concat([pd.read_parquet(raw.path("panel"), columns=["symbol", "trade_date", "close"], filters=[("trade_date", "==", raw.end), ("symbol", "in", names or [""])]), rows.loc[rows["symbol"].isin(names), ["symbol", "trade_date", "close"]]])
     closes, in_errata, terms = closes.set_index(["symbol", "trade_date"])["close"].astype(float), settled.groupby("symbol")["ex_date"].agg(set).to_dict(), later.terms_of(paid[paid["symbol"].isin(names)])
     ex_days, left = [], []
     for s in names:
         own = chain[chain["symbol"].eq(s)]
-        days = {d: {"close_before": np.nan, "reference_price": np.nan, "first_seen": to} for d in recent.loc[recent["symbol"].eq(s), "effective_date"]}
+        days = {d: {"close_before": np.nan, "reference_price": np.nan, "first_seen": to} for d in stepped.loc[stepped["symbol"].eq(s), "effective_date"]}
         for d, published in moved.loc[moved["symbol"].eq(s), ["trade_date", "published"]].itertuples(index=False):
             days[d] = {"close_before": closes.get((s, sessions[sessions < d][-1]), np.nan), "reference_price": float(published), "first_seen": to}
             if d not in later._real(later.steps_in(own)).index:
                 waited = int((sessions > d).sum())
                 ex_days.append({"symbol": s, "ex_date": d, **days[d], "step_exchange": days[d]["close_before"] / days[d]["reference_price"], "retrieved_at": str(to.date()),
                                 "treated": later.NO_CHANGE if waited >= later.SESSIONS_TO_ANSWER else later.UNRESOLVED, "reason": "the exchange published another previous close than the panel has, and the vendor's page shows no step"})
-        left += later.open_steps(s, own, days, terms, in_errata.get(s, ()), to, sessions)
+        left += later.open_steps(s, own, days, terms, in_errata.get(s, ()))
     empty = later.no_ex_days(), later.nothing_open()
     return tuple(pd.DataFrame(x, columns=list(e)).astype(e.dtypes.to_dict()) if x else e for x, e in zip((ex_days, left), empty))
 
@@ -740,7 +742,7 @@ def cmd_base(args) -> int:
         ex_days = together(pages_not_joined(folder, to), folder.ex_days).drop_duplicates(["symbol", "ex_date"]).reset_index(drop=True)
         add_ex_days(folder, ex_days, end_of(to))
         manifest = finish(folder, args.out, to, "base", **{"certified rows before": str(join.date())}, **add_again(folder, later.asked_again(ex_days, folder.open, [], [], to), to))
-    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "size disputed", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
+    print(json.dumps({**{k: manifest[k] for k in ("the evening's program refuses", "behind", "size disputed", "steps without terms", "asked again on the next evening", "seconds", "peak memory in MB") if k in manifest}}, indent=1, ensure_ascii=False))
     return 4 if manifest["the evening's program refuses"] or manifest["behind"] else 0
 
 
@@ -1012,21 +1014,23 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     incomplete = table.why or ("it was read before 22:00" if asked_at < day + later.LATEST else "")
     made = later.steps_of_tonight(before, factors, {s: x for s, x in no_factors.items() if x.startswith("not read")}, given, pair, asked, together(records, unread_table), incomplete, day, sessions, captured, in_china(asked_at), settled)
 
-    # the terms of an ex-day that is not settled may have come or changed since
-    open_days = before.again.loc[before.again["ex_date"].notna(), ["symbol", "ex_date"]].drop_duplicates()
-    keys, numbers = ["symbol", "ex_date"], ["symbol", "ex_date", *DIVIDENDS]
-    late = records[records["ex_date"] <= before.session].merge(open_days, on=keys)
-    late = later.without(late, before.dividends, numbers)[0]
+    # the terms of an ex-day that is not settled may have come or changed since: where the vendor's set of rows is another one, all of it counts. An empty set only when two readings say so
+    keys, read = ["symbol", "ex_date"], [s for s in asked if not no_records.get(s, "").startswith("not read")]
+    open_days = before.again.loc[before.again["ex_date"].notna() & before.again["symbol"].isin(read), keys].drop_duplicates()
+    changed = later.other_rows(before.dividends, records[records["ex_date"] <= before.session], open_days, keys, DIVIDENDS)
+    changed = changed[changed["there"] | (not table.why)][keys]
+    late = records.merge(changed, on=keys)
     missing = not_used_yet(wrong, before.factors)
     late = together(late, later.without(errata_dividends(missing, list(before.dividends)), together(before.dividends, new), keys)[0])
-    gone = before.dividends.merge(late[keys].drop_duplicates(), on=keys)[keys].drop_duplicates()
+    changed = pd.concat([changed, late[keys]], ignore_index=True).drop_duplicates()
+    gone = before.dividends.merge(changed, on=keys)[keys].drop_duplicates()
     dividends = together(later.without(before.dividends[before.dividends["ex_date"] <= before.session], gone, keys)[0], late, new)
     stale = before.factors[before.factors["effective_date"] >= before.factors["symbol"].map(pd.Series(made.since, dtype="datetime64[ns]"))][["symbol", "effective_date"]]
     now = replace(before, factors=together(later.without(before.factors, stale, list(stale))[0], made.factors), dividends=dividends)
 
     # the rows since a step that is another one now, or since the day of terms that came or changed behind a step
     stepped = pd.MultiIndex.from_frame(now.factors[["symbol", "effective_date"]])
-    came = late.loc[pd.MultiIndex.from_frame(late[keys]).isin(stepped), keys].groupby("symbol")["ex_date"].min()
+    came = changed[pd.MultiIndex.from_frame(changed).isin(stepped)].groupby("symbol")["ex_date"].min()
     redo = {s: min(x for x in (made.since.get(s), came.get(s)) if x is not None) for s in sorted({*made.since, *came.index})}
     again = before.rows.iloc[:0]
     if redo:
@@ -1039,7 +1043,7 @@ def tonight(before: later.Before, past: pl.LazyFrame, bars: pd.DataFrame, eviden
     return {"panel": panel, "again": again, "steps": made.factors, "stale steps": stale, "dividends": together(new, late), "stale dividends": gone, "now": now, "ex_days": made.ex_days, "open": made.open, "published": later.published_during_a_halt(before.published, evidence, bars), "bars": bars, "said": {
         "ex-days": {"asked because": {k: len(v) for k, v in why.items()}, "asked": len(asked), "steps": int(made.factors["effective_date"].eq(day).sum()), "from notices or errata": sorted(set(made.factors.loc[made.factors["source"].isin([later.NOTICES, later.ERRATA]), "symbol"])),
                     "no factor page": no_factors, "no dividend page": no_records, **made.said, "rows of earlier evenings made again": {s: str(d.date()) for s, d in redo.items()},
-                    "replaced": {"steps": replaced_steps(before.factors, now.factors, made.since, before.session), "terms": replaced_terms(before.dividends, dividends, late[keys].drop_duplicates())},
+                    "replaced": {"steps": replaced_steps(before.factors, now.factors, made.since, before.session), "terms": replaced_terms(before.dividends, dividends, changed)},
                     "the previous close is not the exchange's": [x for x in checks["differences"] if " previous_close: " in x]}, "checks": checks}, "readings": {"adjust_factors": pages, "dividends": table}}
 
 
@@ -1147,7 +1151,8 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             errata_files(folder)
             made = tonight(before, history(raw, previous), bars, evidence, vendor, day, raw.sessions, errata(raw.data, raw.end, day), asked_at,
                            lambda first, names: pd.concat([x for p in raw.rest("panel") if len(x := pd.read_parquet(p, filters=[("symbol", "in", names), ("trade_date", ">=", first)]))]), errata_days(raw.data))
-            folder.add("panel", together(made["panel"], made["again"]), captured, folder.without_rows("panel", files["panel"], made["again"][later.KEYS]), **made["said"])
+            panel = together(made["panel"], made["again"])
+            folder.add("panel", panel, captured, folder.without_rows("panel", files["panel"], made["again"][later.KEYS]), **made["said"], **{OTHER_TERMS: later.other_terms(panel, made["now"].dividends)})
             bar_columns = pq.read_schema(raw.path("bars")).names
             folder.add("bars", made["bars"][bar_columns], captured, files["bars"], sources=sources, suspect=doubtful, without_an_amount=int(made["bars"]["amount"].isna().sum()))
             for name, rows_of_it, stale in (("adjust_factors", made["steps"], made["stale steps"]), ("dividends", made["dividends"], made["stale dividends"])):
@@ -1177,7 +1182,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
         manifest = finish(folder, args.out, day, "day", on=str(args.on), asked=vendor.asked, **{
             "number of shares still unknown": sorted(folder.said["shares"]["still different"]), "no number of shares in the capture": folder.said["shares"]["no number in the capture"], "suspect": doubtful, **open_now,
             "too late for a list of its own": f"asked at {in_china(asked_at)}: the folder only carries the evenings after it" if asked_at >= limit else None})
-    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: manifest[k] for k in ("the evening's program refuses", "behind", "not read completely", "too late for a list of its own", "number of shares still unknown", "no number of shares in the capture", "size disputed", "steps without terms", "asked again on the next evening", "suspect", "asked", "seconds", "peak memory in MB")}, indent=1, ensure_ascii=False))
     return exit_code(manifest)
 
 

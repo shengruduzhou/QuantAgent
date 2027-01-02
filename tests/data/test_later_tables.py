@@ -657,11 +657,11 @@ def test_a_step_is_another_size_when_rounding_to_a_fen_cannot_make_it():
 def test_a_step_that_is_ours_or_a_settled_one_is_not_disputed():
     for source in ("exchange previous close", "factor_errata.csv", "company notices"):
         rows = factors(("b", D("2020-01-01"), 1.0), ("b", EX, 1.3)).assign(source=["x", source])
-        assert later.open_steps("b", rows, {EX: {"close_before": 20.0, "reference_price": 19.5, "first_seen": EX}}, later.terms_of(paid()), (), TO, NIGHTS) == []
+        assert later.open_steps("b", rows, {EX: {"close_before": 20.0, "reference_price": 19.5, "first_seen": EX}}, later.terms_of(paid()), ()) == []
     rows = rows.assign(source="x")
     look = {EX: {"close_before": 20.0, "reference_price": 19.5, "first_seen": EX}}
-    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid()), (), TO, NIGHTS)] == [later.SIZE, later.NO_TERMS] and later.open_steps("b", rows, look, later.terms_of(paid()), (EX,), TO, NIGHTS) == []
-    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid(("b", EX, 0.0, 0.3))), (), TO, NIGHTS)] == [later.SIZE]
+    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid()), ())] == [later.SIZE, later.NO_TERMS] and later.open_steps("b", rows, look, later.terms_of(paid()), (EX,)) == []
+    assert [x["why"] for x in later.open_steps("b", rows, look, later.terms_of(paid(("b", EX, 0.0, 0.3))), ())] == [later.SIZE]
 
 
 def test_only_the_disputed_size_may_change():

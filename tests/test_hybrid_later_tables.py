@@ -530,12 +530,74 @@ def test_a_step_without_its_row_in_the_dividend_table_is_asked_for_and_the_row_c
         pd.testing.assert_frame_equal(*(held(out, name).sort_values(list(TABLES[name].keys)).reset_index(drop=True) for out in (on, second)))
 
 
-def test_terms_that_do_not_come_are_asked_for_as_long_as_a_step(world):
-    """Beijing: the vendor has the day and never the terms. Five sessions later that is its answer."""
+def test_terms_that_do_not_come_are_asked_for_as_long_as_a_step_and_then_named(world, monkeypatch, capsys):
+    """Beijing: the vendor has the day and never the terms. Nobody asks after five sessions; the list, the manifest and what is printed go on to name it, until terms come or the errata settle it."""
     vendor_says(world, paid=0.0)
     _, first, _ = evening(world, FIRST, start(world))
     quiet = {s: (c if c else p, c, False) for s, (p, c, _) in EVENINGS[FIRST].items()}
-    assert [NO_TERMS in asked_for(out) for out in sessions_after(world, quiet, 6, first)] == [True] * 4 + [False] * 2
+    evenings = [first, *sessions_after(world, quiet, 6, first)]
+    said = [json.loads((out / "manifest.json").read_text()) for out in evenings]
+    assert [NO_TERMS in one["asked again on the next evening"] for one in said] == [True] * 5 + [False] * 2 and [one["tables"]["panel"]["ex-days"]["asked because"][NO_TERMS] for one in said] == [0, 1, 1, 1, 1, 1, 0]
+    assert all(asked_for(out)[NO_TERMS] == [CHAIN] and one["steps without terms"] == [f"{CHAIN} 2025-06-05"] for out, one in zip(evenings, said))
+    assert json.loads((text := capsys.readouterr().out)[text.rindex("\n{"):])["steps without terms"] == [f"{CHAIN} 2025-06-05"]
+    last, moved = SESSIONS[SESSIONS > FIRST][6], quiet | {CHAIN: (quiet[CHAIN][0] - 0.5, quiet[CHAIN][0] - 0.5, False)}
+    put_errata(world.data, (CHAIN, "2025-06-05", "x", 10 / 9.5, 0.5))
+    _, settled, one = evening(world, last, evenings[-1], name="settled", states=moved)
+    assert f"{CHAIN} 2025-06-05" not in one["steps without terms"]
+    put_errata(world.data)
+    vendor_says(world)
+    _, come, one = evening(world, last, evenings[-1], name="come", states=moved)
+    assert f"{CHAIN} 2025-06-05" not in one["steps without terms"] and held(come, "dividends").query("symbol == @CHAIN")["cash_dividend_per_share"].tolist() == [0.5]
+
+
+def paid_in(world, *parts) -> None:
+    """What the vendor's page says CHAIN pays on FIRST: (cash, new shares) for each row."""
+    rest = VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["symbol"].ne(CHAIN)]
+    put(world.later / "vendor/corporate_actions.parquet", pd.concat([rest, *(dividend_rows((CHAIN, "2025-06-05", cash)).assign(stock_dividend_ratio=new) for cash, new in parts)], ignore_index=True))
+
+
+@pytest.mark.parametrize("before, after", [([(0.5, 0.0)], [(0.5, 0.0), (0.0, 0.1)]), ([(0.3, 0.0)], [(0.3, 0.0), (0.2, 0.0)]), ([(0.5, 0.0), (0.0, 0.1)], [(0.5, 0.0)]), ([(0.5, 0.0), (0.0, 0.1)], [(0.0, 0.1), (0.5, 0.0)]), ([(0.5, 0.0)], [(0.25, 0.0), (0.25, 0.0)]), ([(0.5, 0.0)], [])],
+                         ids=["a row more", "the same kind twice", "a row less", "another order", "one row in two halves", "no row any more"])
+def test_the_terms_of_an_open_ex_day_count_as_a_whole(world, before, after):
+    """All rows that the vendor has for the day, or none: on every evening while the size of the step stays open, and a day whose rows are gone is named."""
+    vendor_says(world, 1.5)
+    paid_in(world, *before)
+    _, on, _ = evening(world, FIRST, start(world))
+    paid_in(world, *after)
+    quiet = {s: (c if c else p, c, False) for s, (p, c, _) in EVENINGS[FIRST].items()}
+    told = []
+    for out in sessions_after(world, quiet, 3, on):
+        said = json.loads((out / "manifest.json").read_text())["tables"]
+        assert sorted(map(tuple, held(out, "dividends").query("symbol == @CHAIN")[["cash_dividend_per_share", "stock_dividend_ratio"]].to_numpy().tolist())) == sorted(after)
+        told.append((said["panel"]["ex-days"]["replaced"]["terms"], said["dividends"].get("the source no longer has")))
+    same = sorted(before) == sorted(after)
+    changed = {} if same else {f"{CHAIN} 2025-06-05": {"was": [[c, n, 0.0] for c, n in before], "now": [[c, n, 0.0] for c, n in after]}}
+    assert told == [(changed, None if after else [f"{CHAIN} 2025-06-05"]), ({}, None), ({}, None)]
+    row = held(out, "panel").query("symbol == @CHAIN and trade_date == @FIRST").iloc[0]
+    assert len(held(out, "panel").query("symbol == @CHAIN and trade_date == @FIRST")) == 1 and row["ca_basis"] == "factor_value_equivalent"
+
+
+def test_rows_that_are_gone_from_a_page_that_was_not_read_stay(world):
+    vendor_says(world, 1.5)
+    _, first, _ = evening(world, FIRST, start(world))
+    vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
+    vendor.lacks = {"dividends": [[(CHAIN, "2025-06-05")], []]}                                                        # the second reading has it again
+    place = capture(world.out / "c", SECOND, EVENINGS[SECOND])
+    for name, lacks in (("again", [[(CHAIN, "2025-06-05")], []]), ("unread", [[(CHAIN, None)]])):
+        vendor.lacks = {"dividends": lacks}
+        program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / name, capture=place, shares=world.later / "whole.parquet"), vendor)
+        assert held(world.out / name, "dividends").query("symbol == @CHAIN")["cash_dividend_per_share"].tolist() == [0.5]
+
+
+def test_terms_that_do_not_give_the_step_are_named(world):
+    """The step is right and the cash is not: the panel credits the step, the table keeps what the vendor says, and the manifest names the day."""
+    vendor_says(world, paid=0.1)
+    _, out, said = evening(world, FIRST, start(world))
+    assert said["tables"]["panel"]["the vendor's terms do not give its step"] == [f"{CHAIN} 2025-06-05"] and said["size disputed"] == said["steps without terms"] == []
+    assert rows(out, "panel").loc[CHAIN, ["ca_cash_per_share", "ca_basis"]].tolist() == [pytest.approx(0.5), "factor_value_equivalent"] and held(out, "dividends").query("symbol == @CHAIN")["cash_dividend_per_share"].tolist() == [0.1]
+    for n, paid in enumerate((0.5, 0.0, None)):                                                                                     # the right ones, and none
+        vendor_says(world, paid=paid)
+        assert evening(world, FIRST, world.out / "base", name=f"other {n}")[2]["tables"]["panel"]["the vendor's terms do not give its step"] == []
 
 
 def test_a_step_of_another_size_is_only_named_after_five_sessions(world):
@@ -1264,7 +1326,7 @@ def test_a_base_hands_on_what_the_exchanges_published_otherwise(world, monkeypat
 
 
 def test_a_base_leaves_open_what_an_evening_would(world):
-    """A step of another size than the exchange's, whenever it was; a step of the last five sessions without terms; no step on a day on which the exchange moved the price. Not what the errata settled, not a stock that has left."""
+    """A step of another size than the exchange's or without terms, whenever it was; no step on a day on which the exchange moved the price. Not what the errata settled, not a stock that has left."""
     folder, _ = folder_of(world)
     days = SESSIONS[(SESSIONS > END) & (SESSIONS <= "2025-06-20")]
     to, old, fifth = days[-1], days[0], days[-5]
@@ -1274,7 +1336,7 @@ def test_a_base_leaves_open_what_an_evening_would(world):
     none = pd.DataFrame(columns=["symbol", "ex_date"]).astype({"ex_date": "datetime64[ns]"})
     ex, left = program.left_by_the_panel(folder.raw, moved, rows_of_it, chain, VENDOR_DIVIDENDS, none, to)
     assert ex[["symbol", "ex_date", "treated"]].values.tolist() == [[OPEN, days[-6], "no change after the fifth session"], [OPEN, days[-5], "unresolved"]]
-    assert left[["symbol", "ex_date", "why"]].values.tolist() == [[QUIET, fifth, NO_TERMS], [CHAIN, old, SIZE]] and left.iloc[1][["close_before", "reference_price", "vendor"]].tolist() == [10.0, 9.5, 1.2]                          # the price before it is of the registered file
+    assert left[["symbol", "ex_date", "why"]].values.tolist() == [[QUIET, days[-6], NO_TERMS], [QUIET, fifth, NO_TERMS], [CHAIN, old, SIZE]] and left.iloc[2][["close_before", "reference_price", "vendor"]].tolist() == [10.0, 9.5, 1.2]                          # the price before it is of the registered file
     settled = program.left_by_the_panel(folder.raw, moved, rows_of_it, chain, VENDOR_DIVIDENDS, pd.DataFrame({"symbol": [CHAIN], "ex_date": [old]}), to)[1]
     assert SIZE not in set(settled["why"]) and program.left_by_the_panel(folder.raw, pd.DataFrame(), rows_of_it, chain[chain["effective_date"] < END], VENDOR_DIVIDENDS, none, to)[1].empty
 
