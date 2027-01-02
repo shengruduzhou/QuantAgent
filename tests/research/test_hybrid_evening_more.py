@@ -334,7 +334,8 @@ def _nothing_new(tmp_path, names, how: str):
 def test_a_table_with_nothing_new_is_read_like_any_other(complete, tmp_path, names, how):
     """Every bar here has an amount, so no turnover is measured elsewhere: a whole evening came to grief on that alone."""
     assert {"measured_turnover", "shares", "industry", "master", "adjust_factors", "dividends", "reports", "readings", "rests", "holders", "holder_counts"} <= {*MAY_BE_EMPTY}
-    raw = _asked(complete, _nothing_new(tmp_path, names, how))
+    empty, rest = _nothing_new(tmp_path, names, how), _with(tmp_path, "panel", lambda f: f[f["symbol"] != "688999.SH"], complete)      # without a later master nobody has been listed since
+    raw = _asked(complete, lambda more: (empty(more), "master" in names and rest(more)))
     for name in names:
         assert raw.later(name, LAST) == []
         if name in (*hybrid_sources.FLOWS, "intraday", "shares", "dividends"):                      # what the program reads by ``known``

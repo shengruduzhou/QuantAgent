@@ -1401,6 +1401,7 @@ def test_a_whole_run_when_every_table_that_may_has_nothing_new(after):
     s, more = after, json.loads(json.dumps(after.more))
     for name in later.MAY_BE_EMPTY:
         more[name]["files"] = []
+    _panel(s, more, lambda f: f[f["symbol"] != "688999.SH"])                                                       # nobody was listed either
     s.prepare(s.day, more)
     s.inputs()
     said = program.read_json(s.evening / "manifest.json")
@@ -1568,7 +1569,7 @@ def test_a_builder_that_refuses_gives_its_code_on(after, monkeypatch, code, ends
     assert ended.value.code == ends and _tries(s) == [("inputs", "REFUSED")]
 
 
-@pytest.mark.parametrize(("what", "code", "last"), [("print('x'); print('a\\nb', file=sys.stderr); raise ValueError('the panel enters another')", 1, "ValueError: the panel enters another"), ("sys.exit('REFUSED: one')", 1, "REFUSED: one"),
+@pytest.mark.parametrize(("what", "code", "last"), [("print('x'); print('a\\nb', file=sys.stderr); raise ValueError('the panel enters another')", 1, "ValueError: the panel enters another"), ("sys.exit('REFUSED: one')", 1, "REFUSED: one"), ("print('why', file=sys.stderr); print(file=sys.stderr)", 0, "why"),
                                                    ("sys.exit(4)", 4, ""), ("sys.stderr.write('no end'); sys.stderr.flush(); os.kill(os.getpid(), 9)", -9, "no end")])
 def test_the_last_line_of_a_builder_is_known_and_all_of_it_goes_on(capsys, what, code, last):
     assert program.told_by([sys.executable, "-c", f"import os, sys; {what}"]) == (code, last)
