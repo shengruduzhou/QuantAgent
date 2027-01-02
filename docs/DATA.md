@@ -600,7 +600,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - `title_mark` 是巨潮后来加在标题上的字，不得作为特征；标“更新后”的原文可能是换过的版本，换在哪天不知道。`outliers_to_check` 含日后的数，只供核对。
 - 2018-10 以后的正确率尚未检验：由 `notice-sample` 从全窗的表 v1 抽 300 份（只抽一次）交独立读者；读者只拿 `v1_for_readers/`。
 
-**下载纪律**：2026-12-30 起巨潮以 HTTP 555 拒绝本机，此前几天的批量下载很可能是原因。此后所有程序只经过一道门 `quantagent.data.ashare.cninfo_door`（新程序用 `cninfo_door.ask(requests.get, url, allow_redirects=False, …)`，有测试检查；转向只报告，不跟随）：
+**下载纪律**：2026-12-30 至 2027-01-02 巨潮以 HTTP 555 拒绝本机，此前几天的批量下载很可能是原因。此后所有程序只经过一道门 `quantagent.data.ashare.cninfo_door`（新程序用 `cninfo_door.ask(requests.get, url, allow_redirects=False, …)`，有测试检查；转向只报告，不跟随）：
 - **速度**：全机各进程合计每秒至多 1 个请求；晨链在问时，其他程序等它停下 30 秒。
 - **每天的次数**：晨链 1,000 次（平常 260–280 次，重来五次约 400 次），其余程序合计 2,500 次（月末名单在平常月份最多要 2,363 次；不够的有四处：4、8、10 月的名单约 8,800、5,400、3,900 次，S4 品质数据的 `renew` 须在一天内问完，至多约 5,700 次）。到数即停，次日再来。确需更多：`python -m quantagent.data.ashare.cninfo_door allow --requests N --reason "…"`，只管当天，理由留在状态文件里。`status` 看当天的数。
 - **拒绝**（403、429、555）：第一个就停，当天谁都不再问；次日由晨链的第一个请求探明。同时写 `u0/fundamentals/_raw/HOST_REFUSED.json`：人工看过并删除（`cninfo_door open`）之前，晨链以外的程序一直不问。状态在 `u0/cninfo_door.json`，各工作树共用。
@@ -665,7 +665,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - **TickFlow 授权边界**：可用 `klines.get`（日线，单票）、`instruments.get`、`exchanges.list`、`exchanges.get_instruments`、`universes.list`、`quotes.get_by_symbols`；
   UNAUTHORIZED：`klines.batch`、`klines.intraday`、`intraday_batch`、`klines.ex_factors`、`depth.get`、`financials.*`。限速 **10 请求/分钟**。
 - **Level-2**（逐笔委托 / 逐笔成交 / 十档）没有合法可用通路，不做任何“已支持”的声明。
-- **`www.cninfo.com.cn`** 自 2026-12-30 起拒绝本机（HTTP 555）：见上面的“下载纪律”。
+- **`www.cninfo.com.cn`** 在 2026-12-30 至 2027-01-02 之间拒绝过本机（HTTP 555）：见上面的“下载纪律”。
 - **`www.szse.cn`** 在约 100 次请求（2 次/秒）后拒绝本机：现限 2.5 秒/次，遇拒绝即停、次日续读。腾讯用 HTTP **501** 表示限流，不是 429。
 
 ### 单位与复权口径

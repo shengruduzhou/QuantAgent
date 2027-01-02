@@ -1,4 +1,4 @@
-"""cninfo has refused this machine since 2026-12-30, after two days in which several programs, each pacing itself
+"""cninfo refused this machine from 2026-12-30 to 2027-01-02, after two days in which several programs, each pacing itself
 alone, sent it 158,000 requests. Every request now passes one door. Nothing here touches the network."""
 from __future__ import annotations
 

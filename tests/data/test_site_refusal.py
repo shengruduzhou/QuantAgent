@@ -1,4 +1,4 @@
-"""cninfo has answered HTTP 555 to this machine since 2026-12-30. The 06:00 chain asked it twenty times a morning;
+"""cninfo answered HTTP 555 to this machine from 2026-12-30 to 2027-01-02. The 06:00 chain asked it twenty times a morning;
 a refusal is now asked about once, by every program of that chain, and the log says how each refresh ended."""
 from __future__ import annotations
 
