@@ -567,13 +567,14 @@ class Evening:
 
     def end_what_was_left(self, path: Path) -> None:
         """Ends what a program has started and what still lives because its keeper was killed. Only what is really ours: in the session that was written down, its first process begun at that moment and no other one
-        earlier, of this user, and with one of our folders in its command line. Anything else there is named, and left alone."""
+        earlier, of this user, and with one of our folders in its command line. Anything else there is named, and left alone. The computer does not give a number again while anybody lives in the session that it stands for:
+        when the process of that number began at another moment, the session is somebody else's and ours is gone."""
         if not path.is_file():
             return
         one, began = read(path), time.monotonic()
         while one["boot"] == BOOT.read_text().strip():
             alive = [x for pid in os.listdir("/proc") if pid.isdigit() and (x := process(int(pid))) is not None and x.session == one["session"]]
-            if not alive:
+            if not alive or any(x.pid == one["session"] and x.started != one["started"] for x in alive):
                 break
             waited = time.monotonic() - began
             if strange := [x for x in alive if not self.is_ours(x, one)] or (alive if waited > GRACE + 15 else []):
@@ -591,8 +592,7 @@ class Evening:
 
     @staticmethod
     def is_ours(x: Process, one: Mapping) -> bool:
-        began = x.started == one["started"] if x.pid == one["session"] else x.started >= one["started"]
-        return began and x.mine and any(folder in x.words for folder in one["folders"])
+        return x.started >= one["started"] and x.mine and any(folder in x.words for folder in one["folders"])
 
     def times(self) -> dict[str, dict[str, float]]:
         """For each step the longest time, in seconds, that it has taken on each evening."""

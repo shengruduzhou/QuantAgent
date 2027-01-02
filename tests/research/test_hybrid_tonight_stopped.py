@@ -187,7 +187,7 @@ def test_a_keeper_that_is_killed_alone(world):
 
 @pytest.mark.parametrize("what", ["started", "folder", "boot", "ours"])
 def test_when_a_process_is_ours(world, what):
-    """A process of this test stands for one whose number was written down."""
+    """A process of this test stands for one whose number was written down. One that began at another moment, or before the computer was started again, has the number by chance: it is nobody's business, and nothing waits for it."""
     other = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(600)", str(world.data)], start_new_session=True)
     try:
         now = tonight.process(other.pid)
@@ -198,8 +198,9 @@ def test_when_a_process_is_ours(world, what):
         if what == "ours":
             assert code == 0 and other.wait(5) == -signal.SIGTERM
         else:
-            assert code == (0 if what == "boot" else 4) and other.poll() is None and world.steps == (QUIET if what == "boot" else ["capture"])                       # that one cannot be made up
-            assert what == "boot" or str(other.pid) in english(world.status)
+            by_chance = what != "folder"
+            assert code == (0 if by_chance else 4) and other.poll() is None and world.steps == (QUIET if by_chance else ["capture"])                       # that one cannot be made up
+            assert (str(other.pid) in english(world.status)) is not by_chance and (list((world.work / "running").iterdir()) == []) is by_chance
     finally:
         other.kill()
         other.wait()
