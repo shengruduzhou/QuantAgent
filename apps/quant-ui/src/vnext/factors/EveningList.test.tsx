@@ -821,7 +821,7 @@ test("more than two missed conditions, or one nobody could judge, stay a list", 
 
 test("the auditor's estimate stands in the line of the limits, and only where the register has one", async () => {
   open({ later: { low: 5, high: 7 } });
-  expect(await screen.findByText("登记写明的限制（2 条）；审计估计以后每年多 5 至 7 个百分点", { selector: "summary" })).toBeTruthy();
+  expect(await screen.findByText("登记写明的限制（2 条）；审计估计（不是检验）：以后更可能每年多 5 至 7 个百分点", { selector: "summary" })).toBeTruthy();
   cleanup();
   open();
   expect(await screen.findByText("登记写明的限制（2 条）", { selector: "summary" })).toBeTruthy();

@@ -377,7 +377,7 @@ test("beside the excess, the start page says what the auditor expects from here 
     show(<KpiRow operations={operations} show={vi.fn()} />, { "/register": { ...REGISTER, questions: [{ ...measured, later }] } });
     const tile = await screen.findByRole("link", { name: /^比等权多/ });
     await waitFor(() => expect(tile).toHaveTextContent("95% 区间 +6.45 至 +19.47。"));
-    expect(tile.textContent?.endsWith("审计估计以后每年 5 至 7。")).toBe(later !== undefined);
+    expect(tile.textContent?.endsWith("审计估计（不是检验）：以后更可能每年比对照多 5 至 7 个百分点。")).toBe(later !== undefined);
     cleanup();
   }
 });

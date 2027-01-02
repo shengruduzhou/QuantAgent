@@ -79,7 +79,7 @@ function Verdict(): JSX.Element {
         <div className="evening-more">
           {result?.state === "published" && limits?.length ? (
             <details>
-              <summary>{later ? t("登记写明的限制（{0} 条）；审计估计以后每年多 {1} 至 {2} 个百分点", limits.length, later.low, later.high) : t("登记写明的限制（{0} 条）", limits.length)}</summary>
+              <summary>{later ? t("登记写明的限制（{0} 条）；审计估计（不是检验）：以后更可能每年多 {1} 至 {2} 个百分点", limits.length, later.low, later.high) : t("登记写明的限制（{0} 条）", limits.length)}</summary>
               <Limits limits={limits} />
             </details>
           ) : null}
