@@ -411,7 +411,7 @@ def ex_rows(*rows) -> pd.DataFrame:
 
 def again_rows(*rows) -> pd.DataFrame:
     """(stock, ex-day, why[, last close, previous close of the exchange]) of the evening before."""
-    table = pd.DataFrame([{"symbol": r[0], "ex_date": D(r[1]), "why": r[2], "close_before": r[3] if len(r) > 3 else np.nan, "reference_price": r[4] if len(r) > 3 else np.nan, "first_seen": D(r[1])} for r in rows])
+    table = pd.DataFrame([{"symbol": r[0], "ex_date": D(r[1]), "why": r[2], "close_before": r[3] if len(r) > 3 else np.nan, "reference_price": r[4] if len(r) > 3 else np.nan, "exchange": r[3] / r[4] if len(r) > 3 else np.nan, "vendor": np.nan, "first_seen": D(r[1])} for r in rows])
     return table.reindex(columns=later.AGAIN_COLUMNS).astype(later.nothing_open().dtypes.to_dict())
 
 
@@ -420,7 +420,7 @@ def test_a_step_is_put_on_the_level_of_the_panel():
     made = tonight(before_tonight(), page)
     assert made.factors["effective_date"].tolist() == [TO] and made.factors["hfq_factor"].tolist() == pytest.approx([3.0 * 20 / 19.5])
     assert made.known.eq(TO).all() and not len(made.ex_days) and not made.since and made.said["steps against the exchange's price"]["largest relative difference"] == pytest.approx(0, abs=1e-12)
-    far = tonight(before_tonight(), factors(("b", D("2020-01-01"), 3.0), ("b", TO, 3.3)))
+    far = tonight(before_tonight(), factors(("b", D("2020-01-01"), 3.0), ("b", TO, 3.1)))
     assert far.said["steps against the exchange's price"]["over one in a thousand"] == 1 and not len(far.ex_days)                # the vendor's step is used when there is one
 
 
@@ -708,7 +708,7 @@ def test_only_the_disputed_size_may_change():
     made = tonight(before_tonight(STORED, again=again), page_of(("2024-06-03", 1.2), (EX, 20 / 19.0)), **CALM)
     assert made.factors.empty and "2024-06-03 has another size" in made.ex_days["reason"].iloc[0] and "2025-06-03" not in made.ex_days["reason"].iloc[0] and made.open["why"].tolist() == [later.SIZE, later.NO_TERMS]
     wrong_again = tonight(before_tonight(STORED, again=again), page_of(("2024-06-03", 1.1), (EX, 1.4)), **CALM)
-    assert wrong_again.factors["hfq_factor"].tolist() == pytest.approx([3.3 * 1.4]) and wrong_again.open[["why", "vendor", "first_seen"]].values.tolist() == [[later.SIZE, pytest.approx(1.4), EX], [later.NO_TERMS, pytest.approx(1.4), EX]]
+    assert wrong_again.factors.empty and "2025-06-03 has another size" in wrong_again.ex_days["reason"].iloc[0] and wrong_again.open[["why", "vendor", "first_seen"]].values.tolist() == [[later.SIZE, pytest.approx(1.1), EX], [later.NO_TERMS, pytest.approx(1.1), EX]]
 
 
 # -- shares ---------------------------------------------------------------------------------------------------

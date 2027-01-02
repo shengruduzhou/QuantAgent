@@ -211,7 +211,7 @@ def add_again(folder: Folder, rows: pd.DataFrame, day: pd.Timestamp) -> dict:
     """The one list of what is open after the evening of ``day`` (``later.asked_again``), and how a manifest names it: what is asked on the next evening, every step of another size and every step
     without terms. For the program that scores, more.json has the numbers of shares that still differ, [table, capture]: a stock that one of the two does not know stands in the manifest alone."""
     rows.to_parquet(folder.at / AGAIN, index=False)
-    disputed, without = rows[rows["why"].eq(later.SIZE)], rows[rows["why"].eq(later.NO_TERMS)]
+    disputed, without = rows[rows["why"].eq(later.SIZE) & ~later.too_far(rows["vendor"], rows["exchange"])], rows[rows["why"].eq(later.NO_TERMS)]
     sizes = [{"symbol": s, "ex_date": str(d.date()), "vendor": round(float(a), 6), "exchange": round(float(b), 6)} for s, d, a, b in zip(disputed["symbol"], disputed["ex_date"], disputed["vendor"], disputed["exchange"])]
     both = [{"symbol": s, "total": [total_here, total], "listed": [listed_here, listed]} for s, (total, listed, total_here, listed_here) in sorted(folder.said.get("shares", {}).get("still different", {}).items()) if None not in (total, listed, total_here, listed_here)]
     for (table, field_), rows_of_it in ((SIZE_DISPUTED, sizes), (STILL_DIFFERENT, both)):
@@ -427,7 +427,9 @@ def left_by_the_panel(raw: Raw, differences: pd.DataFrame, rows: pd.DataFrame, c
                 waited = int((sessions > d).sum())
                 ex_days.append({"symbol": s, "ex_date": d, **days[d], "step_exchange": days[d]["close_before"] / days[d]["reference_price"], "retrieved_at": str(to.date()),
                                 "treated": later.NO_CHANGE if waited >= later.SESSIONS_TO_ANSWER else later.UNRESOLVED, "reason": "the exchange published another previous close than the panel has, and the vendor's page shows no step"})
-        left += later.open_steps(s, own, days, terms, in_errata.get(s, ()))
+        left += (found := later.open_steps(s, own, days, terms, in_errata.get(s, ())))
+        ex_days += [{c: one[c] for c in ("symbol", "ex_date", "close_before", "reference_price", "first_seen")} | {"step_exchange": one["exchange"], "retrieved_at": str(to.date()), "treated": later.UNRESOLVED, "reason": "the vendor's step is not the exchange's, 5 % or more away"}
+                    for one in found if one["why"] == later.SIZE and later.too_far(one["vendor"], one["exchange"])]
     empty = later.no_ex_days(), later.nothing_open()
     return tuple(pd.DataFrame(x, columns=list(e)).astype(e.dtypes.to_dict()) if x else e for x, e in zip((ex_days, left), empty))
 
