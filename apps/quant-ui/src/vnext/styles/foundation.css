@@ -576,6 +576,9 @@
   .vnext-shell .evening-view :is(button, select, input, summary, a.ops-link), .vnext-shell .data-table .evening-open { min-height: 44px; }
   .vnext-shell .evening-view .atlas-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--vnx-space-2); }
   .vnext-shell .evening-view :is(summary, a.ops-link) { display: inline-flex; align-items: center; }
+  /* set as a box, a summary loses the browser's triangle: it gets the one of .source-work, so that it is still seen to open */
+  .vnext-shell .evening-view summary::before { content: "▸"; flex: 0 0 1.2em; color: var(--vnx-muted); }
+  .vnext-shell .evening-view details[open] > summary::before { content: "▾"; }
   .vnext-shell .evening-view .evening-card a { min-height: 44px; min-width: 44px; }
   .vnext-shell .evening-view .evening-only-new { min-height: 44px; }
   .vnext-shell .evening-view .evening-only-new input { width: 22px; height: 22px; }
