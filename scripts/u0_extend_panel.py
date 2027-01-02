@@ -750,14 +750,16 @@ def stocks_since(start: pd.Timestamp, through: pd.Timestamp, instruments: pd.Dat
     return stocks[~(stocks["delisting_date"] < start)].reset_index(drop=True)
 
 
-def rows_since(path: Path, stocks: pd.DataFrame, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
-    """Bars from ``LIMIT_LOOKBACK_DAYS`` before ``start`` on; for a stock halted since longer, from its last trade on."""
+def rows_since(path, stocks: pd.DataFrame, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
+    """Bars from ``LIMIT_LOOKBACK_DAYS`` before ``start`` on; for a stock halted since longer, from its last trade on.
+
+    ``path``: the file of the bars, or a lazy frame of several files with one row per stock and session."""
     import polars as pl
 
     from build_u0_full_universe_gold import LIMIT_LOOKBACK_DAYS
     from quantagent.data.ashare.gold_bridge import sessions_since_listing
 
-    bars = pl.scan_parquet(path).filter(pl.col("symbol").is_in(stocks["symbol"].tolist()), pl.col("trade_date") <= through.to_pydatetime())
+    bars = (path if isinstance(path, pl.LazyFrame) else pl.scan_parquet(path)).filter(pl.col("symbol").is_in(stocks["symbol"].tolist()), pl.col("trade_date") <= through.to_pydatetime())
     days = bars.select("symbol", "trade_date").collect(engine="streaming").to_pandas()
     # Counted on the whole history: the first sessions of a listing have no price limit.
     days["sessions_since_listing"] = sessions_since_listing(days, stocks)

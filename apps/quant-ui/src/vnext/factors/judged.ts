@@ -1,5 +1,5 @@
 import type { ModelResult } from "../../api/types";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 
 type Published = Extract<ModelResult, { state: "published" }>;
 
@@ -7,13 +7,26 @@ type Published = Extract<ModelResult, { state: "published" }>;
 export const reached = (conditions: Array<{ passed: boolean | null }>): boolean | null =>
   (!conditions.length ? null : conditions.some(({ passed }) => passed === false) ? false : conditions.every(({ passed }) => passed === true) ? true : null);
 
-/** The one count of the conditions, the same wherever a verdict is shown. */
-export function countLine(conditions: Array<{ passed: boolean | null }>): string {
+type Conditions = Array<{ id: string; passed: boolean | null }>;
+
+/** The goal in one sentence, the same words wherever it is said. */
+export function goalLine(conditions: Conditions): string {
+  const met = reached(conditions);
+  return met === null ? t("目标达没达到，记录里判不出来。") : met ? t("目标达到。") : t("目标没有达到：{0} 项条件里有 {1} 项没有达到。", conditions.length, conditions.filter(({ passed }) => passed === false).length);
+}
+
+/** The two conditions on the return itself; the others are the ones on robustness and risk, which the register counts on their own. */
+const ON_THE_RETURN = new Set(["lower_end_95_above_0", "growth_10_above"]);
+
+/** The one count of the conditions, the same wherever a verdict is shown; and of them the ones on robustness and risk, where both kinds are there. */
+export function countLine(conditions: Conditions): string {
   const met = conditions.filter(({ passed }) => passed === true).length;
   const missed = conditions.filter(({ passed }) => passed === false).length;
   const open = conditions.length - met - missed;
-  return open ? t("达到目标要满足 {0} 项条件：达到 {1} 项，没有达到 {2} 项，判不出 {3} 项。", conditions.length, met, missed, open)
+  const rules = conditions.filter(({ id }) => !ON_THE_RETURN.has(id));
+  const count = open ? t("达到目标要满足 {0} 项条件：达到 {1} 项，没有达到 {2} 项，判不出 {3} 项。", conditions.length, met, missed, open)
     : t("达到目标要满足 {0} 项条件：达到 {1} 项，没有达到 {2} 项。", conditions.length, met, missed);
+  return rules.length && rules.length < conditions.length ? `${count}${gap}${t("其中 {0} 项是稳健性与风险条件：达到 {1} 项。", rules.length, rules.filter(({ passed }) => passed === true).length)}` : count;
 }
 
 /** Section 12 of the registration: where the price-step correction would make the verdict worse, or cannot be read or quoted,

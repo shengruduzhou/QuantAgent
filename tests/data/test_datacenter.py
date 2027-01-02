@@ -59,3 +59,21 @@ def test_no_rows_count_as_an_answer_only_when_expected_and_said_by_the_vendor():
     for vendor, empty_ok in ((_Vendor(no_rows=9201), False), (_Vendor(no_rows=500), True)):
         with pytest.raises(DatacenterError):
             fetch_rows(vendor, "R", ("CODE",), "", ("CODE",), empty_ok=empty_ok)
+
+
+@pytest.mark.parametrize("change", [{"count": None}, {"count": "5"}, {"count": 1e9}, {"count": 10 ** 9}, {"count": -1}, {"count": True}, {"data": "rows"},
+                                    {"data": [1, 2]}, {"data": [{"CODE": "00"}, {"CODE": "01"}]}])
+def test_an_answer_of_another_shape_is_refused_at_once(change):
+    vendor = _Vendor(lambda number, result: {**result, **change})
+    with pytest.raises(DatacenterError):
+        fetch_rows(vendor, "R", ("CODE", "DAY"), "(A=1)", ("CODE", "DAY"))
+    assert vendor.asked == 1
+
+
+@pytest.mark.parametrize("payload", [[1], "text", {"result": [1]}, {"result": "text"}])
+def test_an_answer_that_is_no_object_is_refused(payload):
+    class Odd:
+        def get_json(self, url, params):
+            return type("Outcome", (), {"ok": True, "payload": payload})()
+    with pytest.raises(DatacenterError):
+        fetch_rows(Odd(), "R", ("CODE",), "", ("CODE",), empty_ok=True)
