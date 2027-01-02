@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
@@ -7,9 +7,13 @@ import { afterEach, expect, test, vi } from "vitest";
 /** The pages as an English reader opens them. What a page sends back must be what the server knows, not what the page shows. */
 vi.hoisted(() => localStorage.setItem("quantagent.language", "en"));
 vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
+import { KpiRow } from "../vnext/dashboard/KpiRow";
 import { MarketToday } from "../vnext/dashboard/MarketToday";
+import { EveningListView } from "../vnext/factors/EveningList";
 import { ModelInputsView } from "../vnext/factors/ModelInputs";
+import { evening, RESULT } from "../test/evening";
 import { INPUTS } from "../test/modelInputs";
+import { operationsHealth } from "../test/operationsHealth";
 import { REGISTER } from "../test/register";
 
 afterEach(() => {
@@ -49,4 +53,26 @@ test("the model's inputs are read in English, with the definitions' own words an
   expect(list.textContent).toContain("We do not hold the data: cash.");
   expect(screen.getByRole("status", { name: "Result of the filters" }).textContent).toBe("Showing 7 items: 3 go in (5 columns), 2 merged into another, 2 left out.");
   expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+test("the evening list takes the English of each pair and translates neither", async () => {
+  show(<EveningListView />, { "/factors/evening-list": evening({}, { state: "stopped", day: "2027-01-19", step: { zh: "取分钟线", en: "minute bars" } }), "/factors/model-result": RESULT, "/register": REGISTER });
+  expect(await screen.findByRole("heading", { name: "List of the evening of 2027-01-12" })).toBeInTheDocument();
+  const page = document.body.textContent ?? "";
+  for (const said of ["Minute bars incomplete.", "One notice is missing.", "Late trades are not counted.", "an error stopped the program at: minute bars.", "4 stocks, 2 of them new", "top 1%", "so this is not independent confirmation", "This model has learned only from data up to 4 December 2024."]) expect(page).toContain(said);
+  for (const once of ["This is not advice to buy or sell", "This model has learned only from data"]) expect(page.split(once).length).toBe(2);
+  expect(page).not.toContain("This is no advice to trade");
+  expect(page).not.toContain("分钟线不全");
+});
+
+/** Word for word: without "not a test" or "ahead of the comparison" the numbers would read as a return to be had. */
+test("the auditor's estimate is said in English as an estimate, on the start page and in the line of the limits", async () => {
+  const hybrid = { id: "ALPHA_C37", kind: "edge", title: "混合模型", question: "问", status: "effective", result: "有效。", excess: { point: 12.83, low: 6.45, high: 19.47 }, comparison: "等权组合", registration: "x.md", backtestId: null, limits: ["限制甲", "限制乙"], later: { low: 5, high: 7 } };
+  const register = { ...REGISTER, questions: [hybrid] };
+  show(<KpiRow operations={{ status: "failed", health: operationsHealth(), retry: () => undefined }} show={vi.fn()} />, { "/register": register });
+  const tile = await screen.findByRole("link", { name: /^Gain over equal weight/ });
+  await waitFor(() => expect(tile.textContent).toContain(" The auditor's estimate, not a test: from here on more likely 5 to 7 points a year ahead of the comparison."));
+  cleanup();
+  show(<EveningListView />, { "/factors/evening-list": evening(), "/factors/model-result": RESULT, "/register": register });
+  expect(await screen.findByText("Registered limits (2); the auditor's estimate, not a test: from here on more likely 5 to 7 percentage points a year ahead", { selector: "summary" })).toBeTruthy();
 });

@@ -172,8 +172,9 @@
 /* A Chinese label breaks at its punctuation, not inside a word, and into lines of one length. */
 .vnext-shell .data-table :is(thead th, dt) { word-break: keep-all; overflow-wrap: break-word; text-wrap: balance; }
 /* The name needs room to be read; short of it, the minor columns give way. */
-.vnext-shell .data-table tbody th { color: var(--vnx-text); font-weight: 600; }
-.vnext-shell .data-table tbody th:not(.short) { min-width: min(18em, 45cqi); }
+/* Of its own rows only: a table opened under a row has heads of its own. */
+.vnext-shell .data-table > table > tbody > tr > th { color: var(--vnx-text); font-weight: 600; }
+.vnext-shell .data-table > table > tbody > tr > th:not(.short) { min-width: min(18em, 45cqi); }
 .vnext-shell .data-table :is(th, td).num { text-align: right; }
 .vnext-shell .data-table :is(td.num, .short) { white-space: nowrap; }
 
@@ -513,3 +514,79 @@
 .vnext-shell .model-links { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); margin: var(--vnx-space-2) 0; }
 .vnext-shell .data-table details a.ops-link + a.ops-link { margin-left: var(--vnx-space-3); }
 .vnext-shell .model-sign { display: inline-block; margin-right: var(--vnx-space-3); }
+
+/* What opens under a row of a list: it wraps with the pane and is not a figure of the row. */
+/* On a card the block stands where a name would: it is not one. */
+.vnext-shell .data-table > ul > li > .evening-parts { color: var(--vnx-text); font-weight: 400; }
+.vnext-shell .evening-parts { display: flex; flex-direction: column; gap: var(--vnx-space-2); max-width: 72ch; margin-block: var(--vnx-space-2); padding: var(--vnx-space-3); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); white-space: normal; text-align: left; font-weight: 400; }
+.vnext-shell .evening-parts p, .vnext-shell .evening-parts h3, .vnext-shell .evening-meanings, .vnext-shell .evening-meanings dd { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-parts h3 { color: var(--vnx-text-bright); font-size: var(--vnx-text-body); }
+.vnext-shell .evening-parts > button { align-self: flex-start; }
+.vnext-shell .evening-meanings { display: flex; flex-direction: column; gap: var(--vnx-space-1); font-size: var(--vnx-text-small); }
+.vnext-shell .evening-meanings dt { font-weight: 600; }
+/* The list scrolls with the page, and its head stays at the top of it; only a table wider than its pane keeps a box of its own. An
+ * opened box lies over that head, not under it. */
+.vnext-shell .evening-stocks { overflow: clip; }
+.vnext-shell .evening-age { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-kept { margin: 0; color: var(--vnx-text); font-size: var(--vnx-text-small); font-weight: 400; white-space: normal; }
+.vnext-shell .evening-result h2 { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
+.vnext-shell .evening-first { font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .evening-first h2 { display: inline; margin-right: var(--vnx-space-3); line-height: inherit; }
+.vnext-shell .evening-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-1) var(--vnx-space-4); }
+.vnext-shell .evening-head p { flex: 1 1 40ch; }
+.vnext-shell .evening-under { margin: 0; padding: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .evening-marks { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-seek { padding: 0; border: 0; background: none; color: var(--vnx-primary); font: inherit; text-decoration: underline; cursor: pointer; }
+.vnext-shell .evening-more { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .evening-count { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-4); }
+.vnext-shell .evening-count p { margin: 0; }
+.vnext-shell .evening-result p, .vnext-shell .evening-lead p { margin: 0; line-height: 1.6; }
+.vnext-shell .evening-lead { display: flex; flex-direction: column; gap: var(--vnx-space-1); }
+/* Column heads may take two lines, so that the table fits a pane of 1000 px without a box of its own. */
+.vnext-shell .evening-stocks .data-table > table > thead th { white-space: normal; }
+.vnext-shell .evening-stocks .data-table > table > thead th, .vnext-shell .evening-stocks .data-table > table > tbody > tr > :is(th, td) { padding-inline: var(--vnx-space-2); }
+/* An old list says so for as long as its rows are read: the words stay above the column heads. */
+.vnext-shell .evening-old { position: sticky; top: 0; z-index: 3; margin: 0; padding: var(--vnx-space-1) var(--vnx-space-4); background: var(--vnx-surface-1); border-block: 1px solid var(--vnx-line); color: var(--vnx-text-bright); font-size: var(--vnx-text-small); font-weight: 600; line-height: 20px; }
+.vnext-shell .evening-stocks[data-old] .data-table[data-height="free"] > table > thead th { top: 30px; }
+.vnext-shell .evening-only-new { display: inline-flex; align-items: center; gap: var(--vnx-space-2); }
+.vnext-shell .evening-notes > * + * { margin-top: var(--vnx-space-2); }
+.vnext-shell .evening-notes p, .vnext-shell .evening-notes h3 { margin-block: var(--vnx-space-2) 0; line-height: 1.6; }
+.vnext-shell .evening-places { font-size: var(--vnx-text-small); }
+/* what stands above the list is set close, so that the list is seen */
+.vnext-shell .evening-view { gap: var(--vnx-space-2); }
+.vnext-shell .evening-view .atlas-surface-header { padding-block: var(--vnx-space-1); }
+.vnext-shell .evening-view .atlas-surface-body { gap: var(--vnx-space-1); padding-block: var(--vnx-space-2); }
+.vnext-shell .evening-view :is(.evening-result p, .evening-lead p, .evening-first, .evening-age, .evening-marks) { line-height: 1.5; }
+@container pane (min-width: 1000px) {
+  .vnext-shell .evening-stocks .data-table > table > :is(thead, tbody) > tr > :is(th, td) { padding-block: var(--vnx-space-1); }
+  /* each control beside its name, on one line */
+  .vnext-shell .evening-stocks .atlas-field { flex-direction: row; align-items: center; white-space: nowrap; }
+  .vnext-shell .evening-stocks .atlas-field > :is(input, select) { flex: 1; min-width: 0; }
+}
+.vnext-shell .data-table[data-height="free"], .vnext-shell .data-table[data-height="free"]:has(> ul) { max-height: none; overflow: visible; }
+.vnext-shell .data-table[data-height="free"][data-wide] { overflow-x: auto; }
+.vnext-shell .data-table > table > tbody > tr > td:has(> .evening-parts) { position: relative; z-index: 2; background: var(--vnx-surface-1); }
+.vnext-shell .evening-name { display: inline-flex; align-items: baseline; gap: var(--vnx-space-2); white-space: nowrap; }
+.vnext-shell .data-table .evening-open { min-height: 28px; padding-block: 0; white-space: nowrap; }
+.vnext-shell .evening-card { display: flex; flex-direction: column; gap: var(--vnx-space-1); }
+.vnext-shell .evening-card p { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-2); margin: 0; color: var(--vnx-text); }
+.vnext-shell .evening-card > button { align-self: flex-start; }
+
+/* A finger needs 44 px. */
+@container pane (max-width: 600px) {
+  .vnext-shell .evening-view :is(button, select, input, summary, a.ops-link), .vnext-shell .data-table .evening-open { min-height: 44px; }
+  .vnext-shell .evening-view .atlas-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--vnx-space-2); }
+  .vnext-shell .evening-view :is(summary, a.ops-link) { display: inline-flex; align-items: center; }
+  /* set as a box, a summary loses the browser's triangle: it gets the one of .source-work, so that it is still seen to open */
+  .vnext-shell .evening-view summary::before { content: "▸"; flex: 0 0 1.2em; color: var(--vnx-muted); }
+  .vnext-shell .evening-view details[open] > summary::before { content: "▾"; }
+  .vnext-shell .evening-view .evening-card a { min-height: 44px; min-width: 44px; }
+  .vnext-shell .evening-view .evening-only-new { min-height: 44px; }
+  .vnext-shell .evening-view .evening-only-new input { width: 22px; height: 22px; }
+  /* the opened table keeps its five columns: as cards it was several screens long */
+  .vnext-shell .evening-view .evening-parts { padding: var(--vnx-space-2); }
+  .vnext-shell .evening-view .evening-parts .data-table table { font-size: var(--vnx-text-small); }
+  .vnext-shell .evening-view .evening-parts .data-table :is(th, td) { padding-inline: var(--vnx-space-1); }
+  .vnext-shell .evening-view .evening-parts .data-table > table > tbody > tr > th:not(.short) { min-width: 0; }
+  .vnext-shell .evening-view .data-table > ul > li:has(> .evening-parts) { padding-inline: var(--vnx-space-2); }
+}

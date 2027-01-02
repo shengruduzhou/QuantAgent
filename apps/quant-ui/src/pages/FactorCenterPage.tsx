@@ -9,6 +9,7 @@ import { chinaTime, formatNumber } from "../utils/format";
 import { DiscoveryLauncher } from "../vnext/factors/DiscoveryLauncher";
 import { DiscoveryResult } from "../vnext/factors/DiscoveryResult";
 import { FactorDetail } from "../vnext/factors/FactorDetail";
+import { EveningListView } from "../vnext/factors/EveningList";
 import { ModelInputsView } from "../vnext/factors/ModelInputs";
 import { LastJob } from "../vnext/operations/JobReport";
 import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
@@ -119,19 +120,28 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
   );
 }
 
-const VIEWS = [{ id: "factors", label: t("单因子读数") }, { id: "model", label: t("混合模型") }] as const;
+const VIEWS = [{ id: "factors", label: t("单因子读数") }, { id: "model", label: t("混合模型") }, { id: "list", label: t("晚间名单") }] as const;
 
-/** Two views of one page: each factor on its own, and what goes into the model that joins them. */
+/** Three views of one page: each factor on its own, what goes into the model that joins them, and its list of an evening. */
 export function FactorCenterPage(): JSX.Element {
   const [search, setSearch] = useSearchParams();
-  const view = search.get("view") === "model" ? "model" : "factors";
-  const tabs = <SegmentedTabs label={t("因子视图")} items={[...VIEWS]} active={view} onChange={(next) => setSearch(next === "model" ? { view: next } : {})} />;
+  const view = VIEWS.find(({ id }) => id === search.get("view"))?.id ?? "factors";
+  const tabs = <SegmentedTabs label={t("因子视图")} items={[...VIEWS]} active={view} onChange={(next) => setSearch(next === "factors" ? {} : { view: next })} />;
   if (view === "model") {
     return (
       <div className="page institutional-workbench">
         <WorkbenchHeader title={t("因子实验室")} description={t("混合模型读哪些指标、各自怎么定义、数据表到了哪一步。")} />
         {tabs}
         <ModelInputsView />
+      </div>
+    );
+  }
+  if (view === "list") {
+    return (
+      <div className="page institutional-workbench">
+        <WorkbenchHeader title={t("因子实验室")} />
+        {tabs}
+        <EveningListView />
       </div>
     );
   }

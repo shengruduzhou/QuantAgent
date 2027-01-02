@@ -369,3 +369,15 @@ test("the feedback panel says what was done last: saved, taken back, saved again
   expect(field).toHaveFocus();
   await save("字太小");
 });
+
+test("beside the excess, the start page says what the auditor expects from here on, where the register has it", async () => {
+  const measured = { id: "M", kind: "edge", title: "混合模型", question: "问", status: "effective", result: "有效。", excess: { point: 12.83, low: 6.45, high: 19.47 }, comparison: "等权组合", registration: "x.md", backtestId: null };
+  const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
+  for (const later of [{ low: 5, high: 7 }, undefined]) {
+    show(<KpiRow operations={operations} show={vi.fn()} />, { "/register": { ...REGISTER, questions: [{ ...measured, later }] } });
+    const tile = await screen.findByRole("link", { name: /^比等权多/ });
+    await waitFor(() => expect(tile).toHaveTextContent("95% 区间 +6.45 至 +19.47。"));
+    expect(tile.textContent?.endsWith("审计估计（不是检验）：以后更可能每年比对照多 5 至 7 个百分点。")).toBe(later !== undefined);
+    cleanup();
+  }
+});

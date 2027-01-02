@@ -979,3 +979,58 @@ export interface ModelInputs {
   blindFrom: string | null;
   sources: { catalogue: string; own: string; library: string };
 }
+
+export interface Sentence { zh: string; en: string }
+export type Learner = "ridge" | "trees" | "small" | "gru";
+
+/** One listed stock: its score and places among the scored stocks of that evening, never a price or a return. */
+export interface ListedStock {
+  symbol: string;
+  name: string | null;
+  industry: string | null;
+  sizeThird: "small" | "middle" | "large" | null;
+  /** null, as the score and the ranks: a kept stock, which was not chosen by its score. */
+  place: number | null;
+  score: number | null;
+  /** From -0.5, the lowest of the scored stocks, to 0.5. */
+  ranks: Record<Learner, number> | null;
+  /** Not on the list before this one. */
+  isNew: boolean;
+  /** Why a stock of the last list stands on this one although it was not chosen: its ex-rights step is not settled. */
+  kept: Sentence | null;
+}
+
+export type EveningState = "waiting" | "collecting" | "refused" | "noList" | "kept" | "listed" | "stopped" | "halted" | "missing" | "torn" | "stale";
+
+export interface EveningList {
+  /** noResult: the registered test has no published result to show a list under, so the server sends nothing of any evening. */
+  state: "none" | "listed" | "unreadable" | "noResult";
+  broken: "ledger" | "hash" | "files" | null;
+  /** The days that have a list, the newest first. */
+  days: string[];
+  /** The days whose list is void, the newest first: not one stock of them is sent. */
+  void: string[];
+  /** The void day that was asked for by its address: `list` is then the last one before it that is not void. */
+  voided: { day: string; /** null: void because the second computation did not come in time. */ why: Sentence | null; /** False: the evening had no list anyway. */ hadList: boolean } | null;
+  /** Every evening after the newest list that stands, the newest first, and what became of it: made void, no list within the limits,
+   * ended without one (`why` is the command's), or passed with nothing written of it. */
+  since: Array<{ day: string; what: "void" | "once" | "kept" | "none" | "unrecorded"; why: Sentence[]; hadList: boolean }>;
+  /** holds: the files of that evening are those its record names. */
+  newest: { day: string; verdict: "list" | "once" | "kept" | "void"; holds: boolean } | null;
+  list: null | {
+    day: string;
+    before: string | null;
+    lastTraining: string;
+    said: Sentence[];
+    marks: Sentence[];
+    told: Sentence[];
+    scored: number | null;
+    rows: ListedStock[];
+  };
+  status: { state: EveningState; day: string | null; listDay: boolean; step: Sentence | null; why: Sentence[]; nextTry: string | null; nextListDay: string | null; at: string | null };
+  nextListDay: string | null;
+  calendar: "ok" | "ends" | "unreadable";
+  sourcePath: string;
+}
+
+export interface Contribution { learner: Learner; groupId: string; contribution: number }
