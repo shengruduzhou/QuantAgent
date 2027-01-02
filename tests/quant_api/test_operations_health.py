@@ -738,7 +738,7 @@ def test_a_site_that_refuses_is_named_with_its_first_day_and_the_tries(service: 
     cause = _stopped_for_st(service, _refresh("2026-12-18", _ANSWERED) + _refresh("2026-12-21", _REFUSED_LINE)
                             + _refresh("2026-12-22", _REFUSED_LINE.replace("555", "429")))
     assert cause["code"] == "st_site_refused"
-    assert "巨潮资讯网）自 2026-12-21 起拒绝本机" in cause["summary"] and "已有 2 天" in cause["summary"]
+    assert "巨潮资讯网）自 2026-12-21 起拒绝我们的程序" in cause["summary"] and "已有 2 天" in cause["summary"]
     assert "http" not in cause["summary"] + cause["todo"] + cause["action"]
     assert "试得越多" in cause["todo"] and "自己补齐" in cause["todo"]
     english = [translate(cause[field]) for field in ("summary", "todo", "action")]
