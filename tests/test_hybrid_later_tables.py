@@ -749,6 +749,9 @@ class Forgetful(program.Stored):
         return frame, none
 
 
+NONE_GONE = program.NO_ROWS_GONE, {name: set() for name in program.OWN_TABLES}
+
+
 @pytest.mark.parametrize("first, second, complete, gone", [
     ([], [], True, []), ([(CHAIN, "2025-06-05")], [], True, []), ([(CHAIN, "2025-06-05")], [(CHAIN, "2025-06-05")], True, ["600002.SH 2025-06-05"]),
     ([(CHAIN, "2025-06-05")], [(CHAIN, None)], False, ["600002.SH 2025-06-05"]), ([(CHAIN, None)], [], False, []), ([(CHAIN, "2025-06-05"), (HALT, "2025-06-05")], [(CHAIN, "2025-06-05")], False, ["600002.SH 2025-06-05"])])
@@ -757,12 +760,12 @@ def test_a_table_is_complete_only_when_what_was_stored_is_still_there(world, fir
     day = SECOND
     vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
     vendor.lacks = {"dividends": [first, second]}
-    reading, none = program.whole_pages(vendor, "dividends", [CHAIN, HALT, QUIET], VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["ex_date"] <= FIRST], "ex_date", day)
+    reading, none = program.whole_pages(vendor, "dividends", [CHAIN, HALT, QUIET], VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["ex_date"] <= FIRST], "ex_date", day, *NONE_GONE)
     assert (not reading.why, list(reading.gone)) == (complete, gone)
     assert len(reading.frame) == 3 - len(gone) or not complete
     assert vendor.asked["stored corporate_actions"] == 3 + len({s for s, d in first if d})
     far = D("2025-08-20")
-    assert program.whole_pages(vendor, "dividends", [CHAIN], VENDOR_DIVIDENDS, "ex_date", far)[0].gone == ()                                       # older than 70 days
+    assert program.whole_pages(vendor, "dividends", [CHAIN], VENDOR_DIVIDENDS, "ex_date", far, *NONE_GONE)[0].gone == ()                                       # older than 70 days
 
 
 def test_an_evening_with_an_unread_page_does_not_count(world):
@@ -838,6 +841,143 @@ def test_a_close_that_no_trade_of_the_day_can_have_made_is_named_and_so_is_a_sto
     assert printed["suspect"] == said["suspect"] and printed["no number of shares in the capture"] == [QUIET, CHAIN]
 
 
+def test_a_close_may_lie_half_a_fen_outside_and_no_more():
+    near = {"half a fen above": 10.105, "more above": 10.106, "half a fen below": 9.895, "more below": 9.894}
+    bars = pd.DataFrame({"symbol": list(near), "close": list(near.values()), "low": 9.9, "high": 10.1, "quality_status": "OK"})
+    evidence = pd.DataFrame({"symbol": list(near), "limit_up": 10.1, "limit_down": 9.9, "quality_status": "OK"})
+    assert program.suspect(bars, evidence) == {"in the bars": [], "in the evidence": []} | dict.fromkeys(("close outside low and high", "close outside the limits of the day"), ["more above", "more below"])
+
+
+def test_a_number_of_shares_stays_open_when_the_source_has_only_rows_that_are_stored(world):
+    """The source has a row of the stock, with a third number. On the next evening the capture says nothing, and the source the same: nothing is settled."""
+    whole = pd.read_parquet(world.later / "shares.parquet")
+    put(world.later / "shares.parquet", whole.assign(total_shares=whole["total_shares"].mask(whole["symbol"].eq(OPEN) & whole["effective_date"].eq(FIRST), 1.5e8)))
+    _, first, said = evening(world, FIRST, start(world))
+    assert said["number of shares still unknown"] == [OPEN] and held(first, "shares").query("symbol == @OPEN")["total_shares"].tolist() == [1.5e8]
+    place = capture(world.out / "c", SECOND, EVENINGS[SECOND])
+    evidence = pd.read_parquet(place / "security_evidence.parquet")
+    put(place / "security_evidence.parquet", evidence.assign(**{c: evidence[c].mask(evidence["symbol"].eq(OPEN)) for c in ("total_shares", "float_shares")}))
+    program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / "x", capture=place, shares=world.later / "whole.parquet"), program.Stored(world.later / "vendor", world.later / "shares.parquet"))
+    assert json.loads((world.out / "x/manifest.json").read_text())["number of shares still unknown"] == [OPEN] and OPEN in asked_for(world.out / "x")[program.later.OTHER_SHARES]
+
+
+# -- rows that a source no longer shows ------------------------------------------------------------------------
+
+def corrections(tmp_path, monkeypatch, *entries, **other) -> None:
+    monkeypatch.setattr(program, "CORRECTIONS", put_json(tmp_path / "corrections.json", {"note": "x", "rows gone": list(entries)} | other))
+
+
+def entry(**other) -> dict:
+    return {"table": "dividends", "key": {"symbol": CHAIN, "ex_date": "2025-06-05"}, "reason": "the company called it off", "reviews": ["a 1", "b 2"], "from": "2025-06-09"} | other
+
+
+def test_the_file_of_the_corrections_is_the_one_of_the_form():
+    """The same bytes in every branch."""
+    assert hash_file(program.CORRECTIONS) == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" and program.recorded_gone(THIRD) == dict.fromkeys(program.OWN_TABLES, set())
+
+
+@pytest.mark.parametrize("given, day, counted_no_more", [
+    (entry(), THIRD, {"dividends": {f"{CHAIN} 2025-06-05"}}), (entry(), SECOND, {}), (entry(table="adjust_factors", key={"symbol": CHAIN, "effective_date": "2025-06-05"}), THIRD, {"adjust_factors": {f"{CHAIN} 2025-06-05"}}),
+    (entry(table="industry", key={"symbol": CHAIN, "start_date": "2025-06-05"}), THIRD, {"industry": {"600002 2025-06-05"}}), (entry(table="block_trades", key={"symbol": CHAIN, "trade_date": "2025-06-05", "rank_of_day": "1"}), THIRD, {})])
+def test_a_recorded_row_counts_no_more_from_its_evening_on(tmp_path, monkeypatch, given, day, counted_no_more):
+    corrections(tmp_path, monkeypatch, given)
+    assert {name: rows for name, rows in program.recorded_gone(day).items() if rows} == counted_no_more
+
+
+@pytest.mark.parametrize("bad", [{"table": "dividend"}, {"key": {"symbol": CHAIN}}, {"key": {"symbol": CHAIN, "ex_date": "2025/06/05"}}, {"key": {"symbol": "600002", "ex_date": "2025-06-05"}}, {"key": {"symbol": CHAIN, "ex_date": 20250605}}, {"key": {"symbol": CHAIN, "trade_date": "2025-06-05"}},
+                                 {"key": {}, "table": "margin"}, {"reason": " "}, {"reviews": ["a 1"]}, {"reviews": "a 1, b 2"}, {"from": "2025-06-09T22:00:00+08:00"}, {"commit": "x"}])
+def test_an_entry_of_another_form_stops_the_program(world, tmp_path, monkeypatch, bad):
+    base = start(world)
+    corrections(tmp_path, monkeypatch, entry(), entry(**bad))
+    with pytest.raises(Refused, match="an entry of another form"):
+        evening(world, FIRST, base)
+    without = entry()
+    del without["reviews"]
+    for entries, other in (([without], {}), ([], {"rows gone": {}}), ([], {"more": 1})):
+        corrections(tmp_path, monkeypatch, *entries, **other)
+        with pytest.raises(Refused, match="form"):
+            program.recorded_gone(FIRST)
+
+
+def gone_rows(out: Path) -> dict:
+    said = json.loads((out / "manifest.json").read_text())["rows gone"]
+    frame = pd.read_parquet(out / "rows_gone.parquet")
+    assert {(name, x["row"], x["since"]) for name, rows in said.items() for x in rows} == {(t, n, str(s.date())) for t, n, s in zip(frame["table"], frame["name"], frame["since"])}
+    return {name: {x["row"]: x["since"] for x in rows} for name, rows in said.items()}
+
+
+def test_the_chain_carries_which_rows_are_gone_and_since_when(world, tmp_path, monkeypatch):
+    """The stock is asked every evening for it, also when nothing else is the matter with it; the row comes back, or both reviews write down that it does not."""
+    quiet = {s: (c if c else p, c, False) for s, (p, c, _) in EVENINGS[FIRST].items()}
+    _, first, _ = evening(world, FIRST, start(world))
+    assert gone_rows(first) == {}
+    (world.later / "vendor/whole.parquet").write_bytes((world.later / "vendor/corporate_actions.parquet").read_bytes())
+    moved = quiet | {CHAIN: (quiet[CHAIN][0] - 0.5, quiet[CHAIN][0] - 0.5, False)}                                                      # CHAIN is read on the second evening for another reason, and its row of the fifth is gone
+    vendor_says(world, paid=None)
+    _, second, said = evening(world, SECOND, first, states=moved)
+    assert gone_rows(second) == {"dividends": {f"{CHAIN} 2025-06-05": "2025-06-06"}} and said["tables"]["dividends"]["the source no longer has"] == [f"{CHAIN} 2025-06-05"] and not said["not read completely"]
+    after = moved | {CHAIN: (moved[CHAIN][1], moved[CHAIN][1], False)}
+    _, third, said = evening(world, THIRD, second, states=after)
+    assert gone_rows(third) == {"dividends": {f"{CHAIN} 2025-06-05": "2025-06-06"}} and "the source no longer has" not in said["tables"]["dividends"] and said["tables"]["panel"]["ex-days"]["asked because"]["rows of it were gone"] == 1
+    corrections(tmp_path, monkeypatch, entry())
+    assert gone_rows(evening(world, THIRD, second, name="recorded", states=after)[1]) == {}
+    corrections(tmp_path, monkeypatch, entry(**{"from": "2025-06-10"}))
+    assert gone_rows(evening(world, THIRD, second, name="recorded for later", states=after)[1]) == gone_rows(third)
+    (world.later / "vendor/corporate_actions.parquet").write_bytes((world.later / "vendor/whole.parquet").read_bytes())
+    assert gone_rows(evening(world, THIRD, second, name="back", states=after)[1]) == {}
+    _, without, _ = evening(world, THIRD, second, name="nobody asks", states={s: v for s, v in after.items() if s != CHAIN})
+    assert gone_rows(without) == gone_rows(second)
+
+
+@pytest.mark.parametrize("number, complete", [(8, True), (9, False)])
+def test_more_than_ten_rows_together_make_a_table_incomplete_until_it_is_written_down(world, tmp_path, monkeypatch, number, complete):
+    """Eight or nine that earlier evenings lost, and two tonight: on the evening after, when nobody lost anything, the table is as incomplete as before."""
+    _, first, _ = evening(world, FIRST, start(world))
+    strangers = pd.DataFrame({"name": [f"00010{n}.SZ 2025-06-0{2 + n % 3}" for n in range(number)], "day": D("2025-06-03"), "since": [D(f"2025-05-{20 + n // 3}") for n in range(number)], "table": "dividends"})
+    strangers.to_parquet(first / "rows_gone.parquet", index=False)
+    manifest = json.loads((first / "manifest.json").read_text())
+    put_json(first / "manifest.json", manifest | {"files": manifest["files"] | {"rows_gone.parquet": hash_file(first / "rows_gone.parquet")}})
+    put(world.later / "vendor/corporate_actions.parquet", VENDOR_DIVIDENDS[VENDOR_DIVIDENDS["ex_date"].ne(FIRST)])
+    states = EVENINGS[SECOND] | {CHAIN: (9.0, 9.0, False), HALT: (8.0, 8.0, False)}
+    _, second, said = evening(world, SECOND, first, states=states)
+    told = f"{number + 2} rows of the last 70 days are gone together"
+    assert said["not read completely"].get("dividends") == (None if complete else told) and len(gone_rows(second)["dividends"]) == number + 2
+    assert (said["the evening's program refuses"] is None) == complete and said["the next evening can stand on it"]
+    after = {s: (c, c, False) for s, (_, c, _) in states.items()}
+    _, _, said = evening(world, THIRD, second, states=after)
+    assert said["not read completely"].get("dividends") == (None if complete else told) and (said["the evening's program refuses"] is None) == complete
+    corrections(tmp_path, monkeypatch, entry())
+    _, _, said = evening(world, THIRD, second, name="recorded", states=after)
+    assert "dividends" not in said["not read completely"] and said["the evening's program refuses"] is None
+
+
+def test_an_evening_with_an_unread_page_is_none_to_stand_on(world):
+    """Rows that are gone stop a list and not the chain: they are written down from the next evening on. A page that nobody has read leaves out what it would have said."""
+    _, first, _ = evening(world, FIRST, start(world))
+    for name, lacks, goes_on in (("gone", [[(CHAIN, "2025-06-05")], []], True), ("unread", [[(CHAIN, None)]], False)):                                      # two readings that differ: one evening without a list
+        vendor = Forgetful(world.later / "vendor", world.later / "shares.parquet")
+        vendor.lacks = {"dividends": [[(CHAIN, "2025-06-05"), (HALT, "2025-06-05")], [(CHAIN, "2025-06-05")]]} if name == "gone" else {"dividends": lacks}
+        place = capture(world.out / f"c {name}", SECOND, EVENINGS[SECOND] | {CHAIN: (9.0, 9.0, False), HALT: (8.0, 8.0, False)})
+        assert program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / name, capture=place, shares=world.later / "whole.parquet"), vendor) == 4
+        said = json.loads((world.out / name / "manifest.json").read_text())
+        assert "dividends: fetched only up to" in said["the evening's program refuses"] and said["the next evening can stand on it"] == goes_on
+
+
+def test_the_rows_that_a_monthly_reading_lost_count_with_those_of_the_evenings(world):
+    """Both read one register. The evening asks for the stock again, and ten are ten together."""
+    place = world.data / "u0/hybrid_evening/monthly/2025-06-01"
+    put(place / "shares/share_capital.parquet", share_rows(*((s, "2020-01-01", 1e8) for s in STOCKS)).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+    put_json(place / "manifest.json", {"tables": {"shares": {"rows gone": [{"row": f"{QUIET} 2025-06-02", "day": "2025-06-02", "since": "2025-06-01"}]}}})
+    shares = place / "shares/share_capital.parquet"
+    base = start(world)
+    _, first, said = evening(world, FIRST, base, shares=shares)
+    assert gone_rows(first) == {"shares": {f"{QUIET} 2025-06-02": "2025-06-01"}} and not said["not read completely"]
+    put(world.later / "shares.parquet", pd.concat([pd.read_parquet(world.later / "shares.parquet"), share_rows((QUIET, "2025-06-02", 1e8))]))
+    assert gone_rows(evening(world, FIRST, base, name="back", shares=shares)[1]) == {}
+
+
+# -- what the capture lacks --------------------------------------------------------------------------------------
+
 def test_a_stock_that_the_second_source_was_not_asked_for_is_a_gap(world, monkeypatch):
     monkeypatch.setattr(program.Stored, "bars", lambda self, symbols, day: (pd.DataFrame(), dict.fromkeys(symbols, "not read: another program has the quota of the source")))
     code, _, said = evening(world, FIRST, start(world), states={s: v for s, v in EVENINGS[FIRST].items() if s != QUIET})
@@ -847,7 +987,7 @@ def test_a_stock_that_the_second_source_was_not_asked_for_is_a_gap(world, monkey
 def test_every_stock_whose_page_was_not_read_is_named(world):
     names = [OPEN, HALT, CHAIN, QUIET]
     nobody = SimpleNamespace(pages=lambda kind, symbols: (pd.DataFrame(), dict.fromkeys(symbols, "not read: HTTP 502")))
-    reading, _ = program.whole_pages(nobody, "adjust_factors", names, VENDOR_FACTORS, "effective_date", FIRST)
+    reading, _ = program.whole_pages(nobody, "adjust_factors", names, VENDOR_FACTORS, "effective_date", FIRST, *NONE_GONE)
     assert reading.why == f"4 pages were not read, {sorted(names)}"
 
 
@@ -872,7 +1012,7 @@ def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
         evening(world, FIRST, base)
     with pytest.raises(Refused, match="asks its vendors"):
         program.cmd_day(args_of(world, "day", day=str(SECOND.date()), on=first, out=world.out / "none", vendor=None))
-    for name in ("ex_days_remembered.parquet", "published_during_a_halt.parquet"):                                                             # what only the next evening reads
+    for name in ("ex_days_remembered.parquet", "published_during_a_halt.parquet", "asked_again.parquet", "rows_gone.parquet"):                                                             # what only the next evening reads
         whole = (first / name).read_bytes()
         pd.read_parquet(first / name).iloc[:0].assign(more=1).to_parquet(first / name, index=False)
         with pytest.raises(Refused, match=f"{name} is not the file that"):
@@ -887,7 +1027,7 @@ def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
 
 def test_a_folder_that_does_not_reach_its_day_carries_no_evening(world):
     _, first, said = evening(world, FIRST, start(world))
-    (first / "manifest.json").write_text(json.dumps(said | {"the evening's program refuses": "shares: fetched only up to 2025-06-04"}))
+    (first / "manifest.json").write_text(json.dumps(said | {"the evening's program refuses": "shares: fetched only up to 2025-06-04", "the next evening can stand on it": False}))
     with pytest.raises(Refused, match="does not reach its own day"):
         evening(world, SECOND, first)
 

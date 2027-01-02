@@ -5,7 +5,7 @@ writes the files. A row that the builder of the registered table would not write
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -24,8 +24,9 @@ LATEST = pd.Timedelta(hours=22)
 PROVIDER = "tencent_eod_snapshot"
 #: 15:30 in Beijing: from then on the closing prices are final
 CLOSED = pd.Timedelta(hours=15, minutes=30)
-#: rule (5) of the supplement to ALPHA_C37, section 12: how far back the rows that were stored must still be there, and how many may be gone when two readings of one evening agree
-LOOK_BACK, MAY_BE_GONE = pd.Timedelta(days=70), 3
+#: rule (5) of the supplement to ALPHA_C37, section 12: how far back the rows that were stored must still be there, and how many may be gone when two readings of one evening agree;
+#: fourth supplement, point (1): and how many of one table together, whichever evening lost them
+LOOK_BACK, MAY_BE_GONE, GONE_TOGETHER = pd.Timedelta(days=70), 3, 10
 #: rule (7): from which difference on a previous close has moved, how near the terms must come to it, and after how many sessions a page that still shows nothing is an answer
 MOVED, NEAR, SESSIONS_TO_ANSWER = 0.005, 0.05, 5
 #: third supplement, point (3): an earlier step whose size differs by more is another one; point (2): how a step says that the vendor has it on another day than the exchange
@@ -40,37 +41,69 @@ SHARES_ROUNDED = 0.5
 
 # -- what a source gave ------------------------------------------------------------------------------------
 
+def nothing_lost() -> pd.DataFrame:
+    """Rows of one table that were stored once and that its source did not show when it was last read: ``name`` (the stock and the row's own day), ``day``, ``since``: the evening that lost it."""
+    return pd.DataFrame({"name": pd.Series(dtype=object), "day": pd.Series(dtype="datetime64[ns]"), "since": pd.Series(dtype="datetime64[ns]")})
+
+
 @dataclass(frozen=True)
 class Reading:
-    """What a source answered. ``why``: what makes the fetch incomplete, empty for a complete one. ``gone``: rows that were stored before and that the source no longer has, by name."""
+    """What a source answered. ``why``: what makes the fetch incomplete, empty for a complete one. ``gone``: rows that were stored before and that the source has lost tonight, by name; ``lost``: all of its table that
+    are gone, whichever evening lost them."""
     frame: pd.DataFrame
     why: str = ""
     gone: tuple[str, ...] = ()
+    lost: pd.DataFrame = field(default_factory=nothing_lost)
+    whole: bool = True                                                            # False: some of what was asked for was not read at all
 
 
-def no_longer_there(stored: pd.DataFrame, now: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp) -> list[str]:
-    """The names of the rows of the last 70 days that were stored before and are not in ``now``."""
-    at = pd.to_datetime(stored[when])
-    due = stored.loc[(at > day - LOOK_BACK) & (at <= day), list(keys)].drop_duplicates()
-    left = due[~pd.MultiIndex.from_frame(due).isin(pd.MultiIndex.from_frame(now[list(keys)]))] if len(due) and len(now) else due
-    return sorted(" ".join(str(x.date()) if isinstance(x, pd.Timestamp) else str(x) for x in row) for row in left.itertuples(index=False))
+def _names(rows: pd.DataFrame) -> list[str]:
+    return [" ".join(str(x.date()) if isinstance(x, pd.Timestamp) else str(x) for x in row) for row in rows.itertuples(index=False)]
 
 
-def read_twice(first: pd.DataFrame, again: Callable[[list[str]], pd.DataFrame], stored: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp) -> Reading:
+def no_longer_there(stored: pd.DataFrame, now: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp, ahead: bool = False) -> dict[str, pd.Timestamp]:
+    """The rows of the last 70 days that were stored before and are not in ``now``: their own day by name.
+
+    ``ahead``, for distributions, which may still change before their ex-day: a row that was only ever read before its own day is none when the source now has another one of the stock, on a day that lay ahead then too.
+    """
+    keys, at = list(keys), pd.to_datetime(stored[when])
+    due = stored[(at > day - LOOK_BACK) & (at <= day)]
+    left = due[~pd.MultiIndex.from_frame(due[keys]).isin(pd.MultiIndex.from_frame(now[keys]))] if len(due) and len(now) else due
+    if ahead and len(left) and len(now):
+        read = pd.to_datetime(left["retrieved_at"], utc=True, format="ISO8601").dt.tz_convert("Asia/Shanghai").dt.tz_localize(None).dt.normalize().groupby([left[c] for c in keys]).transform("max")
+        new = now[~pd.MultiIndex.from_frame(now[keys]).isin(pd.MultiIndex.from_frame(stored[keys]))].groupby(keys[0])[when].max()
+        left = left[~((read < left[when]) & (left[keys[0]].map(new) > read))]
+    return dict(sorted(zip(_names(left[keys]), pd.to_datetime(left[when]))))
+
+
+def too_many(lost: pd.DataFrame) -> str:
+    """Supplement, point (5), and fourth supplement, point (1): at most three rows lost in one evening's reading, and at most ten of the last 70 days together. A row that came back stands no longer in ``lost``."""
+    out = [f"{n} rows of the last 70 days are gone since {d.date()}" for d, n in lost.groupby("since").size().items() if n > MAY_BE_GONE]
+    return "; ".join([*out, *([f"{len(lost)} rows of the last 70 days are gone together"] if len(lost) > GONE_TOGETHER else [])])
+
+
+def read_twice(first: pd.DataFrame, again: Callable[[list[str]], pd.DataFrame], stored: pd.DataFrame, keys: Sequence[str], when: str, day: pd.Timestamp, lost: pd.DataFrame | None = None, unasked: pd.DataFrame | None = None,
+               recorded: Collection[str] = (), ahead: bool = False) -> Reading:
     """A reading held against what was stored before, by stock, kind and day, never by the number of a notice.
 
-    Rows that are missing are asked for once more (``again``: the whole answer, given the missing names). Up to three that both readings lack are gone: the source counts as it is now, and they are named.
+    Rows that are missing for the first time are asked for once more (``again``: the whole answer, given the missing names). When both readings lack the same, they are gone: the source counts as it is now, as long as they are not
+    ``too_many``, and they are named. ``lost``: what earlier evenings lost of the stocks that are read now, ``unasked``: of the others; ``recorded``: rows of which both reviews have written down that the source corrected itself.
     """
-    gone = no_longer_there(stored, first, keys, when, day)
-    if not gone:
-        return Reading(first)
-    second = again(gone)
-    still = no_longer_there(stored, second, keys, when, day)
-    if not still:
-        return Reading(second)
-    if still != gone:
-        return Reading(second, f"two readings lack other rows, {len(gone)} and {len(still)}", tuple(still))
-    return Reading(second, f"{len(still)} rows of the last 70 days are gone" if len(still) > MAY_BE_GONE else "", tuple(still))
+    lost, unasked = (nothing_lost() if x is None else x[(x["day"] > day - LOOK_BACK) & ~x["name"].isin(recorded)] for x in (lost, unasked))
+    since = dict(zip(lost["name"], lost["since"]))
+
+    def gone(now: pd.DataFrame) -> dict[str, pd.Timestamp]:
+        there = set(_names(now.loc[now[keys[0]].isin({name.split(" ")[0] for name in since}), list(keys)])) if since and len(now) else set()
+        return {n: d for n, d in zip(lost["name"], lost["day"]) if n not in there} | {n: d for n, d in no_longer_there(stored, now, keys, when, day, ahead).items() if n not in recorded}
+
+    now, left, why = first, gone(first), ""
+    if new := sorted(set(left) - set(since)):
+        now = again(new)
+        left = gone(now)
+        if (other := sorted(set(left) - set(since))) and other != new:
+            why = f"two readings lack other rows, {len(new)} and {len(other)}"
+    whole = pd.concat([unasked, pd.DataFrame({"name": list(left), "day": list(left.values()), "since": [since.get(n, day) for n in left]}).astype(nothing_lost().dtypes.to_dict())], ignore_index=True)
+    return Reading(now, "; ".join(x for x in (why, too_many(whole)) if x), tuple(sorted(set(left) - set(since))), whole)
 
 
 # -- rows after an end ------------------------------------------------------------------------------------
@@ -287,7 +320,7 @@ def no_ex_days() -> pd.DataFrame:
 class Before:
     """What was there on the evening before. ``rows``: the panel rows of the session before; ``master``: every stock known by then, its delisting only where it was over;
     ``factors``: steps on the level of the panel; ``ex_days``: the ex-days that are or were not simply the vendor's;
-    ``published``: the previous close that the exchange gave for the stocks without a trade in that session; ``again``: what is asked again tonight (``asked_again``)."""
+    ``published``: the previous close that the exchange gave for the stocks without a trade in that session; ``again``: what is asked again tonight (``asked_again``); ``lost``: ``nothing_lost`` with the name of the table."""
     session: pd.Timestamp
     rows: pd.DataFrame
     master: pd.DataFrame
@@ -296,6 +329,7 @@ class Before:
     ex_days: pd.DataFrame
     published: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
     again: pd.DataFrame = field(default_factory=nothing_open)
+    lost: pd.DataFrame = field(default_factory=lambda: nothing_lost().assign(table=pd.Series(dtype=object)))
 
 
 def night_bars(bars: pd.DataFrame, evidence: pd.DataFrame, day: pd.Timestamp, until: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -688,4 +722,4 @@ def share_differences(table: pd.DataFrame, evidence: pd.DataFrame, day: pd.Times
 
 
 __all__ = ["AGAIN_COLUMNS", "Before", "ERRATA", "EXCHANGE", "EX_COLUMNS", "KEYS", "KNOWN", "LATEST", "NOTICES", "NO_CHANGE", "NO_STEP", "NO_TERMS", "OTHER_SHARES", "OWN", "PROVIDER", "Reading", "SIZE", "STAND_IN", "STAND_IN_KEPT", "STANDS", "Steps", "UNMOVED", "UNRESOLVED", "after", "asked_again", "asked_next", "closed_otherwise", "compare", "conform", "days_read", "industry_after", "known_stocks", "lacking", "last_prices", "leaving_days", "master_after", "moments", "new_stock",
-           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "shares_standing_in", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "without"]
+           "night_bars", "no_ex_days", "no_longer_there", "not_published", "nothing_lost", "nothing_open", "open_steps", "other_rows", "other_terms", "published_during_a_halt", "read_twice", "references", "renewed", "share_differences", "shares_on", "shares_standing_in", "stand_in", "states_of_tonight", "steps_of_tonight", "to_ask", "too_many", "without"]

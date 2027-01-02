@@ -128,7 +128,7 @@ def stored(n, **other):
     return pd.DataFrame({"symbol": [f"60000{i}.SH" for i in range(n)], "ex_date": D("2025-06-02")} | other)
 
 
-@pytest.mark.parametrize("gone, again, why, named", [(0, 0, "", 0), (3, 0, "", 0), (3, 3, "", 3), (4, 4, "4 rows of the last 70 days are gone", 4), (2, 1, "two readings lack other rows, 2 and 1", 1)])
+@pytest.mark.parametrize("gone, again, why, named", [(0, 0, "", 0), (3, 0, "", 0), (3, 3, "", 3), (4, 4, "4 rows of the last 70 days are gone since 2025-06-06", 4), (2, 1, "two readings lack other rows, 2 and 1", 1)])
 def test_up_to_three_rows_may_be_gone_when_two_readings_agree(gone, again, why, named):
     asked = []
     reading = later.read_twice(stored(6).iloc[gone:], lambda names: asked.append(names) or stored(6).iloc[again:].assign(reading=2), stored(6), ["symbol", "ex_date"], "ex_date", TO)
@@ -136,10 +136,46 @@ def test_up_to_three_rows_may_be_gone_when_two_readings_agree(gone, again, why, 
     assert ("reading" in reading.frame) == bool(gone) and (not named or reading.gone[0] == "600000.SH 2025-06-02")
 
 
+def lost_rows(*rows):
+    return pd.DataFrame(rows, columns=["name", "day", "since"]).astype(later.nothing_lost().dtypes.to_dict())
+
+
+def test_rows_that_earlier_evenings_lost_count_for_the_ten_and_not_for_the_three_of_tonight():
+    keys, since = ["symbol", "ex_date"], D("2025-06-03")
+    whole, asked = stored(9), []
+    before = lost_rows(*((f"60000{n}.SH 2025-06-02", D("2025-06-02"), since) for n in range(3)), ("600009.SH 2025-06-02", D("2025-06-02"), since), ("600010.SH 2025-03-28", D("2025-03-28"), D("2025-03-31")))
+    for left, unasked, why in ((whole.iloc[3:], 0, "4 rows of the last 70 days are gone since 2025-06-03"), (whole.iloc[3:], 5, None), (whole.iloc[6:], 5, None), (whole.iloc[6:], 6, None)):
+        others = lost_rows(*((f"30000{n}.SZ 2025-05-0{n + 1}", D(f"2025-05-0{n + 1}"), D(f"2025-05-1{n}")) for n in range(unasked)))
+        mine = before if why else before.drop(index=3)
+        reading = later.read_twice(left, lambda names: asked.append(names) or left, whole, keys, "ex_date", TO, mine, others)
+        number = 9 - len(left) + unasked + bool(why)
+        assert reading.why == (why or ("12 rows of the last 70 days are gone together" if number == 12 else "11 rows of the last 70 days are gone together" if number == 11 else "")) and len(reading.lost) == number
+        assert len(reading.gone) == 6 - len(left) and "600010.SH 2025-03-28" not in set(reading.lost["name"])                     # older than 70 days
+        assert reading.lost.set_index("name")["since"].reindex([f"60000{n}.SH 2025-06-02" for n in range(3)]).eq(since).all()
+    assert [len(x) for x in asked] == [3, 3]                                                                                        # only what is gone for the first time is asked for twice
+    back = later.read_twice(whole.iloc[1:], lambda names: whole.iloc[1:], whole, keys, "ex_date", TO, before)
+    assert back.lost["name"].tolist() == ["600000.SH 2025-06-02", "600009.SH 2025-06-02"] and back.why == ""
+    written = later.read_twice(whole.iloc[6:], lambda names: whole.iloc[6:], whole, keys, "ex_date", TO, before, None, {f"60000{n}.SH 2025-06-02" for n in (0, 4, 5)})
+    assert (written.why, written.gone, len(written.lost)) == ("", ("600003.SH 2025-06-02",), 4)
+
+
+@pytest.mark.parametrize("read, now, gone", [("2025-06-01T15:59:00+00:00", "2025-06-10", 0), ("2025-06-01T16:00:00+00:00", "2025-06-10", 1), ("2025-05-20T00:00:00+00:00", "2025-06-01", 0), ("2025-05-20T00:00:00+00:00", "2025-05-20", 1), ("2025-05-20T00:00:00+00:00", None, 1)])
+def test_a_distribution_that_changed_before_its_ex_day_is_not_lost(read, now, gone):
+    """It was read while its ex-day lay ahead, and the source has it on another day now that lay ahead too. One that vanished without a new row is lost; so is one that was read on its ex-day, or that is replaced by a row of the past."""
+    rows = stored(2, retrieved_at=read)
+    page = pd.concat([rows.iloc[1:], rows.iloc[:1].assign(ex_date=D(now))]) if now else rows.iloc[1:]
+    found = [later.no_longer_there(rows, page, ["symbol", "ex_date"], "ex_date", TO, ahead) for ahead in (True, False)]
+    assert [len(x) for x in found] == [gone, 1]
+    both = pd.concat([rows, rows.iloc[:1].assign(retrieved_at="2025-06-02T14:00:00+00:00")])
+    assert len(later.no_longer_there(both, page, ["symbol", "ex_date"], "ex_date", TO, True)) == 1                              # read once more on its day
+    other = pd.concat([rows.iloc[1:], rows.iloc[1:].assign(ex_date=D("2025-06-10"))])
+    assert len(later.no_longer_there(rows, other, ["symbol", "ex_date"], "ex_date", TO, True)) == 1                             # a new row of another stock
+
+
 def test_only_the_rows_of_the_last_70_days_are_looked_for():
     rows = stored(3).assign(ex_date=[TO - pd.Timedelta(days=70), TO - pd.Timedelta(days=69), TO + pd.Timedelta(days=1)])
-    assert later.no_longer_there(rows, rows.iloc[:0], ["symbol", "ex_date"], "ex_date", TO) == ["600001.SH 2025-03-29"]
-    assert later.no_longer_there(rows, rows.assign(number=9), ["symbol", "ex_date"], "ex_date", TO) == []                  # another number is no other row
+    assert later.no_longer_there(rows, rows.iloc[:0], ["symbol", "ex_date"], "ex_date", TO) == {"600001.SH 2025-03-29": D("2025-03-29")}
+    assert later.no_longer_there(rows, rows.assign(number=9), ["symbol", "ex_date"], "ex_date", TO) == {}                  # another number is no other row
 
 
 # -- the closing capture --------------------------------------------------------------------------------------
