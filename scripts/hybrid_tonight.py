@@ -1176,15 +1176,18 @@ class Evening:
     def most_runs(self) -> int:
         return DAY_RUNS_WHEN_LONG if self.long else DAY_RUNS
 
-    def another(self, since: pd.Timestamp, latest: pd.Timestamp, named: Sequence[pd.Timestamp] = ()) -> pd.Timestamp | None:
+    def another(self, since: pd.Timestamp, latest: pd.Timestamp, named: Sequence[pd.Timestamp] = (), silent: bool = False) -> pd.Timestamp | None:
         """When the folder of the day is made once more, after what came to nothing at ``since``: not after ``latest``, as often as it may be, and after a whole night without success only every six hours.
-        ``named``: the hours that the flow tables have named; an earlier try would be in vain."""
+        ``named``: the hours that the flow tables have named; an earlier try would be in vain. ``silent``: because their source gave no answer, and nobody knows when it will: the last
+        two tries are kept for the morning, as a table that was never read needs two readings."""
         now, runs, first_morning = self.clock.now(), self.asked(f"day {self.day.date()}"), self.day + pd.Timedelta(days=1) + ENDS
-        when, free = (min(named), False) if named else (since + ANOTHER_TRY, True)
+        when, free = (min(named), silent) if named else (since + ANOTHER_TRY, True)
         if now >= first_morning:                                              # days without a session: what was not there on the first morning is not asked for every hour
             when, free = max(when, since + LONG_EVENING), True
         elif self.long and runs >= DAY_RUNS:
             when, free = first_morning, True
+        if silent and runs == self.most_runs() - 2:
+            when = max(when, latest - APART - self.need("day") - SPARE)
         if free:                                                              # nobody has named an hour: the last one comes as late as it can
             when = latest if runs == self.most_runs() - 1 else min(when, latest)
         when = max(now, when, self.rests("day")[0] or now)
@@ -1209,7 +1212,22 @@ class Evening:
             if not self.readings():
                 raise Stop(pair("程序结束了，但没有说资金流各表读到了什么。", "The program has ended, but did not say what it read of the money-flow tables."), step="flows")
         if not any(d == self.day for d, *_ in self.folders()):
-            self.wait(china(self.readings()[0]["retrieved_at"]) + APART, step="day", why=[pair("资金流各表要隔半小时再读一次。", "The money-flow tables are read a second time half an hour later.")])
+            again = china(self.readings()[0]["retrieved_at"]) + APART
+            self.wait(again, step="day", why=[*self.unanswered(again), pair("资金流各表要隔半小时再读一次。", "The money-flow tables are read a second time half an hour later.")])
+
+    def not_answered(self) -> list[dict]:
+        """The names of the flow tables for which the source gave no answer, or broke off, in the newest reading."""
+        found = self.readings()
+        return [rules.NAMED[name] for name, one in found[-1]["tables"].items() if not one["settled"] and one.get("failed")] if found else []
+
+    def unanswered(self, when: pd.Timestamp) -> list[dict]:
+        """That the source of the flow tables gave no answer, or broke off, in the newest reading, for which tables, and when it is asked again. It is another thing than a table that is not published yet: one that
+        was not asked at all still needs two readings, half an hour apart."""
+        if self.rests("flows")[0] is not None:                                # it has refused, which is said elsewhere
+            return []
+        names = self.not_answered()
+        return [pair(f"资金流各表的来源 {EASTMONEY} 没有答完，还没有读到：{'、'.join(zh for zh, _ in names)}；{when:%m-%d %H:%M} 再问。",
+                     f"{EASTMONEY}, the source of the money-flow tables, did not answer to the end; not read yet: {', '.join(en for _, en in names)}. It is asked again at {when:%H:%M} on {when:%m-%d}.")] if names else []
 
     def named_hours(self) -> list[pd.Timestamp]:
         """From when on the flow tables that are not settled want another reading."""
@@ -1235,8 +1253,10 @@ class Evening:
     def next_try(self, since: pd.Timestamp) -> tuple[pd.Timestamp | None, list[dict]]:
         """When, after a refusal at ``since``, and what has to be said of it. None when no other try can end by 09:15."""
         named = self.named_hours()
-        if (when := self.another(since, self.latest(), named)) is None:
+        if (when := self.another(since, self.latest(), named, bool(self.not_answered()))) is None:
             return None, []
+        if silent := self.unanswered(when):
+            return when, silent
         zh, en = ("资金流各表还没有公布齐", "The money-flow tables are not all published yet") if named else ("今晚的数据还不够打分", "Tonight's tables do not allow a score yet")
         return when, [*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"{zh}，{when:%m-%d %H:%M} 再试。", f"{en}; next try at {when:%H:%M} on {when:%m-%d}.")]
 
@@ -1500,7 +1520,7 @@ class Evening:
                     if self.asked(f"day {self.day.date()}") < self.most_runs():
                         raise Over
                     raise Spent(pair(f"当天的数据做了 {self.most_runs()} 次仍不完整，今晚不再重试，下一晚先补上。", f"The tables of the day are not complete after {self.most_runs()} times. Tonight it is not tried again; the next evening makes them up first."), step="day")
-                self.wait(when, step="day", why=[*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"当天的数据还不完整，{when:%m-%d %H:%M} 再试。", f"The tables of the day are not complete yet; next try at {when:%H:%M} on {when:%m-%d}.")])
+                self.wait(when, step="day", why=[*([self.rests("day")[1]] if self.rests("day")[0] else []), *self.unanswered(when), pair(f"当天的数据还不完整，{when:%m-%d %H:%M} 再试。", f"The tables of the day are not complete yet; next try at {when:%H:%M} on {when:%m-%d}.")])
             self.make_folder(self.day)
         return folder
 

@@ -36,6 +36,7 @@ HEARTBEAT = tonight.HEARTBEAT
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
 #: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
 #: a step may also print "lines"; "slowly": lines with a pause after each; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
+#: "no answer until": the hour until which the source of one flow table breaks off before it is asked for that;
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses; "rows gone": days
 #: that it refuses too, but on whose folder the next one can stand.
 STAND_IN = r'''
@@ -106,6 +107,11 @@ def status():
     first = not list(folder.glob(f"*/{day}_status_*.json"))
     open_ = {"settled": False, "ask again from": plan["no rows until"] if closed else half_an_hour.isoformat()}
     settled = {"settled": True}
+    if "no answer until" in plan:                       # a table that was not asked at all still needs two readings
+        before = [json.loads(path.read_text())["tables"]["block_trades"] for path in sorted(folder.glob(f"*/{day}_status_*.json"))]
+        silent = now() < dt.datetime.fromisoformat(plan["no answer until"])
+        open_ = {"settled": False, "failed": ["2027-01-07: not asked, the source failed before"] if silent else None, "ask again from": half_an_hour.isoformat()}
+        first = silent or all(one.get("failed") for one in before)
     write(folder / now().date().isoformat() / f"{day}_status_{now():%H%M%S}.json", {"day": day, "retrieved_at": now().isoformat(), "tables": {"margin": settled, "block_trades": open_ if closed or first or plan.get("never settled") else settled}})
 def say(answer):
     target = Path(given("say"))
@@ -161,6 +167,8 @@ if step == "inputs":
         write(half / "manifest.json", {"day": day, "files": {"inputs.npz": f"of {out}"}})
         os.rename(half, out)
 if step == "ask":
+    if "no answer until" in plan:
+        closed = not json.loads(sorted((data / "u0/flows/evenings").glob("*/*_status_*.json"))[-1].read_text())["tables"]["block_trades"]["settled"]
     code = code or (3 if closed else 0)
     say(do.get("says", [{"zh": "大宗交易缺当天", "en": "no block trades of today"}]) if code else [])
 if step in ("list", "late"):

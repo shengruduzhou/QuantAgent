@@ -364,3 +364,26 @@ def test_451_is_a_refusal_like_any_other(world, step, line, again):
 def test_minute_bars_whose_site_refuses(world):
     world.plan(minutes=[{"code": 1, "lines": ["600000.SH HTTP 501"]}])
     assert world.run() == 0 and world.steps == QUIET and "web.ifzq.gtimg.cn has refused" in english(world.status)
+
+
+# -- the source of the money-flow tables breaks off ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("until, readings", [("2027-01-07T22:20:00+08:00", 3), ("2027-01-07T23:00:00+08:00", 4)])
+def test_a_table_that_was_not_asked_needs_more_than_two_readings(world, until, readings):
+    """No step counts on two: the folder of the day is made until the last one is settled, and the status says that the source gave no answer, not that something is not published."""
+    world.plan(no_answer_until=until)
+    seen = world.watch()
+    assert world.run() == 0 and world.status["state"] == "listed"
+    assert len(list(world.data.glob("u0/flows/evenings/*/*_status_*.json"))) == readings
+    said = [english(one) for one in seen if "did not answer to the end; not read yet: " in english(one)]
+    assert said and all("datacenter-web.eastmoney.com" in one and "It is asked again at " in one and "not all published yet" not in one for one in said)
+    assert [one["next try"] for one in seen if one["next try"] and "did not answer" in english(one)][0] == "2027-01-07T22:35:00+08:00"
+
+
+@pytest.mark.parametrize("until", ["2027-01-08T06:00:00+08:00", "2027-01-08T12:00:00+08:00"])
+def test_when_the_source_gives_nothing_all_night(world, until):
+    """The tries are not used up before the morning, and two are left then, for a table that was never read needs two readings."""
+    world.write(world.work / "times.json", FAST)
+    world.plan(no_answer_until=until)
+    assert world.run() == 0 and world.at_hour("day") == ["01-07 22:35", "01-07 23:13", "01-07 23:51", "01-08 00:29", "01-08 07:27", "01-08 08:05" if "06:00" in until else "01-08 08:22"]
+    assert world.status["state"] == ("listed" if "06:00" in until else "no list")
