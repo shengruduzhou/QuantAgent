@@ -265,3 +265,10 @@ def test_the_figures_that_the_program_reads_are_those_of_the_study():
         assert share[f"{start}-{before}"] <= rules.FEW < share[f"{start}-{one}"] and share[f"{start}-{just}"] <= rules.MANY < share[f"{start}-{ten}"]
     assert all(len(x) == 64 for x in said["made from, sha256"].values()) and said["code"]["scripts/hybrid_evening.py"]
     assert len(said["reports and universe"]["reports"]) == 2 and len(said["reports and universe"]["store"]) == 3
+
+
+def test_who_has_no_listing_day_no_industry_or_no_market_value_is_named():
+    """Point (11) of the fourth supplement: the study's rules say what becomes of them, and nobody is left out or scored without a word."""
+    found = _say(states={"without a listing day": ["001232.SZ"]}, no_industry=["a", "b"], no_market_value=["c"])
+    assert found.score and [("没有上市日期的股票 1 只" in one.zh, "没有行业的股票 2 只" in one.zh, "没有市值的股票 1 只" in one.zh) for one in found.told] == [(True, False, False), (False, True, False), (False, False, True)]
+    assert found.told[0].en.endswith("not scored: 001232.SZ.") and found.told[1].en.endswith(": a, b.") and found.told[2].en.endswith(": c.")

@@ -223,6 +223,7 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
     scored = set(day["symbols"][universe])
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_market_value", ~np.isfinite(day["market_cap"])))}
     told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
     about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
     return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from quantagent.data.manifest import hash_file
@@ -113,6 +114,23 @@ TRUE, FALSE, UNKNOWN, NOT_TRADED = "TRUE", "FALSE", "UNKNOWN", "NOT_TRADED"
 WARNING_UNKNOWN = "st_unknown"
 #: why a stock counts among those of which something is not known on a session, in the order in which the first counts: no daily bar, or no turnover, and no record of a halt; its risk warning; whether it stands at a price limit
 BAR, WARNING, LIMIT = "bar", "risk warning", "price limit"
+#: fourth supplement, point (11): the words of each column by which a reader sorts rows or a rule counts. Another word, or none, is one that nobody has looked at: it would be read as "not that", without a sound
+STATES = (TRUE, FALSE, UNKNOWN)
+KINDS = ("annual", "semiannual", "q1", "q3")
+WORDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "panel": {"adjustment_method": ("none",), "st_status": STATES, "suspension_status": STATES, "limit_up_status": (*STATES, NOT_TRADED), "limit_down_status": (*STATES, NOT_TRADED),
+              "buy_excluded_reason": ("", WARNING_UNKNOWN, "delisting_period", "adjustment_unknown"), "ca_basis": ("", "corporate_action", "factor_value_equivalent")},
+    "bars": {"quality_status": ("OK", "SUSPECT", "CORRECTED")}, "adjust_factors": {"adjustment_method": ("hfq",), "quality_status": ("OK",)}, "measured_turnover": {"quality_status": ("OK",)},
+    "master": {"exchange": ("SSE", "SZSE", "BSE"), "security_type": ("A_share", "B_share"), "status": ("listed", "delisted")},
+    "shares": {"quality_status": ("OK",)}, "industry": {"system": ("SW2014", "SW2021"), "quality_status": ("OK",)}, "dividends": {"action_type": ("dividend",), "quality_status": ("OK",)},
+    "reports": {"report_type": KINDS, "doc_kind": ("full", "abstract"), "quality_status": ("OK", "FIRST_DOC_IS_REVISED")}, "readings": {"report_type": KINDS, "quality_status": ("OK", "PARTIAL", "NO_VALUE")},
+    "rests": {"quality_status": ("OK", "LEFT")}, "holder_counts": {"report_type": KINDS, "quality_status": ("OK", "NO_VALUE")},
+    **{name: {"quality_status": ("OK", "UNUSABLE")} for name in ("margin", "block_trades", "unusual", "institutions")}, "holders": {"direction": ("增持", "减持"), "quality_status": ("OK", "UNUSABLE")},
+    "intraday": {"quality_status": ("OK", "NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER", "OTHER_RANGE")}}
+#: a number in lots instead of shares is 100 times too small, one in thousands or ten thousands further off. The median of a day in these tables was never more than 13 times from that of the study's last year
+#: (2025-09-01 to 2026-12-28), and for prices, volumes, shares and the margin numbers never more than 7
+OTHER_UNIT, ENOUGH = 20, 20
+MEASURED = ("panel", "bars", "shares", "margin", "block_trades", "unusual", "institutions", "intraday")
 #: the exchanges that had a row on every one of the study's 1,616 days (second supplement, point (1)): without one the session was not published, and must be named as missing
 ALWAYS = {"unusual": ("SH", "SZ"), "block_trades": ("SZ",), "institutions": ("SZ",)}
 #: after more than a quarter these tables have a later row: every listed company reports in it
@@ -314,7 +332,12 @@ class Raw:
         said = self.warnings(day) if day > self.end else None
         return {"of the day": {name: lost.columns[code[-1] == n].tolist() for n, name in kinds.items()}, "listed": int(should.iloc[-1]), "before": _stretches(before, sessions, lost.columns, kinds),
                 "by session": {str(sessions[n].date()): [int(number[n]), int(should.iloc[n])] for n in np.flatnonzero(number)},
-                "few warned": [[name, str(d.date()), n] for name, d, n in said.few] if said else [], "filled": [list(x) for x in said.filled] if said else []}
+                "few warned": [[name, str(d.date()), n] for name, d, n in said.few] if said else [], "filled": [list(x) for x in said.filled] if said else [], "without a listing day": self.without_a_listing_day(day)}
+
+    def without_a_listing_day(self, day: pd.Timestamp) -> list[str]:
+        """Who was traded on ``day`` and has no day of listing in the master: nobody knows how long it has been listed, and the study's rule leaves it out."""
+        rows = self.panel(str(day.date()), day, ["symbol", "trade_date", "volume"])
+        return sorted(set(rows.loc[(rows["trade_date"] == day) & rows["volume"].gt(0), "symbol"]) - set(self.listed.dropna().index))
 
     def splits(self, day: pd.Timestamp) -> pd.DataFrame:
         """The ex-days with bonus or converted shares; the registered reader has those of the panels up to the end of the study."""
@@ -668,9 +691,40 @@ def check(raw: Raw, day: pd.Timestamp) -> None:
         raise Incomplete(f"{day.date()} cannot be made, the tables do not go on to it: {'; '.join(wrong)}")
 
 
+def strangers(raw: Raw, day: pd.Timestamp) -> None:
+    """Fourth supplement, point (11): what nobody has looked at stops the evening, and is not read as one of the things that are known. In the files that go on: a word that is not among ``WORDS`` in a column that decides
+    something, a state of the panel that its own flag does not follow, and numbers that seem to have another unit. Which columns there are say the registered files; that the later ones have the same is asked in ``check``."""
+    wrong = []
+    for name, table in TABLES.items():
+        schema, when = pq.read_schema(raw.path(name)), table.late or table.when
+        columns = {c: words for c, words in WORDS[name].items() if c in schema.names}
+        numbers = [f.name for f in schema if (pa.types.is_floating(f.type) or pa.types.is_integer(f.type))] if name in MEASURED else []
+        rows = raw.later(name, day, list(dict.fromkeys([*columns, *numbers, when])))
+        if not rows:
+            continue
+        rows = _joined(rows)
+        for column, words in columns.items():
+            if len(odd := rows.loc[~rows[column].isin(words), column]):
+                wrong.append(f"{name}: {len(odd)} rows with another {column} than {', '.join(w or 'none' for w in words)}, as {odd.iloc[0]!r}")
+        if numbers:
+            old = pd.read_parquet(raw.path(name), columns=list(dict.fromkeys([when, *numbers])), filters=[(when, ">", raw.end - pd.Timedelta(days=366)), (when, "<=", raw.end + fields.DECISION)])
+            usual, by = old[numbers].abs().where(lambda x: x > 0).median(), moments(rows[when]).dt.normalize()
+            apart = pd.DataFrame({c: (x.median() / usual[c]).where(x.count() >= ENOUGH) for c in numbers for x in [rows[c].abs().where(rows[c] != 0).groupby(by)]})
+            far = (apart >= OTHER_UNIT) | (apart <= 1 / OTHER_UNIT)
+            wrong += [f"{name}: {column} seems to have another unit, on {far.index[far[column]][-1].date()} its median is {apart.loc[far.index[far[column]][-1], column]:.3g} times that of the study's last year" for column in numbers if far[column].any()]
+    flags = {"is_st": "st_status", "is_suspended": "suspension_status", "is_limit_up": "limit_up_status", "is_limit_down": "limit_down_status"}
+    for rows in raw.later("panel", day, ["symbol", "trade_date", *flags, *flags.values(), "buy_excluded"]):
+        said = {f"{status} is TRUE and {flag} is not": rows[status].eq(TRUE) & ~rows[flag].fillna(False).astype(bool) for flag, status in flags.items()}
+        said |= {f"{status} is FALSE and {flag} is set": rows[status].eq(FALSE) & rows[flag].fillna(True).astype(bool) for flag, status in flags.items() if flag != "is_suspended"}      # a day without a trade is marked as a halt, and its status is FALSE
+        said["st_status is UNKNOWN and the stock may be bought"] = rows["st_status"].eq(UNKNOWN) & ~rows["buy_excluded"].fillna(False).astype(bool)
+        wrong += [f"panel: {int(hit.sum())} rows in which {what}, as {rows.loc[hit, 'symbol'].iloc[0]} on {rows.loc[hit, 'trade_date'].iloc[0].date()}" for what, hit in said.items() if hit.any()]
+    if wrong:
+        raise Refused(f"the tables hold what this program does not know, and no evening is scored on a guess (fourth supplement, (11)): {'; '.join(wrong)}")
+
+
 def hashes(raw: Raw, names: Sequence[str], day: pd.Timestamp) -> dict[str, str]:
     """sha256 of the files that go on with some tables, as they are now."""
     return {f"later {name}, {path}": hash_file(path) for name in names for path in raw.rest(name)} if day > raw.end else {}
 
 
-__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Incomplete", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "not_from_the_future", "read_more", "steps"]
+__all__ = ["END", "EVENT_FIELDS", "EX_DAYS", "Incomplete", "Later", "Raw", "Refused", "TABLES", "Table", "UNRESOLVED", "a_time", "check", "hashes", "may_read", "moments", "not_from_the_future", "read_more", "steps", "strangers"]

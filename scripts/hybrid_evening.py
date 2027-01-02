@@ -98,6 +98,8 @@ DECISION, MODEL = REPO / "configs/hybrid_evening.json", REPO / "configs/hybrid_e
 SCORES, COMPARED, MANIFEST, DAY = "scores.parquet", "compared.json", "manifest.json", "inputs.npz"
 REFUSED, REFERENCE, PARTS_OF = "manifest.refused.json", REPO / "configs/hybrid_evening_reference.json", "contributions.parquet"
 DOC = REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
+#: what allows the lists of the evenings after the study: its status, and the model that it names
+LIST_DOC, IN_FORCE = DOC.with_name("LIST_C37_preregistration.md"), "REGISTERED"
 DAILY = first.DATA / "u0/pit/trading_calendar.parquet"          # the calendar that the daily job keeps; ``first.CALENDAR`` is the registered copy of it
 IN_CHINA = "Asia/Shanghai"
 
@@ -338,6 +340,8 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     about, wanted = the_one(args) if day > raw.end else None, wanted_by(args)
     if args.out.exists():
         raise SystemExit(f"refusing to write: {args.out} is there")
+    if day > raw.end:
+        tables.strangers(raw, day)
     states = raw.states(day)
     if sum(len(who) for who in states["of the day"].values()) >= states["listed"]:
         raise tables.Incomplete(f"of not one stock the tables hold a daily bar and its states on {day.date()}: there is nobody to score, and nothing was computed")
@@ -503,8 +507,14 @@ def wanted_in(said: Mapping) -> evening.Wanted:
     return evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
 
 
+#: what rule 3 asks of the manifest of an evening
+ASKED = ("sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
+
+
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
     """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
+    if absent := [name for name in ASKED if name not in said]:
+        raise evening.Refused(f"these inputs were made by another version of this program, their manifest lacks {', '.join(absent)}: make them again")
     wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise evening.Refused("the inputs do not hold the columns that their manifest names")
@@ -576,8 +586,8 @@ def say(found: rules.Answer) -> None:
             print(f"  {what}: {one.zh}\n    {one.en}")
 
 
-#: how the four entries begin
-RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**")
+#: the titles of the entries, as they begin
+RULES = ("**给某一个晚上打分的四条规则**", "**四条规则的补充**", "**四条规则的补充（二）**", "**四条规则的补充（三）**", "**四条规则的补充（四）**", "**说明补充里“不得买入，已持有的保留”的意思**")
 #: what names a supplement, wherever it stands in the text
 SUPPLEMENT = re.compile(r"四条规则的补充\s*[（(]\s*[一二三四五六七八九十0-9]+\s*[）)]")
 
@@ -588,13 +598,22 @@ def rules_text() -> str:
     whole = DOC.read_text(encoding="utf-8")
     log = re.search(r"^## 12\..*?(?=^## |\Z)", whole, re.M | re.S)
     titles = {one: title[0] for one in re.split(r"^(?=\S)", whole, flags=re.M) if one.startswith("- ") and (title := re.search(r"\*\*.+?\*\*", one.split("\n")[0]))}
-    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title]
+    named = [f"**{x}**" for x in SUPPLEMENT.findall(whole)] + [title for title in titles.values() if "四条规则" in title or "补充" in title]
     if strangers := sorted({x for x in named if x not in RULES}):
         raise evening.Refused(f"{DOC.name} holds rules of an evening that this program does not know: {', '.join(strangers)}")
     entries = [one for one in re.split(r"^(?=\S)", log[0] if log else "", flags=re.M) if titles.get(one) in RULES]
     if absent := [title for title in RULES if sum(titles[one] == title for one in entries) != 1]:
         raise evening.Refused(f"{DOC.name} does not hold the rules of an evening and their supplements once each: {', '.join(absent)}")
     return "\n".join(one.strip() for one in entries)
+
+
+def registered() -> None:
+    """Fourth supplement, point (11): the lists are shown under a registration of their own, which says that it is in force and names the one model that is kept for them."""
+    text = LIST_DOC.read_text(encoding="utf-8") if LIST_DOC.is_file() else ""
+    if (status := re.findall(r"\*\*状态：(.*?)\*\*", text)) != [IN_FORCE]:
+        raise evening.Refused(f"the lists are not registered: {LIST_DOC} {'says ' + ', '.join(status) if status else 'is not there' if not text else 'says nothing of its status'}, and must say **状态：{IN_FORCE}** once. Until then an evening gets its inputs and no score")
+    if not isinstance(digest := read_json(MODEL)["sha256 of its manifest.json"], str) or digest not in text:
+        raise evening.Refused(f"{LIST_DOC} does not name the model that {MODEL} names, {str(digest)[:12]}")
 
 
 def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> tuple[rules.Answer, lists.Book | None, dict]:
@@ -604,7 +623,9 @@ def rule_3(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray
     if later := after_the_study(said):
         if args.reference.resolve() != REFERENCE.resolve():
             raise evening.Refused(f"an evening after the study goes by {REFERENCE} and by no other figures")
-        committed(DECISION, MODEL, REFERENCE, DOC)
+        if not args.rehearse:                                                      # which scores nothing
+            registered()
+        committed(DECISION, MODEL, REFERENCE, DOC, *(() if args.rehearse else (LIST_DOC,)))
         if (made := pd.Timestamp(said["made at"])) > now():
             raise evening.Refused(f"these inputs say that they were made at {made.tz_convert(IN_CHINA):%Y-%m-%d %H:%M} in China, which is later than now: the clock is wrong")
     if args.rehearse:

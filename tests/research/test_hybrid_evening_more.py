@@ -276,7 +276,7 @@ def miniature(folder: Path, days: pd.DatetimeIndex, calendar: pd.DatetimeIndex) 
     events = pd.DataFrame({"symbol": NAMES[0], "trade_date": days, "available_at": days + pd.Timedelta(hours=21)})
     dated = pd.DataFrame({"symbol": NAMES[0], "available_at": days, "x": 1.0})
     grid = pd.concat([grid, pd.DataFrame({"symbol": "688999.SH", "trade_date": days[days >= days[15]]})], ignore_index=True)           # listed after the cut
-    frames = {"panel": grid.assign(volume=100.0, adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, buy_excluded=False, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, amount=1.0, available_at=grid["trade_date"].astype(str)),
+    frames = {"panel": grid.assign(volume=100.0, adjust_factor=1.0, ca_basis="", ca_share_ratio=0.0, buy_excluded=False, available_at=grid["trade_date"] + pd.Timedelta(hours=15)), "bars": grid.assign(close=1.0, quality_status="OK", amount=1.0, available_at=grid["trade_date"].astype(str)),
               "adjust_factors": pd.concat([dated.assign(effective_date=days), pd.DataFrame({"symbol": NAMES[1:], "x": 1.0, "effective_date": days[0], "available_at": days[0]})], ignore_index=True).assign(hfq_factor=1.0, available_at=lambda f: f["effective_date"].astype(str)), "measured_turnover": events.assign(amount=1.0),
               "master": pd.DataFrame({"symbol": [*NAMES, "688999.SH"], "listing_date": [long_ago] * 6 + [days[15]], "delisting_date": [days[14]] + [pd.NaT] * 6, "available_at": [long_ago] * 6 + [days[15]]}),
               "shares": dated.assign(effective_date=days), "industry": dated.assign(industry="SW2021:银行", start_date=days, end_date=pd.NaT), "dividends": dated.assign(ex_date=days, available_at=(days - pd.Timedelta(days=3)).astype(str)),
@@ -497,6 +497,50 @@ def _of(name, *days, **other):
 
 NO_WORD = {"st_status": "UNKNOWN", "is_st": False, "buy_excluded": True, "buy_excluded_reason": "st_unknown"}
 SAID = {"st_status": "TRUE", "is_st": True}
+
+
+@pytest.mark.parametrize(("name", "change", "what"), [
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "ST")), "panel: 10 rows with another st_status than TRUE, FALSE, UNKNOWN, as 'ST'"),
+    ("panel", lambda f: f.assign(limit_up_status=f["limit_up_status"].where(f["trade_date"] != LAST, None)), "another limit_up_status than .*, as None"),
+    ("panel", lambda f: f.assign(buy_excluded_reason=f["buy_excluded_reason"].where(f["trade_date"] != LAST, "new_listing")), "another buy_excluded_reason than none, st_unknown.*as 'new_listing'"),
+    ("bars", lambda f: f.assign(quality_status=f["quality_status"].where(f["trade_date"] != LAST, "GOOD")), "bars: 7 rows with another quality_status than OK"),
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "TRUE")), "10 rows in which st_status is TRUE and is_st is not, as " + NAMES[1]),
+    ("panel", lambda f: f.assign(is_limit_up=f["is_limit_up"] | f["symbol"].eq(NAMES[1])), "limit_up_status is FALSE and is_limit_up is set"),
+    ("panel", lambda f: f.assign(st_status=f["st_status"].where(f["symbol"] != NAMES[1], "UNKNOWN")), "st_status is UNKNOWN and the stock may be bought"),
+    ("panel", lambda f: f.assign(suspension_status=f["suspension_status"].where(f["symbol"] != NAMES[1], "TRUE")), "suspension_status is TRUE and is_suspended is not"),
+    ("panel", lambda f: f.assign(volume=f["volume"].where(f["trade_date"] != LAST, f["volume"] / 100)), f"panel: volume seems to have another unit, on {LAST.date()} its median is 0.01 times"),
+    ("bars", lambda f: f.assign(amount=f["amount"] * 1000), "bars: amount seems to have another unit, .* 1e\\+03 times"),
+    ("panel", lambda f: f.assign(is_suspended=f["is_suspended"] | f["symbol"].eq(NAMES[1])), None), ("bars", lambda f: f.assign(amount=f["amount"] * 15), None)])
+def test_what_nobody_has_looked_at_is_refused(complete, tmp_path, monkeypatch, name, change, what):
+    """Point (11) of the fourth supplement. A day without a trade is marked as a halt and its status is FALSE: that is known, and so is a market in which 15 times as much is traded."""
+    monkeypatch.setattr(tables, "ENOUGH", 5)
+    raw = _asked(complete, _with(tmp_path, name, change, complete))
+    if what is None:
+        return tables.strangers(raw, LAST)
+    with pytest.raises(tables.Refused, match=what) as why:
+        tables.strangers(raw, LAST)
+    assert why.value.code == 8
+
+
+def test_a_stock_that_is_traded_without_a_listing_day_is_named(complete, tmp_path):
+    raw = _asked(complete)
+    assert raw.states(LAST)["without a listing day"] == []
+    known = pd.read_parquet(raw.path("master")).assign(listing_date=lambda f: f["listing_date"].mask(f["symbol"].eq(NAMES[1]), pd.Timestamp("1970-01-01")))
+    (tmp_path / "data/u0").mkdir(parents=True)
+    for one in raw.data.rglob("*.parquet"):
+        (to := tmp_path / "data" / one.relative_to(raw.data)).parent.mkdir(parents=True, exist_ok=True)
+        to.symlink_to(one)
+    (here := tmp_path / "data" / tables.TABLES["master"].file).unlink()
+    known.to_parquet(here, index=False)
+    assert replace(raw, data=tmp_path / "data").states(LAST)["without a listing day"] == [NAMES[1]]
+
+
+@pytest.mark.skipif(not (real := tables.Raw(Path("/home/shanhefu/QuantAgent/runtime/data"), Path("/home/shanhefu/QuantAgent/runtime/data/u0/flows/v1"), Path(), {})).path("panel").is_file(), reason="no data here")
+def test_every_column_whose_words_are_asked_is_in_the_registered_tables():
+    assert set(tables.WORDS) == set(tables.TABLES)
+    for name, columns in tables.WORDS.items():
+        schema = pq.read_schema(real.path(name))
+        assert set(columns) <= set(schema.names), name
 
 
 @pytest.mark.parametrize(("name", "change", "what"), [

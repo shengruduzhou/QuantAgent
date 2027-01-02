@@ -175,6 +175,14 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
+def test_scored_stocks_without_an_industry_or_a_market_value_are_named(made, day):
+    store, _, _, folder, *_ = made
+    at, given, _ = day
+    wanted, (a, b), out = evening.Kept.load(folder / "kept", "cpu").wanted, np.flatnonzero(given["universe"])[:2], np.flatnonzero(~given["universe"])[:1]
+    found = evening.seen({**given, "industry": np.where(np.isin(np.arange(len(given["industry"])), [a, *out]), -1, np.maximum(given["industry"], 0)), "market_cap": np.where(np.arange(len(given["industry"])) == b, np.nan, 1.0)}, store.sessions[at], wanted)
+    assert found.no_industry == [given["symbols"][a]] and found.no_market_value == [given["symbols"][b]]
+
+
 @pytest.mark.parametrize("exchange", ["SH", "SZ"])
 def test_the_last_list_of_margin_stocks_fills_nothing(made, day, exchange):
     """Point (5) of the fourth supplement: where an exchange has no list of the day, the list of a session before says how many could have a value. Whether a stock is a margin stock and every other column stay missing for it, and the flags say so."""

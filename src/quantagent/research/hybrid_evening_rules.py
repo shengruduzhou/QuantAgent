@@ -57,6 +57,8 @@ class Seen:
     still_different: Sequence[Mapping] = ()      # stocks of which a number of shares in the monthly table is not that of the closing list: symbol, total and listed, each the table's and the list's, and whether it is scored
     size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
+    no_industry: Sequence[str] = ()              # stocks that are scored and have no industry, or no market value
+    no_market_value: Sequence[str] = ()
     no_margin_list: Sequence[str] = ()           # the exchanges of whose list of margin stocks the evening has nothing: that of the session before, which is the newest one that is out
 
 
@@ -123,6 +125,11 @@ def _not_known(seen: Seen, against: list[Reason], told: list[Reason]) -> None:
     if few := seen.states.get("few warned", ()):
         zh, en = (between.join(f"{PLACES[name][i]} {d}{'（' if i == 0 else ' ('}{n}{'）' if i == 0 else ')'}" for name, d, n in few) for i, between in enumerate(("、", ", ")))
         told.append(Reason(f"标为风险警示的股票不到 10 只的交易所与日子，当天的风险警示都算作不知道：{zh}。", f"Where fewer than 10 stocks of an exchange are marked as under risk warning, none of its risk warnings of that day counts as known: {en}."))
+    for who, zh, en in ((seen.states.get("without a listing day", ()), "当天有成交而没有上市日期的股票 {n} 只，不知道上市满不满 60 个交易日，照研究的规则不进打分宇宙", "{n} stocks were traded today and have no listing day; nobody knows whether they have been listed for 60 sessions, and by the study's rule they are not scored"),
+                        (seen.no_industry, "没有行业的股票 {n} 只，照研究的规则打分，自成一组", "{n} stocks have no industry; by the study's rule they are scored and form a group of their own"),
+                        (seen.no_market_value, "没有市值的股票 {n} 只，照研究的规则打分，不属于任何市值三分位", "{n} stocks have no market value; by the study's rule they are scored and belong to no third by size")):
+        if who:
+            told.append(Reason(f"{zh.format(n=len(who))}：{'、'.join(who)}。", f"{en.format(n=len(who))}: {', '.join(who)}."))
     if filled := seen.states.get("filled", ()):
         stocks, first, last = len({x[0] for x in filled}), min(x[2] for x in filled), max(x[3] for x in filled)
         told.append(Reason(f"风险警示不知道的日子，前后已知的状态相同、缺口不超过 20 个交易日的，已照此填上：{stocks} 只股票，{first} 至 {last}。",
