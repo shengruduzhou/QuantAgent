@@ -421,8 +421,9 @@ def test_every_rehearsal_asks_anew_and_says_with_what(world):
 
 def test_rehearsals_and_the_evening_count_together(world):
     """A site does not care who asks."""
-    world.plan(register=[{"code": 3, "lines": ["the connection was cut, asked again in 5 s", "the connection was cut, asked again in 20 s", "stock_info_sz_delist failed: ConnectionError"]}])
-    assert world.run("--rehearse") == 4 and world.run("--rehearse") == 4 and world.run() == 4 and world.steps.count("register") == 2
+    world.plan(register=[{"code": 3, "slowly": ["the connection was cut, asked again in 3 s", "the connection was cut, asked again in 8 s", "stock_info_sz_delist failed: ConnectionError"]}])
+    assert world.run("--rehearse") == 4 and world.run("--rehearse") == 4 and world.run() == 4 and world.steps.count("register") == 3
+    assert json.loads((world.work / f"counts/{LIST_DAY}.json").read_text())["www.szse.cn"] == 6
 
 
 def test_a_rehearsal_of_any_session_even_one_that_is_over(tmp_path, monkeypatch):

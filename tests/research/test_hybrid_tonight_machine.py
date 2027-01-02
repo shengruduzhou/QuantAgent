@@ -35,9 +35,6 @@ def test_a_program_that_the_machine_has_ended_is_begun_again(world, step, code):
     world.plan(**{"list" if step == "again" else step: [*[{}] * (step == "again"), *[{"code": code}] * 2, {}]})
     seen = world.watch()
     name = "list" if step == "again" else step
-    if step == "register":                                                    # three questions at most in a run that was killed, and six on an evening
-        assert world.run() == 4 and world.steps.count("register") == 2 and "www.szse.cn was asked 6 times tonight" in english(world.status) and f"exit code {code}" in english(world.status)
-        return
     assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed") and english(world.status) == (NOTHING_AGAINST if step == "late" else "")
     assert world.steps.count(name) == {"list": 4}.get(name, 3) and any(f"The program ended with exit code {code}." in english(one) and one["next try"] for one in seen)
     asked = [pd.Timestamp(f"2027-{x}") for x in world.at_hour(name)][step == "again":][:3]

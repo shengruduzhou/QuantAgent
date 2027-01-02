@@ -34,7 +34,7 @@ HEARTBEAT = tonight.HEARTBEAT
 
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
 #: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
-#: a step may also print "lines"; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
+#: a step may also print "lines"; "slowly": lines with a pause after each; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
 #: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses; "rows gone": days
 #: that it refuses too, but on whose folder the next one can stand.
 STAND_IN = r'''
@@ -75,6 +75,11 @@ if step in ("day", "inputs"):
     half = out.with_name(f".{out.name}.abcd" if step == "day" else f"{out.name}.unfinished")
     half.mkdir(parents=True, exist_ok=step == "inputs")          # that one goes on with its finished parts
     (half / "part").write_text("x")
+if do.get("first"):
+    print(*do.pop("lines"), sep="\n", flush=True)         # before it hangs
+for line in do.get("slowly", []):                         # as the real one, which waits before it asks again
+    print(line, flush=True)
+    time.sleep(0.1)
 if do.get("stubborn"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 while do.get("hang"):

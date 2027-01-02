@@ -24,7 +24,8 @@ begun again but the second computation.
 A site that has refused a question is asked nothing more before 07:30 of the next morning, by no step and by no later start: <work>/refused.json names it. Only the closing capture, which cannot wait for the morning, is asked
 for again after every end that is no plain refusal ("not now", an error of its own, a signal, its limit, too little disk): every half hour for the first six times, then every hour until 23:30; after a plain refusal (401, 403, 451)
 the chain ends there. www.szse.cn is asked
-six questions on one evening at most, as the log of the register shows them, counted over all starts in <work>/counts. Without the one model that configs/hybrid_evening_model.json names,
+six questions on one evening at most, the last two of them from 07:30 of the next morning on; they are counted over all starts in <work>/counts, as the log of the register shows them, and a program that is about to put one more is
+ended. An answer that is no list, such as a page of words, counts as a refusal. While the register waits for the morning the flow tables are read for the first time. Without the one model that configs/hybrid_evening_model.json names,
 everything is collected and the status says from the start that there will be no list.
 
 Every status also says when the tables that are read whole once a month were last read so, and by when they have to be again. This command does not start those readings (hybrid_later_tables.py monthly, u0_flow_tables.py margin).
@@ -113,7 +114,7 @@ CARD_SHUT = 10 * MINUTE                          # when the card could not be op
 SAY_HOW = 7                                      # days before a whole reading is due the status names the commands
 SPARE = 10 * MINUTE                              # what the last folder of a day without a list may take longer than the one before
 CAPTURE_AGAIN, CAPTURE_AGAIN_UNTIL = 6, 23.5 * HOUR     # the closing capture cannot be made up, so after every end that is no plain refusal it is begun again: so often every half hour, then every hour, until then
-SZSE_QUESTIONS, SZSE_A_RUN = 6, 3                # to www.szse.cn on one evening at most, and how many one run of the register may put: it asks twice more when the connection is cut
+SZSE_QUESTIONS, SZSE_KEPT = 6, 2                 # to www.szse.cn on one evening at most, and how many of them are kept for 07:30 of the next morning. A cut connection makes one run ask up to three times
 VENDOR_KEEPS = 5                                 # sessions of minute bars
 WARN_OF_THE_CALENDAR = pd.Timedelta(days=30)     # before its last session; the flow tables want 15 more days than the evening
 FREE_DISK, FREE_MEMORY = 8e9, 26e9               # bytes
@@ -201,6 +202,10 @@ class TooLong(Stop):
 
 class NoRoom(Stop):
     """Too little of the disk is free to begin a step."""
+
+
+class Enough(Stop):
+    """A program was ended because it was about to ask once more than it may."""
 
 
 class Spent(Stop):
@@ -609,9 +614,10 @@ class Evening:
 
     # one child process
 
-    def run(self, step: str, program: str, *args: object, label: str | None = None, good: Sequence[int] = (0,), why: Sequence[dict] = (), count: str | None = None, answer: Path | None = None, goes_on: bool = False) -> int:
+    def run(self, step: str, program: str, *args: object, label: str | None = None, good: Sequence[int] = (0,), why: Sequence[dict] = (), count: str | None = None, answer: Path | None = None, goes_on: bool = False, watch: Callable[[list[str]], None] | None = None) -> int:
         """Starts one program, waits for its end and gives its exit code, which is one of ``good``; anything else stops the evening. ``count``: the name under which its runs are
-        counted on the disk; ``answer``: where the program writes, in both languages, why it refused; ``goes_on``: it may end after 09:15."""
+        counted on the disk; ``answer``: where the program writes, in both languages, why it refused; ``goes_on``: it may end after 09:15; ``watch`` gets what it has printed
+        so far, and ends it when it raises."""
         self.check_end(goes_on)
         what, log, script = STEPS[step], self.place / "logs" / f"{step}.log", PROGRAMS / "scripts" / program
         if not script.is_file():
@@ -636,6 +642,8 @@ class Evening:
             try:
                 while (code := keeper.poll()) is None:
                     self.check_end(goes_on)
+                    if watch:
+                        watch(printed(log, since))
                     if self.clock.steady() - since_then > what.limit.total_seconds():
                         minutes = int(what.limit / MINUTE)
                         raise TooLong(pair(f"这一步超过了 {minutes} 分钟，已经结束它。", f"This step took longer than {minutes} minutes and was ended."), step=step)
@@ -954,41 +962,61 @@ class Evening:
         return path.is_file() and china(read(path)["accepted_at"]) >= self.day
 
     def register(self) -> None:
-        """www.szse.cn shuts out a computer that asks too often: what it is asked is counted, before a run as the most that it may ask, afterwards as what its log shows."""
+        """www.szse.cn shuts out a computer that asks too often: every question is counted when the log shows it, over all starts, and the last ones are kept for the morning."""
         said: Sequence[dict] = ()
+        morning = self.day + pd.Timedelta(days=1) + MORNING
         while not self.registered():
-            if self.asked(SZSE) + SZSE_A_RUN > SZSE_QUESTIONS:
+            self.let_rest("register")
+            much = SZSE_QUESTIONS if self.clock.now() >= morning else SZSE_QUESTIONS - SZSE_KEPT
+            if self.asked(SZSE) >= much:
                 if ALL_USED in self.runs():
                     raise Stop(pair(f"不知道今晚已经问了 {SZSE} 几次，所以不再问。", f"Nobody knows how often {SZSE} was asked tonight, so it is not asked again."), *said, step="register")
-                raise Stop(pair(f"今晚已经问了 {SZSE} {self.runs().get(SZSE, 0)} 次，每晚最多 {SZSE_QUESTIONS} 次，不再问。", f"{SZSE} was asked {self.runs().get(SZSE, 0)} times tonight; {SZSE_QUESTIONS} times is the most on one evening, so it is not asked again."), *said, step="register")
-            self.let_rest("register")
-            self.count(SZSE, SZSE_A_RUN)
-            log = self.place / "logs/register.log"
+                if self.clock.now() < morning and self.end is not None:
+                    self.before_the_morning()
+                    self.wait(morning, step="register", why=[pair(f"今晚已经问了 {SZSE} {self.asked(SZSE)} 次，余下的 {SZSE_KEPT} 次留到 07:30。", f"{SZSE} was asked {self.asked(SZSE)} times tonight; the last {SZSE_KEPT} questions are kept for 07:30."), *said])
+                    continue
+                raise Stop(pair(f"今晚已经问了 {SZSE} {self.asked(SZSE)} 次，每晚最多 {SZSE_QUESTIONS} 次，不再问。", f"{SZSE} was asked {self.asked(SZSE)} times tonight; {SZSE_QUESTIONS} times is the most on one evening, so it is not asked again."), *said, step="register")
+            before, log = self.asked(SZSE), self.place / "logs/register.log"
             since = log.stat().st_size if log.is_file() else 0
+
+            def count(lines: Sequence[str], ended: bool = False) -> None:
+                """One question, and one more for each line that says that it is put again; none when the other exchange, which is asked first, gave nothing."""
+                seen = before + (0 if any("stock_info_sh_delist failed" in line for line in lines) else 1 + sum(CUT in line for line in lines))
+                if over := seen > much and not ended:
+                    seen -= 1                                                 # it says so before it asks, and waits a few seconds in between
+                if seen != self.asked(SZSE):
+                    self.count(SZSE, seen - self.asked(SZSE))
+                if over:
+                    raise Enough(pair(f"程序正要第 {seen + 1} 次问 {SZSE}，已经结束它。", f"The program was about to ask {SZSE} a question more than the {seen} that it may be asked now, and was ended."), step="register")
+
+            count([])                                                         # before it begins, so that a power cut does not lose it
             try:
-                code = self.run("register", "u0_pit_intervals.py", "delistings", "--allow-network", good=(0, 3))
-            except (Failed, TooLong) as no:
-                self.asked_szse(log, since, no.code)
+                code = self.run("register", "u0_pit_intervals.py", "delistings", "--allow-network", good=(0, 3), watch=count)
+            except (Failed, TooLong, Enough) as no:
+                if isinstance(no, Enough):
+                    said = no.why
+                    continue
+                count(self.lines_of_it, ended=True)
                 if not no.of_the_machine or self.end is None:
                     raise
                 said = no.why
                 self.in_ten_minutes("register", no.why, "register")
                 continue
-            self.asked_szse(log, since, code)
+            count(self.lines_of_it, ended=True)
             if code == 0 and not self.registered():
                 raise Stop(pair("退市名单没有更新到当天。", "The register of delisted stocks was not brought up to the day."), step="register")
-            if code and self.rests("register")[0] is None:
-                line = next((x for x in reversed(printed(log, since)) if " failed: " in x), "")
+            if code:
+                line = next((x for x in reversed(self.lines_of_it) if " failed: " in x), "")
                 said = [pair(f"程序的原话：{without_paths(line)[:300]}", f"In the program's words: {without_paths(line)[:300]}")] if line else []
-                self.leave_alone(self.who("register", line), "register", line, 30 * MINUTE)
+                if self.rests("register")[0] is None:                         # an answer that is no list, such as a page of words, is a refusal too
+                    self.leave_alone(self.who("register", line), "register", line, 30 * MINUTE if NOT_NOW.search(line) or re.search(r"\b5\d\d Server Error", line) else None)
+                if self.rests("register")[0] >= min(morning, self.day + FLOWS_FROM) and self.end is not None:
+                    self.before_the_morning()
 
-    def asked_szse(self, log: Path, since: int, code: int | None) -> None:
-        """One question, and one for each time that it was put again; a run that was killed, or whose log cannot be read, has asked as often as it may."""
-        try:
-            asked = SZSE_A_RUN if code is None or not 0 <= code < 128 else 1 + sum(CUT in line for line in printed(log, since))
-        except OSError:
-            return
-        self.count(SZSE, asked - SZSE_A_RUN)
+    def before_the_morning(self) -> None:
+        """While the exchange is left alone until 07:30, what does not need its register: the first reading of the flow tables. In the morning half an hour is dear."""
+        if self.rests("flows")[0] is None and self.clock.now() < self.day + pd.Timedelta(days=1) + MORNING - HOUR:
+            self.first_reading()
 
     # the chain of day folders
 

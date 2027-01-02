@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import time
 
 import pytest
 
@@ -259,12 +260,37 @@ def test_the_questions_to_the_exchange_are_those_that_the_log_shows(world, lines
     assert world.run() == 0 and asked(world) == much
 
 
-def test_cut_three_times_and_again_three_times(world):
-    """Six questions, half an hour apart; then no more, however often this is started."""
-    world.plan(register=[{"lines": [*CUT, NO_LIST], "code": 3}])
+FAST = {"flows": {"2026-12-31": 60}, "day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}, "list": {"2026-12-31": 60}, "again": {"2026-12-31": 60}}
+
+
+def test_a_cut_connection_costs_four_questions_in_the_evening_and_two_in_the_morning(world):
+    """A run of three, then one more, which is ended before it asks a second time; the last two are kept for 07:30. Then no more, however often this is started. What needs no register goes on meanwhile."""
+    world.plan(register=[{"slowly": [*CUT, NO_LIST], "code": 3}])
     for _ in range(2):
-        assert world.run() == 4 and asked(world) == 6 and world.at_hour("register") == ["01-07 18:06", "01-07 18:37"]
-        assert "www.szse.cn was asked 6 times tonight" in english(world.status)
+        world.run()
+        assert asked(world) == 6 and world.at_hour("register") == ["01-07 18:06", "01-07 18:37", "01-08 07:30"] and world.status["state"] == "stopped"
+        assert "www.szse.cn was asked 6 times tonight; 6 times is the most on one evening" in english(world.status) and world.at_hour("flows") == ["01-07 22:00"]
+
+
+def test_the_two_questions_of_the_morning_can_still_make_the_list(world):
+    world.write(world.work / "times.json", FAST)
+    world.plan(register=[{"slowly": [*CUT, NO_LIST], "code": 3}, {"slowly": [*CUT, NO_LIST], "code": 3}, {"lines": CUT[:1]}])
+    seen = world.watch()
+    assert world.run() == 0 and world.status["state"] == "listed" and asked(world) == 6 and world.at_hour("register")[-1] == "01-08 07:30"
+    assert any("www.szse.cn was asked 4 times tonight; the last 2 questions are kept for 07:30." in english(one) and one["next try"] == "2027-01-08T07:30:00+08:00" for one in seen)
+
+
+@pytest.mark.parametrize("line", ["stock_info_sz_delist failed: BadZipFile: File is not a zip file", "stock_info_sz_delist failed: ValueError: Excel file format cannot be determined, you must specify an engine manually.", "stock_info_sz_delist failed: StopIteration: "])
+def test_a_page_of_words_from_the_exchange_is_a_refusal_for_now(world, line):
+    """An answer that is no list. One question, and the next one in the morning, as after 403; the list can still be made."""
+    world.write(world.work / "times.json", FAST)
+    world.plan(register=[{"lines": [line], "code": 3}, {}])
+    assert world.run() == 0 and world.status["state"] == "listed" and world.at_hour("register") == ["01-07 18:06", "01-08 07:30"] and asked(world) == 2 and world.at_hour("flows") == ["01-07 22:00"]
+
+
+def test_when_shanghai_gives_nothing_the_other_exchange_was_not_asked(world):
+    world.plan(register=[{"lines": [CUT[0], "stock_info_sh_delist failed: ConnectionError: closed"], "code": 3}, {}])
+    assert world.run() == 0 and asked(world) == 1 and world.at_hour("register") == ["01-07 18:06", "01-07 18:37"]
 
 
 def test_a_new_start_waits_for_the_exchange_too(world):
@@ -278,43 +304,42 @@ def test_a_new_start_waits_for_the_exchange_too(world):
 
 def test_the_exchange_refuses_in_the_evening_and_answers_in_the_morning(world):
     """One question was put, so the run of the morning may put its three."""
-    world.write(world.work / "times.json", {"flows": {"2026-12-31": 60}, "day": {"2026-12-31": 900}, "inputs": {"2026-12-31": 1700}, "ask": {"2026-12-31": 60}, "list": {"2026-12-31": 60}, "again": {"2026-12-31": 60}})
+    world.write(world.work / "times.json", FAST)
     world.plan(register=[{"lines": [BLOCKED], "code": 3}, {"lines": CUT}])
     world.run()
-    assert world.at_hour("register") == ["01-07 18:06", "01-08 07:30"] and asked(world) == 4 and world.steps[3:6] == ["register", "flows", "day"]
+    assert world.at_hour("register") == ["01-07 18:06", "01-08 07:30"] and asked(world) == 4 and world.steps[2:6] == ["register", "flows", "register", "day"]
     assert json.loads((world.work / "refused.json").read_text())["www.szse.cn"]["refused"] is True
 
 
-def test_a_run_that_was_killed_has_asked_as_often_as_it_may(world):
-    world.plan(register=[{"hang": True}, {}])
+def test_a_run_that_was_killed_has_asked_what_its_log_shows(world):
+    """It was counted before it began, and each line when it came."""
+    world.plan(register=[{"lines": CUT[:1], "first": True, "hang": True}, {}])
     pid = world.start()
     world.until("register")
+    for _ in range(1000):
+        if asked(world) == 2:
+            break
+        time.sleep(0.005)
     os.kill(pid, signal.SIGKILL)
     ended(pid)
-    assert asked(world) == 3 and world.run() == 0 and asked(world) == 4
+    assert asked(world) == 2 and world.run() == 0 and asked(world) == 3
 
 
 def test_a_log_that_cannot_be_read(world):
-    def unreadable(log, since):
-        raise PermissionError(log)
+    """Nobody knows then how often the exchange was asked: it is not asked again by this start."""
+    real = tonight.printed
+    world.monkeypatch.setattr(tonight, "printed", lambda log, since: (_ for _ in ()).throw(PermissionError(log)) if log.name == "register.log" else real(log, since))
     world.plan(register=[{"lines": CUT[:1]}])
-    real = tonight.Evening.asked_szse
-
-    def asked_szse(self, *args):
-        with world.monkeypatch.context() as m:
-            m.setattr(tonight, "printed", unreadable)
-            real(self, *args)
-    world.monkeypatch.setattr(tonight.Evening, "asked_szse", asked_szse)
-    assert world.run() == 0 and asked(world) == 3
+    assert world.run() == 4 and asked(world) == 1 and world.steps.count("register") <= 1 and "PermissionError" in english(world.status)
 
 
-@pytest.mark.parametrize("most, a_run, runs", [(6, 3, 2), (5, 3, 1), (2, 3, 0), (9, 3, 3), (6, 4, 1)])
-def test_how_often_the_exchange_may_be_asked_stands_in_two_places(world, most, a_run, runs):
-    """No run begins that could go beyond."""
+@pytest.mark.parametrize("most, kept, runs", [(6, 2, 3), (4, 1, 2), (1, 0, 1), (9, 3, 3), (3, 3, 1)])
+def test_how_often_the_exchange_may_be_asked_stands_in_two_places(world, most, kept, runs):
+    """It is never asked once more than that."""
     world.monkeypatch.setattr(tonight, "SZSE_QUESTIONS", most)
-    world.monkeypatch.setattr(tonight, "SZSE_A_RUN", a_run)
-    world.plan(register=[{"lines": [*CUT, NO_LIST], "code": 3}])
-    assert world.run() == 4 and world.steps.count("register") == runs
+    world.monkeypatch.setattr(tonight, "SZSE_KEPT", kept)
+    world.plan(register=[{"slowly": [*CUT, NO_LIST], "code": 3}])
+    assert world.run() == 4 and world.steps.count("register") == runs and asked(world) == most
 
 
 @pytest.mark.parametrize("step, line", [("day", "rate limited to 1 question a second"), ("day", "the folder 2027-01-06 was made after HTTP 429 and is whole"), ("minutes", "600000.SH: the rate limit of 1 a second was kept"), ("flows", "rate-limit: 3 s")])

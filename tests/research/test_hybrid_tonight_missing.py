@@ -101,7 +101,7 @@ def test_the_closing_prices_come_before_everything_that_can_fail(world):
 
 @pytest.mark.parametrize("step, code", [("capture", 4), ("capture", 73), ("register", 3), ("flows", 73), ("day", 2), ("minutes", 1)])
 def test_what_may_be_tried_again_is(world, step, code):
-    words = "refused: u0_flow_tables.py evening ended with 73" if step == "day" else "not now"
+    words = "refused: u0_flow_tables.py evening ended with 73" if step == "day" else "stock_info_sz_delist failed: ConnectTimeout: not now" if step == "register" else "not now"
     world.plan(**{step: [{"code": code, "words": words}, {}]})
     assert world.run() == 0 and world.steps == [x for one in QUIET for x in ([one, one] if one == step else [one])]
 
