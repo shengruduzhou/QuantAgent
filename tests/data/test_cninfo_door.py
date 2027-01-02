@@ -584,6 +584,9 @@ ELSEWHERE = {
     ("scripts/u0_quality_features.py", "fetch"): "huggingface.co",
     ("scripts/u0_quality_features.py", "filings"): "Eastmoney's archive",
     ("scripts/u0_second_source.py", "_open"): "GitHub",
+    ("scripts/hybrid_later_tables.py", "evening_flows"): "no request: a dictionary called sessions",
+    ("scripts/hybrid_later_tables.py", "answers_of_earlier_evenings"): "no request: a dictionary called sessions",
+    ("scripts/hybrid_later_tables.py", "_counted"): "no request: a dictionary called session",
 }
 #: cninfo through the package akshare: no pace, no count, no answer to a refusal of ours
 THROUGH_AKSHARE = {
