@@ -31,7 +31,8 @@ everything is collected and the status says from the start that there will be no
 Every status also says when the tables that are read whole once a month were last read so, and by when they have to be again. This command does not start those readings (hybrid_later_tables.py monthly, u0_flow_tables.py margin).
 
 A file of this command that is broken (in <work>: running/, refused.json, counts/, times.json, D/steps/) is moved to <work>/aside, every status says so, and nothing stops for it; but when nobody knows who has refused, everybody has
-until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. When the calendar cannot be read, the closing prices of a weekday are taken first and
+until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. Until that is
+taken, a status, log, count or lock that cannot be written is named on the screen and passed over; afterwards it stops the evening. When the calendar cannot be read, the closing prices of a weekday are taken first and
 then the command stops. However it ends, the status says so. An exit code, a verdict of the book, a table, or a word in the status of the flow tables or in a folder's manifest that this command does not know stops it with that as the
 reason; it is never taken for something that it knows.
 
@@ -81,6 +82,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -309,14 +311,15 @@ if child == 0:
         if os.getppid() != me:
             os._exit(1)
         started = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
-        with open(record + ".new", "w") as file:
-            file.write(about.replace('"SESSION"', str(os.getpid())).replace('"STARTED"', started))
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(record + ".new", record)
-        folder = os.open(os.path.dirname(record), os.O_RDONLY)
-        os.fsync(folder)
-        os.close(folder)
+        if record:                                 # none when it cannot be written and the closing prices cannot wait
+            with open(record + ".new", "w") as file:
+                file.write(about.replace('"SESSION"', str(os.getpid())).replace('"STARTED"', started))
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(record + ".new", record)
+            folder = os.open(os.path.dirname(record), os.O_RDONLY)
+            os.fsync(folder)
+            os.close(folder)
         signal.set_wakeup_fd(-1)
         for one in (*ends, signal.SIGCHLD):
             signal.signal(one, signal.SIG_DFL)
@@ -354,7 +357,7 @@ def nothing_left():
         if not mine:
             try:
                 os.unlink(record)
-            except FileNotFoundError:
+            except OSError:
                 pass
             return
         for pid in mine:
@@ -453,6 +456,13 @@ def of_a_program(pairs: Sequence[Mapping]) -> list[dict[str, str]]:
     return [pair(*(without_paths(one[x])[:2000] for x in ("zh", "en"))) for one in pairs]
 
 
+def in_memory() -> int:
+    """A file without a name that needs no disk. (The Python that runs this has no os.memfd_create.)"""
+    handle, path = tempfile.mkstemp(dir="/dev/shm")
+    os.unlink(path)
+    return handle
+
+
 def printed(log: Path, since: int) -> list[str]:
     with log.open("rb") as file:
         file.seek(since)
@@ -523,8 +533,8 @@ EVERYBODY, ALL_USED = "*", "all questions of this evening count as asked"
 class Evening:
     """The evening of one session. What is on the disk says which steps are done; each method makes sure that one of them is."""
 
-    def __init__(self, day: pd.Timestamp, sessions: pd.DatetimeIndex, args: argparse.Namespace, clock: Clock, lock: int):
-        self.day, self.sessions, self.args, self.clock, self.lock = day, sessions, args, clock, lock
+    def __init__(self, day: pd.Timestamp, sessions: pd.DatetimeIndex, args: argparse.Namespace, clock: Clock, lock: int, no_lock: dict | None = None):
+        self.day, self.sessions, self.args, self.clock, self.lock, self.no_lock = day, sessions, args, clock, lock, no_lock
         self.data, self.book, self.chain = args.data, args.book, args.data / "u0/hybrid_evening"
         self.place = args.work / f"{day.date()}"
         self.number = 0
@@ -541,19 +551,49 @@ class Evening:
         #: a rehearsal of an evening that is over has no end of its own
         self.end = None if args.rehearse and clock.now() >= self.over else self.over
         self.asked_to_end, self.said, self.notes = False, None, []
+        self.taken = False                                                    # whether the closing prices are: until then nothing that cannot be written down keeps them back
+        self.unwritten: dict[Path, str] = {}                                  # what a file would say that could not be written before that
         self.lines_of_it: list[str] = []                                      # what the last program has printed
         self.model, self.no_model = named_model(args.model, self.data)
         try:
             self.before = read(self.status_file)                              # what the status said when this command began
-            str(self.before["day"]), self.before["state"], [one["en"] for one in self.before["why"]]
+            if str(pd.Timestamp(self.before["day"] + "").date()) != self.before["day"]:
+                raise ValueError
+            self.before["state"], [one["zh"] + one["en"] for one in self.before["why"]]
         except (OSError, ValueError, KeyError, TypeError):
             self.before = {"day": "", "state": None, "why": []}
 
     # what is kept for the next start
 
+    def put(self, path: Path, text: str) -> None:
+        """Before the closing prices are taken nothing stops for a file that cannot be written: this start remembers what it would say, and it is written when they are there."""
+        try:
+            put(path, text)
+            self.unwritten.pop(path, None)
+        except OSError as no:
+            if self.taken:
+                raise
+            self.passed_over(path, no)
+            self.unwritten[path] = text
+
+    def passed_over(self, path: Path, no: OSError) -> None:
+        words = f"{type(no).__name__}: {without_paths(str(no))}"
+        note = pair(f"取收盘快照以前 {path.name} 写不下来（{words}）。", f"{path.name} could not be written before the closing prices were taken ({words}).")
+        if note not in self.notes:
+            self.notes.append(note)
+            print(f"{path} cannot be written, and the closing prices are taken all the same: {words}", file=sys.stderr, flush=True)
+
+    def they_are_taken(self) -> None:
+        """The closing prices are there; from here on a file that cannot be written stops the evening."""
+        self.taken = True
+        for path, text in list(self.unwritten.items()):
+            self.put(path, text)
+
     def kept(self, path: Path, form: str) -> dict | None:
         """What such a file says; None when there is none, or when it is broken: then it is set aside, every status of this start says so, and nothing stops for it. Of who has refused and how often somebody was asked
         the worst is taken to be true, and written down in its place: every site has refused until 07:30, and every question of the evening has been asked. Neither keeps the closing capture back, which cannot be made up."""
+        if path in self.unwritten:
+            return json.loads(self.unwritten[path])
         if not path.is_file():
             return None
         try:
@@ -565,15 +605,20 @@ class Evening:
         try:
             self.aside(path)
         except OSError:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as no:
+                if self.taken:
+                    raise
+                self.passed_over(path, no)
         name, said = str(path.relative_to(self.args.work)), None
         then = {"running": ("，上次留下的进程不能再查", ", and whether a program of an earlier start still lives can no longer be looked up"), "refused": ("；到下一个 07:30 为止当作各个网站都拒绝了", "; until the next 07:30 every site counts as one that has refused"),
                 "counts": ("；今晚的提问次数当作已经用完", "; tonight's questions all count as asked")}.get(form, ("", ""))
         self.notes.append(pair(f"记录文件 {name} 已损坏，移到了 aside{then[0]}（{words}）。", f"The file {name} of this command was broken and has been moved to aside{then[1]} ({words})."))
         if form == "refused":
-            put(path, json.dumps(said := {EVERYBODY: self.no_more_before_the_morning("", "the file that names who has refused was broken")}, ensure_ascii=False, indent=1))
+            self.put(path, json.dumps(said := {EVERYBODY: self.no_more_before_the_morning("", "the file that names who has refused was broken")}, ensure_ascii=False, indent=1))
         elif form == "counts":
-            put(path, json.dumps(said := {ALL_USED: 1}))
+            self.put(path, json.dumps(said := {ALL_USED: 1}))
         return said
 
     # what it says of itself
@@ -584,7 +629,7 @@ class Evening:
         self.said = {"day": str(self.day.date()), "state": state, "step": step, "why": [*why, *self.notes, *self.always()], "next try": told(next_try) if next_try is not None else None,
                      "next list day": None if self.next_list_day is None else str(self.next_list_day.date()), "at": told(self.clock.now()), "data": str(self.data)}
         if self.before["day"] <= self.said["day"]:                            # of a past evening nothing is written over the status of a later one
-            put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
+            self.put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
 
     def always(self) -> list[dict]:
         """What stands in every status of the evening."""
@@ -634,7 +679,7 @@ class Evening:
         """Says so once more, when the last time is a while ago."""
         if self.clock.now() - china(self.said["at"]) >= HEARTBEAT and self.before["day"] <= self.said["day"]:
             self.said["at"] = told(self.clock.now())
-            put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
+            self.put(self.status_file, json.dumps(self.said, ensure_ascii=False, indent=1))
 
     def check_end(self, goes_on: bool = False) -> None:
         """``goes_on``: this step may end after 09:15."""
@@ -665,7 +710,14 @@ class Evening:
             raise Stop(pair(f"程序 {program} 不在这个文件夹里。", f"The program {program} is not in this checkout."), step=step)
         if (free := min(map(free_disk, (self.data, self.book, self.place)))) < (least := FREE_FOR_THE_CAPTURE if step == "capture" else FREE_DISK):
             raise NoRoom(pair(f"磁盘只剩 {free / 1e9:.1f} GB，至少要有 {least / 1e9:.0f} GB 才能继续。", f"Only {free / 1e9:.1f} GB of the disk are free; at least {least / 1e9:.0f} GB are needed to go on."), step=step)
-        log.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.open("ab").close()
+        except OSError as no:
+            if self.taken:
+                raise
+            self.passed_over(log, no)
+            log = Path(f"/proc/self/fd/{in_memory()}")          # its words are needed now, if only in memory
         if answer:
             args = (*args, "--say", answer)
         if count:
@@ -674,12 +726,19 @@ class Evening:
         where, environment = told_where(program, self.data)
         began, since_then, argv = self.clock.now(), self.clock.steady(), [sys.executable, "-u", str(script), *map(str, (*args, *where))]      # unbuffered: the last line is the last thing it said
         record = next(x for n in range(1, 1000) if not (x := self.args.work / f"running/{step}_{n}.json").exists())
-        record.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            put(record.with_suffix(".try"), "")                               # the keeper writes what stands in it; here only whether that can be done
+            record.with_suffix(".try").unlink()
+        except OSError as no:
+            if self.taken:
+                raise
+            self.passed_over(record, no)
+            record = None
         with log.open("ab") as out:
             out.write(f"== {told(began)} {' '.join(argv[2:])}  (data: {self.data})\n".encode())
             out.flush()
             since, code = out.tell(), None
-            keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), str(record), self.to_be_written_down(program), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
+            keeper = subprocess.Popen([sys.executable, "-I", "-S", "-c", KEEPER, "10" if what.long else "0", str(GRACE), str(self.lock), str(record or ""), self.to_be_written_down(program), *argv], stdin=subprocess.PIPE, stdout=out, stderr=out, pass_fds=(self.lock,),
                                       start_new_session=True, env=environment)
             try:
                 while (code := keeper.poll()) is None:
@@ -695,13 +754,14 @@ class Evening:
                 end_of(keeper)
                 self.refused_by(step, lines := printed(log, since), code)
                 self.lines_of_it = lines
-                self.end_what_was_left(record)
+                if record:
+                    self.end_what_was_left(record)
         if code not in good:
             raise Failed(code, without_paths(lines[-1])[:300] if lines else "", step, of_a_program(read(answer)["against"]) if answer and answer.is_file() else ())
         if code != 5 and not (code == 4 and step in (*AFTER_THE_TABLES, "late")):              # refused ones are ended long before they are done
             self.took(step, self.clock.steady() - since_then)
         if label:
-            put(self.place / "steps" / f"{label}.json", json.dumps({"step": step, "code": code, "began": told(began), "ended": told(self.clock.now())}))
+            self.put(self.place / "steps" / f"{label}.json", json.dumps({"step": step, "code": code, "began": told(began), "ended": told(self.clock.now())}))
         return code
 
     def to_be_written_down(self, program: str) -> str:
@@ -769,7 +829,7 @@ class Evening:
         times, day = self.times(), str(self.day.date())
         mine = times.setdefault(step, {})
         mine[day] = round(max(seconds, mine.get(day, 0)), 1)
-        put(self.args.work / "times.json", json.dumps(times, indent=1))
+        self.put(self.args.work / "times.json", json.dumps(times, indent=1))
 
     def need(self, *steps: str) -> pd.Timedelta:
         """How long these steps take: the longest time of the last evenings that have one, or of tonight; then what a trial has taken, and half the limit when nobody has measured it."""
@@ -791,7 +851,7 @@ class Evening:
         return runs.get(what, 0) + (1000 if ALL_USED in runs and what != CAPTURE_TRIED else 0)
 
     def count(self, what: str, much: int = 1) -> None:
-        put(self.args.work / "counts" / f"{self.day.date()}.json", json.dumps({**self.runs(), what: self.runs().get(what, 0) + much}))
+        self.put(self.args.work / "counts" / f"{self.day.date()}.json", json.dumps({**self.runs(), what: self.runs().get(what, 0) + much}))
 
     # who has refused
 
@@ -815,7 +875,7 @@ class Evening:
         """After a refusal until 07:30 of the next morning; with ``much`` it was none, and the site is asked again after that time. ``why``: what a later start can say of it in both languages."""
         now = self.clock.now()
         entry = {**self.no_more_before_the_morning(step, line), **({"not before": told(now + much), "refused": False} if much else {}), **({"why": list(why)} if why else {})}
-        put(self.args.work / "refused.json", json.dumps({**self.refusals(), host: entry}, ensure_ascii=False, indent=1))
+        self.put(self.args.work / "refused.json", json.dumps({**self.refusals(), host: entry}, ensure_ascii=False, indent=1))
 
     def no_more_before_the_morning(self, step: str, line: str) -> dict:
         now = self.clock.now()
@@ -1321,7 +1381,7 @@ class Evening:
             self.notes.append(pair(f"{self.day.date()} 名单的输入不在了，不能重算核对。", f"The inputs of the list of {self.day.date()} are gone, so it cannot be computed a second time."))
             return
         def write(code: int | None) -> None:
-            put(self.place / "steps/again.json", json.dumps({"step": "again", "code": code, "began": told(began), "ended": told(self.clock.now())}))
+            self.put(self.place / "steps/again.json", json.dumps({"step": "again", "code": code, "began": told(began), "ended": told(self.clock.now())}))
 
         began = self.clock.now()
         write(None)
@@ -1370,6 +1430,9 @@ class Evening:
 
     def after_the_end(self) -> int:
         """Started when the evening was over already."""
+        self.taken = True
+        if self.no_lock:
+            raise Stop(self.no_lock)
         until = self.second_until()
         if self.is_list_day and self.line() and (until is None or self.clock.now() < until):
             self.one_place()
@@ -1471,7 +1534,7 @@ class Evening:
             raise Stop(pair("没有模型，演练到这里为止。", "Without a model the rehearsal ends here."), step="inputs")
         about = {"day": str(self.day.date()), "number": self.number, "sha256": self.what_was_rehearsed()}
         code = self.one_try(1, folder)
-        put(self.place / "rehearsal.json", json.dumps({**about, "could be scored": code == 0, "at": told(self.clock.now())}, ensure_ascii=False, indent=1))
+        self.put(self.place / "rehearsal.json", json.dumps({**about, "could be scored": code == 0, "at": told(self.clock.now())}, ensure_ascii=False, indent=1))
         self.say("waiting", why=[pair(f"这是一次演练（第 {self.number} 次），没有写入任何账本。", f"This was a rehearsal, number {self.number} of this day; nothing was written into the book."),
                                  pair("今天的数据可以打分。", "These tables could be scored.") if code == 0 else pair("今天的数据不能打分，原因如下。", "These tables could not be scored, for these reasons."),
                                  *([] if code == 0 else self.why_not(1))])
@@ -1490,6 +1553,9 @@ class Evening:
         """The whole evening; gives the exit code."""
         try:
             self.capture()                                                    # before anything else that can fail: it cannot be made up
+            self.they_are_taken()
+            if self.no_lock:
+                raise Stop(self.no_lock)
             self.one_place()
             if not self.args.rehearse:
                 self.owed()
@@ -1527,7 +1593,7 @@ class Owed(Evening):
 
     def __init__(self, of: Evening, day: pd.Timestamp):
         super().__init__(day, of.sessions, of.args, of.clock, of.lock)
-        self.of, self.notes = of, of.notes
+        self.of, self.notes, self.taken = of, of.notes, True
         self.end = min(x for x in (of.end, self.second_until()) if x is not None)
 
     def say(self, state: str, step: str | dict | None = None, why: Sequence[dict] = (), next_try: pd.Timestamp | None = None) -> None:
@@ -1575,11 +1641,19 @@ def evening_of(now: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp | 
 
 
 @contextmanager
-def alone(work: Path) -> Iterator[int | None]:
-    """The lock beside the work folder, or None when another one has it. It goes with the process, and with the keeper of its child."""
+def alone(work: Path) -> Iterator[tuple[int | None, dict | None]]:
+    """The lock beside the work folder, or None when another one has it, and why there can be none. It goes with the process, and with the keeper of its child."""
     path = work.with_name(f"{work.name}.lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as lock:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file = path.open("a")
+    except OSError as no:                                                     # the program of the closing prices has a lock of its own: that much may be done beside another one
+        words = f"{type(no).__name__}: {without_paths(str(no))}"
+        print(f"{path} cannot be written: {words}", file=sys.stderr, flush=True)
+        with open(in_memory(), "a") as nothing:
+            yield nothing.fileno(), pair(f"锁文件 {path.name} 写不下来，不知道有没有别的命令在运行，所以只取收盘快照。原话：{words}", f"The lock {path.name} cannot be written, so nobody knows whether another command is running, and only the closing prices are taken. In its words: {words}")
+        return
+    with file as lock:
         until = time.monotonic() + LOCK_WAIT
         while True:
             try:
@@ -1587,10 +1661,10 @@ def alone(work: Path) -> Iterator[int | None]:
                 break
             except BlockingIOError:
                 if time.monotonic() >= until:
-                    yield None
+                    yield None, None
                     return
                 time.sleep(0.05)
-        yield lock.fileno()
+        yield lock.fileno(), None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1639,11 +1713,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 def whole(args: argparse.Namespace, day: pd.Timestamp, sessions: pd.DatetimeIndex, clock: Clock, no_calendar: Exception | None = None) -> int:
     """One evening, alone, and never without a status, whatever happens. ``no_calendar``: why there are no sessions."""
     try:
-        with alone(args.work) as lock:
+        with alone(args.work) as (lock, no_lock):
             if lock is None:
                 print("another evening command is running; nothing to do")
                 return 0
-            evening = Evening(day, sessions, args, clock, lock)
+            evening = Evening(day, sessions, args, clock, lock, no_lock)
             return guarded(evening, partial(evening.without_a_calendar, no_calendar) if no_calendar is not None else evening.after_the_end if clock.now() >= evening.over and not args.rehearse else evening.go)
     except Exception as no:  # noqa: BLE001 - not even the evening could be looked at, or its status not be made up
         traceback.print_exc()
@@ -1654,7 +1728,10 @@ def whole(args: argparse.Namespace, day: pd.Timestamp, sessions: pd.DatetimeInde
         except (OSError, ValueError, KeyError, TypeError):
             newer = False
         if not args.rehearse and not newer:
-            put(args.book / "status.json", json.dumps(said, ensure_ascii=False, indent=1))
+            try:
+                put(args.book / "status.json", json.dumps(said, ensure_ascii=False, indent=1))
+            except OSError:
+                traceback.print_exc()
         print(json.dumps(said, ensure_ascii=False))
         return 4
 

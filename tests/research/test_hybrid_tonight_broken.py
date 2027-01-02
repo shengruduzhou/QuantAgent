@@ -151,3 +151,52 @@ def test_what_it_does_not_know_is_a_refusal_with_its_reason(world, what):
         return
     assert code == 4 and world.status["state"] == "stopped" and world.steps[0] == "capture" and "list" not in world.steps
     assert any(x in english(world.status) for x in ("does not know", "PERHAPS"))
+
+
+@pytest.mark.parametrize("first", [[{}], [{"code": 1, "words": "KeyError"}, {}], [{"lines": ["qt.gtimg.cn: 503 Server Error"], "code": 4}, {"code": 137}, {}]])
+@pytest.mark.parametrize("closed", ["paper/hybrid_evening", f"data/u0/hybrid_evening/tonight/{LIST_DAY}", "data/u0/hybrid_evening/tonight", "data/u0/hybrid_evening", "the logs", "the running programs"])
+def test_what_cannot_be_written_does_not_keep_the_closing_prices_back(world, closed, first, capsys):
+    """Status, log, counts, who has refused, the running programs, the lock: this start remembers them, tries the capture as often as ever, and stops afterwards, when something still cannot be written."""
+    place = world.at / closed if "/" in closed else world.work / LIST_DAY / "logs" if "logs" in closed else world.work / "running"
+    for path in (world.book, world.work / LIST_DAY):
+        path.mkdir(parents=True, exist_ok=True)
+    if "/" in closed:
+        place.chmod(0o555)
+    else:
+        place.write_text("a file where a folder should be")
+    world.plan(capture=first)
+    try:
+        code = world.run()
+    finally:
+        if "/" in closed:
+            place.chmod(0o755)
+    hours = ["01-07 16:30", "01-07 17:01", "01-07 17:32"][:len(first)]
+    assert (world.data / f"u0/eod_snapshots/published/{LIST_DAY}/manifest.json").is_file() and world.at_hour("capture") == hours
+    assert code == 4 and world.steps == ["capture"] * len(first) and "cannot be written" in capsys.readouterr().err
+    place.is_file() and place.unlink()
+    (world.at / "calls.jsonl").unlink()
+    assert world.run() == 0 and world.status["state"] == "listed" and "capture" not in world.steps
+
+
+@pytest.mark.parametrize("closed", ["status", "count"])
+def test_what_can_be_written_again_is_written_when_the_closing_prices_are_there(world, closed):
+    """The evening goes on, and its status says what happened."""
+    real, name = tonight.put, "status.json" if closed == "status" else f"{LIST_DAY}.json"
+
+    def full(path, text):
+        if path.name == name and world.steps.count("capture") < 2:
+            raise OSError(28, "No space left on device", str(path))
+        real(path, text)
+    world.monkeypatch.setattr(tonight, "put", full)
+    world.plan(capture=[{"code": 1}, {}])
+    assert world.run() == 0 and world.status["state"] == "listed" and world.at_hour("capture") == ["01-07 16:30", "01-07 17:01"]
+    assert f"{name} could not be written before the closing prices were taken" in english(world.status)
+    assert json.loads((world.work / COUNTS).read_text())[tonight.CAPTURE_TRIED] == 1 if closed == "count" else True
+
+
+@pytest.mark.parametrize("text", ["null", "5", "[]", "{half", "", '"2027-01-07"', '{"day": null, "state": "stopped", "why": []}', '{"day": 20270107, "state": "stopped", "why": []}', '{"day": "soon", "state": null, "why": [1]}',
+                                  '{"day": "zzz", "state": "stopped", "why": []}'])
+def test_a_status_that_is_not_ours_is_replaced(world, text):
+    world.book.mkdir(parents=True, exist_ok=True)
+    (world.book / "status.json").write_text(text)
+    assert world.run() == 0 and world.steps == QUIET and world.status["state"] == "listed" and world.status["day"] == LIST_DAY
