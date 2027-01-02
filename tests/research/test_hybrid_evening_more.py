@@ -749,9 +749,9 @@ SIZE = {"symbol": "600001.SH", "ex_date": "2026-01-05", "vendor": 1.0123, "excha
 def test_two_notes_may_stand_beside_a_table_and_need_not(complete):
     """Missing says nothing. An ex-day of tomorrow is not told today."""
     assert _asked(complete).still_different(LAST) == [] == _asked(complete).size_disputed(LAST)
-    rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.5), (LAST, 2), (DAYS[85], 1.01))]
+    rows = [{**SIZE, "ex_date": str(d.date()), "vendor": v} for d, v in ((DAYS[91], 1.05), (LAST, 1), (DAYS[85], 1.01))]
     raw = _asked(complete, lambda more: (more["shares"].update({"still different": [{**SHARES, "symbol": "000001.SZ"}, SHARES, {**SHARES, "symbol": "830001.BJ"}]}), more["adjust_factors"].update({"size disputed": rows})))
-    assert raw.still_different(LAST) == [{**SHARES, "symbol": "000001.SZ"}, SHARES] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 2.0, 1.0119]]
+    assert raw.still_different(LAST) == [{**SHARES, "symbol": "000001.SZ"}, SHARES] and raw.size_disputed(LAST) == [["600001.SH", str(DAYS[85].date()), 1.01, 1.0119], ["600001.SH", str(LAST.date()), 1.0, 1.0119]]
     assert raw.still_different(CUT) == [] == raw.size_disputed(CUT)
 
 
@@ -764,6 +764,15 @@ def test_two_notes_may_stand_beside_a_table_and_need_not(complete):
 def test_what_does_not_fit_beside_a_table_is_refused(complete, name, key, value):
     with pytest.raises(tables.Refused, match=f"cannot be used: {name}: not "):
         _asked(complete, lambda more: more[name].update({key: value}))
+
+
+@pytest.mark.parametrize(("vendor", "taken"), [(1.0499, True), (1.05, False), (0.9501, True), (0.95, False), (1.3, False)])
+def test_a_step_that_is_far_off_is_no_dispute_about_its_size(complete, vendor, taken):
+    """Point (4) of the fourth supplement: from 5% on it is an ex-day that is not settled, and the program that fetched it has made a mistake."""
+    rows = [{**SIZE, "vendor": vendor, "exchange": 1}]
+    with nullcontext() if taken else pytest.raises(tables.Refused, match='an error of the program that fetched them.*"unresolved": 600001.SH') as ended:
+        _asked(complete, lambda more: more["adjust_factors"].update({"size disputed": rows}))
+    assert taken or ended.value.code == 8
 
 
 def test_nothing_after_the_study_is_opened_before_the_owner_has_decided(complete, tmp_path):

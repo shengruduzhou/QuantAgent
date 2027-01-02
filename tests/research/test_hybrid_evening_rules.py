@@ -88,16 +88,10 @@ def test_too_many_scored_stocks_with_old_numbers_of_shares_stop_the_evening(scor
     assert found.score == score and len(found.told) == 1 + score and "3000 stocks" in found.told[-1].en and f"可打分的 {scored} 只" in one.zh and ("s249" in one.zh) == score and (not others or "s1099" in one.en)
 
 
-@pytest.mark.parametrize(("limit", "far"), [(None, 0), (0.01, 1), (0.5, 0)])
-def test_a_disputed_size_is_told_until_there_is_a_limit(monkeypatch, limit, far):
-    monkeypatch.setattr(rules, "SIZES_MAY_DIFFER", limit)
-    found = _say(size_disputed=[["600000.SH", "2027-01-05", 1.0123, 1.0119], ["600001.SH", "2027-01-06", 1.25, 1.0]])
-    assert len(found.against) == far == (not found.score) and len(found.told) == 1 and f"{2 - far} 处，照用供应商的" in found.told[0].zh and "600000.SH (2027-01-05: 1.0123 / 1.0119)" in found.told[0].en
-    assert not far or "相差超过上限 1.00%：600001.SH" in found.against[0].zh
-
-
-def test_there_is_no_limit_for_a_disputed_size_yet():
-    assert rules.SIZES_MAY_DIFFER is None
+def test_a_disputed_size_is_only_told():
+    """Point (4) of the fourth supplement: here stand only those less than 5% apart, and none of them stops an evening."""
+    found = _say(size_disputed=[[f"60000{n}.SH", "2027-01-05", 1.0123, 1.0119] for n in range(7)] * 50)
+    assert found.score and len(found.told) == 1 and "350 处，相差不到 5%，照用供应商的" in found.told[0].zh and "600000.SH (2027-01-05: 1.0123 / 1.0119)" in found.told[0].en and not hasattr(rules, "SIZES_MAY_DIFFER")
 
 
 def test_an_unresolved_stock_counts_once():

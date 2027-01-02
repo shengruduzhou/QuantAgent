@@ -20,7 +20,6 @@ LIST_BACK = 5                                    # sessions back to which the la
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
-SIZES_MAY_DIFFER: float | None = None                     # how far the vendor's and the exchange's size of a step may lie apart, as a share of the exchange's; None: there is no limit, and it is only told
 SHARES_OFF, SHARES_MAY_DIFFER = 0.05, 0.05                # a stock is named when a number of shares differs by more than the first from that of the closing list; of the scored stocks more than the second like that: no score (fourth supplement, (3))
 FIRST_NAMES = 5                                           # so many are named of what is only told and may be long
 UNKNOWN_BEFORE = 0.03                                     # of the stocks listed on a session between the study and the evening: those without a bar or with an unknown state (fourth supplement, (2)); on the evening itself it is ``FEW``
@@ -204,13 +203,9 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
         if near := len(off) - len(far):
             told.append(Reason(f"股本数与当晚收盘清单不同、但相差不超过 5% 的股票 {near} 只，照用股本表的数。", f"{near} stocks whose number of shares differs from the evening's closing list by at most 5%; the numbers of the table are used."))
 
-    if rows := seen.size_disputed:
-        far = [x for x in rows if SIZES_MAY_DIFFER is not None and abs(x[2] / x[3] - 1) > SIZES_MAY_DIFFER]
-        for some, where in ((far, against), ([x for x in rows if x not in far], told)):
-            if some:
-                each = [f"{s} ({d}: {a:g} / {b:g})" for s, d, a, b in some]
-                zh, en = (f"，相差超过上限 {_share(SIZES_MAY_DIFFER)}", f", further apart than {_share(SIZES_MAY_DIFFER)}") if where is against else ("，照用供应商的", "; the vendor's is used")
-                where.append(Reason(f"除权日的复权变动，供应商与交易所的大小不一致（供应商 / 交易所）{len(some)} 处{zh}：{_first(each, '、', '等')}。", f"Steps of ex-days whose size is not the same with the vendor and the exchange (vendor / exchange): {len(some)}{en}: {_first(each, ', ', 'and others')}."))
+    if rows := seen.size_disputed:               # by less than 5%: one that is further off is among the ex-days that are not settled
+        each = [f"{s} ({d}: {a:g} / {b:g})" for s, d, a, b in rows]
+        told.append(Reason(f"除权日的复权变动，供应商与交易所的大小不一致（供应商 / 交易所）{len(rows)} 处，相差不到 5%，照用供应商的：{_first(each, '、', '等')}。", f"Steps of ex-days whose size is not the same with the vendor and the exchange (vendor / exchange): {len(rows)}, all less than 5% apart; the vendor's is used: {_first(each, ', ', 'and others')}."))
 
     if seen.missing_days:
         zh, en = ("、".join(f"{NAMED[name][0]}缺 {d.date()}" for name, d in seen.missing_days), ", ".join(f"{NAMED[name][1]} of {d.date()}" for name, d in seen.missing_days))

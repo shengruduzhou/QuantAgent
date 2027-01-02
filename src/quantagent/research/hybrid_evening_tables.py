@@ -137,6 +137,8 @@ class Later:
     disputed: tuple[tuple[str, pd.Timestamp, float, float], ...] = ()
 
 
+#: the fourth supplement, point (4): a step that is so far off the exchange's is not settled and belongs among the ex-days, whatever the fetching program says of it
+STEP_OFF = 0.05
 #: what may stand beside a table and need not: without it there is nothing to say
 MAY_STAND = {"shares": "still different", "adjust_factors": "size disputed"}
 
@@ -200,6 +202,8 @@ def read_more(said: Mapping) -> dict[str, Later]:
             wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
         out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
+        if far := [f"{s} ({d.date()}: {a:g} / {b:g})" for s, d, a, b in disputed if abs(a / b - 1) >= STEP_OFF]:
+            wrong.append(f'{name}: an error of the program that fetched them, steps that are {100 * STEP_OFF:g}% or more off the exchange\'s stand in "size disputed" and not among the ex-days as "{UNRESOLVED}": {", ".join(far)}')
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
     if wrong:
