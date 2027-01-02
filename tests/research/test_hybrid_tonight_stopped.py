@@ -12,7 +12,7 @@ import time
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, QUIET, SECRET, tonight, with_a_list, world  # noqa: F401
+from hybrid_tonight_world import ended, english, gone, HEARTBEAT, LIST_DAY, PLAIN, QUIET, SECRET, tonight, with_a_list, world  # noqa: F401
 
 # -- a program does not do what it should -------------------------------------------------------------------------------
 
@@ -71,7 +71,7 @@ def test_killed_during_every_step(world, step, how):
     """Nothing lives on, neither the program nor what it has started; the next start goes on with that step."""
     if step == "late":
         with_a_list(world)
-    whole, name, number = ["capture", "register", "flows", "day", "late"] if step == "late" else QUIET, {"again": "list"}.get(step, step), 1 + (step == "again")
+    whole, name, number = PLAIN if step == "late" else QUIET, {"again": "list"}.get(step, step), 1 + (step == "again")
     world.plan(**{name: [*[{}] * (number - 1), {"hang": True, "stubborn": step == "day"}, {}]})
     pid = world.start()
     try:

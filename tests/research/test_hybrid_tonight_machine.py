@@ -6,7 +6,7 @@ import json
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import english, gone, HEARTBEAT, LIST_DAY, QUIET, tonight, with_a_list, world  # noqa: F401
+from hybrid_tonight_world import english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, PLAIN, QUIET, tonight, with_a_list, world  # noqa: F401
 
 
 @pytest.mark.parametrize("step, limit", [("minutes", 150), ("register", 30), ("flows", 60), ("day", 90), ("inputs", 90), ("ask", 20), ("list", 45), ("late", 60)])
@@ -19,7 +19,7 @@ def test_a_program_that_hangs_is_ended_at_its_limit_and_begun_again(world, step,
     seen = world.watch()
     assert world.run() == 0
     first, second = [one for one in world.calls if one["step"] == step][:2]
-    assert gone(first["pid"]) and world.status["state"] == ("waiting" if step == "late" else "listed") and world.status["why"] == []
+    assert gone(first["pid"]) and world.status["state"] == ("waiting" if step == "late" else "listed") and english(world.status) == (NOTHING_AGAINST if step == "late" else "")
     assert any(one["next try"] and f"This step took longer than {limit} minutes and was ended." in english(one) for one in seen)
     assert pd.Timedelta(minutes=limit + 10) < pd.Timestamp(second["at"]) - pd.Timestamp(first["at"]) <= pd.Timedelta(minutes=limit + 25)
     same = [[x for x in one["argv"] if "answers" not in x] for one in (first, second)]
@@ -38,7 +38,7 @@ def test_a_program_that_the_machine_has_ended_is_begun_again(world, step, code):
     if step == "register":                                                    # three questions at most in a run that was killed, and six on an evening
         assert world.run() == 4 and world.steps.count("register") == 2 and "www.szse.cn was asked 6 times tonight" in english(world.status) and f"exit code {code}" in english(world.status)
         return
-    assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed") and world.status["why"] == []
+    assert world.run() == 0 and world.status["state"] == ("waiting" if step == "late" else "listed") and english(world.status) == (NOTHING_AGAINST if step == "late" else "")
     assert world.steps.count(name) == {"list": 4}.get(name, 3) and any(f"The program ended with exit code {code}." in english(one) and one["next try"] for one in seen)
     asked = [pd.Timestamp(f"2027-{x}") for x in world.at_hour(name)][step == "again":][:3]
     assert all(pd.Timedelta(minutes=10) <= b - a < pd.Timedelta(minutes=110) for a, b in zip(asked, asked[1:]))
@@ -148,5 +148,5 @@ def test_late_entries_wait_for_the_card(world):
     with_a_list(world)
     world.plan(late=[{"code": 4, "words": "the card could not be opened"}, {}])
     seen = world.watch()
-    assert world.run() == 0 and world.steps == ["capture", "register", "flows", "day", "late", "late"] and world.status["state"] == "waiting"
+    assert world.run() == 0 and world.steps == [*PLAIN[:5], *PLAIN[4:]] and world.status["state"] == "waiting"
     assert any("In the program's words: the card could not be opened" in english(one) for one in seen)

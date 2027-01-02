@@ -26,6 +26,8 @@ spec.loader.exec_module(tonight)
 
 LIST_DAY, BEFORE = "2027-01-07", "2027-01-06"
 QUIET = ["capture", "minutes", "register", "flows", "day", "inputs", "ask", "list", "list"]
+PLAIN = ["capture", "register", "flows", "day", "late", "inputs", "ask"]     # a session without a list after one with a list
+NOTHING_AGAINST = "Today is no list day. The rules were asked as on one, without a score: nothing would stand against a list."
 SECRET = "not-for-anybodys-eyes-4711"
 
 HEARTBEAT = tonight.HEARTBEAT

@@ -1099,19 +1099,21 @@ class Evening:
         return next(path for n in range(1, 1000) if not (path := folder / f"{label}_{n:03d}.json").exists())
 
     def one_try(self, n: int, folder: Path) -> int:
-        """The inputs and the question: 0 when the evening may be scored, otherwise the code of the refusal."""
+        """The inputs and the question: 0 when the evening may be scored, otherwise the code of the refusal. In a rehearsal, and on a session without a list, nothing of it goes into the book and nothing is scored."""
+        practice = self.args.rehearse or not self.is_list_day
+        needs = AFTER_THE_TABLES[:2] if practice else AFTER_THE_TABLES
         out, about = self.place / f"inputs_{n}", self.place / f"inputs_{n}/manifest.json"
         if not about.is_file():
             self.enough_memory()
-            if self.end is not None and self.clock.now() + self.need(*(AFTER_THE_TABLES[:2] if self.args.rehearse else AFTER_THE_TABLES)) > self.end:
+            if self.end is not None and self.clock.now() + self.need(*needs) > self.end:
                 raise Over
-            code = self.in_spite_of_the_machine(AFTER_THE_TABLES, "inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
-                            *([] if self.args.rehearse else ["--book", self.book]), answers=f"inputs_{n}", label=f"inputs_{n}", good=(0, 4, 5))
+            code = self.in_spite_of_the_machine(needs, "inputs", "hybrid_evening.py", "inputs", "--day", self.day.date(), "--model", self.model, "--out", out, "--more", folder / "more.json",
+                                                *([] if practice else ["--book", self.book]), answers=f"inputs_{n}", label=f"inputs_{n}", good=(0, 4, 5))
             if code:
                 return code
         if not (one := self.record(f"ask_{n}")):
-            return self.in_spite_of_the_machine(AFTER_THE_TABLES[1:], "ask", "hybrid_evening.py", "ask", "--inputs", out, *(["--rehearse"] if self.args.rehearse else ["--book", self.book]), answers=f"ask_{n}",
-                            label=f"ask_{n}", good=(0, 3, 4, 5))
+            return self.in_spite_of_the_machine(needs[1:], "ask", "hybrid_evening.py", "ask", "--inputs", out, *(["--rehearse"] if practice else ["--book", self.book]), answers=f"ask_{n}",
+                                                label=f"ask_{n}", good=(0, 3, 4, 5))
         return one["code"]
 
     def folder_since(self, n: int) -> Path | None:
@@ -1230,7 +1232,7 @@ class Evening:
         late, here = pair("到 09:15 这一晚已经结束，还有步骤没有做完。", "The evening ended at 09:15 before every step was done."), self.newest(self.day) is not None
         refused = [n for n in range(1, 1000) if self.refusal(n)]
         if self.args.rehearse or not self.is_list_day:
-            state, why, code = ("waiting", [], 0) if here and not self.args.rehearse else ("stopped", [late, pair("当天的数据下一晚先补上。", "The next evening makes up the tables of this day first."), *earlier], 75)
+            state, why, code = ("waiting", self.against_a_list(), 0) if here and not self.args.rehearse else ("stopped", [late, pair("当天的数据下一晚先补上。", "The next evening makes up the tables of this day first."), *earlier], 75)
         elif void := self.void():
             state, why, code = "no list", void, 75
         elif line := self.line():
@@ -1262,6 +1264,21 @@ class Evening:
                 self.wait(when, step="day", why=[*([self.rests("day")[1]] if self.rests("day")[0] else []), pair(f"当天的数据还不完整，{when:%m-%d %H:%M} 再试。", f"The tables of the day are not complete yet; next try at {when:%H:%M} on {when:%m-%d}.")])
             self.make_folder(self.day)
         return folder
+
+    def practise(self, folder: Path) -> None:
+        """A session without a list: the rules are asked all the same, once and without a score, so that what would stand against a list is known before the day of one."""
+        if self.model is not None and self.refusal(1) is None:
+            self.one_try(1, folder)
+
+    def against_a_list(self) -> list[dict]:
+        """What came of that."""
+        one = self.refusal(1) or self.record("ask_1")
+        if one is None:
+            return [pair("今天没有按名单日的规则问过。", "Today the rules of a list day were not asked.")] if self.model is not None else []
+        if one["code"] == 0:
+            return [pair("今天不是名单日。按名单日的规则问过一次，没有打分：没有什么反对出名单。", "Today is no list day. The rules were asked as on one, without a score: nothing would stand against a list.")]
+        bars = [] if self.has_minutes(self.day) else [pair("分钟线在这样的日子一般不取，关于它的那一条只说明这一点。", "The minute bars are as a rule not fetched on such a day; what is said of them means no more than that.")]
+        return [pair("今天不是名单日。按名单日的规则问过一次，没有打分；反对出名单的有：", "Today is no list day. The rules were asked as on one, without a score; this would stand against a list:"), *self.why_not(1), *bars]
 
     def last_list(self) -> tuple[pd.Timestamp | None, dict | None]:
         """The newest list before this evening that counts, and its line; the book is checked on the way."""
@@ -1329,7 +1346,9 @@ class Evening:
                 return self.rehearsal()
             if self.is_list_day:
                 return self.list_day()
-            self.late(self.usable_folder())
+            folder = self.usable_folder()
+            self.late(folder)
+            self.practise(folder)
             return self.ended()
         except Over:
             return self.ended()

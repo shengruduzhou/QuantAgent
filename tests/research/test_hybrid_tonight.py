@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: F401
+from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, PLAIN, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: F401
 
 from quantagent.research import hybrid_evening_list as lists
 
@@ -71,15 +71,39 @@ def test_what_was_done_is_not_done_again(world):
 
 
 def test_a_session_without_a_list(world):
-    """No minute bars, unless a session would fall out of the vendor's five; no inputs, no question."""
+    """No minute bars, unless a session would fall out of the vendor's five; the rules are asked once, as a rehearsal, and nothing goes into the book."""
     world.publish(LIST_DAY)
     world.folder(LIST_DAY)
     world.minutes("2027-01-07", [LIST_DAY])
     world.clock("2027-01-08T15:31:00+08:00")
     assert world.run() == 0
-    assert world.steps == ["capture", "register", "flows", "day"]
+    assert world.steps == ["capture", "register", "flows", "day", "inputs", "ask"] and not any("--book" in one["argv"] for one in world.calls) and "--rehearse" in world.calls[-1]["argv"]
     assert world.at_hour("capture") == ["01-08 16:20"]
-    assert world.status["state"] == "waiting" and world.status["day"] == "2027-01-08" and world.status["next list day"] == "2027-01-14"
+    assert world.status["state"] == "waiting" and world.status["day"] == "2027-01-08" and world.status["next list day"] == "2027-01-14" and english(world.status) == NOTHING_AGAINST
+    assert sorted(path.name for path in world.book.iterdir()) == ["status.json"]
+    for now in ("2027-01-08T23:50:00+08:00", "2027-01-11T12:00:00+08:00"):                         # a new start asks nothing again, and when the evening is over the answer still stands there
+        world.clock(now)
+        assert world.run() == 0 and len(world.steps) == 6 and english(world.status) == NOTHING_AGAINST
+
+
+@pytest.mark.parametrize("step, code, words", [("ask", 3, "no block trades of today"), ("inputs", 4, "the tables do not reach the day")])
+def test_what_would_stand_against_a_list_is_said_on_a_session_without_one(world, step, code, words):
+    """Once: what is missing tonight is not asked for again until the morning."""
+    world.publish(LIST_DAY)
+    world.folder(LIST_DAY)
+    world.clock("2027-01-08T16:30:00+08:00")
+    world.plan(**{step: [{"code": code}]})
+    for _ in range(2):
+        assert world.run() == 0 and world.steps.count(step) == 1 and world.status["state"] == "waiting"
+        assert english(world.status) == f"Today is no list day. The rules were asked as on one, without a score; this would stand against a list: {words} The minute bars are as a rule not fetched on such a day; what is said of them means no more than that."
+
+
+def test_a_session_without_a_list_and_without_time_for_the_rules(world):
+    world.publish(LIST_DAY)
+    world.folder(LIST_DAY)
+    world.clock("2027-01-11T08:30:00+08:00")
+    world.publish("2027-01-08")
+    assert world.run() == 0 and world.steps == ["register", "flows", "day"] and "Today the rules of a list day were not asked." in english(world.status)
 
 
 @pytest.mark.parametrize("oldest_is_there", [True, False])
@@ -267,7 +291,7 @@ def test_a_folder_that_the_next_day_cannot_stand_on_is_made_again(tmp_path, monk
     world.clock("2027-01-11T22:31:00+08:00")
     world.publish("2027-01-11")
     assert world.run() == 0
-    last = world.calls[-1]["argv"]
+    last = [one["argv"] for one in world.calls if one["step"] == "day"][-1]
     assert Path(last[last.index("--on") + 1]).name == "2027-01-08_2"
 
 
@@ -338,8 +362,8 @@ def test_an_evening_that_is_over(world):
 
 def test_late_entries_are_looked_at_once(world):
     with_a_list(world)
-    assert world.run() == 0 and world.steps == ["capture", "register", "flows", "day", "late"] and world.status["state"] == "waiting"
-    last = world.calls[-1]["argv"]
+    assert world.run() == 0 and world.steps == PLAIN and world.status["state"] == "waiting"
+    last = world.calls[PLAIN.index("late")]["argv"]
     assert last == ["--inputs", str(world.work / LIST_DAY / "inputs_1"), "--more", str(world.data / "u0/hybrid_evening/2027-01-08/more.json"), "--book", str(world.book)]
     assert world.run() == 0 and world.steps.count("late") == 1
     world.clock("2027-01-11T16:30:00+08:00")
@@ -352,7 +376,7 @@ def test_late_entries_wait_for_a_complete_reading(world):
     assert world.run() == 0 and "late" not in world.steps and "looked at next time" in english(world.status)
     world.plan()
     world.clock("2027-01-11T16:30:00+08:00")
-    assert world.run() == 0 and world.steps[-1] == "late"
+    assert world.run() == 0 and world.steps[-7:] == PLAIN
 
 
 def test_late_entries_that_were_never_looked_at_are_named_on_the_next_list_day(world):
