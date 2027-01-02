@@ -16,6 +16,8 @@ export interface Column<Row> {
   minor?: boolean;
   /** A count or a size, not a result: stays as it is when the result is withdrawn. */
   fact?: boolean;
+  /** Stands before the name, which still names the row: a place in a ranking. */
+  ahead?: boolean;
 }
 
 interface Fit {
@@ -132,15 +134,17 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, below, card
         </ul>
       ) : (
         <table aria-label={label}>
-          <thead><tr>{[name, ...shown].map((column, index) => <th scope="col" key={index} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
+          <thead><tr>{[...shown.filter(({ ahead }) => ahead), name, ...shown.filter(({ ahead }) => !ahead)].map((column, index) => <th scope="col" key={index} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
           <tbody>
             {rows.map((row, index) => {
               const key = rowKey(row, index);
               const opened = below?.(row);
+              const cell = (column: Column<Row>, at: number): JSX.Element => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>;
               return (<Fragment key={key}>
                 <tr {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
+                  {shown.filter(({ ahead }) => ahead).map(cell)}
                   <th scope="row" className={name.short ? "short" : undefined}>{nameOf(row, key)}</th>
-                  {shown.map((column, at) => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>)}
+                  {shown.filter(({ ahead }) => !ahead).map(cell)}
                 </tr>
                 {opened ? <tr><td colSpan={shown.length + 1}>{opened}</td></tr> : null}
               </Fragment>);
