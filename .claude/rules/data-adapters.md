@@ -20,3 +20,6 @@ paths:
   never constants, NOT_RUN ≠ PASS, partial coverage = BLOCKED.
 - Cron jobs read these modules: check `crontab -l` and running processes before
   changing behaviour they depend on.
+- Inputs and results of registered studies under `runtime/` are read-only files (mode 444). A new
+  version goes to a new folder. Tests and trials work on copies and never keep a link to a real
+  file in a folder that code writes to: one such link emptied a certified table on 2027-01-02.
