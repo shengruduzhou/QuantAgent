@@ -289,15 +289,18 @@ class Book:
     def rules_go_on(self, rules: Mapping[str, str]) -> None:
         """What may change from one evening to the next, and what may not. ``rules``: the sha256 of each entry of the rules by its title, as the program has just read them.
 
-        - A rule that the newest line names must still be there, and word for word: another text, or none, refuses the evening.
+        - A rule that any line names must still be there, and word for word: another text, or none, refuses the evening.
         - A new rule may come. That its title is one that the program knows is asked where the rules are read (``RULES`` of the script), so the program has been changed for it.
         - The model and the figures of rule 3 may be others than before: only as the committed configuration has them, and the model only if the registration of the lists names it too. Both are asked before this
           (``the_one``, ``registered``, ``committed``), and every line names both by their sha256. Within one evening they stay (``same_model``)."""
-        if was := next((rules_of[RULES] for e in reversed(self._lines()) if (rules_of := e["metrics"]).get(RULES)), None):
+        was = {}                                                                 # by each title the newest line that names it: a line about an earlier evening carries the rules of that one
+        for e in self._lines():
+            was |= e["metrics"].get(RULES) or {}
+        if was:
             if gone := [title for title in was if title not in rules]:
-                raise Refused(f"these rules stand in the newest line of this book and no longer in the registration: {', '.join(gone)}")
+                raise Refused(f"these rules stand in this book and no longer in the registration: {', '.join(gone)}")
             if other := [title for title, digest in was.items() if rules[title] != digest]:
-                raise Refused(f"the text of these rules is not that of the newest line of this book: {', '.join(other)}. What was written stays; a change is a rule of its own")
+                raise Refused(f"the text of these rules is not that of the newest line of this book that names them: {', '.join(other)}. What was written stays; a change is a rule of its own")
 
     def _lines(self) -> list[dict]:
         return sorted([*self.entries(), *self.ledger.read(TRIES)], key=lambda e: e["sequence"])

@@ -276,7 +276,7 @@ def test_what_may_change_from_one_evening_to_the_next(tmp_path):
     book.tried(day, NIGHT, "ask", lists.ALLOWED, "git", {"inputs": "i", lists.RULES: {"a": "1", "b": "2"}})
     book.rules_go_on({"a": "1", "b": "2"})
     book.rules_go_on({"b": "2", "new": "3", "a": "1"})
-    for rules, why in (({"a": "1"}, "no longer in the registration: b$"), ({"a": "1", "b": "other"}, "is not that of the newest line of this book: b\\."), ({}, "a, b$")):
+    for rules, why in (({"a": "1"}, "no longer in the registration: b$"), ({"a": "1", "b": "other"}, "is not that of the newest line of this book that names them: b\\."), ({}, "a, b$")):
         with pytest.raises(Refused, match=why):
             book.rules_go_on(rules)
     (book.new(day) / "list.json").write_text("{}")
@@ -284,6 +284,11 @@ def test_what_may_change_from_one_evening_to_the_next(tmp_path):
     book.tried(day, NIGHT, "list", lists.REFUSED, "git", {"why": "another cause"})             # names no rules, so the one before it counts
     with pytest.raises(Refused, match="no longer in the registration: new$"):
         book.rules_go_on({"a": "1", "b": "2"})
+    book.tried(pd.Timestamp("2026-12-31"), NIGHT, "late", lists.LATE, "git", {lists.RULES: {"a": "1", "b": "2"}})    # the newest line of all, about an evening that had no third rule
+    for rules, why in (({"a": "1", "b": "2"}, "no longer in the registration: new$"), ({"a": "1", "b": "2", "new": "other"}, "names them: new\\.")):
+        with pytest.raises(Refused, match=why):
+            book.rules_go_on(rules)
+    book.rules_go_on({"a": "1", "b": "2", "new": "3"})
     assert book.rules_of("2027-01-07") == {lists.RULES: {"a": "1", "b": "2", "new": "3"}} and book.rules_of("2027-01-14") == {}
 
 
