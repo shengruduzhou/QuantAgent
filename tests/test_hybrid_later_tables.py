@@ -5,6 +5,7 @@ import gzip
 import json
 import sys
 from contextlib import nullcontext, suppress
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ import hybrid_later_tables as program  # noqa: E402
 from quantagent.data.ashare import notice_distributions  # noqa: E402
 from quantagent.data.ashare.flow_tables import TABLES as FLOW_TABLES  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
-from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time  # noqa: E402
+from quantagent.research.hybrid_evening_tables import TABLES, Refused, a_time, read_more  # noqa: E402
 
 D = pd.Timestamp
 SESSIONS = pd.bdate_range("2025-04-01", "2025-09-30")
@@ -793,7 +794,7 @@ def test_an_evening_in_january_on_which_a_thousand_stocks_have_another_number_of
     asked = []
     monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
     monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
-    program.evening_shares(folder, program.replace(src, shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set())
+    program.evening_shares(folder, program.replace(src, shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set(), names)
     still = sorted(folder.said["shares"]["still different"])
     said = program.add_again(folder, program.later.asked_again(program.later.no_ex_days(), program.later.nothing_open(), still, [], FIRST), FIRST)
     handed = folder.more["shares"]["still different"]
@@ -1069,6 +1070,145 @@ def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world
     assert list(said["tables"]["shares"]["still different"]) == [OPEN] and not (first / "shares.parquet").exists()
 
 
+# -- what a stock lacks though the source has it ----------------------------------------------------------------
+
+RECEIPTS = "689009.SH"
+
+
+@pytest.fixture
+def lists(world, monkeypatch):
+    """Shenwan's raw list beside the table that the evenings take: rows of (code, inclusion, code of the industry, last edit)."""
+    def put_list(*rows) -> Path:
+        place = world.later / "_raw" / program.industry_sw.FILES["history"]
+        place.parent.mkdir(exist_ok=True)
+        place.write_text(json.dumps(rows))
+        return place
+
+    monkeypatch.setattr(program.industry_sw, "parse_history", lambda content: pd.DataFrame(json.loads(content), columns=["code", "inclusion", "industry_code", "updated"]).astype({"inclusion": "datetime64[ns]", "updated": "datetime64[ns]"}))
+    return put_list
+
+
+def without_industry(world, *stocks: str) -> None:
+    """Neither table has an industry of these; of the others each has one."""
+    for path in (world.later / "industry.parquet", world.data / "u0/pit/industry_sw/industry_sw.parquet"):
+        frame = pd.concat([pd.read_parquet(path), industry_rows((LEAVES, "2020-01-01", None))], ignore_index=True)
+        put(path, frame[~frame["symbol"].isin(stocks)])
+
+
+def without_shares(world, *stocks: str) -> None:
+    for path in (world.later / "shares.parquet", world.data / "u0/pit/share_capital/share_capital.parquet"):
+        frame = pd.read_parquet(path)
+        put(path, frame[~frame["symbol"].isin(stocks)])
+    put(world.later / "whole.parquet", share_rows(*((s, "2020-01-01", 1e8) for s in (*STOCKS, LEAVES) if s not in stocks)).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+
+
+@pytest.mark.parametrize("row, there", [
+    (("600002", "2020-01-01", "110000", "2020-01-01"), True), (("600002", "2020-01-01", "999999", "2020-01-01"), True),                         # nobody can name the industry: the source has it all the same
+    (("600002", "2025-06-01", "110000", "2025-06-05 00:00:00"), True), (("600002", "2025-06-01", "110000", "2025-06-05 16:00:00"), False),      # written at 16:00: the study uses it from the next day on
+    (("600002", "2025-04-01", "110000", "2025-09-01"), True), (("600002", "2025-05-20", "110000", "2025-09-01"), False),                        # edited long after: 31 days after the inclusion
+    (("600001", "2020-01-01", "110000", "2020-01-01"), False)])
+def test_an_industry_that_shenwans_raw_list_has_and_our_table_does_not(world, lists, row, there):
+    without_industry(world, CHAIN)
+    place = lists(row)
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING] == {"industry": [CHAIN] if there else [], "shares": []}
+    rests = said[f"what '{program.LACKING}' rests on"]["industry"]
+    assert rests.startswith("1 stocks have no industry on the evening") and str(place) in rests and "2025" in rests and said["sources"][str(place)] == hash_file(place)
+
+
+def test_an_industry_counts_as_the_evening_reads_it(world, lists):
+    """Who has one is never named, whatever the list says; an interval that has ended, one that begins tomorrow and one that is not public yet are none; no other exchange and no stock that the capture does not have."""
+    lists(*((s[:6], "2020-01-01", "110000", "2020-01-01") for s in (*STOCKS, LEAVES, "301999.SZ")))
+    path = world.later / "industry.parquet"
+    without_industry(world, CHAIN, QUIET, HALT)
+    put(path, pd.concat([pd.read_parquet(path), industry_rows((CHAIN, "2025-06-05", "2025-06-05"), (QUIET, "2025-06-05", None), (HALT, "2025-06-05", None)).assign(available_at=[FIRST, SECOND, FIRST])], ignore_index=True))
+    _, first, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["industry"] == [QUIET]
+    _, _, said = evening(world, SECOND, first)
+    assert said[program.LACKING]["industry"] == [CHAIN]                                                  # its interval held for the first evening and ended with it
+
+
+def test_without_the_raw_list_every_stock_without_an_industry_counts(world):
+    without_industry(world, CHAIN, QUIET)
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["industry"] == [QUIET, CHAIN] and "there is no raw list of Shenwan" in said[f"what '{program.LACKING}' rests on"]["industry"]
+
+
+def no_numbers(place: Path, *stocks: str) -> None:
+    """The capture has no number of shares for these either."""
+    evidence = pd.read_parquet(place / "security_evidence.parquet")
+    evidence.loc[evidence["symbol"].isin(stocks), ["total_shares", "float_shares"]] = np.nan
+    put(place / "security_evidence.parquet", evidence)
+
+
+@pytest.mark.parametrize("capture_has_one", [True, False])
+@pytest.mark.parametrize("answer, lacks", [("none", []), ("only the total", []), ("only the total, before the study's end", [CHAIN]), ("not public yet", []), ("not read", [CHAIN]), ("before the study's end", [CHAIN]), ("tonight", [])])
+def test_a_number_of_shares_that_is_missing_altogether(world, monkeypatch, answer, lacks, capture_has_one):
+    """It is asked for, whether the capture has one or not. Only what the source has, or what it could not be asked for, is lacking."""
+    without_shares(world, CHAIN), without_industry(world)
+    base, asked = start(world), []
+    given = {"none": share_rows((OPEN, "2025-06-05", 2e8)), "not public yet": share_rows((CHAIN, "2025-06-05", 1e8)).assign(available_at=SECOND), "before the study's end": share_rows((CHAIN, "2020-01-01", 1e8)), "tonight": share_rows((CHAIN, "2025-06-05", 1e8))}
+    given |= {"only the total": given["tonight"].assign(listed_a_shares=np.nan), "only the total, before the study's end": given["before the study's end"].assign(listed_a_shares=np.nan)}
+
+    def shares(self, symbols):
+        asked.append(list(symbols))
+        if answer == "not read":
+            raise program.DatacenterError("page 1: TRANSIENT timeout")
+        return given[answer]
+
+    monkeypatch.setattr(program.Stored, "shares", shares)
+    made = capture
+    monkeypatch.setattr(sys.modules[__name__], "capture", lambda folder, day, states: (made(folder, day, states), None if capture_has_one else no_numbers(folder, CHAIN))[0])
+    _, _, said = evening(world, FIRST, base)
+    assert all(CHAIN in one for one in asked) and asked and said[program.LACKING] == {"industry": [], "shares": lacks}
+    assert said["tables"]["shares"]["asked, because the table lacks one of the two numbers"] == ([] if capture_has_one else [CHAIN])
+    words = said[f"what '{program.LACKING}' rests on"]["shares"]
+    assert ("gave no answer" in words) == (answer == "not read") and words.startswith("0 stocks" if answer == "tonight" else "1 stocks") and "2025-06-03T09:00:00" in words
+
+
+@pytest.mark.parametrize("column", ["total_shares", "listed_a_shares"])
+@pytest.mark.parametrize("source_has_it", [True, False])
+def test_either_of_the_two_numbers_counts(world, monkeypatch, column, source_has_it):
+    """One of the two is missing in the table: the other one helps neither the table nor the source."""
+    without_shares(world, CHAIN)
+    for path in (world.later / "whole.parquet", world.data / "u0/pit/share_capital/share_capital.parquet"):
+        put(path, pd.concat([pd.read_parquet(path), share_rows((CHAIN, "2019-01-01", 1e8)).assign(**{column: np.nan})], ignore_index=True))
+    answer = share_rows((CHAIN, "2020-01-01", 1e8))                                       # from before the study's end, so that the table does not take it
+    monkeypatch.setattr(program.Stored, "shares", lambda self, symbols: answer if source_has_it else answer.assign(**{column: np.nan}))
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["shares"] == ([CHAIN] if source_has_it else [])
+
+
+@pytest.mark.parametrize("since, lacks", [("2024-01-01", [CHAIN]), ("2019-01-01", [])])
+def test_an_entry_older_than_the_question_is_looked_up_in_the_last_whole_reading(world, monkeypatch, since, lacks):
+    """Entries that were asked for and that the answer of tonight does not have are not there, whatever a reading some weeks ago had."""
+    without_shares(world, CHAIN)
+    put(world.later / "whole.parquet", pd.concat([pd.read_parquet(world.later / "whole.parquet"), share_rows((CHAIN, "2020-01-01", 1e8))], ignore_index=True).assign(retrieved_at="2025-06-03T01:00:00+00:00"))
+    monkeypatch.setattr(program.Vendor, "shares_since", lambda self: D(since))
+    _, _, said = evening(world, FIRST, start(world))
+    assert said[program.LACKING]["shares"] == lacks
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_the_receipts_are_never_in_the_list_for_shares(world, monkeypatch, fails):
+    without_shares(world, CHAIN)
+    def shares(self, symbols):
+        if fails:
+            raise program.DatacenterError("page 1: TRANSIENT timeout")
+        return share_rows((RECEIPTS, "2020-01-01", 1e8), (CHAIN, "2020-01-01", 1e8))
+
+    base = start(world)
+    monkeypatch.setattr(program.Stored, "shares", shares)
+    raw = replace(program.raw_tables(args_of(world, "day")), more=read_more(json.loads((base / "more.json").read_text())))
+    folder = program.Folder(world.out / "work", raw)
+    folder.at.mkdir()
+    folder.more = json.loads((base / "more.json").read_text())
+    evidence = pd.DataFrame({"symbol": [CHAIN, RECEIPTS, "920001.BJ"], "total_shares": np.nan, "float_shares": np.nan})
+    src = SimpleNamespace(shares=world.later / "whole.parquet")
+    _, lacks, words = program.evening_shares(folder, src, [], evidence, FIRST, program.Stored(world.later / "vendor", world.later / "shares.parquet"), [], program.NO_ROWS_GONE, [], set(evidence["symbol"]))
+    assert lacks == [CHAIN] and words.endswith("Never in the list: 689009.SH")
+
+
 def test_an_evening_stands_on_the_session_before_and_on_untouched_files(world):
     base = start(world)
     with pytest.raises(Refused, match="not the session before 2025-06-06"):
@@ -1204,6 +1344,15 @@ def test_a_stock_that_the_capture_lacks_has_its_bar_from_the_second_source(world
     row = rows(first, "panel").loc[QUIET]
     assert row["close"] == 7.1 and row["serving_provider"] == "tickflow" and row["st_status"] == "UNKNOWN" and row["buy_excluded"]                         # nobody said tonight whether it is a risk stock
     assert json.loads((first / "more.json").read_text())["bars"]["fetched up to"] == "2025-06-05T17:13:00+08:00"
+    assert said[program.LACKING] == {"industry": [], "shares": []}
+
+
+def test_a_stock_with_a_bar_from_the_second_source_may_lack_something_too(world):
+    second = panel_rows([FIRST]).assign(**ORIGIN).assign(retrieved_at="2025-06-05T14:20:00+00:00")
+    put(world.later / "vendor/second_bars.parquet", second[["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "source", "source_endpoint", "retrieved_at", "quality_status"]])
+    without_industry(world, QUIET)
+    _, _, said = evening(world, FIRST, start(world), states={s: v for s, v in EVENINGS[FIRST].items() if s != QUIET})
+    assert said[program.LACKING]["industry"] == [QUIET]
 
 
 def test_a_capture_without_most_stocks_is_none(world, monkeypatch):
