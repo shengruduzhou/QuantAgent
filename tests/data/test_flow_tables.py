@@ -1074,6 +1074,19 @@ def test_the_first_evening_of_all_asks_since_the_newest_that_is_stored(tonight):
     assert _asked(vendor, "margin") == [f"(DATE='2024-10-{d}')" for d in ("09", "10", "11", "14", "15")]
 
 
+def test_the_first_evening_hands_on_what_is_stored_of_the_last_five_sessions(script, tonight, tmp_path):
+    """Nothing of it has been in the files of an evening yet; the sixth session back measures the fifth."""
+    for n in (1, 3, 4, 5, 6):
+        script.store(script.answer_path(tmp_path / "raw", "margin", (_before(LAST, n),) * 2), _evening_rows("margin", _before(LAST, n), MANY), "margin")
+    _, _, vendor = tonight(_all_rows(), f"{LAST} 22:00:00")
+    days = [_before(LAST, n) for n in (5, 4, 3, 2, 1)]
+    assert _asked(vendor, "margin") == [f"(DATE='{d}')" for d in days]
+    one = tonight(_all_rows(), f"{LAST} 22:31:00")[1]["tables"]["margin"]
+    assert one["settled"] and [path.split("_margin_")[1][:10] for path in one["files"]] == days
+    _, _, vendor = tonight(_all_rows(NEXT), f"{NEXT} 22:00:00", NEXT)
+    assert _asked(vendor, "margin") == [f"(DATE='{d}')" for d in (_before(LAST), LAST)]
+
+
 def test_what_a_check_hands_on_is_not_asked_for_again(check, tonight):
     _evening(tonight, _all_rows())                                                      # up to the 10th, and the check to the 11th
     assert check()[0] == 0
@@ -1521,7 +1534,7 @@ def test_times_are_whole_seconds_in_china(script, tonight):
 def test_a_check_that_failed_is_not_spoken_of(check, tonight):
     check(serve=lambda answer, asked: {"message": "busy", "result": None} if asked > 5 else answer)
     one = _evening(tonight, _all_rows(NEXT), NEXT)[1]["tables"]["margin"]
-    assert one["complete"] and "checked whole" not in one and len(one["files"]) == 2
+    assert one["complete"] and "checked whole" not in one and len(one["files"]) == 5          # of the last five sessions, all from tonight
 
 
 def test_a_check_asks_for_the_reason_from_its_first_day_on(script, check, monkeypatch):

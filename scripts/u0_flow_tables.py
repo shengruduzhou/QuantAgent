@@ -79,6 +79,7 @@ PRESENT = FLOWS / "_raw_present"
 CALENDAR = FLOWS.parent / "pit/trading_calendar.parquet"
 #: rows that are gone for good, as both reviews have written down; the same file in every branch
 CORRECTIONS = REPO / "configs/hybrid_evening_corrections.json"
+FIRST_BACK = 5                                   # sessions before the first evening of all: what is stored of them is asked for once more, and so handed on
 NOT_FINAL = "not_final"                          # under the folder of fetch: answers that the rules do not take as final yet
 NAMED = 20                                       # rows that a reason names; the status and check files hold all
 #: sessions drawn at random whose rows are compared with the exchange's own
@@ -419,9 +420,9 @@ class Evening:
         status.sort(key=lambda path: (path.name[:10], path.parent.name, path.name), reverse=True)
         self.recorded, before = corrections(day), {name: [] for name in TABLES}
         self.held, self.readings = {}, {name: {} for name in TABLES}       # by table: the last evening whose reading was whole; the readings before tonight
-        #: rows of the sessions of margin that may measure others: the newest three under ``raw``, those judged before, those of the check
+        #: rows of the sessions of margin that may measure others: the newest under ``raw``, those judged before, those of the check
         older = [(f"{d.date()}", path) for d in reversed(sessions[(sessions >= first_day(sessions, day)) & (sessions < day)])
-                 if (path := answer_path(raw, "margin", (f"{d.date()}",) * 2)).exists()][:3]
+                 if (path := answer_path(raw, "margin", (f"{d.date()}",) * 2)).exists()][:FIRST_BACK + 1]
         self.stored = {d: rows_of_session(path, d) for d, path in older}
         self.stood = dict(self.stored)
         for path in status:
@@ -461,9 +462,11 @@ class Evening:
     def _margin_days(self) -> list[pd.Timestamp]:
         """The session before, whose numbers the evening takes, and the one before that; and all since the newest that was handed on, in the
         files of a whole evening or of a whole check. A session that an evening read without being whole was not handed on. Before the
-        first whole evening: all since the newest that is stored, or since the first that an evening read."""
+        first whole evening: all since the newest that is stored, or since the first that an evening read, and what is stored of the last
+        FIRST_BACK sessions: stored is not handed on."""
         handed = [days_of(path)[0] for path in self.held.get("margin", {}).get("files", [])] + (list(self.check["sessions"]) if self.check else [])
-        since = [max(handed)] if handed else [*sorted(self.stored)[-1:], *sorted(d for d, runs in self.readings["margin"].items() if runs)[:1]]
+        recent = [d for d in sorted(self.stored) if pd.Timestamp(d) >= self.sessions[max(0, self.here - FIRST_BACK)]]
+        since = [max(handed)] if handed else [*sorted(self.stored)[-1:], *recent[:1], *sorted(d for d, runs in self.readings["margin"].items() if runs)[:1]]
         days = self.sessions[(self.sessions >= min([self.sessions[self.here - 2], *map(pd.Timestamp, since)])) & (self.sessions < self.day)]
         days = [d for d in days if f"{d.date()}" not in TABLES["margin"].gaps]
         self.out_of_reach = [f"{d.date()}" for d in days if d < self.judged[0] and f"{d.date()}" not in handed and not answer_path(self.raw, "margin", (f"{d.date()}",) * 2).exists()]
