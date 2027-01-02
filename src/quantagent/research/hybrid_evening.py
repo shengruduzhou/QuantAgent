@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +24,7 @@ from quantagent.factors.formula import parse
 from quantagent.factors.formula_engine import Engine
 from quantagent.factors.library import library_ranks
 from quantagent.research import alpha_books as books
+from quantagent.research import hybrid_evening_formulas as formulas
 from quantagent.research import hybrid_evening_rules as rules
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research import hybrid_model as model
@@ -145,7 +146,7 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
     names = {library: list(wanted.library)}
     ranks = library_ranks(names, known.symbols, known.sessions[-1:], universe)
     store = evening_store(known, ranks)
-    own = model.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
+    own = formulas.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
     places, values, states, torn = columns_on(store, tables, sources, switches, wanted.columns)
     bars = model.bars(store, at, at)[0]
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
@@ -160,7 +161,7 @@ def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) 
     ``margin_list``, the last list of the sessions before, is the denominator of the coverage in ``seen`` and is read nowhere else: the columns and flags of the model come from ``known``, where an exchange
     without a list has no value (fourth supplement, point (5))."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
-    return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
+    return {"formula_values": formulas.values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0].cpu().numpy(), "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "minutes": minutes_there(known)}
 
 
@@ -289,7 +290,7 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
     """The inputs of an evening against what the study has stored for that day. ``wanted`` is what the study reads; a day with other columns or formulas, or in another order, is refused.
     Each part says how many cells were compared and how many the study has of them. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
 
-    The study stores no value of a formula. They are computed here from its store: in one array with the sessions of their year, as its scores were made from them (``in the year``), and for
+    The study stores no value of a formula. They are computed here from its store, by the rule of the evenings (``hybrid_evening_formulas``): in one array with the sessions of their year, as the study has them (``in the year``), and for
     the day alone on the stocks of the study (``the day alone``) and on those of the evening (``the day and its stocks alone``). A number that is another only against the first comes from the
     sessions beside it in the arrays, one that is another against the second too from the stocks beside it; one that is another against the third has another cause."""
     at, row = int(store.sessions.get_loc(when)), store.symbols.get_indexer(pd.Index(day["symbols"]))
@@ -308,7 +309,7 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
     if wanted.texts:
         days = np.flatnonzero(store.sessions.year == when.year)
         for name, of, its, first, last in (("formulas, in the year", store, row, days[0], days[-1]), ("formulas, the day alone", store, row, at, at), ("formulas, the day and its stocks alone", Among(store, row), slice(None), at, at)):
-            x = model.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
+            x = formulas.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
             out[name] = unlike(x[:, its], day["own"][factors:], wanted.texts)
     there = int(universe[later].sum()) + int(np.isfinite(np.asarray(store["close"][:, at])[later]).sum())
     out["stocks the evening does not know"] = {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}
@@ -386,14 +387,15 @@ class Kept:
 
 
 def fit(store: model.Plain, columns: inputs.Inputs, library: Sequence[str], year: int, texts: Sequence[str], small: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], device: str,
-        gru: nets.GruSettings = nets.GruSettings()) -> tuple[Kept, dict[str, np.ndarray], dict]:
-    """The main model of a year fitted once more by the registered functions, and what it says of the year: as ``Study.refit`` does it, without the ablations."""
+        gru: nets.GruSettings = nets.GruSettings(), by_rule: bool = False) -> tuple[Kept, dict[str, np.ndarray], dict]:
+    """The main model of a year fitted once more by the registered functions, and what it says of the year: as ``Study.refit`` does it, without the ablations. ``by_rule``: with the formulas of the evenings, as the
+    fifth supplement, (5), wants the later fit; without, with those of the study, which is how the kept model is shown to be the study's."""
     import lightgbm
 
     fitted, of_gru = model.gru_year(model.Year(store, year, [], None, device), gru_blocks, settings=gru)
     window = model.Year(store, year, texts, columns, device)
     weights, trees, nets_ = [], [], []
-    with taking(model, "ridge", weights), taking(model, "small_net", nets_), taking(lightgbm, "LGBMRegressor", trees):
+    with taking(model, "ridge", weights), taking(model, "small_net", nets_), taking(lightgbm, "LGBMRegressor", trees), formulas.in_the_model() if by_rule else nullcontext():
         scores, _ = model.year_scores(window, of_gru, small, small_blocks, {model.MAIN: model.MODELS[model.MAIN]})
     if not len(weights) == len(trees) == len(nets_) == 1:
         raise ValueError(f"not one fit of each learner: {len(weights)} ridges, {len(trees)} forests, {len(nets_)} small nets")
@@ -405,14 +407,53 @@ def fit(store: model.Plain, columns: inputs.Inputs, library: Sequence[str], year
     return kept, scores, about
 
 
-def scores_of_year(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """The mean and the four ranks on every session of a test year, under the names of the study's file, and the universe."""
+def scores_of_year(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str, by_rule: bool = False) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """The mean and the four ranks on every session of a test year, under the names of the study's file, and the universe. ``by_rule``: with the formulas of the evenings instead of the study's own calculation."""
     window = model.Year(store, year, list(kept.wanted.texts), columns, device)
     days = window.test_days
     there = torch.tensor(np.asarray(store["universe"][:, days]), device=device)
     bars, start = model.bars(store, int(days[0]), int(days[-1]))
-    ranks, mean = model.mean_rank(kept.outputs(window.test, nets.Bars(bars, device), days - start), there)
+    with formulas.in_the_model() if by_rule else nullcontext():
+        features = window.test
+    ranks, mean = model.mean_rank(kept.outputs(features, nets.Bars(bars, device), days - start), there)
     return {model.MAIN: mean.cpu().numpy(), **{f"{model.MAIN}_{name}": x.cpu().numpy() for name, x in ranks.items()}}, there.cpu().numpy()
+
+
+def ranks_of_the_study(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """``scores_of_year`` by the study's own calculation, and the ranks that its model was given for the formulas on the edge, from the same run: formulas x stocks x sessions. Nobody stored them; that they are these is shown by the scores."""
+    found: list[torch.Tensor] = []
+    with taking(model, "formula_ranks", found):
+        scores, there = scores_of_year(kept, store, columns, year, device)
+    (whole,), texts = found, list(kept.wanted.texts)
+    return scores, there, whole[[texts.index(text) for text in formulas.on_the_edge(texts)]].cpu().numpy()
+
+
+class EachDay:
+    """Every session of a test year as an evening sees it, for the two comparisons of the fifth supplement, (3): the formulas by the rule, computed for the day alone and on the stocks that had a price by then; the other inputs are the study's."""
+
+    def __init__(self, kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str):
+        self.kept, self.store, self.device, texts = kept, store, device, list(kept.wanted.texts)
+        self.edge, first, last = [texts.index(text) for text in formulas.on_the_edge(texts)], *store.windows[year].test
+        self.days = np.arange(first, last + 1)
+        self.there = np.asarray(store["universe"][:, self.days])
+        self.raw, self.library, self.states = np.stack([columns.raw(self.days, name) for name in columns.place]), store.library(self.days), columns.states(self.days, self.there)
+
+    def own(self, n: int) -> np.ndarray:
+        """The ranks of the formulas on the day alone: formulas x stocks."""
+        at, texts = int(self.days[n]), list(self.kept.wanted.texts)
+        row = np.flatnonzero(np.isfinite(np.asarray(self.store["close"][:, :at + 1])).any(1))
+        out = np.zeros((len(texts), len(self.store.symbols)), dtype=np.float32)
+        out[:, row] = formulas.ranks(Among(self.store, row).engine(at, at, 1, self.device, leaves(texts)), texts)[:, :, 0].cpu().numpy()
+        return out
+
+    def scores(self, n: int, *owns: np.ndarray) -> list[np.ndarray]:
+        """The mean of the four ranks of every stock on the day, with each of ``owns`` in the place of the formulas."""
+        at, there, out = int(self.days[n]), torch.tensor(self.there[:, n:n + 1], device=self.device), []
+        bars = nets.Bars(model.bars(self.store, at, at)[0], self.device)
+        for own in owns:
+            x = torch.tensor(np.concatenate([self.library[:, :, n], own, inputs.unpacked(self.raw[:, :, n]), self.states[:, :, n]]), device=self.device)[:, :, None]
+            out.append(model.mean_rank(self.kept.outputs(x, bars, [nets.LOOK_BACK - 1]), there)[1][:, 0].cpu().numpy())
+        return out
 
 
 def against(mine: Mapping[str, np.ndarray], theirs: Mapping[str, np.ndarray], there: np.ndarray) -> dict[str, dict]:
@@ -436,6 +477,22 @@ def not_the_study(said: Mapping) -> list[str]:
 
 
 # -- the score of one evening, and where it comes from ----------------------------------------------------
+
+def with_other_ranks(day: Mapping[str, np.ndarray], wanted: Wanted, symbols: pd.Index, ranks: np.ndarray) -> dict[str, np.ndarray]:
+    """The inputs of a day with other ranks of the formulas on the edge. ``ranks``: formulas x stocks, the stocks being ``symbols``."""
+    row = symbols.get_indexer(pd.Index(day["symbols"]))
+    if (row < 0).any():
+        raise ValueError("the other ranks lack a stock of the day")
+    own, texts = day["own"].copy(), list(wanted.texts)
+    own[[len(wanted.library) + texts.index(text) for text in formulas.on_the_edge(texts)]] = ranks[:, row]
+    return {**day, "own": own}
+
+
+def score_alone(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> np.ndarray:
+    """The score of every stock of the universe in the order of the day, without the place and without where it comes from."""
+    bars, there = nets.Bars(dict(zip(nets.BARS, day["bars"])), device), torch.tensor(day["universe"][:, None], device=device)
+    return model.mean_rank(kept.outputs(torch.tensor(features_of(day), device=device), bars, [nets.LOOK_BACK - 1]), there)[1][:, 0].cpu().numpy()[day["universe"]]
+
 
 def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tuple[pd.DataFrame, pd.DataFrame]:
     """For each stock of the universe the score, its place and the rank of each learner; and what each group of inputs gives to the output of each learner (``MEANING``)."""

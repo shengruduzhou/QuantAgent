@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("lightgbm")
@@ -228,7 +229,7 @@ def evening_of(study, monkeypatch):
     return s
 
 
-def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
+def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys, monkeypatch):
     s, read = evening_of, program.read_json
     kept, out, scored = s.tmp / "kept", s.out, s.tmp / "scored"
     _keep(s, kept)
@@ -248,8 +249,16 @@ def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
     assert all(one["cells"] == one["expected"] for one in compared["found"].values()) and compared["found"]["乙, the values themselves"]["cells"] == 2 * world.STOCKS and compared["not allowed by rule 1"] == []
     columns = len(read(s.study / "inputs/columns.json")["columns"])
     assert f"columns of 甲 to 丁 and flags: compared {columns * world.STOCKS} of {columns * world.STOCKS} expected, 0 differ" in capsys.readouterr().out
-    program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(scored), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
+    beside = ["--model", str(kept), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"]
+    with pytest.raises(SystemExit, match="must hold the scores of the year by the rule") as ended:                      # nobody has made it
+        program.main(["score", "--inputs", str(out), "--out", str(scored), *beside])
+    assert ended.value.code == 8 and not scored.exists()
+    monkeypatch.setattr(program, "MODEL", s.tmp / "model.json")
+    program.main(["year", *beside])
+    keep_json(program.MODEL, {program.BY_RULE: hash_file(s.tmp / "kept_by_the_rule/manifest.json")})
+    program.main(["score", "--inputs", str(out), "--out", str(scored), *beside])
     told = read(scored / "score.json")
+    assert set(told["rule 1"]) == {"against the year by the rule", "with the study's ranks, against the study"} and all(one == {"stocks": told["stocks"], "stocks on another place": 0, "furthest move in places": 0} for one in told["rule 1"].values())
     assert set(told["against the study"]) == {"score", *(f"rank_{x}" for x in model.LEARNERS)} and all(one["largest"] < 1e-6 for one in told["against the study"].values())
     assert {k: v for k, v in told["rule 3"].items() if k != "told"} == {"score": True, "against": [], "marks": []} and len(told["rule 3"]["told"]) == 1 and "5 个交易日以前的打分宇宙" in told["rule 3"]["told"][0]["zh"] and told["reference figures"] == hash_file(s.reference)
     assert told["what the numbers are"] == evening.MEANING and told["stocks"] == len(pd.read_parquet(scored / "scores.parquet")) and told["model of the test year"] == 2019
@@ -453,7 +462,7 @@ def list_of(evening_of, monkeypatch):
     monkeypatch.setattr(program, "committed", lambda *paths: s.asked.append(paths))
     monkeypatch.setattr(program, "MODEL", s.tmp / "model.json")
     monkeypatch.setattr(program.lists, "RUNTIME", s.tmp / "runtime")
-    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json"), program.BY_RULE: "0" * 64})
     s.list_doc = s.tmp / "list.md"
     monkeypatch.setattr(program, "LIST_DOC", s.list_doc)
     s.registers = lambda: s.list_doc.write_text(f"**状态：REGISTERED**（某日）\n4. 模型 {hash_file(s.tmp / 'kept/manifest.json')}\n", encoding="utf-8")
@@ -668,7 +677,7 @@ def test_another_evening_may_have_another_model_and_other_figures_and_says_which
     assert line["model"] == hash_file(s.tmp / "kept/manifest.json") and line["reference figures"] == hash_file(s.reference) and line[program.lists.RULES] == s.first_evening()[program.lists.RULES]
     _inputs(s)
     keep_json(s.tmp / "kept/manifest.json", program.read_json(s.tmp / "kept/manifest.json") | {"a note": "another model"})
-    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json"), program.BY_RULE: "0" * 64})
     s.registers()
     with pytest.raises(SystemExit, match="has been scored with another model") as ended:
         s.list()
@@ -1123,6 +1132,100 @@ def test_the_reference_figures_come_from_what_was_there_on_the_days_of_the_study
         program.may_lack(found, late, when)
 
 
+def test_the_year_by_the_rule_and_what_is_held_against_it(evening_of, monkeypatch, capsys):
+    """Fifth supplement, (3) and (4). One formula of the small study is taken for one on the edge, and by the rule it has other ranks than in the study: the first comparison has the rule on both sides, the second the
+    study on both, and only between the two are there stocks on another place."""
+    s, read = evening_of, program.read_json
+    texts = read(s.study / "sealed/found/2019.json")["accepted by the first round"]
+    monkeypatch.setattr(program.by_rule, "ON_THE_EDGE", {program.by_rule.digest(texts): (texts[-1],)})
+    real = program.by_rule.ranks
+
+    def other(engine, its, noise=0.0):
+        x = real(engine, its)
+        x[-1] = -x[-1] + noise * torch.arange(x.shape[1])[:, None]
+        return x
+
+    monkeypatch.setattr(program.by_rule, "ranks", other)
+    monkeypatch.setattr(program, "MODEL", s.tmp / "model.json")
+    keep_json(program.MODEL, {"test year": 2019})
+    _keep(s, s.tmp / "kept")
+    where, beside = s.tmp / "kept_by_the_rule", ["--model", str(s.tmp / "kept"), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"]
+    before = {p: hash_file(p) for p in (s.tmp / "kept").iterdir()}
+    for name, value, why in (("numpy", "another", "made on the machine of the kept model"),):
+        with monkeypatch.context() as patch:
+            patch.setattr(program.runner, "machine", lambda device, was=program.runner.machine: {**was(device), "versions": {**was(device)["versions"], name: value}})
+            with pytest.raises(SystemExit, match=why) as ended:
+                program.main(["year", *beside])
+            assert ended.value.code == 8 and not where.exists()
+    capsys.readouterr()
+    program.main(["year", *beside])
+    said, entry = read(where / "manifest.json"), hash_file(where / "manifest.json")
+    assert f'"{program.BY_RULE}": "{entry}"' in capsys.readouterr().out and {p: hash_file(p) for p in (s.tmp / "kept").iterdir()} == before
+    with np.load(where / "year.npz") as stored, np.load(s.study / "sealed/scores/2019.npz") as own:
+        year, study_ = dict(stored), own["main"]
+    first_, last = s.store.windows[2019].test
+    days, there = last - first_ + 1, np.asarray(s.store["universe"][:, first_:last + 1])
+    assert list(year) == [*evening.HELD_SCORES, "edge", "there", "symbols", "sessions"] and np.array_equal(year["there"], there) and year["edge"].shape == (1, len(there), days) and year["sessions"][[0, -1]].tolist() == [str(s.store.sessions[n].date()) for n in (first_, last)]
+    assert said["model"] == hash_file(s.tmp / "kept/manifest.json") and said["formulas on the edge, in the order of edge"] == [texts[-1]] and (said["smaller than this is 0"], said["closer than this is equal"], said["scores closer than this have one place"]) == (5e-6, 1e-5, 1e-6)
+    assert all(one["different"] == 0 and one["cells"] == there.size for one in said["the study's own calculation against its scores"].values()) and set(said["the study's own calculation against its scores"]) == set(evening.HELD_SCORES)
+    told = said["by the rule against the study, only told"]
+    assert told["days"] == days == len(told["each day"]) and told["days with a stock on another place"] == days and (year["main"] != study_).any() and "others among the first 250" in told
+    whole = model.own_features(s.store, first_, last, 1, texts, "cpu")[-1].numpy()
+    assert np.array_equal(year["edge"][0], whole)                                                                  # what the study's model was given, not what the rule gives
+
+    def each_day(name):
+        program.main(["year", "--each-day", *beside, "--out", str(s.tmp / name)])
+
+    with pytest.raises(SystemExit, match="must hold the scores of the year by the rule") as ended:
+        each_day("one")
+    assert ended.value.code == 8
+    keep_json(program.MODEL, {"test year": 2019, program.BY_RULE: entry})
+    with monkeypatch.context() as patch:                                                                           # on another machine too: that is what it is for
+        patch.setattr(program.runner, "machine", lambda device, was=program.runner.machine: {**was(device), "versions": {"numpy": "another"}})
+        each_day("one")
+    found = read(s.tmp / "one/each_day.json")
+    for name in ("against the year by the rule", "with the study's ranks, against the study"):
+        assert found[name]["days"] == days and found[name]["days beyond the limits of rule 1"] == found[name]["most stocks on another place"] == 0 and [one["day"] for one in found[name]["each day"]] == year["sessions"].tolist()
+        assert [one["stocks"] for one in found[name]["each day"]] == there.sum(0).tolist()
+    assert found["versions"] == {"numpy": "another"} and found["year by the rule"] == entry and found["limits"] == {"share of the stocks": 0.01, "places": 10}
+
+    with monkeypatch.context() as patch:                                                                           # a day alone that has other ranks by the rule is beyond the limits in the first comparison alone
+        patch.setattr(program.by_rule, "ranks", lambda engine, its: other(engine, its, 0.01))
+        with pytest.raises(SystemExit, match="a day is beyond what rule 1 allows") as ended:
+            each_day("two")
+        assert ended.value.code not in (0, 3, 4, 5, 6, 7, 8)
+    found = read(s.tmp / "two/each_day.json")
+    assert found["against the year by the rule"]["days beyond the limits of rule 1"] > 0 == found["with the study's ranks, against the study"]["days beyond the limits of rule 1"]
+    s.build("--model", str(s.tmp / "kept"))
+    with monkeypatch.context() as patch:                                                                           # and a score of a check day
+        program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored"), *beside])
+        good = read(s.tmp / "scored/score.json")
+        assert [one["stocks on another place"] for one in good["rule 1"].values()] == [0, 0] and good["against the study"]["score"]["stocks on another place"] > 0
+        edge = year["edge"].copy()
+        edge[0] = edge[0, ::-1]
+        np.savez(where / "year.npz", **{**year, "edge": edge})
+        with pytest.raises(SystemExit, match="of another model, or not as its manifest says"):
+            program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
+        keep_json(where / "manifest.json", {**said, "files": {"year.npz": hash_file(where / "year.npz")}})
+        keep_json(program.MODEL, {"test year": 2019, program.BY_RULE: hash_file(where / "manifest.json")})
+        with pytest.raises(SystemExit, match="more has moved than rule 1 allows"):
+            program.main(["score", "--inputs", str(s.out), "--out", str(s.tmp / "scored again"), *beside])
+        bad = read(s.tmp / "scored again/score.json")["rule 1"]
+        assert bad["against the year by the rule"]["stocks on another place"] == 0 < bad["with the study's ranks, against the study"]["stocks on another place"]
+
+
+def test_a_card_that_does_not_give_the_studys_scores_makes_no_year(evening_of, monkeypatch):
+    s = evening_of
+    _keep(s, s.tmp / "kept")
+    with np.load(s.study / "sealed/scores/2019.npz") as own:
+        scores = dict(own)
+    scores["main_ridge"][3, 7] = np.nextafter(scores["main_ridge"][3, 7], 9)
+    np.savez(s.study / "sealed/scores/2019.npz", **scores)
+    with pytest.raises(SystemExit, match="does not give the study's scores.*: main_ridge: 1 of ") as ended:
+        program.main(["year", "--model", str(s.tmp / "kept"), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
+    assert ended.value.code == 8 and not (s.tmp / "kept_by_the_rule").exists()
+
+
 def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):
     """Another year has another model, the last session of the data has no score, a stock that the evening left out is told and not passed over, and of the list the names that differ are counted."""
     args, store = SimpleNamespace(first=study.first, study=study.study), model.Plain(study.first / "store", study.study / "store")
@@ -1143,6 +1246,7 @@ def test_what_the_scores_of_a_day_are_held_against(study, monkeypatch):
     assert held()["score"]["names of the 250 that differ"] == 0 and held(table=table.assign(score=-table["score"]))["score"]["names of the 250 that differ"] > 5
     with pytest.raises(SystemExit, match="1 stocks were scored by only one"):
         held(table=table.iloc[1:])
+    assert program.by_rule_1(args, {"year": 2019}, store.sessions[first_ - 1], table, day) == held(first_ - 1)
     assert "another model: it lies in 2018, and this is the model of the test year 2019" in held(first_ - 1)
 
 
@@ -1236,7 +1340,7 @@ def after(list_of, monkeypatch):
     monkeypatch.setattr(program, "PARTS", builders)
     about = program.read_json(s.tmp / "kept/manifest.json")
     keep_json(s.tmp / "kept/manifest.json", {**about, "inputs of the study": {**about["inputs of the study"], "raw": hash_file(program.runner.features()["raw"])}})
-    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+    keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json"), program.BY_RULE: "0" * 64})
     s.registers()
     s.evening = s.tmp / "evening"
     monkeypatch.setattr(program, "utc_now_iso", lambda: f"{s.day}T14:20:00+00:00")
@@ -1496,7 +1600,7 @@ def test_a_card_that_reports_an_error_while_it_computes_is_a_refusal_for_now(lis
     with monkeypatch.context() as patch:
         _a_card(patch, "a card")
         keep_json(s.tmp / "kept/manifest.json", {**program.read_json(s.tmp / "kept/manifest.json"), "device": "cuda", "card": "a card", "driver": program.machine("cuda")["driver"]})
-        keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json")})
+        keep_json(program.MODEL, {"test year": 2019, "sha256 of its manifest.json": hash_file(s.tmp / "kept/manifest.json"), program.BY_RULE: "0" * 64})
         s.registers()
         command = lambda *more: program.main([*more, "--model", str(s.tmp / "kept"), "--inputs", str(s.out), "--book", str(s.book), "--device", "cuda"])  # noqa: E731
         patch.setattr(program.evening.Kept, "load", lambda folder, device: (_ for _ in ()).throw(RuntimeError("cuDNN error: CUDNN_STATUS_INTERNAL_ERROR")))

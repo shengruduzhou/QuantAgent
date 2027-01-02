@@ -18,9 +18,14 @@
            the next session, China time, as often as one likes, and with --book: every try is written down. Once it has been scored it takes no other inputs. --say writes the answer into a new file, also
            when it is a refusal: day, rehearsal, score, against, marks, told, every sentence as a pair zh and en; inputs, score and list know it too. --rehearse answers for any session that the tables
            reach and at any hour, writes into no book and says that it is a rehearsal; no other command knows it or reads what it has written
+  year     --model KEPT --study FOLDER --first FOLDER [--each-day] [--out NEW]
+           before the first evening, on the card of the kept model: its scores of every day of its test year with the formulas as the evenings compute them (fifth supplement, (2)), and the ranks that the
+           study's model was given for the formulas on the edge; first it shows that these are they, by the study's scores, bit for bit. They go beside the kept model, into KEPT_by_the_rule, and the sha256
+           of the manifest there into configs/hybrid_evening_model.json. --each-day holds every day of that year, computed alone on this machine, against that file and against the study (points (3) and
+           (4)): on the card of the kept model for rule 1, and again after a change of card or library. --out then takes the numbers; 1 at the end when a day is not within the limits
   score    --model KEPT --inputs DAY --out NEW [--study FOLDER --first FOLDER]
-           score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study against the study's own scores of the day, and
-           1 at the end when more places have moved than rule 1 allows
+           score and ranks of each stock, and what each group of inputs gives to each learner, if rule 3 lets the evening be scored; with --study the two comparisons of the fifth supplement, (3), for the
+           file of ``year`` must be there, and 1 at the end when more places have moved in one of them than rule 1 allows. What the rule itself changes against the study's scores is only told
   list     --model KEPT --inputs DAY --book FOLDER
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger.
            A stock of the last list that cannot be scored only because its ex-day is not settled stays without a score (``kept``). Only for the present
@@ -84,6 +89,7 @@ from quantagent.factors import company_items as ci  # noqa: E402
 from quantagent.factors import published_items as pi  # noqa: E402
 from quantagent.research import hybrid_evening as evening  # noqa: E402
 from quantagent.research import hybrid_evening_card as cards  # noqa: E402
+from quantagent.research import hybrid_evening_formulas as by_rule  # noqa: E402
 from quantagent.research import hybrid_evening_list as lists  # noqa: E402
 from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
@@ -506,6 +512,96 @@ def cmd_keep(args: argparse.Namespace) -> None:
         raise SystemExit(f"this is not the model of the study, and nothing may be scored with it: {'; '.join(wrong)}")
 
 
+YEAR, BY_RULE = "year.npz", "sha256 of the manifest of its year by the rule"
+TOP = 250
+
+
+def year_folder(kept: Path) -> Path:
+    return kept.with_name(f"{kept.name}_by_the_rule")
+
+
+def stored_scores(args: argparse.Namespace, year: int) -> dict[str, np.ndarray]:
+    """The study's own: the mean and the four ranks on every session of a test year."""
+    with np.load(args.study / f"sealed/scores/{year}.npz") as own:
+        return {name: own[name] for name in evening.HELD_SCORES}
+
+
+def summed(days: Sequence[Mapping[str, int]]) -> dict:
+    """Of the days of a year, each as ``by_rule.moved`` gives it: the worst of them, and how many are not within the limits."""
+    return {"days": len(days), "days with a stock on another place": sum(one["stocks on another place"] > 0 for one in days), "most stocks on another place": max(one["stocks on another place"] for one in days),
+            "furthest move in places": max(one["furthest move in places"] for one in days), "days beyond the limits of rule 1": sum(too_far(one) for one in days), "each day": list(days)}
+
+
+def top(score: np.ndarray) -> set[int]:
+    return set(np.lexsort((np.arange(len(score)), -score))[:TOP].tolist())
+
+
+def cmd_year(args: argparse.Namespace) -> None:
+    """The file that an evening's calculation is held against from now on, or with --each-day that comparison."""
+    started, about = time.perf_counter(), checked(args)
+    store, year = store_of(args), about["year"]
+    columns, symbols, test = inputs.Inputs(args.study / "inputs", store), store.symbols.to_numpy(dtype=str), store.windows[year].test
+    if args.each_day:
+        return each_day(args, started, about, store, columns)
+    same_machine(args, about, "its year by the rule is made on the machine of the kept model")
+    with aside(args.out) as work:
+        with cards.used(args.device):
+            kept = evening.Kept.load(args.model, args.device)
+            study, there, edge = evening.ranks_of_the_study(kept, store, columns, year, args.device)
+            held = evening.against(study, stored_scores(args, year), there)
+            if wrong := [f"{name}: {one['different']} of {one['cells']}" for name, one in held.items() if one["different"] or not one["cells"]]:
+                raise evening.Refused(f"with the study's own calculation this machine does not give the study's scores, so the ranks of its formulas are not known either; that many differ: {', '.join(wrong)}")
+            mine, _ = evening.scores_of_year(kept, store, columns, year, args.device, by_rule=True)
+        np.savez(work / YEAR, **mine, edge=edge, there=there, symbols=symbols, sessions=store.sessions[test[0]:test[1] + 1].strftime("%Y-%m-%d").to_numpy(dtype=str))
+        days = [(mine[model.MAIN][who, n], study[model.MAIN][who, n]) for n, who in enumerate(there.T)]
+        others = [len(top(a) - top(b)) for a, b in days]
+        write_json(work / MANIFEST, {"model": hash_file(args.model / MANIFEST), "year": year, "what": "the scores of the year with the formulas as an evening computes them (edge: the ranks that the study's model was given for the formulas on the edge)",
+                                     "formulas on the edge, in the order of edge": by_rule.on_the_edge(kept.wanted.texts), "smaller than this is 0": by_rule.NOUGHT, "closer than this is equal": by_rule.CLOSE, "scores closer than this have one place": by_rule.SAME_SCORE,
+                                     "the study's own calculation against its scores": held, "by the rule against the study, only told": {**summed([by_rule.moved(a, b) for a, b in days]), f"others among the first {TOP}": {"mean": float(np.mean(others)), "most": max(others)}},
+                                     **this_machine(args), "files": {YEAR: hash_file(work / YEAR)}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+        os.replace(work, args.out)
+    print(f"{args.out}: {len(days)} days; {sum(one['cells'] for one in held.values())} numbers of the study compared, 0 differ; of the first {TOP} by score on average {np.mean(others):.2f} others than in the study, at most {max(others)}", usage(started), flush=True)
+    print(f'its entry in {MODEL}: "{BY_RULE}": "{hash_file(args.out / MANIFEST)}"', flush=True)
+
+
+def the_year(args: argparse.Namespace) -> tuple[dict, dict[str, np.ndarray]]:
+    """That file, as the committed configuration names it."""
+    where, digest = year_folder(args.model), read_json(MODEL).get(BY_RULE)
+    if not isinstance(digest, str) or not (where / MANIFEST).is_file() or hash_file(where / MANIFEST) != digest:
+        raise evening.Refused(f"{where} must hold the scores of the year by the rule, made by the command year on the machine of the kept model, with the sha256 of its manifest in {MODEL} under \"{BY_RULE}\"")
+    said = read_json(where / MANIFEST)
+    if said["model"] != hash_file(args.model / MANIFEST) or hash_file(where / YEAR) != said["files"][YEAR]:
+        raise evening.Refused(f"{where} is of another model, or not as its manifest says")
+    with np.load(where / YEAR) as stored:
+        return said, dict(stored)
+
+
+def each_day(args: argparse.Namespace, started: float, about: Mapping, store: model.Plain, columns: inputs.Inputs) -> None:
+    """Fifth supplement, (3) and (4): both comparisons on every day of the year, each day computed alone."""
+    (_, whole), study, found = the_year(args), stored_scores(args, about["year"])[model.MAIN], {"against the year by the rule": [], "with the study's ranks, against the study": []}
+    this_machine(args)
+    with aside(args.out) as work:
+        with cards.used(args.device):
+            each = evening.EachDay(evening.Kept.load(args.model, args.device), store, columns, about["year"], args.device)
+            if list(store.symbols) != whole["symbols"].tolist() or not np.array_equal(each.there, whole["there"]):
+                raise evening.Refused("the file of the year has other stocks than the study")
+            for n in range(len(each.days)):
+                own = each.own(n)
+                other = own.copy()
+                other[each.edge] = whole["edge"][:, :, n]
+                for to, mine, theirs in zip(found.values(), each.scores(n, own, other), (whole[model.MAIN], study)):
+                    to.append({"day": str(whole["sessions"][n]), **by_rule.moved(mine[each.there[:, n]], theirs[each.there[:, n], n])})
+        told = {name: summed(days) for name, days in found.items()}
+        write_json(work / "each_day.json", {"model": hash_file(args.model / MANIFEST), "year by the rule": hash_file(year_folder(args.model) / MANIFEST), "limits": {"share of the stocks": MOVED, "places": FURTHEST}, **told, **this_machine(args),
+                                            "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
+        os.replace(work, args.out)
+    for name, one in told.items():
+        print(f"{name}: " + ", ".join(f"{what} {x}" for what, x in one.items() if what != "each day"), flush=True)
+    print(args.out, usage(started), flush=True)
+    if any(one["days beyond the limits of rule 1"] for one in told.values()):
+        raise SystemExit(f"a day is beyond what rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
+
+
 def wanted_in(said: Mapping) -> evening.Wanted:
     return evening.Wanted(library_names(), tuple(said["formulas"]), tuple(said["columns of 甲 to 丁 and flags"]))
 
@@ -771,15 +867,17 @@ def the_one(args: argparse.Namespace) -> dict:
         raise evening.Refused(f"for an evening after the study --model must be the kept model whose manifest has the sha256 {digest[:12]}, as {MODEL} names it")
     if (about := read_json(args.model / MANIFEST))["year"] != said["test year"]:
         raise evening.Refused(f"the model is that of the test year {about['year']}, not of {said['test year']}")
+    if not isinstance(said.get(BY_RULE), str):
+        raise evening.Refused(f"before the first evening the scores of {about['year']} by the rule are stored on the card of the kept model (fifth supplement, (4)): the command year makes them, and {MODEL} names them under \"{BY_RULE}\"")
     return about
 
 
-def same_machine(args: argparse.Namespace, about: Mapping) -> None:
-    """Rule (1) and the fourth supplement, (10): on the card and versions of the kept model the same inputs give the same bits; on others the procedure of the supplement comes first."""
+def same_machine(args: argparse.Namespace, about: Mapping, why: str = "") -> None:
+    """Rule (1), the fourth supplement, (10), and the fifth, (4): on the card and versions of the kept model the same inputs give the same bits; on others the procedure of the supplements comes first."""
     now_on = this_machine(args)
     if other := {name: f"{now_on.get(name)} instead of {about.get(name)}" for name in MACHINE if now_on.get(name) != about.get(name)}:
-        raise evening.Refused(f"the model was kept on another machine: {other}. Nothing is scored here until somebody has done what the rules ask for (fourth supplement, (10)): the scores of 2025 and every earlier list are computed "
-                              f"again from the stored inputs, within {100 * MOVED:g}% of the places and {FURTHEST} places, and the model is kept again on this machine")
+        raise evening.Refused(f"the model was kept on another machine: {other}. " + (why or "Nothing is scored here until somebody has done what the rules ask for (fourth supplement, (10), and fifth, (4)): `hybrid_evening.py year --each-day` on "
+                              f"this machine, which holds every day of {about['year']} against the stored scores, and every earlier list computed again from its stored inputs against its evening, all within {100 * MOVED:g}% of the places and {FURTHEST} places. The model itself stays as it is"))
 
 
 def checked(args: argparse.Namespace, later: bool = False) -> dict:
@@ -838,13 +936,14 @@ def cmd_score(args: argparse.Namespace) -> None:
     about = checked(args, after_the_study(said))
     with aside(args.out) as work:
         found, _, by, table = scored(args, said, day, work)
-        write_json(work / "score.json", {"day": said["day"], "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
+        two = by_rule_1(args, about, pd.Timestamp(said["day"]), table, day) if args.study else None
+        write_json(work / "score.json", {"day": said["day"], "rule 1": two, "model of the test year": about["year"], "last session of its training": about["last session of the training"], "stocks": len(table), "what the numbers are": evening.MEANING,
                                          "against the study": against_the_study(args, about["year"], pd.Timestamp(said["day"]), table, day) if args.study else None, "model": about["files"], "inputs": said["files"],
                                          "rule 3": found.as_dict(), **by, **this_machine(args), "files": {p.name: hash_file(p) for p in sorted(work.iterdir())}, "code": code_files(), "made at": utc_now_iso(), "runtime": usage(started)})
         os.replace(work, args.out)
-    held = read_json(args.out / "score.json")["against the study"]
-    print(args.out, len(table), "stocks", json.dumps(held, ensure_ascii=False), usage(started), flush=True)
-    if isinstance(held, dict) and too_far(held["score"]):
+    held = read_json(args.out / "score.json")
+    print(args.out, len(table), "stocks", json.dumps({name: held[name] for name in ("rule 1", "against the study")}, ensure_ascii=False), usage(started), flush=True)
+    if isinstance(two, dict) and any(too_far(one) for one in two.values()):
         raise SystemExit(f"more has moved than rule 1 allows, {100 * MOVED:g}% of the places and {FURTHEST} places: stop here and find the cause")
 
 
@@ -955,8 +1054,23 @@ def too_far(one: Mapping) -> bool:
     return one["stocks on another place"] > MOVED * one["stocks"] or one["furthest move in places"] > FURTHEST
 
 
+def by_rule_1(args: argparse.Namespace, about: Mapping, when: pd.Timestamp, table: pd.DataFrame, day: Mapping[str, np.ndarray]) -> dict | str:
+    """The two comparisons of the fifth supplement, (3), for a day whose inputs are all the evening's own. The first: its scores against those of the day in the array of the whole year, both with the formulas by the rule.
+    The second: with the ranks that the study's model was given for the formulas on the edge, against the study's scores."""
+    if isinstance(none := against_the_study(args, about["year"], when, table, day), str):
+        return none
+    _, whole = the_year(args)
+    n, symbols = whole["sessions"].tolist().index(str(when.date())), pd.Index(whole["symbols"])
+    kept, who = evening.Kept.load(args.model, args.device), day["symbols"][day["universe"]]
+    row = symbols.get_indexer(pd.Index(who))
+    with cards.used(args.device):
+        other = evening.score_alone(kept, evening.with_other_ranks(day, kept.wanted, symbols, whole["edge"][:, :, n]), args.device)
+    return {"against the year by the rule": by_rule.moved(table.set_index("symbol")["score"].loc[who].to_numpy(), whole[model.MAIN][row, n]),
+            "with the study's ranks, against the study": by_rule.moved(other, stored_scores(args, about["year"])[model.MAIN][row, n])}
+
+
 def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, table: pd.DataFrame, day: Mapping[str, np.ndarray]) -> dict | str:
-    """The scores of the day alone against those of the study, which come from arrays of the whole year."""
+    """The scores of the day against those of the study: what the rule on the formulas changes too, so it is told and has no limit (fifth supplement, (3))."""
     sessions, symbols = (pd.read_parquet(args.first / f"store/{name}.parquet").iloc[:, 0] for name in ("sessions", "symbols"))
     plan = model.Plain(args.first / "store", args.study / "store").windows[year].test
     if when.year != year:
@@ -972,10 +1086,9 @@ def against_the_study(args: argparse.Namespace, year: int, when: pd.Timestamp, t
     mine, out = table.set_index("symbol"), {}
     for name in theirs:
         a, b = mine[name], theirs[name]
-        places = a.rank(ascending=False, method="first") - b.rank(ascending=False, method="first")
         if name == "score":
             same_day = [_names(day, table.assign(score=table["symbol"].map(x))) for x in (a, b)]
-        out[name] = {"stocks": len(a), "different": int((a.to_numpy() != b.to_numpy()).sum()), "largest": float(np.abs(a - b).max()), "stocks on another place": int((places != 0).sum()), "furthest move in places": int(places.abs().max())}
+        out[name] = {"stocks": len(a), "different": int((a.to_numpy() != b.to_numpy()).sum()), "largest": float(np.abs(a - b).max()), **by_rule.moved(a.to_numpy(), b.to_numpy())}
     out["score"]["names of the 250 that differ"] = None if None in same_day else len(same_day[0] - same_day[1])
     return out
 
@@ -1010,7 +1123,7 @@ def turned_down(args: argparse.Namespace, why: evening.Refused) -> evening.Refus
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("keep", "inputs", "compare", "ask", "score", "list", "late", "reference", "part"))
+    parser.add_argument("command", choices=("keep", "year", "inputs", "compare", "ask", "score", "list", "late", "reference", "part"))
     parser.add_argument("--study", type=Path, help="folder of ALPHA_C37, or of a rehearsal of it")
     parser.add_argument("--first", type=Path, help="folder of its first round")
     parser.add_argument("--calibration", type=Path)
@@ -1024,13 +1137,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")
-    parser.add_argument("--device", choices=("cuda", "cpu"), help="keep and score: the card unless told otherwise; inputs and compare: the processor")
+    parser.add_argument("--device", choices=("cuda", "cpu"), help="keep, year, score and list: the card unless told otherwise; inputs and compare: the processor")
     parser.add_argument("--say", type=Path, help="inputs, ask, score and list: a new file for the answer of rule 3, or for the refusal")
+    parser.add_argument("--each-day", action="store_true", help="year: hold every day of the year, computed alone on this machine, against the stored file and the study")
     parser.add_argument("--rehearse", action="store_true", help="ask alone: for any session and at any hour, in no book")
     args = parser.parse_args(argv)
-    needed = {"keep": ("study", "first", "calibration", "year", "out"), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "late": ("inputs", "more", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
+    needed = {"keep": ("study", "first", "calibration", "year", "out"), "year": ("model", "study", "first", *(("out",) if args.each_day else ())), "inputs": ("day", "out"), "compare": ("inputs", "study", "first"), "ask": ("inputs",), "score": ("model", "inputs", "out"), "list": ("model", "inputs", "book"), "late": ("inputs", "more", "book"), "reference": ("study", "first", "out"), "part": ("name", "day", "out")}[args.command]
     if lost := [name for name in needed if getattr(args, name) is None]:
         parser.error(f"{args.command} needs {' '.join('--' + name for name in lost)}")
+    if args.command == "year" and not args.each_day:
+        args.out = args.out or year_folder(args.model)
     if args.command == "score" and args.study and not args.first:
         parser.error("score --study needs --first")
     if args.rehearse and (args.command != "ask" or args.book):
@@ -1039,7 +1155,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"{args.command} gives no answer to --say")
     if args.say and args.say.exists():
         raise SystemExit(f"refusing to write: {args.say} is there")
-    args.device = args.device or ("cuda" if args.command in ("keep", "score", "list") else "cpu")
+    args.device = args.device or ("cuda" if args.command in ("keep", "year", "score", "list") else "cpu")
     try:
         if args.book:
             lists.Book(args.book)                                                                          # refused before anything is written there
@@ -1053,7 +1169,7 @@ def main(argv: list[str] | None = None) -> None:
                     end_what_is_open(args.book)
             if args.device == "cuda" and args.command in ("compare", "late", "reference"):
                 this_machine(args)
-            {"keep": cmd_keep, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
+            {"keep": cmd_keep, "year": cmd_year, "inputs": cmd_inputs, "compare": cmd_compare, "ask": cmd_ask, "score": cmd_score, "list": cmd_list, "late": cmd_late, "reference": cmd_reference, "part": cmd_part}[args.command](args)
     except (evening.Refused, torch.cuda.OutOfMemoryError) as why:
         why = turned_down(args, why if isinstance(why, evening.Refused) else cards.InUse(str(why).split("\n")[0]))
         print(f"REFUSED: {why}", file=sys.stderr, flush=True)
