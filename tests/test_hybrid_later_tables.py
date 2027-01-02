@@ -1264,6 +1264,35 @@ def test_an_industry_counts_as_the_evening_reads_it(world, lists):
     assert said[program.LACKING]["industry"] == [CHAIN]                                                  # its interval held for the first evening and ended with it
 
 
+def test_both_lists_are_sorted_and_without_beijing(world, lists, monkeypatch):
+    names = [f"{600100 + 7 * n}.SH" for n in range(40)]
+    given = {*names, "920001.BJ", "920002.BJ"}
+    lists(*((s[:6], "2020-01-01", "110000", "2020-01-01") for s in given))
+    raw = program.raw_tables(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date())))
+    assert program.industries_lacking(raw, world.later / "industry.parquet", given, END)[0] == names
+    (world.later / "_raw" / program.industry_sw.FILES["history"]).unlink()
+    assert program.industries_lacking(raw, world.later / "industry.parquet", given, END)[0] == names
+
+    folder, _ = folder_of(world)
+    folder.raw = replace(raw, more=read_more(json.loads((start(world) / "more.json").read_text())))
+    whole = put(world.later / "whole.parquet", share_rows((OPEN, "2020-01-01", 1e8)))
+    evidence = pd.DataFrame({"symbol": sorted(given), "total_shares": np.nan, "float_shares": np.nan})
+    read = share_rows(*((s, "2020-01-01", 1e8) for s in given))
+    for why, frame in (("", read), ("4 rows of the last 70 days are gone since 2025-06-05", share_rows((OPEN, "2020-01-01", 1e8)))):            # an answer that does not count is none, though it came
+        monkeypatch.setattr(program, "some_shares", lambda *a: program.later.Reading(frame, why, lost=program.NO_ROWS_GONE.drop(columns="table")))
+        _, lacks, words = program.evening_shares(folder, SimpleNamespace(shares=whole), [], evidence, FIRST, program.Network(), [], program.NO_ROWS_GONE, set(), given)
+        assert lacks == names and ("gave no answer" in words) == bool(why)
+
+
+def test_the_share_register_is_asked_from_the_first_day_of_last_year_on(monkeypatch):
+    asked, first = [], pd.Timestamp(pd.Timestamp.now().year - 1, 1, 1)
+    monkeypatch.setattr(program, "fetch_rows", lambda client, report, fields, where, sort, empty_ok: asked.append(where) or [])
+    monkeypatch.setattr(program.share_capital, "normalise", lambda found, read: pd.DataFrame(columns=program.share_capital.COLUMNS))
+    vendor = program.Network()
+    vendor.shares([OPEN])
+    assert vendor.shares_since() == first and f"(END_DATE>='{first.date()}')" in asked[0]
+
+
 def test_without_the_raw_list_every_stock_without_an_industry_counts(world):
     without_industry(world, CHAIN, QUIET)
     _, _, said = evening(world, FIRST, start(world))
@@ -2421,11 +2450,17 @@ def test_a_whole_reading_names_the_stocks_of_the_source_that_its_table_lacks(wor
     """Shenwan's raw list against the intervals made from it: no list of ours has the stock, its row may not be used yet, or nobody can name its industry. Other kinds of codes are not looked at."""
     def row(code, inclusion="2020-01-01", industry="110000", updated="2020-01-01"):
         return {"code": code, "inclusion": D(inclusion), "industry_code": industry, "updated": D(updated)}
-    registers.history = pd.concat([registers.history, pd.DataFrame([row("301777"), row("000001", "2025-06-15", updated="2025-09-01"), row("000002", industry="999999"), row("900957"), row("833171"), row("600009", "2025-06-01", updated="2025-06-20 16:00:00")])], ignore_index=True)
-    registers.shares = pd.concat([registers.shares, share_rows(("688001.SH", "2024-05-01", np.nan), ("688002.SH", "2024-05-01", 1e8), ("920001.BJ", "2024-05-01", np.nan))], ignore_index=True)
+    registers.history = pd.concat([registers.history, pd.DataFrame([row("301777"), row("000001", "2025-06-15", updated="2025-09-01"), row("000002", industry="999999"), row("900957"), row("833171"), row("600009", "2025-06-01", updated="2025-06-20 16:00:00"),
+                                                                     row("301778", "2025-06-15", industry="999999", updated="2025-09-01"), row("301609", "2025-06-15", industry="999999", updated="2025-09-01"),                # several reasons: the first counts
+                                                                     row("600002", "2025-06-01", industry="999999", updated="2025-06-02")])], ignore_index=True)
+    registers.shares = pd.concat([registers.shares, share_rows(("688001.SH", "2024-05-01", np.nan), ("688002.SH", "2024-05-01", 1e8), ("920001.BJ", "2024-05-01", np.nan)),
+                                  share_rows(("688003.SH", "2024-05-01", 1e8)).assign(listed_a_shares=np.nan), share_rows(("688004.SH", "2024-05-01", 1e8)).assign(available_at=D("2025-06-21"))], ignore_index=True)
+    registers.shares = registers.shares[registers.shares["symbol"].ne(HALT)]
+    put(world.later / "shares.parquet", registers.shares)                                             # the reading before had none of it either
     code, said = monthly(world)
-    assert code == 0 and said["tables"]["industry"][program.NOT_TAKEN] == {"not in the lists of stocks that the table is matched with": ["301777"], "no row that may be used yet": ["000001", "600009"], "an industry code that the code tables do not know": ["000002"]}
-    assert said["tables"]["shares"][program.NOT_TAKEN] == {"no entry with a number that may be used yet": ["688001.SH"]}
+    assert code == 0 and said["tables"]["industry"][program.NOT_TAKEN] == {"not in the lists of stocks that the table is matched with": ["301777", "301778"], "no row that may be used yet": ["000001", "301609", "600009"],
+                                                                                  "an industry code that the code tables do not know": ["000002", "600002"]}          # the second had an industry until it moved to that code
+    assert said["tables"]["shares"][program.NOT_TAKEN] == {"no total that may be used yet": ["688001.SH", "688004.SH"], "no listed A shares that may be used yet": ["688001.SH", "688003.SH", "688004.SH"], "in our lists and not in the answer at all": [HALT]}
 
 
 def test_a_register_with_holes_is_not_written(world, registers):

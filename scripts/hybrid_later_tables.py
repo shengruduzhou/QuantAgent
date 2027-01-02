@@ -1685,6 +1685,7 @@ def cmd_monthly(args) -> int:
     data, about = args.data, {"until": str(until.date()), "began": in_china(now.floor("s")), "commit": gold._source_commit(), "tables": {}}
     src = Sources.newest(data, **{k: getattr(args, k) for k in ("shares", "industry", "lists", "reports", "delistings")}, forward=data)
     recorded = recorded_gone(until)
+    symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
     with new_folder(args.out) as work:
         for name, left in (("shares", args.only == "industry"), ("industry", args.only == "shares")):
             if left:
@@ -1695,7 +1696,6 @@ def cmd_monthly(args) -> int:
                     reading, asked = all_shares(Careful({}), pd.read_parquet(src.shares), until, gone_by(src.shares, name), recorded[name])
                     table = reading.frame
                 else:
-                    symbols = pd.concat([pd.read_parquet(data / TABLES["master"].file, columns=["symbol"])["symbol"], stock_list(src.lists)["symbol"]]).unique()
                     reading, books, table = all_industries(Careful({}, 60, industry_sw.MAX_FILE_BYTES, HANDSHAKES), src.industry.parent / "_raw", symbols, until, gone_by(src.industry, name), recorded[name])
                     asked = len(books) + bool(reading.gone)
             except (DatacenterError, industry_sw.IndustrySourceError) as no:
@@ -1710,9 +1710,10 @@ def cmd_monthly(args) -> int:
                 (target.parent / "_raw").mkdir()
                 for key, content in books.items():
                     (target.parent / "_raw" / industry_sw.FILES[key]).write_bytes(content)
-            if name == "shares":                                 # the answer is taken whole, and a stock of which it says nothing that can be used stands without a number
-                answered = pd.Index(table["symbol"].unique())
-                left = {"no entry with a number that may be used yet": sorted(s for s in answered.difference(later.shares_on(table, until, "total_shares").index) if re.fullmatch(SH_SZ, s))}
+            if name == "shares":                                 # the answer is taken whole: a stock may lack one of its two numbers all the same, or the answer a stock of our lists
+                answered, ours = ({s for s in of if re.fullmatch(SH_SZ, s)} for of in (table["symbol"], symbols))
+                lack = without_number(table, answered, until)
+                left = {"no total that may be used yet": sorted(lack["total_shares"]), "no listed A shares that may be used yet": sorted(lack["listed_a_shares"]), "in our lists and not in the answer at all": sorted(ours - answered)}
             else:
                 left = later.not_taken(reading.frame, table, {s[:6] for s in symbols}, SH_SZ_CODES, until)
             about["tables"][name] |= {NOT_TAKEN: left, "retrieved_at": table["retrieved_at"].min(), "sha256": hash_file(target)}

@@ -213,10 +213,11 @@ def codes_in(history: pd.DataFrame, day: pd.Timestamp) -> tuple[set[str], set[st
 
 
 def not_taken(history: pd.DataFrame, table: pd.DataFrame, known: Collection[str], stocks: str, day: pd.Timestamp) -> dict[str, list[str]]:
-    """Why a stock of the raw list, whose code fits ``stocks``, has no industry on ``day`` in the table made from it. ``known``: the codes that the list was matched with."""
+    """Why a stock of the raw list, whose code fits ``stocks``, has no industry that holds on ``day`` in the table made from it; the first reason counts. ``known``: the codes that the list was matched with."""
     named, usable = codes_in(history, day)
     out = {"not in the lists of stocks that the table is matched with": [], "no row that may be used yet": [], "an industry code that the code tables do not know": []}
-    for code in sorted(c for c in named - set(table.loc[table["start_date"] <= day, "symbol"].str[:6]) if re.fullmatch(stocks, c)):
+    holds = (table["start_date"] <= day) & (table["end_date"].isna() | (table["end_date"] >= day))
+    for code in sorted(c for c in named - set(table.loc[holds, "symbol"].str[:6]) if re.fullmatch(stocks, c)):
         out[list(out)[0 if code not in known else 1 if code not in usable else 2]].append(code)
     return out
 
