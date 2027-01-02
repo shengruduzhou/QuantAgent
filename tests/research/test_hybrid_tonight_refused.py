@@ -288,9 +288,11 @@ def test_a_page_of_words_from_the_exchange_is_a_refusal_for_now(world, line):
     assert world.run() == 0 and world.status["state"] == "listed" and world.at_hour("register") == ["01-07 18:06", "01-08 07:30"] and asked(world) == 2 and world.at_hour("flows") == ["01-07 22:00"]
 
 
-def test_when_shanghai_gives_nothing_the_other_exchange_was_not_asked(world):
-    world.plan(register=[{"lines": [CUT[0], "stock_info_sh_delist failed: ConnectionError: closed"], "code": 3}, {}])
-    assert world.run() == 0 and asked(world) == 1 and world.at_hour("register") == ["01-07 18:06", "01-07 18:37"]
+@pytest.mark.parametrize("code", [3, 75])
+def test_when_shanghai_gives_nothing_the_other_exchange_was_asked_once(world, code):
+    """The lines before that were about Shanghai. 75: one exchange gave nothing, as 3 said before."""
+    world.plan(register=[{"lines": [CUT[0], "stock_info_sh_delist failed: ConnectionError: closed"], "code": code}, {}])
+    assert world.run() == 0 and world.status["state"] == "listed" and asked(world) == 2 and world.at_hour("register") == ["01-07 18:06", "01-07 18:37"]
 
 
 def test_a_new_start_waits_for_the_exchange_too(world):

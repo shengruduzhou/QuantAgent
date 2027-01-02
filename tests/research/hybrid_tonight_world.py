@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -194,6 +195,16 @@ sys.exit(do.get("after", code))
 '''
 
 
+GRAFTED = r'''
+import datetime as _dt, json, os, sys, time, types
+from pathlib import Path
+WORLD = Path(os.environ["TONIGHT_WORLD"])
+def china_hour():
+    return _dt.datetime.fromisoformat((WORLD / "clock").read_text())
+time.sleep = lambda seconds: None
+'''
+
+
 def sessions_with(list_day: str, closed: set[str] = frozenset()) -> pd.DatetimeIndex:
     """Weekdays since the study's first signal day, without the ``closed`` ones, and some others left out long ago so that ``list_day`` is one of every fifth."""
     days = pd.bdate_range(lists.FIRST_SIGNAL_DAY, "2027-03-31")
@@ -270,6 +281,18 @@ class World:
 
     def plan(self, **what) -> None:
         self.write(self.at / "plan.json", {name.replace("_", " "): one for name, one in what.items()})
+
+    def real(self, name: str, graft: str) -> None:
+        """One of the called programs as it is, in place of its stand-in: its own parser, paths and files. ``graft`` is put in front of its last lines, for its vendor, its clock and what is too much for a test;
+        ``WORLD`` and ``china_hour()`` are there for it."""
+        checkout = self.at / "checkout"
+        if not (checkout / "src").is_dir():
+            shutil.copytree(REPO / "src", checkout / "src", ignore=shutil.ignore_patterns("__pycache__"))
+            for path in (*(REPO / "scripts").glob("*.py"), *(REPO / "configs").glob("*.json")):
+                if not (to := checkout / path.relative_to(REPO)).exists():
+                    shutil.copyfile(path, to)
+        body, last = (REPO / f"scripts/{name}.py").read_text(encoding="utf-8").rsplit('\nif __name__ == "__main__":', 1)
+        (checkout / f"scripts/{name}.py").write_text(f"{body}\n{GRAFTED}\n{graft}\n\nif __name__ == \"__main__\":{last}", encoding="utf-8")
 
     def argv(self, *more: str) -> list[str]:
         return ["--allow-network", "--data", str(self.data), "--book", str(self.book), "--work", str(self.work), "--now", str(self.at / "clock"), *more]

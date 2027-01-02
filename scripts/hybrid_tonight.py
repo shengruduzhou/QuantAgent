@@ -49,7 +49,7 @@ What is finished is not done again after a stop; what was left half done is move
   minutes   u0_minute_bars.py capture           in finished folders <data>/u0/minute_1m/live/* whole answers of D, given    0, 4; 1 again, three times          150 minutes
                                                 after 15:35, for 98% of the stocks that traded, in Shanghai and in Shenzhen;
                                                 or it has ended well once tonight: what is missing then is said
-  register  u0_pit_intervals.py delistings      "accepted_at" in <data>/u0/pit/delisting_fresh/delisting_manifest.json      0; 3 again, see above               30 minutes
+  register  u0_pit_intervals.py delistings      "accepted_at" in <data>/u0/pit/delisting_fresh/delisting_manifest.json      0; 3, 75 again, see above           30 minutes
                                                 on the session or later
   flows     u0_flow_tables.py evening           a <data>/u0/flows/evenings/*/D_status_*.json written from 22:00 on          0, 4; 73 again, twelve times        60 minutes
   day       hybrid_later_tables.py day          <chain>/D or <chain>/D_2, _3 ... with a manifest.json of that day, for      0, 4 with the folder                90 minutes
@@ -987,8 +987,9 @@ class Evening:
             since = log.stat().st_size if log.is_file() else 0
 
             def count(lines: Sequence[str], ended: bool = False) -> None:
-                """One question, and one more for each line that says that it is put again; none when the other exchange, which is asked first, gave nothing."""
-                seen = before + (0 if any("stock_info_sh_delist failed" in line for line in lines) else 1 + sum(CUT in line for line in lines))
+                """One question, and one more for each line that says that it is put again; those before the line that the other exchange, which is asked first, gave nothing were about that one."""
+                first = max((n + 1 for n, line in enumerate(lines) if "stock_info_sh_delist failed" in line), default=0)
+                seen = before + 1 + sum(CUT in line for line in lines[first:])
                 if over := seen > much and not ended:
                     seen -= 1                                                 # it says so before it asks, and waits a few seconds in between
                 if seen != self.asked(SZSE):
@@ -998,7 +999,7 @@ class Evening:
 
             count([])                                                         # before it begins, so that a power cut does not lose it
             try:
-                code = self.run("register", "u0_pit_intervals.py", "delistings", "--allow-network", good=(0, 3), watch=count)
+                code = self.run("register", "u0_pit_intervals.py", "delistings", "--allow-network", good=(0, 3, 75), watch=count)      # 3, 75: an exchange gave nothing
             except (Failed, TooLong, Enough) as no:
                 if isinstance(no, Enough):
                     said = no.why
