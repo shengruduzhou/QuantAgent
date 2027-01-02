@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +24,7 @@ from quantagent.factors.formula import parse
 from quantagent.factors.formula_engine import Engine
 from quantagent.factors.library import library_ranks
 from quantagent.research import alpha_books as books
+from quantagent.research import hybrid_evening_formulas as formulas
 from quantagent.research import hybrid_evening_rules as rules
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research import hybrid_model as model
@@ -139,25 +140,29 @@ def columns_on(store: Store, tables: inputs.Tables, sources: inputs.Sources, swi
     return *(np.stack([of[c["name"]][:, 0] for c in columns]) for of in (now, values)), np.where(universe.T, states, 0).astype(np.float32), torn
 
 
-def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu") -> dict[str, np.ndarray]:
-    """Everything the model is given on the evening with which ``known`` ends, by stock. ``library``: a file with the values of its factors on that day."""
+def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.Sources, switches: Mapping[str, bool], wanted: Wanted, device: str = "cpu", may_stay: Sequence[str] = ()) -> dict[str, np.ndarray]:
+    """Everything the model is given on the evening with which ``known`` ends, by stock. ``library``: a file with the values of its factors on that day; ``may_stay``: the stocks that stay on a list although they are not scored."""
     universe, at = known.universe[:, -1:], len(known.sessions) - 1
     names = {library: list(wanted.library)}
     ranks = library_ranks(names, known.symbols, known.sessions[-1:], universe)
     store = evening_store(known, ranks)
-    own = model.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
+    own = formulas.own_features(store, at, at, 1, list(wanted.texts), device).cpu().numpy()[:, :, 0]
     places, values, states, torn = columns_on(store, tables, sources, switches, wanted.columns)
     bars = model.bars(store, at, at)[0]
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
             "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
             "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32),
-            **about_the_evening(known, store, wanted, device), **for_the_list(store, device), "torn": torn}
+            "universe_before": known.universe[:, -1 - rules.EARLIER] if known.universe.shape[1] > rules.EARLIER else np.zeros(len(universe), dtype=bool),
+            **about_the_evening(known, store, wanted, device), **for_the_list(store, device, known.symbols.isin(may_stay)), "torn": torn}
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
-    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars."""
+    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars.
+    ``margin_list``, the last list of the sessions before, is the denominator of the coverage in ``seen`` and is read nowhere else: the columns and flags of the model come from ``known``, where an exchange
+    without a list has no value (fourth supplement, point (5))."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
-    return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
+    values, taken = (of(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0].cpu().numpy() for of in (formulas.values, formulas.taken_for_0))
+    return {"formula_values": values, "taken_for_0": taken, "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "minutes": minutes_there(known)}
 
 
@@ -167,23 +172,23 @@ def minutes_there(known: Fields) -> np.ndarray:
     traded, exchange, out = traded > 0, known.symbols.str[-2:].to_numpy(), []
     for of in ("SH", "SZ"):
         mine = traded[exchange == of]
-        out.append((mine & np.isfinite(have[exchange == of])).sum(0) >= rules.MINUTES_OF * mine.sum(0))
+        out.append(rules.part_of((mine & ~np.isfinite(have[exchange == of])).sum(0), np.maximum(mine.sum(0), 1)) <= rules.part_of(1 - rules.MINUTES_OF, 1))
     return np.logical_and.reduce(out) & traded.any(0)
 
 
-def without_a_bar(raw: Raw, day: pd.Timestamp) -> dict[str, np.ndarray]:
-    """Rule (6): who should have a daily bar on the day and has none, whatever the session before had; and who lacked one on the sessions before that the columns over five days look at, with the day."""
-    sessions = raw.sessions[raw.sessions <= day][-rules.MINUTE_SESSIONS:]
-    lost, _ = raw.lacking(sessions)
-    return {"absent": np.array(lost.columns[lost.loc[day]], dtype=str), "absent_before": np.array([f"{symbol} ({d.date()})" for d in sessions[:-1] for symbol in lost.columns[lost.loc[d]]], dtype=str)}
-
-
-def for_the_list(store: Store, device: str) -> dict[str, np.ndarray]:
-    """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session."""
+def for_the_list(store: Store, device: str, stay: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """What the registered programme asks beside the scores: the benchmark's stocks (``alpha_books.eligible``), the beta of ``alpha_books.betas`` and the market value, on the last session.
+    ``stay``: who stays on a list without a score; such a stock has a beta too, which the programme needs of it and which is missing for every other stock outside the universe."""
     at = len(store.sessions) - 1
     there = np.zeros(len(store.symbols), dtype=bool)
     there[books.eligible(store, at)] = True
-    return {"eligible": there, "beta": store.engine(at, at, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()[:, 0], "market_cap": np.asarray(store["market_cap"][:, at])}
+    stay = np.zeros(len(there), dtype=bool) if stay is None else stay & ~np.asarray(store["universe"][:, at])
+    beta = store.engine(at, at, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()[:, 0]
+    if stay.any():
+        every = store.engine(at, at, 1, device, ("ret1", "market_ret1"))
+        every.universe = every.universe | True                                            # beta looks at a stock and the market alone; the universe only says of whom it is told
+        beta = np.where(stay, every.signals(parse(BETA)).cpu().numpy()[:, 0], beta)
+    return {"eligible": there, "may_stay": stay, "beta": beta, "market_cap": np.asarray(store["market_cap"][:, at])}
 
 
 def leaves(texts: Sequence[str]) -> set[str]:
@@ -220,13 +225,28 @@ def listed_only() -> set[str]:
     return {name for name, column in inputs.columns(dict.fromkeys(inputs.GATED, True)).items() if column.listed}
 
 
-def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, **about_the_sources: Mapping) -> rules.Seen:
+#: the groups of the study by the kinds of ``rules.KINDS``; the factors of the library are published ones
+KINDS = {inputs.COMPANY: "company", inputs.PUBLISHED: "published", inputs.INTRADAY: "minutes", inputs.FLOWS: "flows"}
+
+
+def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, still_different: Sequence[Mapping] = (), **about_the_sources: Mapping) -> rules.Seen:
     """What rule 3 looks at, from the inputs of an evening alone. ``about_the_sources``: what the inputs do not say, by the names of ``rules.Seen``."""
     universe, only, of = day["universe"], listed_only(), [c["group"] != inputs.FLAGS for c in wanted.columns]
     names = [*wanted.library, *wanted.texts, *(c["name"] for c, asked in zip(wanted.columns, of) if asked)]
     there = np.concatenate([np.isfinite(day["library_values"]), np.isfinite(day["formula_values"]), day["places"][of] != inputs.MISSING])
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
-    return rules.Seen(when, int(universe.sum()), day["absent"].tolist(), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, absent_before=day["absent_before"].tolist(), **about_the_sources)
+    about_the_sources["kinds"] = dict.fromkeys(wanted.library, "published") | dict.fromkeys(wanted.texts, "formulas") | {c["name"]: KINDS[c["group"]] for c, asked in zip(wanted.columns, of) if asked}
+    about_the_sources["taken_for_0"] = [(str(day["symbols"][stock]), float(one[stock])) for one in day["taken_for_0"] for stock in np.flatnonzero(np.isfinite(one))]
+    scored = set(day["symbols"][universe])
+    about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    was = day["universe_before"]
+    about_the_sources |= {"earlier": int(was.sum()), "left": day["symbols"][was & ~universe].tolist(), "new": day["symbols"][universe & ~was].tolist()}
+    of_the_day = dict(zip(UNITS, day["fields"]))
+    no_shares = ~np.isfinite(day["market_cap"]) | ~np.isfinite(of_the_day["turnover"])                                # the total is missing in the first, the listed A shares in the second; a scored stock was traded
+    about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_shares", no_shares))}
+    told, exchange = np.isfinite(of_the_day["on_margin_list"]), pd.Index(day["symbols"]).str[-2:]
+    about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
+    return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), torn={c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 
 def features_of(day: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -279,7 +299,7 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
     """The inputs of an evening against what the study has stored for that day. ``wanted`` is what the study reads; a day with other columns or formulas, or in another order, is refused.
     Each part says how many cells were compared and how many the study has of them. A stock that the evening does not know must have nothing in the study either: it is in neither universe and its fields are missing.
 
-    The study stores no value of a formula. They are computed here from its store: in one array with the sessions of their year, as its scores were made from them (``in the year``), and for
+    The study stores no value of a formula. They are computed here from its store, by the rule of the evenings (``hybrid_evening_formulas``): in one array with the sessions of their year, as the study has them (``in the year``), and for
     the day alone on the stocks of the study (``the day alone``) and on those of the evening (``the day and its stocks alone``). A number that is another only against the first comes from the
     sessions beside it in the arrays, one that is another against the second too from the stocks beside it; one that is another against the third has another cause."""
     at, row = int(store.sessions.get_loc(when)), store.symbols.get_indexer(pd.Index(day["symbols"]))
@@ -298,7 +318,7 @@ def compare(day: Mapping[str, np.ndarray], when: pd.Timestamp, store: model.Plai
     if wanted.texts:
         days = np.flatnonzero(store.sessions.year == when.year)
         for name, of, its, first, last in (("formulas, in the year", store, row, days[0], days[-1]), ("formulas, the day alone", store, row, at, at), ("formulas, the day and its stocks alone", Among(store, row), slice(None), at, at)):
-            x = model.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
+            x = formulas.own_features(of, int(first), int(last), 1, list(wanted.texts), device)[factors:, :, at - int(first)].cpu().numpy()
             out[name] = unlike(x[:, its], day["own"][factors:], wanted.texts)
     there = int(universe[later].sum()) + int(np.isfinite(np.asarray(store["close"][:, at])[later]).sum())
     out["stocks the evening does not know"] = {"cells": len(later) * 2, "different": there, "largest": None, "by name": {}}
@@ -376,14 +396,15 @@ class Kept:
 
 
 def fit(store: model.Plain, columns: inputs.Inputs, library: Sequence[str], year: int, texts: Sequence[str], small: nets.Settings, small_blocks: Sequence[int], gru_blocks: Sequence[int], device: str,
-        gru: nets.GruSettings = nets.GruSettings()) -> tuple[Kept, dict[str, np.ndarray], dict]:
-    """The main model of a year fitted once more by the registered functions, and what it says of the year: as ``Study.refit`` does it, without the ablations."""
+        gru: nets.GruSettings = nets.GruSettings(), by_rule: bool = False) -> tuple[Kept, dict[str, np.ndarray], dict]:
+    """The main model of a year fitted once more by the registered functions, and what it says of the year: as ``Study.refit`` does it, without the ablations. ``by_rule``: with the formulas of the evenings, as the
+    fifth supplement, (5), wants the later fit; without, with those of the study, which is how the kept model is shown to be the study's."""
     import lightgbm
 
     fitted, of_gru = model.gru_year(model.Year(store, year, [], None, device), gru_blocks, settings=gru)
     window = model.Year(store, year, texts, columns, device)
     weights, trees, nets_ = [], [], []
-    with taking(model, "ridge", weights), taking(model, "small_net", nets_), taking(lightgbm, "LGBMRegressor", trees):
+    with taking(model, "ridge", weights), taking(model, "small_net", nets_), taking(lightgbm, "LGBMRegressor", trees), formulas.in_the_model() if by_rule else nullcontext():
         scores, _ = model.year_scores(window, of_gru, small, small_blocks, {model.MAIN: model.MODELS[model.MAIN]})
     if not len(weights) == len(trees) == len(nets_) == 1:
         raise ValueError(f"not one fit of each learner: {len(weights)} ridges, {len(trees)} forests, {len(nets_)} small nets")
@@ -395,14 +416,53 @@ def fit(store: model.Plain, columns: inputs.Inputs, library: Sequence[str], year
     return kept, scores, about
 
 
-def scores_of_year(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """The mean and the four ranks on every session of a test year, under the names of the study's file, and the universe."""
+def scores_of_year(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str, by_rule: bool = False) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """The mean and the four ranks on every session of a test year, under the names of the study's file, and the universe. ``by_rule``: with the formulas of the evenings instead of the study's own calculation."""
     window = model.Year(store, year, list(kept.wanted.texts), columns, device)
     days = window.test_days
     there = torch.tensor(np.asarray(store["universe"][:, days]), device=device)
     bars, start = model.bars(store, int(days[0]), int(days[-1]))
-    ranks, mean = model.mean_rank(kept.outputs(window.test, nets.Bars(bars, device), days - start), there)
+    with formulas.in_the_model() if by_rule else nullcontext():
+        features = window.test
+    ranks, mean = model.mean_rank(kept.outputs(features, nets.Bars(bars, device), days - start), there)
     return {model.MAIN: mean.cpu().numpy(), **{f"{model.MAIN}_{name}": x.cpu().numpy() for name, x in ranks.items()}}, there.cpu().numpy()
+
+
+def ranks_of_the_study(kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """``scores_of_year`` by the study's own calculation, and the ranks that its model was given for the formulas on the edge, from the same run: formulas x stocks x sessions. Nobody stored them; that they are these is shown by the scores."""
+    found: list[torch.Tensor] = []
+    with taking(model, "formula_ranks", found):
+        scores, there = scores_of_year(kept, store, columns, year, device)
+    (whole,), texts = found, list(kept.wanted.texts)
+    return scores, there, whole[[texts.index(text) for text in formulas.on_the_edge(texts)]].cpu().numpy()
+
+
+class EachDay:
+    """Every session of a test year as an evening sees it, for the two comparisons of the fifth supplement, (3): the formulas by the rule, computed for the day alone and on the stocks that had a price by then; the other inputs are the study's."""
+
+    def __init__(self, kept: Kept, store: model.Plain, columns: inputs.Inputs, year: int, device: str):
+        self.kept, self.store, self.device, texts = kept, store, device, list(kept.wanted.texts)
+        self.edge, first, last = [texts.index(text) for text in formulas.on_the_edge(texts)], *store.windows[year].test
+        self.days = np.arange(first, last + 1)
+        self.there = np.asarray(store["universe"][:, self.days])
+        self.raw, self.library, self.states = np.stack([columns.raw(self.days, name) for name in columns.place]), store.library(self.days), columns.states(self.days, self.there)
+
+    def own(self, n: int) -> np.ndarray:
+        """The ranks of the formulas on the day alone: formulas x stocks."""
+        at, texts = int(self.days[n]), list(self.kept.wanted.texts)
+        row = np.flatnonzero(np.isfinite(np.asarray(self.store["close"][:, :at + 1])).any(1))
+        out = np.zeros((len(texts), len(self.store.symbols)), dtype=np.float32)
+        out[:, row] = formulas.ranks(Among(self.store, row).engine(at, at, 1, self.device, leaves(texts)), texts)[:, :, 0].cpu().numpy()
+        return out
+
+    def scores(self, n: int, *owns: np.ndarray) -> list[np.ndarray]:
+        """The mean of the four ranks of every stock on the day, with each of ``owns`` in the place of the formulas."""
+        at, there, out = int(self.days[n]), torch.tensor(self.there[:, n:n + 1], device=self.device), []
+        bars = nets.Bars(model.bars(self.store, at, at)[0], self.device)
+        for own in owns:
+            x = torch.tensor(np.concatenate([self.library[:, :, n], own, inputs.unpacked(self.raw[:, :, n]), self.states[:, :, n]]), device=self.device)[:, :, None]
+            out.append(model.mean_rank(self.kept.outputs(x, bars, [nets.LOOK_BACK - 1]), there)[1][:, 0].cpu().numpy())
+        return out
 
 
 def against(mine: Mapping[str, np.ndarray], theirs: Mapping[str, np.ndarray], there: np.ndarray) -> dict[str, dict]:
@@ -426,6 +486,22 @@ def not_the_study(said: Mapping) -> list[str]:
 
 
 # -- the score of one evening, and where it comes from ----------------------------------------------------
+
+def with_other_ranks(day: Mapping[str, np.ndarray], wanted: Wanted, symbols: pd.Index, ranks: np.ndarray) -> dict[str, np.ndarray]:
+    """The inputs of a day with other ranks of the formulas on the edge. ``ranks``: formulas x stocks, the stocks being ``symbols``."""
+    row = symbols.get_indexer(pd.Index(day["symbols"]))
+    if (row < 0).any():
+        raise ValueError("the other ranks lack a stock of the day")
+    own, texts = day["own"].copy(), list(wanted.texts)
+    own[[len(wanted.library) + texts.index(text) for text in formulas.on_the_edge(texts)]] = ranks[:, row]
+    return {**day, "own": own}
+
+
+def score_alone(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> np.ndarray:
+    """The score of every stock of the universe in the order of the day, without the place and without where it comes from."""
+    bars, there = nets.Bars(dict(zip(nets.BARS, day["bars"])), device), torch.tensor(day["universe"][:, None], device=device)
+    return model.mean_rank(kept.outputs(torch.tensor(features_of(day), device=device), bars, [nets.LOOK_BACK - 1]), there)[1][:, 0].cpu().numpy()[day["universe"]]
+
 
 def score(kept: Kept, day: Mapping[str, np.ndarray], device: str = "cpu") -> tuple[pd.DataFrame, pd.DataFrame]:
     """For each stock of the universe the score, its place and the rank of each learner; and what each group of inputs gives to the output of each learner (``MEANING``)."""

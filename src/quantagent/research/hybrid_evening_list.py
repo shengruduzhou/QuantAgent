@@ -13,7 +13,9 @@ import numpy as np
 import pandas as pd
 
 from quantagent.data.manifest import hash_file
-from quantagent.portfolio.limited_selection import NoList, select
+from scipy.optimize import Bounds, LinearConstraint, milp
+
+from quantagent.portfolio.limited_selection import SECONDS, NoList, select
 from quantagent.research import alpha_books as books
 from quantagent.research.alpha_steps import EVERY
 from quantagent.research.hybrid_evening_tables import Refused
@@ -25,7 +27,8 @@ BEGINS, OPENS, PLACE = pd.Timedelta(hours=22), pd.Timedelta(hours=9, minutes=15)
 FAMILY, TRIES, LEDGER, LIST = "hybrid_evening_lists", "hybrid_evening_tries", "ledger.jsonl", "list.parquet"
 MADE, KEPT = "LIST", "NO LIST WITHIN THE LIMITS"
 #: rule (1): the same inputs computed once more must give every bit again, and an evening for which they did not is void. Among the lists a second line of the evening, after the one above; among the tries
-#: for one that was scored and has no line there yet. ``SAME``: among the tries, a second computation that gave every file of the list again
+#: for one that was scored and has no line there yet. ``SAME``: among the tries, a second computation that gave every file of the list again. Without that line a list is none, for no reader: neither the next
+#: evening nor the page goes by it (fourth supplement, (8)); ``Book.standing`` has the lists that count
 VOID, SAME = "VOID", "THE SAME AGAIN"
 REFUSED, ALLOWED, SCORED, LATE = "REFUSED", "MAY BE SCORED", "SCORED", "LATE ENTRIES"
 RUNTIME, PLACE_OF_THE_BOOK = Path("/home/shanhefu/QuantAgent/runtime"), "paper/hybrid_evening"       # the one folder below the first in which a book may lie
@@ -44,6 +47,13 @@ class Over(Refused):
 
 class NoSignalDay(Refused):
     code = 6
+
+
+#: in the metrics of a line: the sha256 of each entry of the rules, by its title
+RULES = "rules, by their titles"
+#: what a void evening means, for the owner; nothing promises that its cause will be found
+COUNTS_AS = {"zh": "算作没有名单的一晚。下一份名单接在最近一份有效的名单之后。第一次算出的文件只为查原因而保留。",
+             "en": "It counts as one without a list. The next list follows the last valid one. The files of the first computation are kept only to find the cause."}
 
 
 class Void(Refused):
@@ -74,6 +84,13 @@ def may_be_listed(day: pd.Timestamp, sessions: pd.DatetimeIndex, newest: pd.Time
         raise (NotYet if early else Over)(f"it is {here:%Y-%m-%d %H:%M} in China, and the evening of {day.date()} lasts from 22:00 to 09:15 of the next session: nothing is scored before it, and no list is made for a past evening")
 
 
+def second_until(day: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp:
+    """Fourth supplement, (8): until when, in China, a second computation that the machine had cut short may still be made: 22:00 of the next signal day."""
+    if not len(after := (days := list_days(sessions))[days > day]):
+        raise Refused(f"the trading calendar has no signal day after {day.date()}: it must be read again first")
+    return after[0] + BEGINS
+
+
 def is_over(day: pd.Timestamp, sessions: pd.DatetimeIndex, now: pd.Timestamp) -> bool:
     if not len(after := sessions[sessions > day]):
         raise Refused(f"{day.date()} is the last session of the trading calendar: nobody knows when its evening ends, the calendar must be read again first")
@@ -98,19 +115,72 @@ def groups_of(day: Mapping[str, np.ndarray]) -> pd.DataFrame:
     return pd.DataFrame({"symbol": day["symbols"], "industry": day["industry_names"][day["industry"]], "size_third": size})
 
 
+#: what stands beside a stock that stays without a score, in the words of the rule
+STAYS = {"zh": "保留：除权变动还没有查明，不是按得分选的。", "en": "Kept: its ex-rights step is not settled yet; it was not chosen by its score."}
+
+
+def third_of(there: np.ndarray, cap: np.ndarray, who: np.ndarray) -> np.ndarray:
+    """In which third of the benchmark's stocks by market value some others would lie; NaN without a market value."""
+    own, known = thirds(there, cap), cap[there]
+    most = [known[own == n].max() for n in (0, 1)]
+    return np.where(np.isfinite(cap[who]), (cap[who] > most[0]).astype(float) + (cap[who] > most[1]), np.nan)
+
+
+def choose_beside(stay: np.ndarray, there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
+    """``choose`` when the stocks at the positions ``stay`` have their places already: the others are chosen by the same sum under the same limits, which are those of the whole list. The shares and the percentiles are of the
+    benchmark's stocks, as always; those that stay are none of them, since nobody can buy them. Nothing is widened for them: where no list with all of them meets the limits there is none."""
+    if not np.isfinite(beta[stay]).all():
+        raise ValueError("a stock that stays has no beta")                                          # ``staying`` has left it out
+    usable, own = np.isfinite(score[there]) & np.isfinite(beta[there]), beta[there]
+    if usable.sum() < names - len(stay) or len(stay) > names:
+        raise NoList(f"{int(usable.sum())} stocks with a score and a beta beside {len(stay)} that stay, {names} wanted")
+    percentile = pd.Series(score[there]).where(usable).rank(pct=True).fillna(0.0).to_numpy()
+    rows, low, high = [np.ones(len(there))], [names - len(stay)], [names - len(stay)]
+    for codes, theirs, slack in ((industry[there], industry[stay], books.INDUSTRY_SLACK), (thirds(there, cap), third_of(there, cap, stay), books.SIZE_SLACK)):
+        for code in np.unique(np.concatenate([codes, theirs])):
+            member, taken = codes == code, (theirs == code).sum()
+            rows.append(member.astype(float))
+            low.append(np.ceil(names * (member.mean() - slack) - 1e-9) - taken)
+            high.append(np.floor(names * (member.mean() + slack) + 1e-9) - taken)
+    rows.append(np.where(usable, own, 0.0))
+    low.append(names * books.BETA_RANGE[0] - beta[stay].sum())
+    high.append(names * books.BETA_RANGE[1] - beta[stay].sum())
+    if (np.array(high) < 0).any():
+        raise NoList(f"the {len(stay)} stocks that stay are more than the limits allow for a list of {names}")
+    found = milp(-(percentile + books.BONUS * held[there]), integrality=np.ones(len(there)), bounds=Bounds(0, usable.astype(float)), constraints=LinearConstraint(np.stack(rows), low, high), options={"time_limit": SECONDS, "mip_rel_gap": 0.0})
+    if found.message.startswith(("The problem is infeasible.", "The problem is unbounded or infeasible.")):
+        raise NoList(f"no list of {names} stocks within the limits with {len(stay)} that stay: {found.message}")
+    if found.status != 0:
+        raise RuntimeError(f"no answer about the lists of {names} stocks: {found.message}")
+    return there[found.x > 0.5]
+
+
 def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.ndarray, cap: np.ndarray, beta: np.ndarray, names: int = books.NAMES) -> np.ndarray:
     """One step of ``alpha_books.lists`` for a day that stands alone: positions of the stocks to hold. ``there``: positions of the benchmark's stocks; the others: one value a stock."""
     return there[select(score[there], held[there], {"industry": (industry[there], books.INDUSTRY_SLACK), "size": (thirds(there, cap), books.SIZE_SLACK)}, beta[there],
                         names=names, bonus=books.BONUS, beta_range=books.BETA_RANGE, tilts={}, gap=0.0)]
 
 
+def staying(day: Mapping[str, np.ndarray], held: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """Of the last list the positions of those that cannot be scored only because their ex-day is not settled: who stays, and who of them has no beta this evening and leaves the list (fifth supplement, (8)): the limit on the
+    beta of the list could not be asked with it, and the study chose no stock without one."""
+    own, beta = day["may_stay"] & pd.Index(day["symbols"]).isin(held), np.isfinite(day["beta"])
+    return np.flatnonzero(own & beta), np.flatnonzero(own & ~beta)
+
+
 def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence[str], names: int = books.NAMES) -> pd.DataFrame:
-    """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list."""
+    """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list.
+    One of these that cannot be scored only because its ex-day is not settled stays and is ``kept``, without a score, behind the others (the entry on 不得买入，已持有的保留 in section 12), if it has a beta (``staying``)."""
     symbols = pd.Index(day["symbols"])
     score = scores.set_index("symbol")["score"].reindex(symbols).to_numpy()
-    chosen = symbols[choose(np.flatnonzero(day["eligible"]), score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)]
+    there, (stay, _), asked = np.flatnonzero(day["eligible"]), staying(day, held), (score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)
+    chosen = symbols[choose_beside(stay, there, *asked) if len(stay) else choose(there, *asked)]
     out = scores[scores["symbol"].isin(chosen)][["symbol", "score", "place", *(c for c in scores if c.startswith("rank_"))]].reset_index(drop=True)
-    return out.assign(on_the_last_list=out["symbol"].isin(held)).merge(groups_of(day), how="left", on="symbol")
+    groups = groups_of(day)
+    if len(stay):                                # in the order of their symbols, which is that of ``day``
+        out = pd.concat([out, pd.DataFrame({"symbol": symbols[stay]})], ignore_index=True)
+        groups.loc[stay, "size_third"] = [None if np.isnan(x) else SIZES[int(x)] for x in third_of(there, day["market_cap"], stay)]
+    return out.assign(on_the_last_list=out["symbol"].isin(held), kept=out["symbol"].isin(symbols[stay])).merge(groups, how="left", on="symbol")
 
 
 # -- the folder and the ledger ---------------------------------------------------------------------------------
@@ -165,10 +235,32 @@ class Book:
         return (made[-1], pd.read_parquet(self.at(made[-1]) / LIST)["symbol"].tolist()) if made else (None, [])
 
     def standing(self) -> list[dict]:
-        """The lines of the lists that count: every one that was made and is not void."""
+        """The lines of the lists that count: every one that was made, came out the same a second time, and is not void. One without its second computation is no list yet."""
+        open_ = {e["window"]["signal"] for e in self.without_an_end()}
         entries = self.entries()
         void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
-        return [e for e in entries if e["verdict"] == MADE and e["window"]["signal"] not in void]
+        return [e for e in entries if e["verdict"] == MADE and e["window"]["signal"] not in void | open_]
+
+    def without_an_end(self) -> list[dict]:
+        """The lines, of a list or that there is none, that have neither come out the same a second time nor are void."""
+        entries, same = self.entries(), {(e["window"]["signal"], e["metrics"]["sha256"].get(LIST)) for e in self.ledger.read(TRIES) if e["verdict"] == SAME}
+        void = {e["window"]["signal"] for e in entries if e["verdict"] == VOID}
+        return [e for e in entries if e["verdict"] != VOID and e["window"]["signal"] not in void and (e["window"]["signal"], e["metrics"]["sha256"].get(LIST)) not in same]
+
+    def end_what_is_open(self, now: pd.Timestamp, sessions: pd.DatetimeIndex, git: str) -> list[str]:
+        """From 22:00 of the next signal day on an evening whose second computation was not made is void: one line each, with the reason, whatever the program was asked for. Gives their days."""
+        out, here = [], now.tz_convert(PLACE).tz_localize(None)
+        for line in self.without_an_end():
+            day = line["window"]["signal"]
+            if (list_days(sessions) > pd.Timestamp(day)).any() and here >= second_until(pd.Timestamp(day), sessions):
+                pair = {"zh": f"{day} 的第二遍到下一个信号日 22:00 还没有做成，这一晚作废，{COUNTS_AS['zh']}",
+                        "en": f"The second computation of {day} had not been made by 22:00 of the next signal day. That evening is void. {COUNTS_AS['en']}"}
+                self._void_line(day, "list", git, line, {"again": {}, "which differ": [], "why": pair, "inputs": line["metrics"]["inputs"], "model": line["metrics"]["model"], **self.rules_of(day)})
+                out.append(day)
+        return out
+
+    def _void_line(self, day: str, what: str, git: str, line: Mapping, said: Mapping) -> None:
+        self.ledger.record_trial(FAMILY, f"{FAMILY}:{day}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(dict(said)), {"signal": day}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
 
     def of(self, day: pd.Timestamp) -> dict | None:
         """The newest line of an evening that has one: its ``verdict`` is ``VOID`` when the evening is void."""
@@ -176,28 +268,53 @@ class Book:
 
     def not_void(self, day: pd.Timestamp) -> None:
         """Nothing takes it back: a void evening is not computed a third time."""
-        if ((line := self.of(day)) and line["verdict"] == VOID) or any(e["verdict"] == VOID for e in self.tries(day)):
+        if (line := self.of(day)) and line["verdict"] == VOID and not line["metrics"]["which differ"]:
+            raise Void(**line["metrics"]["why"])
+        if (line and line["verdict"] == VOID) or any(e["verdict"] == VOID for e in self.tries(day)):
             raise Void(f"{day.date()} 这一晚已经作废：同一份输入再算一遍，结果不同。不再重算，也没有名单。", f"The evening of {day.date()} is void: the same inputs, computed once more, had given another result. It is not computed again and has no list.")
 
     def void(self, day: pd.Timestamp, now: pd.Timestamp, what: str, git: str, was: Mapping[str, str], again: Mapping[str, str], about: Mapping) -> None:
         """The second computation gave other files: one line says so, the files of the first stay as they are, and the program ends. ``was`` and ``again``: sha256 by file of the two computations."""
         differ, line = sorted(name for name in {*was, *again} if was.get(name) != again.get(name)), self.of(day)
         zh, en = zip(*(IN_WORDS.get(name, (name, name)) for name in differ))
-        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(zh)}）。{day.date()} 这一晚作废：不算有名单，下一份名单不接续它；第一次的文件原样保留，供查明原因。",
-                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void: it counts as one without a list, and the next list does not go on from it. The files of the first computation stay as they are, for whoever looks into it."}
+        pair = {"zh": f"同一份输入、同一个存下的模型再算一遍，结果不同（{'、'.join(zh)}）。{day.date()} 这一晚作废，{COUNTS_AS['zh']}",
+                "en": f"The same inputs and the same kept model, computed once more, gave another result ({', '.join(en)}). The evening of {day.date()} is void. {COUNTS_AS['en']}"}
         said = {"again": dict(again), "which differ": differ, "why": pair, **about}
         if line:
-            self.ledger.record_trial(FAMILY, f"{FAMILY}:{day.date()}:void", f"scripts/hybrid_evening.py {what}", git, config_hash(said), {"signal": str(day.date())}, {"sha256": line["metrics"]["sha256"], **said}, VOID, trials=0)
+            self._void_line(str(day.date()), what, git, line, said)
         else:
             self.tried(day, now, what, VOID, git, {"sha256": dict(was), **said})
         raise Void(**pair)
 
-    def as_at_first(self, by: Mapping[str, str]) -> None:
-        """The figures that rule 3 goes by, the text of the rules and the model are those of the first evening of the book as long as there is a book. ``by``: the sha256 of each, by its name."""
-        was = entries[0]["metrics"] if (entries := self.entries()) else by
-        for name, digest in by.items():
-            if (theirs := str(was.get(name))) != digest:
-                raise Refused(f"the {name} ({digest[:12]}) are not those of the first list of this book ({theirs[:12]}): nothing of it changes once the first evening has been made")
+    def rules_go_on(self, rules: Mapping[str, str]) -> None:
+        """What may change from one evening to the next, and what may not. ``rules``: the sha256 of each entry of the rules by its title, as the program has just read them.
+
+        - A rule that any line names must still be there, and word for word: another text, or none, refuses the evening.
+        - A new rule may come. That its title is one that the program knows is asked where the rules are read (``RULES`` of the script), so the program has been changed for it.
+        - The model and the figures of rule 3 may be others than before: only as the committed configuration has them, and the model only if the registration of the lists names it too. Both are asked before this
+          (``the_one``, ``registered``, ``committed``), and every line names both by their sha256. Within one evening they stay (``same_model``)."""
+        was = {}                                                                 # by each title the newest line that names it: a line about an earlier evening carries the rules of that one
+        for e in self._lines():
+            was |= e["metrics"].get(RULES) or {}
+        if was:
+            if gone := [title for title in was if title not in rules]:
+                raise Refused(f"these rules stand in this book and no longer in the registration: {', '.join(gone)}")
+            if other := [title for title, digest in was.items() if rules[title] != digest]:
+                raise Refused(f"the text of these rules is not that of the newest line of this book that names them: {', '.join(other)}. What was written stays; a change is a rule of its own")
+
+    def _lines(self) -> list[dict]:
+        return sorted([*self.entries(), *self.ledger.read(TRIES)], key=lambda e: e["sequence"])
+
+    def rules_of(self, day: str) -> dict:
+        """Under which rules the list of an evening was made, for the later lines about it."""
+        was = next((e["metrics"][RULES] for e in self.entries() if e["window"]["signal"] == day and e["metrics"].get(RULES)), None)
+        return {RULES: was} if was else {}
+
+    def same_model(self, day: pd.Timestamp, model: str) -> None:
+        """An evening that was scored is computed a second time with the model of the first."""
+        for e in (*(one for one in self.tries(day) if one["verdict"] == SCORED), *(one for one in self.entries() if one["window"]["signal"] == str(day.date()))):
+            if (theirs := e["metrics"].get("model")) and theirs != model:
+                raise Refused(f"{day.date()} has been scored with another model ({theirs[:12]}, not {model[:12]}): the same evening is only computed again with the same one")
 
     def not_later_than(self, now: pd.Timestamp) -> None:
         """A clock that was set back would open an evening that is over."""
@@ -251,4 +368,4 @@ class Book:
         return entry
 
 
-__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "Void", "choose", "groups_of", "is_over", "list_days", "may_be_listed", "still", "the_list"]
+__all__ = ["ALLOWED", "Book", "FIRST_SIGNAL_DAY", "KEPT", "LATE", "LIST", "MADE", "NoBook", "NoList", "NoSignalDay", "NotYet", "Over", "REFUSED", "SAME", "SCORED", "VOID", "STAYS", "Void", "choose", "choose_beside", "groups_of", "is_over", "list_days", "may_be_listed", "second_until", "still", "the_list", "third_of"]

@@ -2605,3 +2605,28 @@ def test_the_command_line_says_why_it_refuses(world, capsys):
     assert program.main(["base", "--to", "2025-09-01", "--pretended-end", "2025-06-04", "--data", str(world.data), "--out", str(world.out / "x")]) == 2
     assert "days of the study only" in capsys.readouterr().err
     assert program.main(["base", "--to", "2025-06-07", "--pretended-end", "2025-06-04", "--data", str(world.data), "--out", str(world.out / "x")]) == 2
+
+
+def test_the_evening_knows_every_word_that_these_tables_hold(world):
+    """``hybrid_evening_tables.strangers`` stops an evening at a word that nobody has looked at. A stand-in, a step on the exchange's day instead of the vendor's and a row of the share register without a number are words
+    that this program writes, and none of them stops it."""
+    from quantagent.research.hybrid_evening_tables import Raw, read_more, strangers
+
+    def asked(out: Path, day: pd.Timestamp) -> set[str]:
+        more = json.loads((out / "more.json").read_text())
+        more = {name: more[name] for name in ("panel", "bars", "adjust_factors", "dividends", "master", "shares", "industry", "ex_days")}                 # what the command makes itself; the filings of this market lack columns
+        strangers(Raw(world.data, world.data / "u0/flows/v1", world.data / "u0/pit/trading_calendar.parquet", {}, read_more(more), END), day)
+        return {word for f in more["adjust_factors"]["files"] for word in pd.read_parquet(f["path"], columns=["quality_status"])["quality_status"]}
+
+    _, first, _ = evening(world, FIRST, start(world), withhold=["2025-06-05"])
+    assert asked(first, FIRST) == {"STAND_IN"}
+    _, second, _ = evening(world, SECOND, first, withhold=["2025-06-05"])
+    assert "STAND_IN" in asked(second, SECOND)
+    for name, word in (("adjust_factors", "VENDOR_DATE 2025-06-04"), ("shares", "UNUSABLE")):
+        path = Path(json.loads((second / "more.json").read_text())[name]["files"][0]["path"])
+        was = pd.read_parquet(path)
+        for said, fine in ((word, True), (f"{word} or so", False)):
+            was.assign(quality_status=said).to_parquet(path, index=False)
+            with nullcontext() if fine else pytest.raises(Refused, match=f"{name}: .* rows with another quality_status"):
+                asked(second, SECOND)
+        was.to_parquet(path, index=False)

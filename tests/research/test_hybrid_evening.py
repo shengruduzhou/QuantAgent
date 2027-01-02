@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,7 +56,7 @@ def day(made, tmp_path_factory):
     at = store.windows[2019].test[0] + 60
     path = world.values(store, at, tmp_path_factory.mktemp("day") / "library.parquet")
     given = evening.day_of(world.fields(store, at), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, evening.Kept.load(made[3] / "kept", "cpu").wanted)
-    return at, given | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}, path
+    return at, given, path
 
 
 # -- keep --------------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
         t = world.tables(store, at)
         for name in some:
             t.values[inputs.COMPANY][name][there, -1] = np.nan
-        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted) | {"absent": np.array([], dtype=str), "absent_before": np.array([], dtype=str)}
+        return evening.day_of(world.fields(store, at), path, t, world.known(sources, store.sessions[at]), world.ON, wanted)
 
     torn, whole = with_gaps("bp"), with_gaps(*flag["of"])
     assert torn["torn"][names.index(flag["name"])].sum() == 3 == torn["torn"].sum() and not whole["torn"].any()
@@ -174,13 +175,77 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
 
 
+def test_a_stock_that_stays_has_a_beta_and_every_other_one_outside_the_universe_has_none(made, day):
+    store, _, sources, folder, *_ = made
+    at, given, path = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    a, b = np.flatnonzero(known.universe[:, -1] & np.isfinite(given["beta"]))[:2]
+    universe = known.universe.copy()
+    universe[[a, b], -1] = False
+    found = evening.day_of(replace(known, universe=universe), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, wanted, "cpu", [known.symbols[a], *known.symbols[given["universe"]][-1:]])
+    assert np.flatnonzero(found["may_stay"]).tolist() == [a] and found["beta"][a] == given["beta"][a] and np.isnan(found["beta"][b]) and not found["eligible"][[a, b]].any() and not given["may_stay"].any()
+    same = np.arange(len(universe)) != b
+    np.testing.assert_array_equal(found["beta"][same], given["beta"][same])
+
+
+def test_scored_stocks_without_an_industry_or_a_number_of_shares_are_named(made, day):
+    """Of the two numbers the total is in the market value and the listed A shares are in the turnover."""
+    store, _, _, folder, *_ = made
+    at, given, _ = day
+    wanted, (a, b, c), out = evening.Kept.load(folder / "kept", "cpu").wanted, np.flatnonzero(given["universe"])[:3], np.flatnonzero(~given["universe"])[:1]
+    own = given["fields"].copy()
+    own[list(evening.UNITS).index("turnover"), [c, *out]] = np.nan
+    found = evening.seen({**given, "fields": own, "industry": np.where(np.isin(np.arange(len(given["industry"])), [a, *out]), -1, np.maximum(given["industry"], 0)), "market_cap": np.where(np.arange(len(given["industry"])) == b, np.nan, 1.0)}, store.sessions[at], wanted)
+    assert found.no_industry == [given["symbols"][a]] and found.no_shares == given["symbols"][[b, c]].tolist()
+
+
+def test_the_universe_before_is_that_of_the_fifth_session_back(made, day):
+    store, _, _, folder, *_ = made
+    at, given, _ = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    np.testing.assert_array_equal(given["universe_before"], known.universe[:, -6])
+    (a, b), c = np.flatnonzero(given["universe"])[:2], np.flatnonzero(~given["universe"])[0]
+    was = given["universe"].copy()
+    was[[a, b]], was[c] = False, True
+    found = evening.seen({**given, "universe_before": was}, store.sessions[at], wanted)
+    assert found.earlier == given["universe"].sum() - 1 and found.left == [given["symbols"][c]] and found.new == given["symbols"][[a, b]].tolist()
+
+
+@pytest.mark.parametrize("exchange", ["SH", "SZ"])
+def test_the_last_list_of_margin_stocks_fills_nothing(made, day, exchange):
+    """Point (5) of the fourth supplement: where an exchange has no list of the day, the list of a session before says how many could have a value. Whether a stock is a margin stock and every other column stay missing for it, and the flags say so."""
+    store, columns, sources, folder, *_ = made
+    at, given, path = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    mine, listed = known.symbols.str.endswith(exchange), [*evening.fields.ON_LIST, "on_margin_list"]
+    values = {name: x.copy() if name in listed else x for name, x in known.values.items()}
+    for name in listed:
+        values[name][mine, -1] = np.nan
+    found = evening.day_of(replace(known, values=values), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, wanted)
+    there = mine & found["universe"]
+    assert (found["margin_list"] & there).sum() == (given["margin_list"] & there).sum() > 0                          # the last list still names them
+    names = [c["name"] for c in wanted.columns]
+    of_the_list = [n for n, c in enumerate(wanted.columns) if c["name"] == "on_margin_list" or c["name"] in ("loans", "shorts")]
+    flags = [n for n, c in enumerate(wanted.columns) if c["group"] == inputs.FLAGS and {names[m] for m in of_the_list} & set(c["of"])]
+    assert of_the_list and flags and (found["places"][of_the_list][:, there] == inputs.MISSING).all() and np.isnan(found["values"][of_the_list][:, there]).all() and (found["values"][flags][:, there] == 1).all()
+    assert np.isnan(found["fields"][list(evening.UNITS).index("on_margin_list"), mine]).all() and "margin_list" not in names
+    np.testing.assert_array_equal(evening.features_of(found), evening.features_of(found | {"margin_list": ~found["margin_list"]}))
+    assert evening.seen(found, store.sessions[at], wanted).no_margin_list == [exchange] and evening.seen(given, store.sessions[at], wanted).no_margin_list == []
+
+
 def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
     store, columns, sources, folder, *_ = made
     at, given, path = day
     wanted = evening.Kept.load(folder / "kept", "cpu").wanted
-    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2})
+    seen = evening.seen(given, store.sessions[at], wanted, behind={"margin": store.sessions[at - 1]}, unread={"reports": 2}, still_different=[{"symbol": s} for s in (given["symbols"][given["universe"]][0], given["symbols"][~given["universe"]][0])])
+    assert [one["scored"] for one in seen.still_different] == [True, False]
+    its = {**dict.fromkeys(wanted.library, "published"), **dict.fromkeys(wanted.texts, "formulas"), **{c["name"]: {"甲": "company", "乙": "published", "丙": "minutes", "丁": "flows"}[c["group"]] for c in wanted.columns if c["group"] != "标志"}}
+    assert seen.kinds == its and set(its.values()) == set(evening.rules.KINDS) and seen.taken_for_0 == [] and given["taken_for_0"].shape == (2, len(given["symbols"]))
+    small = given["taken_for_0"].copy()
+    small[1, 3] = -2e-6
+    assert evening.seen({**given, "taken_for_0": small}, store.sessions[at], wanted).taken_for_0 == [(given["symbols"][3], pytest.approx(-2e-6))]
     there, only = np.asarray(store["universe"][:, at]), evening.listed_only()
-    assert (seen.universe, seen.absent, seen.minutes, seen.unread) == (there.sum(), [], [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
+    assert (seen.universe, seen.minutes, seen.unread) == (there.sum(), [True] * 5, {"reports": 2}) and list(seen.behind) == ["margin"]
     assert list(seen.coverage) == [*wanted.library, *wanted.texts, *(c["name"] for c in wanted.columns if c["group"] != inputs.FLAGS)] and only >= {"loans", "shorts", "loans_net_20"} and "on_margin_list" not in only
     for name in ("bp", "loans", "twap_to_close", "loans_net_20"):
         if name in columns.place:
@@ -199,11 +264,11 @@ def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):
 
 @pytest.mark.parametrize(("of", "without", "there"), [("SH", 1, True), ("SH", 2, False), ("SZ", 1, True), ("SZ", 2, False)])
 def test_a_session_has_minute_bars_when_98_of_100_traded_stocks_have_them_in_each_exchange(of, without, there):
-    """Point (4) of the second supplement; a stock that did not trade is not asked. 60 stocks of each exchange: one without is 98.3%."""
+    """Point (4) of the second supplement; a stock that did not trade is not asked. 60 stocks of each exchange, of which 50 trade: one without is 98% to the last digit, and enough."""
     symbols = pd.Index([f"{600000 + n}.SH" for n in range(60)] + [f"{n:06d}.SZ" for n in range(60)])
     amount, twap = np.ones((120, 9)), np.ones((120, 9))
     mine = np.flatnonzero(symbols.str.endswith(of))
-    amount[mine[5:9], -2], twap[mine[5:9], -2] = 0, np.nan                        # halted: 55 of 56 and 54 of 56
+    amount[mine[5:15], -2], twap[mine[5:15], -2] = 0, np.nan                      # halted
     twap[mine[:without], -2] = np.nan
     known = SimpleNamespace(symbols=symbols, values={"amount": amount, "twap": twap})
     assert evening.minutes_there(known).tolist() == [True, True, True, there, True]
@@ -289,6 +354,32 @@ def test_the_fields_are_those_of_the_registered_reader(raw, t):
     mine, theirs = evening.fields_on(_raw(raw), DAYS[t]), files.fields_until(raw, raw / "flows", raw / "calendar.parquet", DAYS[t])
     assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
     assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
+
+
+def test_who_leaves_the_universe_of_a_day_is_in_none_of_its_numbers(raw):
+    """Fifth supplement, (8), and the fourth, (2): not scored on the evening and no part of the market's own numbers of it; the sessions before, its bars and everybody else stay as they are."""
+    t = 60
+    whole = evening.fields_on(_raw(raw), DAYS[t])
+    who = whole.symbols[whole.universe[:, -1]][[1, 4]]
+    mine, gone = evening.fields_on(replace(_raw(raw), leave=(DAYS[t], frozenset(who))), DAYS[t]), whole.symbols.isin(who)
+    assert not mine.universe[gone, -1].any() and np.array_equal(mine.universe[~gone], whole.universe[~gone]) and np.array_equal(mine.universe[:, :-1], whole.universe[:, :-1])
+    left = mine.universe[:, -1]
+    assert mine.values["market_ret1"][0, -1] == np.float32(np.nanmean(mine.values["ret1"][left, -1].astype(float))) != whole.values["market_ret1"][0, -1]
+    for name, x in mine.values.items():
+        assert np.array_equal(x if len(x) > 1 else x[:, :-1], whole.values[name] if len(x) > 1 else whole.values[name][:, :-1], equal_nan=True), name
+
+
+def test_who_leaves_an_evening_may_not_be_bought_on_it_for_every_reader(raw):
+    """Finding 1 of the fourth review: it stands in the rows that all of them read, on that day alone, and without such a stock the rows are what they were."""
+    day, columns = DAYS[60], ["symbol", "trade_date", "close", "buy_excluded"]
+    plain = _raw(raw).panel("2020-01-01", day, columns)
+    who = frozenset(plain.loc[plain["trade_date"].eq(day) & ~plain["buy_excluded"], "symbol"][[True, False, True] + [False] * (int((plain["trade_date"].eq(day) & ~plain["buy_excluded"]).sum()) - 3)])
+    left = replace(_raw(raw), leave=(day, who))
+    found = left.panel("2020-01-01", day, columns)
+    assert len(who) == 2 and found.drop(columns="buy_excluded").equals(plain.drop(columns="buy_excluded")) and found["buy_excluded"].equals(plain["buy_excluded"] | plain["trade_date"].eq(day) & plain["symbol"].isin(who))
+    assert found["buy_excluded"].sum() == plain["buy_excluded"].sum() + 2 and found.dtypes.equals(plain.dtypes)
+    assert left.panel("2020-01-01", DAYS[59], columns).equals(_raw(raw).panel("2020-01-01", DAYS[59], columns)) and left.panel("2020-01-01", day, ["symbol", "close"]).equals(_raw(raw).panel("2020-01-01", day, ["symbol", "close"]))
+    assert replace(_raw(raw), leave=(day, frozenset())).panel("2020-01-01", day, columns).equals(plain)
 
 
 # -- the score -----------------------------------------------------------------------------------------------
