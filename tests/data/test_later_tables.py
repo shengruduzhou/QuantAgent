@@ -125,8 +125,8 @@ def test_a_registered_stock_without_a_listing_day_is_as_good_as_a_new_one(regist
 def test_a_stock_without_a_listing_day_in_either_file_is_named():
     """Its symbol stands in the register, its day does not: the list says a day from before the study's end, which the rows that go on cannot hold."""
     table = register().assign(listing_date=[PLACEHOLDER, D("2010-01-04"), D("1990-12-01")], delisting_date=[pd.NaT, pd.NaT, END])
-    _, unsure = later.master_after(table, listing(("600001.SH", "A", D("2011-01-04"))), pd.Series(dtype="datetime64[ns]"), END, TO, pd.Series({"600001.SH": TO, "600002.SH": TO, "600003.SH": TO}))
-    assert unsure["bars without a stock"] == ["600001.SH"]                         # the third was traded before the market opened officially, and has left
+    rows, unsure = later.master_after(table, listing(("600001.SH", "A", D("2011-01-04"))), pd.Series(dtype="datetime64[ns]"), END, TO, pd.Series({"600001.SH": TO, "600002.SH": TO, "600003.SH": TO}))
+    assert not len(rows) and unsure["listed on the day of their first bar"] == [] and unsure["bars without a stock"] == ["600001.SH"]                         # the third was traded before the market opened officially, and has left
 
 
 def test_the_market_opens_on_one_day():
