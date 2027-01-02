@@ -32,7 +32,8 @@ Every status also says when the tables that are read whole once a month were las
 
 A file of this command that is broken (in <work>: running/, refused.json, counts/, times.json, D/steps/) is moved to <work>/aside, every status says so, and nothing stops for it; but when nobody knows who has refused, everybody has
 until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. When the calendar cannot be read, the closing prices of a weekday are taken first and
-then the command stops. However it ends, the status says so.
+then the command stops. However it ends, the status says so. An exit code, a verdict of the book, a table, or a word in the status of the flow tables or in a folder's manifest that this command does not know stops it with that as the
+reason; it is never taken for something that it knows.
 
 --rehearse does the same on any session as on a list day, asks with `ask --rehearse`, once, and ends. Each rehearsal has a number and a folder of its own, <work>/D_rehearsal_n, whose rehearsal.json names the sha256 of the model and
 of the programs; its status lies there too, and nothing goes into the book. An evening that is over can be rehearsed too.
