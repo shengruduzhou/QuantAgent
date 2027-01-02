@@ -283,6 +283,9 @@ def look_back(held: pd.Series) -> dict:
 #: two sources may stand in for each other when, in every statistic, this share of the stock-days agrees within a hundredth
 #: (or a thousandth of the day's spread, for what passes through zero) and every day's ranks correlate this well (docs/DATA.md)
 MIN_WITHIN, MIN_RANK = 0.99, 0.999
+#: other limits for one statistic, in comparisons from 2027-01-02 on: the live source counts whole lots, so a minute with an odd lot alone looks
+#: quiet (ALPHA_C37 section 12, supplement 4, point 6). The two comparisons made before keep their files and verdicts
+OTHER_LIMITS = {"quiet_minutes": (0.985, 0.998)}
 #: a value missing on both sides is no agreement: with more of them than this a statistic was not compared
 MAX_MISSING = 0.02
 #: stocks a day whose average both sources are measured against: fewer are no market (ALPHA_C37 section 12, supplement 2, point 4)
@@ -320,7 +323,8 @@ def difference(one: pd.DataFrame, other: pd.DataFrame) -> tuple[dict[str, dict],
                  for a, b in [(rows[name].rank(), rows[f"{name}_other"].rank())]]     # all alike on one side only: no correlation, 0
         apart[name], lone[name] = (gap / spread).where(gap.ne(0), 0.0), either
         measured, zero = ~neither & ~either, x.eq(0) & gap.gt(0)
-        out[name] = {"passed": bool(len(both) and within.mean() >= MIN_WITHIN and min(ranks, default=0.0) >= MIN_RANK and neither.mean() <= MAX_MISSING),
+        least, rank = OTHER_LIMITS.get(name, (MIN_WITHIN, MIN_RANK))
+        out[name] = {"passed": bool(len(both) and within.mean() >= least and min(ranks, default=0.0) >= rank and neither.mean() <= MAX_MISSING),
                      "within": float(within.mean()), "within 1 %": float(close.mean()), "missing on one side": int(either.sum()), "missing on both sides": int(neither.sum()),
                      "equal": float((neither | gap.eq(0)).mean()), "median relative": float(relative[measured].median()),
                      "largest relative": float(relative[measured & ~zero].max()), "zero in one only": int((zero | (y.eq(0) & gap.gt(0))).sum()), "largest in spreads": float(apart[name].max()),

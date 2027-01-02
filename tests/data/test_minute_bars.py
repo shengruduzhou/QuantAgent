@@ -594,6 +594,26 @@ def test_the_worst_day_decides_the_ranks(blocks, passed) -> None:
     assert said["within"] == 1 and said["passed"] is passed and (0.99 < said["lowest rank correlation of a day"] < 0.999) is not passed
 
 
+@pytest.mark.parametrize(("name", "beyond", "passed"), [
+    ("quiet_minutes", 30, True), ("quiet_minutes", 31, False), *((name, n, ok) for name in M.STATISTICS if name != "quiet_minutes" for n, ok in ((20, True), (21, False)))])
+def test_one_statistic_may_differ_on_more_stock_days_than_the_others(name, beyond, passed) -> None:
+    """Of 2,000 stock-days so many by more than a hundredth, and no rank changes: 98.5 % for the quiet minutes, 99 % for the rest."""
+    base = _two_days()
+    base[name] = np.tile(np.arange(1e3, 1e3 + 1000) ** 3, 2)
+    other = base.copy()
+    other.loc[other.index[:beyond], name] *= 1 - 0.02 * np.linspace(1, 0.6, beyond)
+    said = M.difference(base, other)[0]
+    assert said[name]["within"] == pytest.approx(1 - beyond / 2000) and said[name]["lowest rank correlation of a day"] > 0.9999 and said[name]["passed"] is passed
+    assert all(one["passed"] for other_name, one in said.items() if other_name != name)
+
+
+@pytest.mark.parametrize(("name", "blocks", "passed"), [("quiet_minutes", 54, True), ("quiet_minutes", 56, False), ("twap", 54, False)])
+def test_one_statistic_may_have_other_ranks_than_the_others(name, blocks, passed) -> None:
+    base = _two_days().assign(**{name: np.tile(np.arange(1e6, 1e6 + 1000), 2)})
+    said = M.difference(base, base.assign(**{name: np.r_[base[name][:1000], _swapped(blocks)]}))[0][name]
+    assert said["within"] == 1 and said["passed"] is passed and (0.998 <= said["lowest rank correlation of a day"] < 0.999) is (blocks == 54)
+
+
 def test_the_spread_is_the_days_own() -> None:
     base = _two_days()
     base.loc[1000:, "twap"] *= 1e-4                                                 # a quiet day after a loud one
@@ -675,6 +695,8 @@ def test_ninety_eight_of_a_hundred_stocks_have_to_be_there(script, week, tmp_pat
     run("sources", *RANGE, "--against", "capture", "--against-raw", tmp_path / "live", "--report", tmp_path / "said.json", source="collection", raw=("raw",))
     said = _report(tmp_path / "said.json")
     assert said["numbers hold"] is enough and said["rule"]["covered"] == 0.98
+    assert said["rule"]["share within"] == 0.99 and said["rule"]["rank correlation of a day"] == 0.999
+    assert said["rule"]["other limits"] == {"quiet_minutes": {"share within": 0.985, "rank correlation of a day": 0.998}}
 
 
 def test_the_study_and_an_evening_take_the_market_from_the_same_stocks(script, week, tmp_path, monkeypatch) -> None:
