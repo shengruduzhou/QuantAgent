@@ -467,3 +467,15 @@ def test_a_program_that_is_not_there(world):
 def test_words_without_folders():
     say = tonight.without_paths
     assert say("no /home/me/a b.csv, '/x/y/z.json': HTTPS https://host/a/b ../c 1/2 (~/d/e)") == "no a b.csv, 'z.json': HTTPS https://host/a/b ../c 1/2 (e)"
+
+
+def test_the_first_evening_monday_4_january(tmp_path, monkeypatch):
+    """The command as it is started at 17:30 in Tokyo, on the base of 31 December: no list day, and the minute bars of the last five sessions are there but for the one of today. Shanghai's rows come the next morning: that is said, and nobody waits."""
+    world = World(tmp_path, monkeypatch, newest="2026-12-31", now="2027-01-04T16:30:00+08:00")
+    world.plan(no_rows_until="2027-01-05T07:30:00+08:00", flows=[{"minutes": 4, "code": 4}], day=[{"minutes": 12, "code": 4}])
+    seen = world.watch()
+    assert world.run() == 0 and not (world.book / "ledger.jsonl").exists()
+    assert [(one["step"], f"{pd.Timestamp(one['at']):%m-%d %H:%M}") for one in world.calls] == [
+        ("capture", "01-04 16:30"), ("register", "01-04 16:31"), ("flows", "01-04 22:00"), ("day", "01-04 22:34"), ("inputs", "01-04 22:46"), ("ask", "01-04 23:14")]
+    assert (world.at / "clock").read_text().startswith("2027-01-04T23:15") and world.status["next list day"] == LIST_DAY and "no block trades of today" in english(world.status)
+    assert next(one for one in seen if one["next try"])["next try"] == "2027-01-04T22:00:00+08:00"

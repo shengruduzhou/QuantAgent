@@ -11,16 +11,24 @@ that the vendor keeps; begun as long as their 150 minutes and everything behind 
 the money-flow tables, and half an hour after it ended the folder of the day, whose program reads them again by itself. On a list day then the inputs, the question of rule 3, and the list, which is computed twice: the second
 time confirms it, bit for bit, or makes the evening void, and that is final. When the answer is no, everything from the folder of the day on is made anew at the hour that the flow tables' own status names, or else after 45
 minutes, or after six hours once the first morning is over, as long as a try with everything behind it can still end by 09:15, by the longest times of the last five evenings: six times on one evening at most, twelve when days without a session follow. On the sessions after
-a list day: how the trades of large shareholders that were entered late change the columns of the last list, once.
+a list day: how the trades of large shareholders that were entered late change the columns of the last list, once; and on every session without a list the inputs and the question of rule 3 all the same, once, with
+`ask --rehearse`: nothing is scored and nothing goes into the book, and the status says what would stand against a list.
 
-When `list` or `late` ends with 4, the card could not be opened and nothing was computed: the same is begun again after ten minutes, twelve times in one start.
+What the machine has ended before there is a score is begun again with the same inputs after ten minutes, as long as it can still be ready by 09:15, also by a new start: when `list` or `late` ends with 4 (the card cannot be opened,
+or is full), when a signal has ended a program (exit codes from 128 on, as when the memory was full), and when it has reached its limit; what asks a vendor then six times in one start at most. After the score is written nothing is
+begun again but the second computation.
 
 A site that has refused a question is asked nothing more before 07:30 of the next morning, by no step and by no later start: <work>/refused.json names it. Only the closing capture, which cannot wait for the morning, is asked
-for again every half hour, six times at most and until 23:30, when the answer was "not now" (too fast, a server error, a cut or silent connection); after a plain refusal (401, 403, 451) the chain ends there. www.szse.cn is asked
+for again after every end that is no plain refusal ("not now", an error of its own, a signal, its limit, too little disk): every half hour for the first six times, then every hour until 23:30; after a plain refusal (401, 403, 451)
+the chain ends there. www.szse.cn is asked
 six questions on one evening at most, as the log of the register shows them, counted over all starts in <work>/counts. Without the one model that configs/hybrid_evening_model.json names,
 everything is collected and the status says from the start that there will be no list.
 
 Every status also says when the tables that are read whole once a month were last read so, and by when they have to be again. This command does not start those readings (hybrid_later_tables.py monthly, u0_flow_tables.py margin).
+
+A file of this command that is broken (in <work>: running/, refused.json, counts/, times.json, D/steps/) is moved to <work>/aside, every status says so, and nothing stops for it; but when nobody knows who has refused, everybody has
+until 07:30, and when nobody knows how often somebody was asked, all questions of the evening are used. Neither holds for the closing capture. When the calendar cannot be read, the closing prices of a weekday are taken first and
+then the command stops. However it ends, the status says so.
 
 --rehearse does the same on any session as on a list day, asks with `ask --rehearse`, once, and ends. Each rehearsal has a number and a folder of its own, <work>/D_rehearsal_n, whose rehearsal.json names the sha256 of the model and
 of the programs; its status lies there too, and nothing goes into the book. An evening that is over can be rehearsed too.
@@ -32,7 +40,7 @@ What is finished is not done again after a stop; what was left half done is move
 (<data> is runtime/data, <work> <data>/u0/hybrid_evening/tonight, <book> runtime/paper/hybrid_evening, <chain> <data>/u0/hybrid_evening, D the session, n the number of the try):
 
   step      program                             proof                                                                       ends well with                      at most
-  capture   u0_eod_snapshot.py capture          <data>/u0/eod_snapshots/published/D/manifest.json                           0; 4 and 73 again, see above        15 minutes
+  capture   u0_eod_snapshot.py capture          <data>/u0/eod_snapshots/published/D/manifest.json                           0; the others again, see above       15 minutes
   minutes   u0_minute_bars.py capture           in finished folders <data>/u0/minute_1m/live/* whole answers of D, given    0, 4; 1 again, three times          150 minutes
                                                 after 15:35, for 98% of the stocks that traded, in Shanghai and in Shenzhen;
                                                 or it has ended well once tonight: what is missing then is said
@@ -40,7 +48,7 @@ What is finished is not done again after a stop; what was left half done is move
                                                 on the session or later
   flows     u0_flow_tables.py evening           a <data>/u0/flows/evenings/*/D_status_*.json written from 22:00 on          0, 4; 73 again, twelve times        60 minutes
   day       hybrid_later_tables.py day          <chain>/D or <chain>/D_2, _3 ... with a manifest.json of that day, for      0, 4 with the folder                90 minutes
-                                                which the evening's program does not refuse the tables
+                                                on which the next evening can stand, as it says itself
   inputs    hybrid_evening.py inputs            <work>/D/inputs_n/manifest.json                                             0; 4 is a refusal for now           90 minutes
   ask       hybrid_evening.py ask               <work>/D/steps/ask_n.json, written here when it has ended                   0; 3, 4 are refusals for now        20 minutes
   list      hybrid_evening.py list              a line LIST or NO LIST WITHIN THE LIMITS of D in <book>/ledger.jsonl        0, 7; 4 again, see above            45 minutes
