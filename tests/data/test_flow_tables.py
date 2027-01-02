@@ -1015,6 +1015,19 @@ def test_what_a_check_lost_is_no_loss_of_the_evening_that_reads_the_session_agai
     assert f"(DATE='{LAST}')" in _asked(vendor, "margin") and "since the last whole evening" not in said["tables"]["margin"].get("why not", "") and len(said["tables"]["margin"]["gone"]) == 4
 
 
+@pytest.mark.parametrize("codes", [MANY[:3], [*MANY[:2], *MANY[160:162]]])
+def test_a_check_asks_only_for_the_ten_and_leaves_the_three_to_the_evenings(check, tonight, codes):
+    """Three rows that a whole evening passed on stay so; four that stopped an evening do not stop the check, and the evenings wait on."""
+    gone = _less(codes, LAST)
+    rows = {**_all_rows(NEXT), "margin": [row for day in _before_all(NEXT) for row in _evening_rows("margin", day, MANY, RZYE=1.0) if gone(row)]}
+    assert _evening(tonight, rows, NEXT)[1]["tables"]["margin"]["settled"] is (len(codes) == 3)
+    code, said, *_ = check(gone, at="2024-10-15 11:00:00")
+    assert code == 0 and [x.get("passed") for x in said["rows gone"]] == ([NEXT] * 3 if len(codes) == 3 else [None] * 4)
+    after = {**_all_rows("2024-10-15"), "margin": rows["margin"] + _evening_rows("margin", NEXT, MANY)}
+    one = _evening(tonight, after, "2024-10-15")[1]["tables"]["margin"]
+    assert one["settled"] is (len(codes) == 3) and ("4 rows that were stored before are gone since the last whole evening" in one.get("why not", "")) is (len(codes) == 4)
+
+
 def test_the_corrections_file_is_the_one_that_every_branch_has():
     path = Path(__file__).resolve().parents[2] / "configs/hybrid_evening_corrections.json"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == "2bbe8c906a543a7f3ead138a4f6da1207508600fc2c5629853ebb106034d2326" or json.loads(path.read_text())["rows gone"]
