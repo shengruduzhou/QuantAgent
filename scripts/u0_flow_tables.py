@@ -29,7 +29,8 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
 
 Evening and margin ask every 3 seconds, and measure margin by runtime/data/u0/flows/_raw_present. Whatever the command: a page is waited for
 75 seconds, and one without an answer is asked for again by itself after 5, 20 and 60. The fourth failure of one page, a refusal, and the
-sixth failure altogether of an evening, or among the last 100 requests of another command, end the run. An evening asks for no page that could end after the 24th minute.
+sixth failure altogether of an evening, or among the last 100 requests of another command, end the run. An evening asks first for the
+tables of which it holds no whole answer yet, and for no page that could end after the 24th minute.
 
 Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
 written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
@@ -99,6 +100,9 @@ AGAIN_AFTER = (5.0, 20.0, 60.0)                  # seconds before a page without
 TOGETHER, AMONG = 6, 100                         # so does this number of pages without an answer: of an evening altogether, of fetch and margin, which ask hundreds, among the last 100 requests
 LONGEST = 24 * 60.0                              # seconds after which the last answer of an evening's reading has to be there: slow answers alone could take an hour and a half
 VENDOR = "datacenter-web.eastmoney.com"
+NOT_ASKED = "not asked, the source failed before"                            # the evening's command reads these words
+#: what the status says of a table whose question failed, by the words of the failure
+NOT_READ = ((NOT_ASKED, NOT_ASKED), ("the last one: refused: ", "the source refused"), (": did not answer: ", "the source did not answer"), ("stopped: this reading has taken", "the time of this reading was over"))
 PACE_OF_A_DAY, FAILURES_OF_A_DAY = 3.0, 2        # the same for evening and margin, when nothing else is said
 SHANGHAI_PAUSE = 3.0                             # seconds between two files of the exchange
 #: one process at a time asks the vendor, whatever folder it writes to and from whichever checkout it runs
@@ -524,8 +528,18 @@ class Evening:
         found = [written(path, name) for path in self.out.glob(f"*/{self.day.date()}_{name}_*.json.gz")]
         return sorted((one for one in found if one.began >= china(self.day, EVENING_FROM)), key=lambda one: one.began)
 
+    def _paths_ahead(self, one: Reading) -> list[Path]:
+        return list(one.path.parent.glob(f"{self.day.date()}_holders-ahead_*_{one.path.name[-14:]}"))
+
     def _ahead(self, one: Reading) -> list:
-        return [row for path in one.path.parent.glob(f"{self.day.date()}_holders-ahead_*_{one.path.name[-14:]}") for row in written(path, "holders").rows]
+        return [row for path in self._paths_ahead(one) for row in written(path, "holders").rows]
+
+    def answered(self, name: str) -> bool:
+        """Whether this evening holds a whole answer of the table: of margin one of each session, of holders one with the days ahead."""
+        found = self.tonight[name]
+        if name == "margin":
+            return {f"{d.date()}" for d in self.margin_days} <= {one.window[0] for one in found}
+        return any(self._paths_ahead(one) for one in found) if name == "holders" else bool(found)
 
     def lacks(self, name: str, session: pd.Timestamp) -> dict[str, str]:
         return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry, self.stood)
@@ -584,9 +598,11 @@ class Evening:
         elif found:
             parts = [self.whole(name, found, [row for path in held["files"] for row in written(self.out / path, name).rows] if held else None, held["day"] if held else "", last)]
             files = [found[-1].path.relative_to(self.out).as_posix()]
-        else:
+        elif not failed:
             why.append(f"no reading began at {EVENING_FROM.components.hours}:00 or later")
         why += [one["why not"] for one in parts if one["why not"]] + self.gone[name].too_many(self.recorded)
+        if failed and (why or not found):                                    # a table that is complete without this reading stays so
+            why.insert(0, next((words for sign, words in NOT_READ if sign in failed[0]), f"no whole answer came: {failed[0]}"))
         late = bool(found) and found[-1].began >= self.over                  # it may fill the table, and says its own hour
         began = min((one["began"] for one in parts if not late or one["began"] >= self.over), default=now)
         run = (self.readings[name].get(f"{self.day.date()}") or [None])[-1]
@@ -610,11 +626,11 @@ class Evening:
 
 
 def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out: Path, raw: Path, vendor: Vendor) -> int:
-    """Adds one reading of the tables that are not settled yet, and says what is known then."""
+    """Adds one reading of the tables that are not settled yet, those first of which this evening holds no whole answer, and says what is known then."""
     now = china_now()
     last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
     known, failed, begun, stopped = Evening(sessions, day, out, raw), {name: [] for name in TABLES}, time.monotonic(), False
-    for name in names:
+    for name in sorted(names, key=known.answered):
         if known.table(name, [], now)["settled"]:
             continue
         since = f"{first_day(sessions, day).date()}"
@@ -623,7 +639,7 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
             questions.append(("holders-ahead", tuple(f"{(day + n).date()}" for n in (pd.Timedelta(days=1), AHEAD))))
         for label, window in questions:
             if stopped:
-                failed[name].append(f"{window[0]}: not asked, the source failed before")
+                failed[name].append(f"{window[0]}: {NOT_ASKED}")
                 continue
             try:
                 ask_and_store(vendor, name, window, folder, f"{last}_{label}", stamp)

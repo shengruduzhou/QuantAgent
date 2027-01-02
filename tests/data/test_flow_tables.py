@@ -44,6 +44,10 @@ class Vendor:
         return FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload=self.serve(answer, len(self.asked)))
 
 
+def _silent(error="ReadTimeout: Read timed out. (read timeout=75)", klass="TRANSIENT", text=None):
+    return lambda url: FetchOutcome(ok=False, endpoint=url, retry_class=klass, error=error, text=text)
+
+
 class Exchange(Vendor):
     """Also serves Shanghai's own files, as text instead of a workbook."""
 
@@ -541,14 +545,17 @@ def tonight(script, tmp_path, monkeypatch):
     stored = _before(LAST, 2)                                                           # the last session that was collected before the first evening
     script.store(script.answer_path(tmp_path / "raw", "margin", (stored, stored)), _evening_rows("margin", stored, MANY), "margin")
 
-    def run(rows, at, day=LAST, what="evening", serve=lambda answer, asked: answer, words=(), takes=0):
-        """One call at the hour ``at``; an answer comes ``takes`` seconds after its question."""
+    def run(rows, at, day=LAST, what="evening", serve=lambda answer, asked: answer, words=(), takes=0, instead=lambda question: None):
+        """One call at the hour ``at``; an answer comes ``takes`` seconds after its question; ``instead``: what comes to a question in place of the answer."""
         tables = {TABLES[name].report: found for name, found in rows.items()}
 
         class Tonight(Vendor):
             page = 500
 
             def get_json(self, url, params=None):
+                if (other := instead(params)) is not None:
+                    self.asked.append(params)
+                    return other(url)
                 self.rows = tables[params["reportName"]]
                 answer = super().get_json(url, params)
                 later = script.china_now() + pd.Timedelta(seconds=takes)
@@ -611,6 +618,55 @@ def test_every_call_adds_a_reading_and_asks_only_for_what_is_open(tonight, tmp_p
     assert code == 0 and {one["reportName"] for one in vendor.asked} == {TABLES["unusual"].report}
     code, said, vendor = tonight(rows, "2024-10-12 07:30:00")
     assert code == 0 and not vendor.asked and said["complete"]
+
+
+ORDER = ["block_trades", "unusual", "institutions", "holders", "margin"]
+
+
+def _at(name, answer=_silent(), sign=""):
+    """What comes to the questions for the table ``name``, or to that with ``sign``, in place of the answer: nothing."""
+    return lambda question: answer if question["reportName"] == TABLES[name].report and sign in question["filter"] else None
+
+
+def _in_turn(vendor):
+    return [name for name in dict.fromkeys(next(n for n in TABLES if TABLES[n].report == one["reportName"]) for one in vendor.asked)]
+
+
+@pytest.mark.parametrize(("name", "sign", "third"), [
+    ("margin", "", ["margin", *ORDER[:4]]), ("margin", "2024-10-10", ["margin", *ORDER[:4]]), ("holders", "", ["holders", "margin", *ORDER[:3]]),
+    ("holders", "NOTICE_DATE>='2024-10-12'", ["holders", "margin", *ORDER[:3]]), ("institutions", "", [*ORDER[2:], *ORDER[:2]])])
+def test_what_the_evening_does_not_hold_yet_is_asked_first(tonight, name, sign, third):
+    """A question that gets no answer twice, of a whole table, of one session or of the days ahead; the third reading begins with its table."""
+    for at, turn in (("22:00:00", ORDER[:ORDER.index(name) + 1]), ("22:05:00", None)):
+        said, vendor = tonight(_all_rows(), f"{LAST} {at}", instead=_at(name, sign=sign))[1:]
+        assert said["tables"][name]["failed"] and _in_turn(vendor) == (turn or [name])
+    said, vendor = tonight(_all_rows(), f"{LAST} 22:10:00")[1:]
+    assert _in_turn(vendor) == third and not any("failed" in one for one in said["tables"].values())
+    assert _in_turn(tonight(_all_rows(), f"{LAST} 22:15:00")[2]) == ORDER                    # everything is held: the order as ever
+
+
+def test_the_reason_of_a_table_that_was_not_read_says_why(script, tonight):
+    for n, (answer, words) in enumerate(((_silent(), "the source did not answer"), (_silent("HTTP 429", "RATE_LIMITED"), "the source refused"))):
+        said = tonight(_all_rows(), f"{LAST} 22:0{n}:00", instead=_at("unusual", answer))[1]["tables"]
+        assert said["unusual"]["why not"] == words and said["institutions"]["why not"] == said["holders"]["why not"] == script.NOT_ASKED == "not asked, the source failed before"
+        assert said["margin"]["why not"] == f"{script.NOT_ASKED}; 2024-10-09 was not read; 2024-10-10 was not read"
+        assert said["institutions"]["failed"] == [f"{said['block_trades']['from']}: not asked, the source failed before"]
+        assert ("failed" in said["block_trades"]) is bool(n)                                          # it was held after the first reading, and came last in the second
+    said = tonight(_all_rows(), f"{LAST} 22:05:00", instead=_at("unusual", lambda url: FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload={"message": "busy", "result": None})))[1]["tables"]
+    assert said["unusual"]["why not"].startswith("no whole answer came: ") and "busy" in said["unusual"]["why not"]
+    said = tonight(_all_rows(), f"{LAST} 22:06:00", words=("--table", "margin"))[1]["tables"]
+    assert said["unusual"]["why not"] == "no reading began at 22:00 or later"                       # nobody wanted it
+
+
+def test_a_failure_does_not_undo_what_the_evening_holds(tonight):
+    """The reading before stands; the reason names the failure beside what was open, and nothing is open in a table that was complete."""
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    one = tonight(_all_rows(), f"{LAST} 22:31:00", instead=_at("block_trades"))[1]["tables"]["block_trades"]
+    assert one["why not"].startswith("the source did not answer; ") and "sessions were not stored before" in one["why not"] and one["files"] and one["failed"]
+    assert tonight(_all_rows(), f"{LAST} 23:02:00")[0] == 0
+    tonight(_all_rows(NEXT), f"{NEXT} 22:00:00", NEXT)
+    one = tonight(_all_rows(NEXT), f"{NEXT} 22:31:00", NEXT, instead=_at("unusual"))[1]["tables"]["unusual"]
+    assert one["complete"] and "why not" not in one and not one["settled"] and one["failed"]
 
 
 def test_a_reading_from_before_ten_does_not_count(tonight):
@@ -1619,10 +1675,6 @@ def test_an_evening_stops_at_the_first_refusal(script, tmp_path, monkeypatch):
     assert script.evening(list(TABLES), DAYS, pd.Timestamp(LAST), tmp_path / "out", tmp_path / "raw", script.Vendor()) == 4 and len(asked) == 1
     said = json.loads(next((tmp_path / "out").rglob("*_status_*.json")).read_text())
     assert not any(one["complete"] or one["settled"] for one in said["tables"].values())
-
-
-def _silent(error="ReadTimeout: Read timed out. (read timeout=75)", klass="TRANSIENT", text=None):
-    return lambda url: FetchOutcome(ok=False, endpoint=url, retry_class=klass, error=error, text=text)
 
 
 class Flaky(Vendor):
