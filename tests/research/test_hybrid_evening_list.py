@@ -197,7 +197,17 @@ def test_the_limits_count_those_that_stay(store, towards):
     assert {"many of its industry": member[row].sum() == high, "few of its industry": member[row].sum() == low, "much beta": mean > 1.09, "little beta": mean < 0.91}[towards]
 
 
-def test_too_many_that_stay_leave_no_list_and_one_without_a_beta_is_not_guessed(store):
+def test_one_that_stays_needs_a_beta(store):
+    """Fifth supplement, (8): without one it leaves the list, its place goes to another stock, and the other ones stay."""
+    day, score = _evening(store)
+    there = np.flatnonzero(day["eligible"])
+    now, mine = _kept(store, day | {"beta": np.where(np.arange(len(score)) == there[3], np.nan, day["beta"])}, score, there[[3, 5]])
+    held = [*day["symbols"][there[[3, 5]]], "nobody"]
+    assert mine.loc[mine["kept"], "symbol"].tolist() == [day["symbols"][there[5]]] and day["symbols"][there[3]] not in set(mine["symbol"]) and len(mine) == 30
+    assert [x.tolist() for x in lists.staying(now, held)] == [[there[5]], [there[3]]] and [len(x) for x in lists.staying(now, [])] == [0, 0]
+
+
+def test_too_many_that_stay_leave_no_list(store):
     """More of one industry than the limit allows, more than there are places; no limit is widened for them."""
     day, score = _evening(store)
     there = np.flatnonzero(day["eligible"])
@@ -207,8 +217,6 @@ def test_too_many_that_stay_leave_no_list_and_one_without_a_beta_is_not_guessed(
         _kept(store, day, score, same)
     with pytest.raises(lists.NoList, match="that stay, 2 wanted"):
         _kept(store, day, score, there[:3], names=2)
-    with pytest.raises(Refused, match="1 stocks that stay have no beta"):
-        _kept(store, day | {"beta": np.where(np.arange(len(score)) == there[3], np.nan, day["beta"])}, score, there[[3, 5]])
 
 
 def test_limits_that_cannot_be_met_are_not_loosened(store):

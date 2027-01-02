@@ -550,13 +550,39 @@ def test_who_lacks_a_bar_or_a_state_is_counted_on_every_session_since_the_study(
     """Point (2) of the fourth supplement: no row, no trade without a record of a halt, a trade without its raw bar or its turnover, a state that nobody told. A halt that is told is nothing missing, nor a state that is filled. The program goes on with all of them; the rules decide."""
     found = _asked(complete, _with(tmp_path, name, change, complete)).states(LAST)
     assert found["before"] == ([[NAMES[1], what, *[str(DAYS[85].date())] * 2]] if what else []) and found["by session"] == ({str(DAYS[85].date()): [1, 6]} if what else {})
-    assert found["of the day"] == {"bar": [], "risk warning": [], "price limit": []}
+    assert found["of the day"] == {"bar": [], "risk warning": [], "price limit": [], "industry": [], "shares": []}
 
 
 def test_a_stock_that_lacks_two_things_counts_once(complete, tmp_path):
     change = _of(NAMES[1], LAST, volume=0.0, suspension_status="UNKNOWN", limit_up_status="UNKNOWN", **NO_WORD)
     raw = _asked(complete, _with(tmp_path, "panel", lambda f: _of(NAMES[2], LAST, **NO_WORD)(change(f)), complete))
-    assert raw.states(LAST)["of the day"] == {"bar": [NAMES[1]], "risk warning": [NAMES[2]], "price limit": []}
+    assert raw.states(LAST)["of the day"] == {"bar": [NAMES[1]], "risk warning": [NAMES[2]], "price limit": [], "industry": [], "shares": []}
+
+
+def test_who_lacks_what_the_source_has_is_counted_with_the_others_and_once(complete, tmp_path):
+    """Fifth supplement, (8). It is about the evening's own session; a stock that is not listed, or that no master knows, is nobody's loss."""
+    raw = _asked(complete, _with(tmp_path, "panel", _of(NAMES[1], LAST, volume=0.0, suspension_status="UNKNOWN"), complete))
+    found = raw.states(LAST, {"industry": [NAMES[1], NAMES[2], "600123.SH"], "shares": [NAMES[2], NAMES[3], NAMES[0]]})                    # NAMES[0] was delisted before
+    assert found["of the day"] == {"bar": [NAMES[1]], "risk warning": [], "price limit": [], "industry": [NAMES[2]], "shares": [NAMES[3]]} and not found["before"] and not found["by session"]
+
+
+LACKS = tables.LACKING
+
+
+@pytest.mark.parametrize(("said", "why"), [(None, "is not the manifest of the later tables of"), ({}, "is not the manifest"), ({"day": "2027-01-06", LACKS: {"industry": [], "shares": []}}, "is not the manifest"), ({"day": str(LAST.date())}, "earlier commit"),
+                                         ({"day": str(LAST.date()), LACKS: {"industry": []}}, "does not say"), ({"day": str(LAST.date()), LACKS: {"industry": [], "shares": "600001.SH"}}, "does not say"),
+                                         ({"day": str(LAST.date()), LACKS: {"industry": ["600001"], "shares": []}}, "does not say")])
+def test_without_word_on_who_lacks_what_the_source_has_nobody_is_scored(tmp_path, said, why):
+    if said is not None:
+        (tmp_path / "manifest.json").write_text(json.dumps(said))
+    with pytest.raises(tables.Refused, match=why) as ended:
+        tables.lacking_though(tmp_path, LAST)
+    assert ended.value.code == 8
+
+
+def test_the_one_that_never_had_a_number_of_shares_is_scored_without_it(tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"day": str(LAST.date()), LACKS: {"industry": ["689009.SH", "600001.SH"], "shares": ["689009.SH", "600002.SH", "600002.SH"]}}))
+    assert tables.lacking_though(tmp_path, LAST) == {"industry": ["600001.SH", "689009.SH"], "shares": ["600002.SH"]}
 
 
 def _states_of(raw, name, first=DAYS[70], last=LAST):
@@ -589,6 +615,21 @@ def test_a_reader_of_an_earlier_year_sees_what_the_evening_knows(complete, tmp_p
     part = lambda **day: raw.panel(str(DAYS[81].date()), DAYS[86], ["symbol", "trade_date", "buy_excluded"], **day).query("symbol == @NAMES[1]")["buy_excluded"].tolist()  # noqa: E731
     assert part(day=LAST) == [False] * 6 and part(day=DAYS[87]) == part() == [False] * 3 + [True] * 3
     assert raw.states(LAST)["filled"] == [[NAMES[1], "FALSE", str(DAYS[84].date()), str(DAYS[87].date())]] and raw.states(DAYS[87])["filled"] == []
+
+
+@pytest.mark.parametrize(("last", "filled"), [(6, True), (9, True), (11, False)])
+def test_the_side_before_a_gap_may_lie_far_back_in_the_study(complete, tmp_path, last, filled):
+    """A stock that nobody told of on the study's last sessions: the nearest known one is behind them, and counts as long as the gap is no longer than ``FILLED``. Here the study's last eleven sessions are there."""
+    raw = complete[0]
+    (tmp_path / "data/u0").mkdir(parents=True)
+    for one in raw.data.rglob("*.parquet"):
+        (to := tmp_path / "data" / one.relative_to(raw.data)).parent.mkdir(parents=True, exist_ok=True)
+        to.symlink_to(one)
+    (here := tmp_path / "data" / tables.TABLES["panel"].file).unlink()
+    _of(NAMES[1], *DAYS[81 - last:81], st_status="UNKNOWN")(pd.read_parquet(raw.path("panel")).assign(st_status="FALSE")).to_parquet(here, index=False)
+    raw = _asked(complete, _with(tmp_path, "panel", _of(NAMES[1], *DAYS[81:85], **NO_WORD), complete), data=tmp_path / "data")
+    _, out = _states_of(raw, NAMES[1], DAYS[81])
+    assert out.tolist() == [not filled] * 4 + [False] * 6
 
 
 @pytest.mark.parametrize(("longest", "filled"), [(4, True), (3, False)])
@@ -786,6 +827,7 @@ def test_the_file_of_later_tables_has_one_form(more):
         tables.read_more(more)
 
 
+FIVE = next(b / 100 for b in range(101, 300) if not b * 105 / 10000 / (b / 100) - 1 >= 0.05)
 SHARES = {"symbol": "600002.SH", "total": [1e8, 1.1e8], "listed": [8e7, 8e7]}
 SIZE = {"symbol": "600001.SH", "ex_date": "2026-01-05", "vendor": 1.0123, "exchange": 1.0119}
 
@@ -810,10 +852,11 @@ def test_what_does_not_fit_beside_a_table_is_refused(complete, name, key, value)
         _asked(complete, lambda more: more[name].update({key: value}))
 
 
-@pytest.mark.parametrize(("vendor", "taken"), [(1.0499, True), (1.05, False), (0.9501, True), (0.95, False), (1.3, False)])
-def test_a_step_that_is_far_off_is_no_dispute_about_its_size(complete, vendor, taken):
+@pytest.mark.parametrize(("vendor", "exchange", "taken"), [(1.0499, 1, True), (1.05, 1, False), (0.9501, 1, True), (0.95, 1, False), (1.3, 1, False), (FIVE * 1.05, FIVE, False), (round(FIVE * 1.05 - 1e-5, 6), FIVE, True)])
+def test_a_step_that_is_far_off_is_no_dispute_about_its_size(complete, vendor, exchange, taken):
     """Point (4) of the fourth supplement: from 5% on it is an ex-day that is not settled, and the program that fetched it has made a mistake."""
-    rows = [{**SIZE, "vendor": vendor, "exchange": 1}]
+    rows = [{**SIZE, "vendor": round(vendor, 6), "exchange": exchange}]
+    assert exchange != FIVE or taken or abs(round(vendor, 6) / exchange - 1) < tables.STEP_OFF                     # exactly 5% in decimals, and less than that in binary
     with nullcontext() if taken else pytest.raises(tables.Refused, match='an error of the program that fetched them.*"unresolved": 600001.SH') as ended:
         _asked(complete, lambda more: more["adjust_factors"].update({"size disputed": rows}))
     assert taken or ended.value.code == 8

@@ -117,6 +117,12 @@ def test_the_measures_of_a_day_are_those_of_the_table(world_of_measures, tmp_pat
 
 # -- the commands ----------------------------------------------------------------------------------------------
 
+def _without(known, leave):
+    universe = known.universe.copy()
+    universe[known.symbols.isin(list(leave)), -1] = False
+    return program.replace(known, universe=universe)
+
+
 @pytest.fixture
 def study(small, tmp_path, monkeypatch):  # noqa: F811
     """A finished small study as the registered program leaves it, with the record of what it was made from."""
@@ -213,9 +219,9 @@ def evening_of(study, monkeypatch):
         np.save(stored / f"{name}.npy", x)
     store.symbols.to_frame(index=False, name="symbol").to_parquet(stored / program.published.STOCKS, index=False)
     store.sessions[at + 1 - x.shape[1]:at + 1].to_frame(index=False, name="session").to_parquet(stored / program.published.SESSIONS, index=False)
-    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d: world.fields(store, at)),
+    for module, name, value in ((program.runner, "features", lambda proofs=True: {"raw": raw}), (program.evening, "fields_on", lambda raw, d, leave=(): _without(world.fields(store, at), leave)),
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
-                                (program.tables.Raw, "states", lambda raw, d: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
+                                (program.tables.Raw, "states", lambda raw, d, lacking=None: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
     monkeypatch.setattr(program.rules, "CHANGED", 0.10)                       # in five sessions 3 of these 87 stocks come and 3 go
     s.reference = s.tmp / "reference.json"
@@ -840,14 +846,15 @@ def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, cap
     with pytest.raises(SystemExit, match="not the inputs of the last list"):           # computed once it is no list yet
         program.main(late)
     s.list()
-    fetched, seen = [day + pd.Timedelta(hours=22)], []
+    fetched, seen, said = [day + pd.Timedelta(hours=22)], [], program.read_day
+    monkeypatch.setattr(program, "read_day", lambda folder: (lambda one, arrays: ({**one, "states that are not known": {**one["states that are not known"], "of the day": {"bar": ["a"], "industry": ["b"]}}}, arrays))(*said(folder)))
     real = program.raw_tables
 
     def raw_tables(when, more):
         return program.replace(real(when), more={"holders": program.tables.Later({}, fetched[0])})
 
     monkeypatch.setattr(program, "raw_tables", raw_tables)
-    monkeypatch.setattr(program.evening, "fields_on", lambda raw, when: seen.append((raw.entered, when)))
+    monkeypatch.setattr(program.evening, "fields_on", lambda raw, when, leave: seen.append((raw.entered, when, leave)))
     monkeypatch.setattr(program.evening, "sources_on", lambda *a: None)
     monkeypatch.setattr(program.runner, "sources", lambda: None)
     monkeypatch.setattr(program.evening, "changed_since", lambda *a: {"holders_trades_20": 3})
@@ -856,7 +863,7 @@ def test_late_entries_are_told_for_the_last_list_alone(list_of, monkeypatch, cap
     fetched[0] = day + pd.Timedelta(days=5, hours=22)
     capsys.readouterr()
     program.main(late)
-    assert "holders_trades_20: 3 stocks" in capsys.readouterr().out and seen == [(fetched[0], day)] and _tries(s)[-1] == ("late", "LATE ENTRIES")
+    assert "holders_trades_20: 3 stocks" in capsys.readouterr().out and seen == [(fetched[0], day, {"a", "b"})] and _tries(s)[-1] == ("late", "LATE ENTRIES")
     assert program.lists.Book(s.book).tries(day)[-1]["metrics"]["stocks with another value"] == {"holders_trades_20": 3} and len(program.lists.Book(s.book).entries()) == 1
 
 
@@ -903,6 +910,21 @@ def test_a_held_stock_whose_ex_day_is_not_settled_stays_and_says_why(list_of):
     assert about["kept"] == [{"symbol": x, "why": {"zh": "保留：除权变动还没有查明，不是按得分选的。", "en": "Kept: its ex-rights step is not settled yet; it was not chosen by its score."}} for x in who]
     assert not any(set(who) & set(pd.read_parquet(folder / name)["symbol"]) for name in ("scores.parquet", "contributions.parquet")) and "THE SAME AGAIN" in [v for _, v in _tries(s)]
     assert set(who) < set(program.lists.Book(s.book).last(s.store.sessions[s.store.sessions > s.day][4])[1])       # the next evening holds them too
+
+
+def test_a_held_stock_without_a_beta_is_not_kept_and_is_named(list_of):
+    """Fifth supplement, (8): the evening is not refused for it."""
+    s = list_of
+    who = _unsettled(s, 3)
+    with np.load(s.out / "inputs.npz") as stored:
+        day = dict(stored)
+    _inputs(s, beta=np.where(day["symbols"] == who[1], np.nan, day["beta"]))
+    s.list()
+    folder = s.book / "lists" / s.day
+    names, about = pd.read_parquet(folder / "list.parquet"), program.read_json(folder / "list.json")
+    assert len(names) == 30 and names.loc[names["kept"], "symbol"].tolist() == [who[0], who[2]] and who[1] not in set(names["symbol"]) and [one["symbol"] for one in about["kept"]] == [who[0], who[2]]
+    assert about["not kept"] == [{"symbol": who[1], "why": vars(program.NO_BETA)}]
+    assert about["to be said"][-1] == {"zh": f"除权变动没有查明、当晚又没有 beta 的股票不再保留，离开名单：{who[1]}。", "en": f"Stocks whose ex-day is not settled and that have no beta this evening are not kept and leave the list: {who[1]}."}
 
 
 def test_too_many_that_stay_end_an_evening_without_a_list(list_of):
@@ -1287,9 +1309,9 @@ def test_raw_files_that_change_under_a_builder_leave_no_part(tmp_path, monkeypat
 def test_a_raw_file_that_changes_while_the_day_is_joined_leaves_no_day(evening_of, monkeypatch):
     s, was = evening_of, program.evening.fields_on
 
-    def meanwhile(raw, day):
+    def meanwhile(raw, day, leave):
         (s.tmp / "a raw file").write_text("another")
-        return was(raw, day)
+        return was(raw, day, leave)
 
     monkeypatch.setattr(program.evening, "fields_on", meanwhile)
     with pytest.raises(SystemExit, match="an input changed meanwhile"):
@@ -1348,8 +1370,9 @@ def after(list_of, monkeypatch):
     monkeypatch.setattr(program, "utc_now_iso", lambda: f"{s.day}T14:20:00+00:00")
 
     def prepare(day, more):
-        """The parts as the builders would leave them, for the tables that ``more`` names."""
+        """The parts as the builders would leave them, for the tables that ``more`` names, and the manifest beside them."""
         hybrid_cut.write_more(s.tmp / "more.json", more)
+        keep_json(s.tmp / "manifest.json", {"day": str(pd.Timestamp(day).date()), program.tables.LACKING: {"industry": [], "shares": []}})
         work = s.evening.with_name("evening.unfinished")
         shutil.rmtree(work, ignore_errors=True)
         program.work_folder(work)
@@ -1381,6 +1404,30 @@ def test_a_whole_run_when_every_table_that_may_has_nothing_new(after):
     assert said["day"] == said["newest session of the later tables"] == s.day and "measured_turnover" in later.MAY_BE_EMPTY and not any(name.startswith("later measured_turnover") for name in said["inputs"])
 
 
+def test_whoever_lacks_something_leaves_the_universe_of_the_evening(after, monkeypatch):
+    """The third review, 9 a, and the fifth supplement, (8): whatever is not known of it that there should be, it is not scored and not kept either, and stands by name in the manifest. ``evening_of`` stands in for the
+    fields; that they are computed without the stock is tested with their builder."""
+    s, more = after, json.loads(json.dumps(after.more))
+    with np.load(s.out / "inputs.npz") as stored:
+        there = stored["symbols"][stored["universe"]].tolist()
+    who = dict(zip(("bar", "risk warning", "price limit", "industry", "shares"), ([x] for x in there[3:8])))
+    monkeypatch.setattr(program.tables.Raw, "states", lambda raw, day, lacking: {**NOBODY_LACKS, "listed": 90, "of the day": {**who, **{name: lacking[name] for name in ("industry", "shares")}}})
+    monkeypatch.setattr(program.tables.Raw, "may_stay", lambda raw, day: [there[3], there[5], there[8]])
+    s.prepare(s.day, more)
+    with pytest.raises(SystemExit, match="earlier commit of the program that fetches") as ended:
+        keep_json(s.tmp / "manifest.json", {"day": s.day})
+        s.inputs()
+    assert ended.value.code == 8 and not s.evening.exists()
+    keep_json(s.tmp / "manifest.json", {"day": s.day, program.tables.LACKING: {name: who[name] for name in ("industry", "shares")}})
+    asked = []
+    monkeypatch.setattr(program.evening, "day_of", lambda *a, was=program.evening.day_of: asked.append(a[-1]) or was(*a))
+    s.inputs()
+    said = program.read_json(s.evening / "manifest.json")
+    with np.load(s.evening / "inputs.npz") as stored:
+        assert sorted(stored["symbols"][stored["universe"]]) == sorted(set(there) - set(there[3:8])) and asked == [[there[8]]]
+    assert said["states that are not known"]["of the day"] == who and said[program.tables.LACKING] == {name: who[name] for name in ("industry", "shares")}
+
+
 @pytest.mark.parametrize(("text", "why"), [(None, "is not there"), ("**状态：____**（登记于 ____）\n{digest}", "says ____, and must say"), ("{digest}", "says nothing of its status"), ("**状态：REGISTERED**\n**状态：ENDED**\n{digest}", "says REGISTERED, ENDED"),
                                          ("**状态：REGISTERED**\n" + "0" * 64, "does not name the model")])
 def test_without_the_registration_of_the_lists_there_are_inputs_and_no_score(after, monkeypatch, text, why):
@@ -1401,7 +1448,7 @@ def test_without_the_registration_of_the_lists_there_are_inputs_and_no_score(aft
     assert asked == [(program.DECISION, program.MODEL, program.REFERENCE, program.DOC)]
 
 
-@pytest.mark.parametrize("what", ["states that are not known", "universe_before", "may_stay"])
+@pytest.mark.parametrize("what", ["states that are not known", program.tables.LACKING, "universe_before", "may_stay"])
 def test_inputs_of_another_version_of_the_program_are_refused_by_name(list_of, what):
     s = list_of
     said = program.read_json(s.out / "manifest.json")
@@ -1463,7 +1510,7 @@ def test_a_whole_run_for_a_day_after_the_study(after, capsys):
     assert said["share numbers that still differ"] == [later.SHARES] and said["sizes of ex-days that are disputed"] == [[names[1], str(days[16].date()), 1.25, 1.24]]
     assert panel in said["inputs"].values() and hash_file(program.DAILY) in said["inputs"].values() and said["parts"]["library"]["inputs"]["raw"] == "library" and panel in said["parts"]["library"]["inputs"].values()
     assert program.OURS not in {p.name for p in s.evening.iterdir()}
-    assert said["states that are not known"] == {"of the day": {"bar": [], "risk warning": [], "price limit": []}, "listed": 6, "before": [], "by session": {}, "few warned": [], "filled": [], "without a listing day": []}
+    assert said["states that are not known"] == {"of the day": {"bar": [], "risk warning": [], "price limit": [], "industry": [], "shares": []}, "listed": 6, "before": [], "by session": {}, "few warned": [], "filled": [], "without a listing day": []}
     capsys.readouterr()
     with pytest.raises(SystemExit) as ended:                                     # one stock of ninety is more than 1%
         program.main(["ask", "--inputs", str(s.evening), "--rehearse", "--say", str(s.tmp / "say.json")])
@@ -1643,7 +1690,7 @@ def test_an_evening_whose_card_cannot_be_opened_may_be_tried_again(list_of, monk
 def test_another_machine_than_that_of_the_model_scores_nothing(list_of, monkeypatch, what):
     s, real = list_of, program.machine
     monkeypatch.setattr(program, "machine", lambda device: {**real(device), what: "another"})
-    with pytest.raises(SystemExit, match=f"kept on another machine: .*{what}.*the scores of 2025 and every earlier list are computed again") as ended:
+    with pytest.raises(SystemExit, match=f"kept on another machine: .*{what}.*every earlier list computed again.*There is no switch") as ended:
         s.list()
     assert ended.value.code == 8 and _tries(s) == [("list", "REFUSED")]
 

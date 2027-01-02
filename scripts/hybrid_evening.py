@@ -9,6 +9,7 @@
            everything the model is given on that evening, from the raw tables as they were known at 22:00. --model or --study says which columns and formulas it reads. The builders run one after
            the other, each in a process of its own; one that has finished is not run again after a stop if its raw files and its code are still the same. For a day after the end
            of the registered files --more names what goes on with each raw table (``hybrid_evening_tables``); the day is refused if a table is not named or does not reach it.
+           The manifest.json in the folder of FILE says who lacks an industry or a number of shares though the source has it (fifth supplement, (8)): they, and who lacks a bar or a state, are not scored.
            Such a day takes no --study, and as --model only the one that configs/hybrid_evening_model.json names; with --book a refusal is written down
   compare  --inputs DAY --study FOLDER --first FOLDER [--year 2025]
            that, cell by cell, against what the study has stored for the day, in the columns and formulas that the study itself names; the answer is compared.json in DAY. It ends with 1
@@ -28,8 +29,8 @@
            file of ``year`` must be there, and 1 at the end when more places have moved in one of them than rule 1 allows. What the rule itself changes against the study's scores is only told
   list     --model KEPT --inputs DAY --book FOLDER
            the 250 names of a signal day by the registered programme, going on from the last list of the book, in a folder that is written once and a line in the book's ledger.
-           A stock of the last list that cannot be scored only because its ex-day is not settled stays without a score (``kept``). Only for the present
-           evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
+           A stock of the last list that cannot be scored only because its ex-day is not settled stays without a score (``kept``); without a beta it
+           leaves the list and is named (``not kept``). Only for the present evening: another day than the newest session of the tables, or one whose evening is over, is refused, and so is a day that is no signal day. A second time it computes the evening again:
            with the same files the ledger gets a line THE SAME AGAIN (among the tries), with another one the line VOID (among the lists): from then on the evening counts as one without a list
            Without THE SAME AGAIN it is no list for any reader. A second computation that the machine has cut short may be made after the evening, from the same inputs, until 22:00 of the next signal
            day; the list of that day writes VOID, with the reason, for an earlier evening that has neither by then
@@ -48,8 +49,9 @@ How inputs, ask, score and list end, for the command that runs the evening:
   5  refused, and the evening is over: it gets no score and no list any more, and the last list stays
   6  refused: no signal day; the last list stays
   7  list alone: scored, but no list is within the limits; this is written, and the last list stays
-  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; other reference figures, rules or
-     model than those of the first list, or than those that were committed; another machine than that of the model; other registered files than those of its study; other inputs than those that were
+  8  refused until somebody changes something: no decision of the owner, or its last day is past; a text of the rules that is not there or that the program does not know; a rule of the newest line of
+     the book that is gone or reads otherwise; other reference figures, rules or model than those that were committed, or another model than an evening was scored with; no word beside the later tables on who
+     lacks an industry or a number of shares though the source has it; another machine than that of the model; other registered files than those of its study; other inputs than those that were
      scored; the same inputs gave another result, and the evening is void; a time that is later than now; no book, another folder than <runtime>/paper/hybrid_evening, or one of whose folders and lines one is missing
 
 Every refusal of an evening after the study is a line in the ledger of its book, but for one: a folder that may not be the book gets none.
@@ -351,7 +353,8 @@ def cmd_inputs(args: argparse.Namespace) -> None:
         raise SystemExit(f"refusing to write: {args.out} is there")
     if day > raw.end:
         tables.strangers(raw, day)
-    states = raw.states(day)
+    lacking = tables.lacking_though(args.more.parent, day) if day > raw.end else {}
+    states = raw.states(day, lacking)
     if sum(len(who) for who in states["of the day"].values()) >= states["listed"]:
         raise tables.Incomplete(f"of not one stock the tables hold a daily bar and its states on {day.date()}: there is nobody to score, and nothing was computed")
     work = args.out.with_name(f"{args.out.name}.unfinished")
@@ -371,15 +374,16 @@ def cmd_inputs(args: argparse.Namespace) -> None:
     hashes = {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {})
     if about and (other := sorted(name for name in read if about["inputs of the study"].get(name) != hashes[name])):
         raise evening.Refused(f"these files are not those that the model of the study was fitted from: {other}")
-    known = evening.fields_on(raw, day)
-    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, raw.may_stay(day))
+    leave = {symbol for who in states["of the day"].values() for symbol in who}                                          # something of them is not known that there should be: not in this evening's universe, and not kept either
+    known = evening.fields_on(raw, day, leave)
+    given = evening.day_of(known, work / "library.parquet", tables_of(work, known.symbols, wanted), evening.sources_on(raw, runner.sources(), day), runner.switches(), wanted, args.device, [symbol for symbol in raw.may_stay(day) if symbol not in leave])
     given["industry_names"] = np.array([*evening.names_of(raw.membership), ""], dtype=str)      # by the codes of ``industry``; the unknown one is -1, the last
     if hashes != {name: hash_file(path) for name, path in read.items()} | tables.hashes(raw, OF_THE_FIELDS, day) | ({f"daily calendar, {DAILY}": hash_file(DAILY)} if day > raw.end else {}):
         raise tables.Incomplete("an input changed meanwhile; nothing was written")
     np.savez(work / DAY, **given)
     write_json(work / MANIFEST, {"day": str(day.date()), "known at": "22:00 of the day, by available_at", "stocks": len(known.symbols), "of the universe": int(given["universe"].sum()), "columns": len(wanted.names),
                                  "sha256 of the names in order": evening.digest(wanted.names), "formulas": wanted.texts, "columns of 甲 to 丁 and flags": wanted.columns, "device": args.device, "inputs": hashes, "parts": parts,
-                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day), "states that are not known": states,
+                                 "sources that were behind": {name: str(d.date()) for name, d in raw.behind(day).items()}, "tables last read whole": {name: str(d.date()) for name, d in raw.read_whole(day).items()}, "ex-days": raw.ex_days(day), "states that are not known": states, tables.LACKING: lacking,
                                  "share numbers that still differ": raw.still_different(day), "sizes of ex-days that are disputed": raw.size_disputed(day),
                                  "missing sessions": [[name, str(d.date())] for name, d in raw.missing_days(day)],
                                  "read completely up to, China time": {name: str(one.up_to) for name, one in raw.more.items()} if day > raw.end else {},
@@ -607,7 +611,7 @@ def wanted_in(said: Mapping) -> evening.Wanted:
 
 
 #: what rule 3 asks of the manifest of an evening
-ASKED = ("sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
+ASKED = (tables.LACKING, "sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
 OF_THE_DAY = ("universe_before", "may_stay")     # and of its arrays, those that not every version has written
 
 
@@ -876,8 +880,9 @@ def same_machine(args: argparse.Namespace, about: Mapping, why: str = "") -> Non
     """Rule (1), the fourth supplement, (10), and the fifth, (4): on the card and versions of the kept model the same inputs give the same bits; on others the procedure of the supplements comes first."""
     now_on = this_machine(args)
     if other := {name: f"{now_on.get(name)} instead of {about.get(name)}" for name in MACHINE if now_on.get(name) != about.get(name)}:
-        raise evening.Refused(f"the model was kept on another machine: {other}. " + (why or "Nothing is scored here until somebody has done what the rules ask for (fourth supplement, (10), and fifth, (4)): `hybrid_evening.py year --each-day` on "
-                              f"this machine, which holds every day of {about['year']} against the stored scores, and every earlier list computed again from its stored inputs against its evening, all within {100 * MOVED:g}% of the places and {FURTHEST} places. The model itself stays as it is"))
+        raise evening.Refused(f"the model was kept on another machine: {other}. " + (why or "The rules ask for two things before anything is scored here (fourth supplement, (10), and fifth, (4)): `hybrid_evening.py year --each-day` on "
+                              f"this machine, which holds every day of {about['year']} against the stored scores, and every earlier list computed again against its evening, all within {100 * MOVED:g}% of the places and {FURTHEST} places. There is no switch: the "
+                              "program that computes the earlier lists again, and the place where a machine that has passed both is written down, have still to be built. The model itself stays as it is"))
 
 
 def checked(args: argparse.Namespace, later: bool = False) -> dict:
@@ -959,6 +964,10 @@ ROUNDED, ROUNDING = 2025, rules.Reason("研究时，模型的三项输入在一�
                                        "In the study, tiny calculation errors made by the computer affected three of the model's inputs for some of the stocks; they are removed here. Compared day by day from January to August 2025, 4 to 5 of the 250 highest-scoring stocks differ from the study on average, and at most 15.")
 
 
+#: fifth supplement, (8): of a stock of the last list that would stay although it cannot be scored
+NO_BETA = rules.Reason("除权变动没有查明、当晚又没有 beta 的股票不再保留，离开名单", "Stocks whose ex-day is not settled and that have no beta this evening are not kept and leave the list")
+
+
 def notes(about: Mapping, day: pd.Timestamp, sessions: pd.DatetimeIndex, before: str | None) -> list[rules.Reason]:
     """What stands on every list, whatever the verdict of the registered test (rules 2 and 4 of section 12)."""
     learnt = pd.Timestamp(about["last session of the training"])
@@ -1013,8 +1022,9 @@ def cmd_list(args: argparse.Namespace) -> None:
         new = book.new(when)
         for path in sorted(work.iterdir()):
             os.replace(path, new / path.name)
+    gone = [] if names is None else pd.Index(day["symbols"])[lists.staying(day, held)[1]].tolist()
     code, short = code_files(), {"names": len(held if names is None else names), "the list before": before, "last session of its training": about["last session of the training"], **by, "model": hash_file(args.model / MANIFEST), "inputs": said["files"][DAY]}
-    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, "kept": [{"symbol": x, "why": lists.STAYS} for x in (() if names is None else names.loc[names["kept"], "symbol"])], **short, "model of the test year": about["year"], "to be said": [vars(x) for x in notes(about, when, sessions(), before)],
+    write_json(new / "list.json", {"day": said["day"], "verdict": verdict, "why there is no list": why, "kept": [{"symbol": x, "why": lists.STAYS} for x in (() if names is None else names.loc[names["kept"], "symbol"])], "not kept": [{"symbol": x, "why": vars(NO_BETA)} for x in gone], **short, "model of the test year": about["year"], "to be said": [vars(x) for x in (*notes(about, when, sessions(), before), *([rules.Reason(f"{NO_BETA.zh}：{'、'.join(gone)}。", f"{NO_BETA.en}: {', '.join(gone)}.")] if gone else []))],
                                    "rule 3": found.as_dict(), "what the numbers are": evening.MEANING, "files of the model": about["files"],
                                    "inputs": {"files": said["files"], "raw": said["inputs"], "sources that were behind": said["sources that were behind"]}, **this_machine(args), "code": code, "made at": utc_now_iso(), "runtime": usage(started)})
     entry = book.add(when, verdict, "scripts/hybrid_evening.py list", current_git_hash(), config_hash({"model": about["files"], "code": code}), short, lambda: lists.still(when, sessions(), now()))       # it has taken a while
@@ -1040,7 +1050,7 @@ def cmd_late(args: argparse.Namespace) -> None:
     raw = replace(raw, entered=raw.more["holders"].up_to)
     if raw.answers_for("holders") <= when:
         raise evening.Refused(f"the trades of large shareholders were read up to {raw.more['holders'].up_to} only: this is no later fetch than that of the evening")
-    found = evening.changed_since(day, evening.fields_on(raw, when), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
+    found = evening.changed_since(day, evening.fields_on(raw, when, {symbol for who in said["states that are not known"]["of the day"].values() for symbol in who}), evening.sources_on(raw, runner.sources(), when), runner.switches(), wanted_in(said), args.device)
     book.tried(when, now(), args.command, lists.LATE, current_git_hash(), {"stocks with another value": found, "raw": tables.hashes(raw, ("holders",), when), **book.rules_of(said["day"])})
     for name, n in found.items():
         print(f"{name}: {n} stocks have another value than on the evening of {said['day']}")
@@ -1133,7 +1143,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--book", type=Path, help="list, late, and for an evening after the study ask, score and inputs: the folder of all the lists and of the ledger, in which every try is written down")
-    parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study")
+    parser.add_argument("--more", type=Path, help="inputs: the file that names what goes on with each raw table after the end of the study; beside it lies the manifest.json of its evening")
     parser.add_argument("--reference", type=Path, default=REFERENCE, help="ask and score: the figures of the study's own days")
     parser.add_argument("--name", choices=tuple(PARTS), help="part, for the child processes")
     parser.add_argument("--other-code", nargs="*", default=[], help="keep: files of the fitting code that are known to have changed since the study, by their path in the repository")

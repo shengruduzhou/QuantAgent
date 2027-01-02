@@ -130,7 +130,7 @@ def choose_beside(stay: np.ndarray, there: np.ndarray, score: np.ndarray, held: 
     """``choose`` when the stocks at the positions ``stay`` have their places already: the others are chosen by the same sum under the same limits, which are those of the whole list. The shares and the percentiles are of the
     benchmark's stocks, as always; those that stay are none of them, since nobody can buy them. Nothing is widened for them: where no list with all of them meets the limits there is none."""
     if not np.isfinite(beta[stay]).all():
-        raise Refused(f"{int((~np.isfinite(beta[stay])).sum())} stocks that stay have no beta, and the limit on the beta of the list cannot be asked")
+        raise ValueError("a stock that stays has no beta")                                          # ``staying`` has left it out
     usable, own = np.isfinite(score[there]) & np.isfinite(beta[there]), beta[there]
     if usable.sum() < names - len(stay) or len(stay) > names:
         raise NoList(f"{int(usable.sum())} stocks with a score and a beta beside {len(stay)} that stay, {names} wanted")
@@ -161,12 +161,19 @@ def choose(there: np.ndarray, score: np.ndarray, held: np.ndarray, industry: np.
                         names=names, bonus=books.BONUS, beta_range=books.BETA_RANGE, tilts={}, gap=0.0)]
 
 
+def staying(day: Mapping[str, np.ndarray], held: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """Of the last list the positions of those that cannot be scored only because their ex-day is not settled: who stays, and who of them has no beta this evening and leaves the list (fifth supplement, (8)): the limit on the
+    beta of the list could not be asked with it, and the study chose no stock without one."""
+    own, beta = day["may_stay"] & pd.Index(day["symbols"]).isin(held), np.isfinite(day["beta"])
+    return np.flatnonzero(own & beta), np.flatnonzero(own & ~beta)
+
+
 def the_list(day: Mapping[str, np.ndarray], scores: pd.DataFrame, held: Sequence[str], names: int = books.NAMES) -> pd.DataFrame:
     """The listed stocks, best score first, with their score, its place and the four ranks. ``scores``: of every stock of the universe, as ``hybrid_evening.score`` gives them; ``held``: the names of the last list.
-    One of these that cannot be scored only because its ex-day is not settled stays and is ``kept``, without a score, behind the others (the entry on 不得买入，已持有的保留 in section 12)."""
+    One of these that cannot be scored only because its ex-day is not settled stays and is ``kept``, without a score, behind the others (the entry on 不得买入，已持有的保留 in section 12), if it has a beta (``staying``)."""
     symbols = pd.Index(day["symbols"])
     score = scores.set_index("symbol")["score"].reindex(symbols).to_numpy()
-    there, stay, asked = np.flatnonzero(day["eligible"]), np.flatnonzero(day["may_stay"] & symbols.isin(held)), (score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)
+    there, (stay, _), asked = np.flatnonzero(day["eligible"]), staying(day, held), (score, symbols.isin(held), day["industry"], day["market_cap"], day["beta"], names)
     chosen = symbols[choose_beside(stay, there, *asked) if len(stay) else choose(there, *asked)]
     out = scores[scores["symbol"].isin(chosen)][["symbol", "score", "place", *(c for c in scores if c.startswith("rank_"))]].reset_index(drop=True)
     groups = groups_of(day)

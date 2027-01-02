@@ -188,12 +188,15 @@ def test_a_stock_that_stays_has_a_beta_and_every_other_one_outside_the_universe_
     np.testing.assert_array_equal(found["beta"][same], given["beta"][same])
 
 
-def test_scored_stocks_without_an_industry_or_a_market_value_are_named(made, day):
+def test_scored_stocks_without_an_industry_or_a_number_of_shares_are_named(made, day):
+    """Of the two numbers the total is in the market value and the listed A shares are in the turnover."""
     store, _, _, folder, *_ = made
     at, given, _ = day
-    wanted, (a, b), out = evening.Kept.load(folder / "kept", "cpu").wanted, np.flatnonzero(given["universe"])[:2], np.flatnonzero(~given["universe"])[:1]
-    found = evening.seen({**given, "industry": np.where(np.isin(np.arange(len(given["industry"])), [a, *out]), -1, np.maximum(given["industry"], 0)), "market_cap": np.where(np.arange(len(given["industry"])) == b, np.nan, 1.0)}, store.sessions[at], wanted)
-    assert found.no_industry == [given["symbols"][a]] and found.no_market_value == [given["symbols"][b]]
+    wanted, (a, b, c), out = evening.Kept.load(folder / "kept", "cpu").wanted, np.flatnonzero(given["universe"])[:3], np.flatnonzero(~given["universe"])[:1]
+    own = given["fields"].copy()
+    own[list(evening.UNITS).index("turnover"), [c, *out]] = np.nan
+    found = evening.seen({**given, "fields": own, "industry": np.where(np.isin(np.arange(len(given["industry"])), [a, *out]), -1, np.maximum(given["industry"], 0)), "market_cap": np.where(np.arange(len(given["industry"])) == b, np.nan, 1.0)}, store.sessions[at], wanted)
+    assert found.no_industry == [given["symbols"][a]] and found.no_shares == given["symbols"][[b, c]].tolist()
 
 
 def test_the_universe_before_is_that_of_the_fifth_session_back(made, day):
@@ -346,6 +349,19 @@ def test_the_fields_are_those_of_the_registered_reader(raw, t):
     mine, theirs = evening.fields_on(_raw(raw), DAYS[t]), files.fields_until(raw, raw / "flows", raw / "calendar.parquet", DAYS[t])
     assert mine.sessions.equals(theirs.sessions) and mine.symbols.equals(theirs.symbols) and np.array_equal(mine.industry, theirs.industry) and np.array_equal(mine.universe, theirs.universe)
     assert all(np.array_equal(x, theirs.values[name], equal_nan=True) for name, x in mine.values.items())
+
+
+def test_who_leaves_the_universe_of_a_day_is_in_none_of_its_numbers(raw):
+    """Fifth supplement, (8), and the fourth, (2): not scored on the evening and no part of the market's own numbers of it; the sessions before, its bars and everybody else stay as they are."""
+    t = 60
+    whole = evening.fields_on(_raw(raw), DAYS[t])
+    who = whole.symbols[whole.universe[:, -1]][[1, 4]]
+    mine, gone = evening.fields_on(_raw(raw), DAYS[t], list(who)), whole.symbols.isin(who)
+    assert not mine.universe[gone, -1].any() and np.array_equal(mine.universe[~gone], whole.universe[~gone]) and np.array_equal(mine.universe[:, :-1], whole.universe[:, :-1])
+    left = mine.universe[:, -1]
+    assert mine.values["market_ret1"][0, -1] == np.float32(np.nanmean(mine.values["ret1"][left, -1].astype(float))) != whole.values["market_ret1"][0, -1]
+    for name, x in mine.values.items():
+        assert np.array_equal(x if len(x) > 1 else x[:, :-1], whole.values[name] if len(x) > 1 else whole.values[name][:, :-1], equal_nan=True), name
 
 
 # -- the score -----------------------------------------------------------------------------------------------

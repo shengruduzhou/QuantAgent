@@ -7,6 +7,7 @@ their last seventy days were ``"checked whole"``. Some sources may be behind: th
 """
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -114,6 +115,10 @@ TRUE, FALSE, UNKNOWN, NOT_TRADED = "TRUE", "FALSE", "UNKNOWN", "NOT_TRADED"
 WARNING_UNKNOWN = "st_unknown"
 #: why a stock counts among those of which something is not known on a session, in the order in which the first counts: no daily bar, or no turnover, and no record of a halt; its risk warning; whether it stands at a price limit
 BAR, WARNING, LIMIT = "bar", "risk warning", "price limit"
+#: fifth supplement, (8): what the source has, or did not answer about, and our table lacks. The command that fetches the later tables says it in the manifest of the evening's folder, under ``LACKING``
+INDUSTRY, SHARES, LACKING = "industry", "shares", "lacking though the source has it"
+#: this one has no number of shares on any day of the study and was scored on each: whatever the list says of its shares, it is scored
+NEVER_HAD_SHARES = "689009.SH"
 #: fourth supplement, point (11): the words of each column by which a reader sorts rows or a rule counts. Another word, or none, is one that nobody has looked at: it would be read as "not that", without a sound
 STATES = (TRUE, FALSE, UNKNOWN)
 KINDS = ("annual", "semiannual", "q1", "q3")
@@ -208,6 +213,18 @@ def a_time(x: object) -> pd.Timestamp | None:
         return None
 
 
+def lacking_though(folder: Path, day: pd.Timestamp) -> dict[str, list[str]]:
+    """Who lacks an industry, or a number of shares, in our tables although the source has it or has not answered: as the manifest in the folder of that evening's later tables says it, and no other."""
+    path = folder / "manifest.json"
+    said = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if said.get("day") != str(day.date()):
+        raise Refused(f"{path} is not the manifest of the later tables of {day.date()}: it says who lacks an industry or a number of shares though the source has it, and without it nobody is scored")
+    one = said.get(LACKING)
+    if not isinstance(one, Mapping) or set(one) != {INDUSTRY, SHARES} or not all(isinstance(x, list) and all(isinstance(s, str) and re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s) for s in x) for x in one.values()):
+        raise Refused(f'{path} does not say "{LACKING}": {{"{INDUSTRY}": [symbols], "{SHARES}": [symbols]}}; it was made by an earlier commit of the program that fetches the later tables, and the day must be made again')
+    return {INDUSTRY: sorted(set(one[INDUSTRY])), SHARES: sorted(set(one[SHARES]) - {NEVER_HAD_SHARES})}
+
+
 def read_more(said: Mapping) -> dict[str, Later]:
     """The file that ``--more`` names, by its form alone; nothing that it names is opened."""
     wrong, out = [f"{name}: no such table" for name in said if name not in (*TABLES, EX_DAYS)], {}
@@ -222,7 +239,7 @@ def read_more(said: Mapping) -> dict[str, Later]:
             wrong.append(f'{name}: not {{"files": [{{"path", "sha256"}}], "fetched up to": "2027-01-07T22:04:00+08:00"{"".join(own[key] for key in own if key in _own_keys(name))}}}{may.get(name, "")}')
             continue
         out[name] = Later({Path(f["path"]): f["sha256"] for f in listed}, up_to, missing, checked, different, disputed)
-        if far := [f"{s} ({d.date()}: {a:g} / {b:g})" for s, d, a, b in disputed if abs(a / b - 1) >= STEP_OFF]:
+        if far := [f"{s} ({d.date()}: {a:g} / {b:g})" for s, d, a, b in disputed if round(abs(a / b - 1), 9) >= STEP_OFF]:                          # 1.2075 to 1.15 is 5% and a little less in binary
             wrong.append(f'{name}: an error of the program that fetched them, steps that are {100 * STEP_OFF:g}% or more off the exchange\'s stand in "size disputed" and not among the ex-days as "{UNRESOLVED}": {", ".join(far)}')
         if len(out[name].files) != len(listed):
             wrong.append(f"{name}: a file is named twice")
@@ -313,9 +330,10 @@ class Raw:
             self._warnings[day] = _warnings_of(self, day)
         return self._warnings[day]
 
-    def states(self, day: pd.Timestamp) -> dict:
+    def states(self, day: pd.Timestamp, lacking: Mapping[str, Sequence[str]] | None = None) -> dict:
         """Of whom something that the rules ask for is not known: no daily bar or turnover and no record of a halt, no word on the risk warning, none on the price limit. ``of the day``: the stocks by what is not known, each once, and ``listed``, how many stocks are;
         ``before``: stock, what, first and last session of each stretch on the sessions between the study and the day; ``by session``: of those sessions that have such stocks, how many of how many listed ones;
+        ``lacking``: who lacks an industry or a number of shares on the day though the source has it (``lacking_though``); they stand in ``of the day`` too, behind what else is not known.
         ``few warned``: exchange, session and number of stocks under risk warning where it is too small to be all; ``filled``: stock, state, first and last session of the risk warnings that were filled from both sides."""
         sessions = self.sessions[(self.sessions > self.end) & (self.sessions <= day)] if day > self.end else pd.DatetimeIndex([day])
         lost, should = self.lacking(sessions)
@@ -328,8 +346,11 @@ class Raw:
             for number, name in ((3, LIMIT), (2, WARNING), (1, BAR)):
                 here = inside & rows[name].to_numpy()
                 code[at[0][here], at[1][here]] = number
+            for number, name in ((5, SHARES), (4, INDUSTRY)):                                                     # of these the evening's own session alone
+                here = lost.columns.isin((lacking or {}).get(name, ())) & ((code[-1] == 0) | (code[-1] == 5))
+                code[-1, here] = number
             code = np.where(listed, code, 0)
-        kinds, before = dict(enumerate((BAR, WARNING, LIMIT), 1)), code[:-1] if day > self.end else code[:0]
+        kinds, before = dict(enumerate((BAR, WARNING, LIMIT, INDUSTRY, SHARES), 1)), code[:-1] if day > self.end else code[:0]
         number = (before > 0).sum(1)
         said = self.warnings(day) if day > self.end else None
         return {"of the day": {name: lost.columns[code[-1] == n].tolist() for n, name in kinds.items()}, "listed": int(should.iloc[-1]), "before": _stretches(before, sessions, lost.columns, kinds),

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -55,14 +55,18 @@ def digest(names: Sequence[str]) -> str:
 
 # -- the inputs as they were on the evening ---------------------------------------------------------------
 
-def fields_on(raw: Raw, day: pd.Timestamp) -> Fields:
+def fields_on(raw: Raw, day: pd.Timestamp, leave: Collection[str] = ()) -> Fields:
     """``hybrid_sources.fields_until`` with tables that may go on in other files: the first round's fields, built by its own function from the rows that were public on the evening.
     An industry that ended stays in force until the next one is known, as in the whole table that the study read (``members_known``). Where the source of an event table has not answered for a
-    session, its fields are missing there and not 0."""
+    session, its fields are missing there and not 0. ``leave``: who leaves the universe of this day because something is not known of it that there should be: as a stock that may not be bought, and before
+    anything of the day is computed, so the market's own numbers are without it too (rule (3); fourth supplement, (2); fifth, (8))."""
     evening, whole = day + fields.DECISION, raw.membership
     membership = members_known(whole, day, raw.sessions)
     flows = {name: raw.known(name, day) for name in (*files.FLOWS, "intraday")}
-    out = fields.build(raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS), raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
+    panel = raw.panel(FIRST_DAY, day, fields.PANEL_COLUMNS)
+    if leave:
+        panel = panel.assign(buy_excluded=panel["buy_excluded"] | panel["trade_date"].eq(day) & panel["symbol"].isin(list(leave)))
+    out = fields.build(panel, raw.shares(day), membership, raw.listed[raw.listed <= evening], raw.sessions[raw.sessions <= day], flows)
     if out.sessions[-1] != day:
         raise ValueError(f"the panels have no row on {day.date()}")
     code = np.append(names_of(whole).get_indexer(names_of(membership)), -1)
@@ -234,8 +238,10 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
     was = day["universe_before"]
     about_the_sources |= {"earlier": int(was.sum()), "left": day["symbols"][was & ~universe].tolist(), "new": day["symbols"][universe & ~was].tolist()}
-    about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_market_value", ~np.isfinite(day["market_cap"])))}
-    told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
+    of_the_day = dict(zip(UNITS, day["fields"]))
+    no_shares = ~np.isfinite(day["market_cap"]) | ~np.isfinite(of_the_day["turnover"])                                # the total is missing in the first, the listed A shares in the second; a scored stock was traded
+    about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_shares", no_shares))}
+    told, exchange = np.isfinite(of_the_day["on_margin_list"]), pd.Index(day["symbols"]).str[-2:]
     about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
     return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 

@@ -34,7 +34,8 @@ EARLIER, CHANGED = 5, 0.03
 UNRESOLVED = "unresolved"
 #: what is not known of a stock on a session
 NOT_KNOWN = {"bar": ("缺日线或成交额、又没有停牌记录", "without a daily bar or its turnover and without a record of a halt"), "risk warning": ("不知道是否风险警示", "with an unknown risk warning"),
-             "price limit": ("不知道是否涨跌停", "with an unknown price-limit state")}
+             "price limit": ("不知道是否涨跌停", "with an unknown price-limit state"),
+             "industry": ("来源有行业而我们的表没有", "whose industry the source has and our table lacks"), "shares": ("来源有股本或没有答复、而我们的表没有", "whose number of shares the source has, or did not answer about, and our table lacks")}
 PLACES = {"SH": ("沪市", "Shanghai"), "SZ": ("深市", "Shenzhen")}
 #: what the table of ex-days says of a stock, in both languages
 EX_DAYS = {"stand-in": ("用交易所公布的昨收代替", "the exchange's previous close stands in"), "stand-in after the fifth session": ("代替已满 5 个交易日", "with a stand-in and five sessions old"),
@@ -61,8 +62,8 @@ class Seen:
     still_different: Sequence[Mapping] = ()      # stocks of which a number of shares in the monthly table is not that of the closing list: symbol, total and listed, each the table's and the list's, and whether it is scored
     size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
-    no_industry: Sequence[str] = ()              # stocks that are scored and have no industry, or no market value
-    no_market_value: Sequence[str] = ()
+    no_industry: Sequence[str] = ()              # stocks that are scored and have no industry, or not both numbers of shares, the total and the listed A shares: the source has none either (fifth supplement, (8))
+    no_shares: Sequence[str] = ()
     earlier: int | None = None                   # stocks that would have been scored ``EARLIER`` sessions before; of them those that are not now, and who is new
     left: Sequence[str] = ()
     new: Sequence[str] = ()
@@ -107,15 +108,19 @@ def _first(x: Sequence[str], between: str, more: str) -> str:
 
 
 def _not_known(seen: Seen, against: list[Reason], told: list[Reason]) -> None:
-    """Who lacks a bar or a state: on the evening 1% of the stocks that can be scored, on each session between the study and it 3% of those listed (fourth supplement, (2)). Up to that every stock is named; beyond it the first of them."""
+    """Who lacks a bar or a state, or an industry or a number of shares that the source has: on the evening 1% of the stocks that can be scored, together with those that are scored without an industry or a number of shares, each
+    once (fifth supplement, (8)); on each session between the study and it 3% of those listed (fourth supplement, (2)). Up to that every stock is named; beyond it the first of them."""
     today = {what: who for what, who in seen.states.get("of the day", {}).items() if who}
+    if bare := len(set(seen.no_industry) | set(seen.no_shares)):
+        today["scored all the same"] = [""] * bare                                                            # their names stand in sentences of their own
     if n := sum(len(who) for who in today.values()):
         share = n / seen.universe
         over = share > FEW
-        zh, en = (sep.join(f"{f'{NOT_KNOWN[what][0]}的 {len(who)} 只：' if i == 0 else f'{len(who)} {NOT_KNOWN[what][1]}: '}{_first(who, between, more) if over else between.join(who)}" for what, who in today.items())
+        zh, en = (sep.join((f"来源也没有行业或股本、照研究的规则打分的 {bare} 只" if i == 0 else f"{bare} scored by the study's rule without an industry or a number of shares, which the source lacks too") if what not in NOT_KNOWN else
+                           f"{f'{NOT_KNOWN[what][0]}的 {len(who)} 只：' if i == 0 else f'{len(who)} {NOT_KNOWN[what][1]}: '}{_first(who, between, more) if over else between.join(who)}" for what, who in today.items())
                   for i, (sep, between, more) in enumerate((("；", "、", "等"), ("; ", ", ", "and others"))))
-        (against if over else told).append(Reason(f"有 {n} 只股票当天缺日线或状态，相当于可打分股票的 {_share(share)}（上限 1%）。{zh}。",
-                                                  f"{n} stocks lack a daily bar or a state today, {_share(share)} of the stocks that can be scored (limit 1%). {en[0].upper()}{en[1:]}."))
+        (against if over else told).append(Reason(f"有 {n} 只股票当天缺日线、状态、行业或股本，相当于可打分股票的 {_share(share)}（上限 1%）；照研究的规则打分的以外，都不进当晚的打分宇宙。{zh}。",
+                                                  f"{n} stocks lack a daily bar, a state, an industry or a number of shares today, {_share(share)} of the stocks that can be scored (limit 1%); but for those scored by the study's rule none of them is scored this evening. {en[0].upper()}{en[1:]}."))
     each = {d: (n, of) for d, (n, of) in seen.states.get("by session", {}).items()}
     if far := {d: n / of for d, (n, of) in each.items() if n > UNKNOWN_BEFORE * of}:
         worst = max(far, key=far.get)
@@ -134,7 +139,7 @@ def _not_known(seen: Seen, against: list[Reason], told: list[Reason]) -> None:
         told.append(Reason(f"标为风险警示的股票不到 10 只的交易所与日子，当天的风险警示都算作不知道：{zh}。", f"Where fewer than 10 stocks of an exchange are marked as under risk warning, none of its risk warnings of that day counts as known: {en}."))
     for who, zh, en in ((seen.states.get("without a listing day", ()), "当天有成交而没有上市日期的股票 {n} 只，不知道上市满不满 60 个交易日，照研究的规则不进打分宇宙", "{n} stocks were traded today and have no listing day; nobody knows whether they have been listed for 60 sessions, and by the study's rule they are not scored"),
                         (seen.no_industry, "没有行业的股票 {n} 只，照研究的规则打分，自成一组", "{n} stocks have no industry; by the study's rule they are scored and form a group of their own"),
-                        (seen.no_market_value, "没有市值的股票 {n} 只，照研究的规则打分，不属于任何市值三分位", "{n} stocks have no market value; by the study's rule they are scored and belong to no third by size")):
+                        (seen.no_shares, "没有股本（总股本或已上市 A 股）的股票 {n} 只，照研究的规则打分，没有市值的不属于任何市值三分位", "{n} stocks lack a number of shares, the total or the listed A shares; by the study's rule they are scored, and without a market value they belong to no third by size")):
         if who:
             told.append(Reason(f"{zh.format(n=len(who))}：{'、'.join(who)}。", f"{en.format(n=len(who))}: {', '.join(who)}."))
     if filled := seen.states.get("filled", ()):

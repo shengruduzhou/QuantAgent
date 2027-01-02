@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quantagent.research import hybrid_evening_formulas as by_rule
 from quantagent.research import hybrid_evening_rules as rules
 
 DAY = pd.Timestamp("2027-03-31")
@@ -256,7 +257,7 @@ def test_the_figures_that_the_program_reads_are_those_of_the_study():
 
     said = json.loads((Path(__file__).parents[2] / "configs/hybrid_evening_reference.json").read_text())
     low = said["lowest coverage"]
-    assert said["days"] == {"first": "2019-01-02", "last": "2025-08-28", "number": 1616} and said["formulas of"] == 2025 and len(low) == 372
+    assert said["days"] == {"first": "2019-01-02", "last": "2025-08-28", "number": 1616} and said["formulas of"] == 2025 and len(low) == 353 + 20 and {by_rule.F1, by_rule.F2, by_rule.F3} < set(low)
     assert set(low) >= {"ret_1d", "alpha096", "gtja060", "bp", "loans"} and all(0 <= x <= 1 for x in low.values())
     assert round(low["alpha053"], 3) == 0.138 and said["on"]["alpha053"] == "2020-02-03" and set(said["on"]) == {name for name, x in low.items() if x < rules.COVERED}
     assert sum(name.startswith(("loans", "shorts")) for name in said["on"]) == 7
@@ -269,9 +270,21 @@ def test_the_figures_that_the_program_reads_are_those_of_the_study():
 
 def test_who_has_no_listing_day_no_industry_or_no_market_value_is_named():
     """Point (11) of the fourth supplement: the study's rules say what becomes of them, and nobody is left out or scored without a word."""
-    found = _say(states={"without a listing day": ["001232.SZ"]}, no_industry=["a", "b"], no_market_value=["c"])
-    assert found.score and [("没有上市日期的股票 1 只" in one.zh, "没有行业的股票 2 只" in one.zh, "没有市值的股票 1 只" in one.zh) for one in found.told] == [(True, False, False), (False, True, False), (False, False, True)]
-    assert found.told[0].en.endswith("not scored: 001232.SZ.") and found.told[1].en.endswith(": a, b.") and found.told[2].en.endswith(": c.")
+    found = _say(states={"without a listing day": ["001232.SZ"]}, no_industry=["a", "b"], no_shares=["c", "a"])
+    assert found.told[0].zh.startswith("有 3 只股票当天缺日线、状态、行业或股本") and "来源也没有行业或股本、照研究的规则打分的 3 只。" in found.told[0].zh and "3 scored by the study's rule without an industry or a number of shares" in found.told[0].en.lower()
+    found = replace(found, told=found.told[1:])
+    assert found.score and [("没有上市日期的股票 1 只" in one.zh, "没有行业的股票 2 只" in one.zh, "没有股本（总股本或已上市 A 股）的股票 2 只" in one.zh) for one in found.told] == [(True, False, False), (False, True, False), (False, False, True)]
+    assert found.told[0].en.endswith("not scored: 001232.SZ.") and found.told[1].en.endswith(": a, b.") and found.told[2].en.endswith(": c, a.")
+
+
+@pytest.mark.parametrize(("bar", "source", "bare", "score"), [(10, 10, 30, True), (10, 11, 30, False), (51, 0, 0, False), (0, 0, 50, True), (0, 0, 51, False)])
+def test_everything_that_is_lacking_makes_one_count(bar, source, bare, score):
+    """Fifth supplement, (8): with a bar or a state, who lacks an industry or a number of shares, whether the source has it or not; of 5,000 stocks 50 may."""
+    names = iter(f"s{n}" for n in range(200))
+    take = lambda n: [next(names) for _ in range(n)]  # noqa: E731
+    found = _say(universe=5000, states={"of the day": {"bar": take(bar), "risk warning": [], "price limit": [], "industry": take(source), "shares": []}}, no_industry=(own := take(bare)), no_shares=own[:7])
+    one = (found.told if score else found.against)[0]
+    assert found.score == score and f"有 {bar + source + bare} 只股票当天缺日线、状态、行业或股本" in one.zh and one.en.startswith(f"{bar + source + bare} stocks lack") and ("来源有行业而我们的表没有的" in one.zh) == bool(source)
 
 
 @pytest.mark.parametrize(("x", "what"), [(0.97, None), (0.98, None), (0.82, "marks"), (0.60, "marks"), (0.5999, "against")])
