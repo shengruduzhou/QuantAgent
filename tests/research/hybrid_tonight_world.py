@@ -33,7 +33,8 @@ HEARTBEAT = tonight.HEARTBEAT
 #: What the programs do as far as this command can see it. plan.json: for each step what its calls do, one after the other, the last one for all that follow: {"code", "minutes", "words", "hang", "stubborn", "crawl", "nothing"};
 #: "named": what it starts while it hangs has a folder of ours in its command line; "asleep": so many minutes pass while the computer sleeps;
 #: a step may also print "lines"; "after": it has done everything and then ends with that code; "void": the second computation gives something else. "lacking": {"SZ": 2}: so many stocks of whose day the minute capture has only a part.
-#: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses.
+#: "no rows until": the hour until which one flow table is not published and rule 3 therefore says no; "cannot stand": days whose first folder the evening's program refuses; "rows gone": days
+#: that it refuses too, but on whose folder the next one can stand.
 STAND_IN = r'''
 import datetime as dt, json, os, sys, time                # few and early: this starts some hundred times
 from pathlib import Path
@@ -137,12 +138,13 @@ if step == "flows" and code in (0, 4):
     status()
 if step == "day":
     on = json.loads((Path(given("on")) / "manifest.json").read_text())
-    if on["the evening's program refuses"]:
+    if not on["the next evening can stand on it"]:
         sys.exit(2)
     status()
     write(half / "more.json", {**plan.get("more", {}), "holders": {"fetched up to": plan.get("holders", now().isoformat())}})
     refuses = "panel does not reach it" if out.name in plan.get("cannot stand", []) else None
-    write(half / "manifest.json", {"kind": "day", "day": day, "made at": now().astimezone(dt.timezone.utc).isoformat(), "the evening's program refuses": refuses})
+    lost = "rows gone" if day in plan.get("rows gone", []) else None
+    write(half / "manifest.json", {"kind": "day", "day": day, "made at": now().astimezone(dt.timezone.utc).isoformat(), "the evening's program refuses": refuses or lost, "the next evening can stand on it": not refuses})
     os.rename(half, out)
 if step == "inputs":
     if code:
@@ -252,7 +254,7 @@ class World:
     def folder(self, day: str, kind: str = "base") -> None:
         place = self.data / f"u0/hybrid_evening/{'base_' if kind == 'base' else ''}{day}"
         self.write(place / "more.json", {})
-        self.write(place / "manifest.json", {"kind": kind, "day": day, "made at": f"{day}T15:00:00+00:00", "the evening's program refuses": None})
+        self.write(place / "manifest.json", {"kind": kind, "day": day, "made at": f"{day}T15:00:00+00:00", "the evening's program refuses": None, "the next evening can stand on it": True})
 
     def clock(self, at: str) -> None:
         (self.at / "clock").write_text(at, encoding="utf-8")

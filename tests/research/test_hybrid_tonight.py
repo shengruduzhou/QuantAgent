@@ -222,6 +222,23 @@ def test_two_missing_sessions_are_made_up_first_in_order(tmp_path, monkeypatch):
     assert world.steps == [*QUIET[:3], "day", "day", *QUIET[3:]] and world.status["state"] == "listed"
 
 
+def test_a_day_made_up_or_stopped_by_lost_rows_carries_the_next_one(tmp_path, monkeypatch):
+    """Its own evening's program refuses it, and it ends with 4; that is no reason to make it again, neither for a day that is over nor for today, and not only tonight."""
+    world = World(tmp_path, monkeypatch, newest="2027-01-04", now="2027-01-06T16:30:00+08:00")
+    world.publish("2027-01-05")
+    world.plan(day=[{"code": 4}], rows_gone=["2027-01-05", "2027-01-06"])
+    assert world.run() == 0 and world.steps.count("day") == 2 and world.status["state"] == "waiting"
+    world.clock("2027-01-07T16:30:00+08:00")
+    assert world.run() == 0 and [Path(one["argv"][one["argv"].index("--on") + 1]).name for one in world.calls if one["step"] == "day"] == ["base_2027-01-04", "2027-01-05", "2027-01-06"]
+
+
+def test_a_chain_that_does_not_say_whether_it_goes_on(world):
+    """A folder of an earlier version of that program, which no later one takes."""
+    about = world.data / f"u0/hybrid_evening/base_{BEFORE}/manifest.json"
+    world.write(about, {name: one for name, one in json.loads(about.read_text()).items() if name != "the next evening can stand on it"})
+    assert world.run() == 4 and "day" not in world.steps and f"base --to {BEFORE}" in english(world.status)
+
+
 def test_a_missing_capture_stops_the_chain_and_names_what_helps(tmp_path, monkeypatch):
     world = World(tmp_path, monkeypatch, newest="2027-01-04")
     world.publish("2027-01-06")

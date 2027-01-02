@@ -984,12 +984,13 @@ class Evening:
     # the chain of day folders
 
     def folders(self) -> list[tuple[pd.Timestamp, pd.Timestamp, Path, bool]]:
-        """Every finished folder of the chain: its session, when it was made, where it is, and whether the next one can stand on it; in this order."""
+        """Every finished folder of the chain: its session, when it was made, where it is, and whether the next one can stand on it; in this order. That is another question than whether its own evening may be scored: one
+        that was stopped only because rows are gone, and one that was made up later, end with 4 and carry the evenings after them. A folder that says nothing of it, no program takes."""
         found = []
         for path in self.chain.glob("[!.]*/manifest.json"):
             said = read(path)
             if said.get("kind") in ("base", "day") and (path.parent / "more.json").is_file():
-                found.append((pd.Timestamp(said["day"]), china(said["made at"]), path.parent, said["the evening's program refuses"] is None))
+                found.append((pd.Timestamp(said["day"]), china(said["made at"]), path.parent, said.get("the next evening can stand on it") is True))
         return sorted(found)
 
     def newest(self, day: pd.Timestamp) -> Path | None:
