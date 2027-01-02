@@ -239,24 +239,36 @@ def both_exchanges(rows: dict[str, int]) -> bool:
     return all(rows[place] for place in PLACES)
 
 
-def fall_is_real(run: dict[str, Any]) -> bool:
-    """Whether a session of margin with fewer rows than the rule asks counts all the same. ``run``: its last rows, with the first and the
-    last reading that had them. Whether two evenings with the same number may count by themselves is asked of the statistician; until he
-    has answered only a person settles it, by storing the session. This is the one place of that decision."""
-    return False
+def settled_from(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:
+    """From when on a reading settles an unusually small day: the fifth session after it. None: the calendar does not reach so far."""
+    fifth = sessions.get_loc(session) + SETTLED_AFTER
+    return china(sessions[fifth]) if fifth < len(sessions) else None
 
 
-def _too_few(run: dict[str, Any], before: dict[str, int]) -> list[str]:
-    rows = run["rows"]
+def _same(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest reading of a day and those before it that had the same rows, without another between them."""
+    return list(itertools.takewhile(lambda run: run["rows"] == runs[-1]["rows"], reversed(runs)))
+
+
+def fall_is_real(runs: list[dict[str, Any]], session: pd.Timestamp, sessions: pd.DatetimeIndex) -> bool:
+    """Whether a session of margin with fewer rows than the rule asks counts all the same (supplement 4, point 5): read again on the fifth
+    session after it, or later, it still has the same number on both exchanges. Never when one of them has no row."""
+    known = settled_from(session, sessions)
+    return (both_exchanges(runs[-1]["rows"]) and known is not None and pd.Timestamp(runs[-1]["last began"]) >= known
+            and sum(run["readings"] for run in _same(runs)) > 1)
+
+
+def _too_few(runs: list[dict[str, Any]], before: dict[str, int], session: pd.Timestamp, sessions: pd.DatetimeIndex) -> list[str]:
+    rows = runs[-1]["rows"]
     few = [place for place in PLACES if not before[place] or rows[place] < WHOLE * before[place]]
-    return [] if few and both_exchanges(rows) and both_exchanges(before) and fall_is_real(run) else few
+    return [] if few and both_exchanges(before) and fall_is_real(runs, session, sessions) else few
 
 
-def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, int]], until: str) -> tuple[str, dict[str, int]] | None:
+def _measure(runs: dict[str, list[dict[str, Any]]], stood: dict[str, dict[str, int]], until: str, sessions: pd.DatetimeIndex) -> tuple[str, dict[str, int]] | None:
     """The newest session of margin before ``until`` that may measure the next one, and its rows: it is stored, or was itself measured."""
     newest = None
     for day in sorted(day for day in {*runs, *stood} if day < until):
-        if runs.get(day) and newest and not _too_few(runs[day][-1], newest[1]):
+        if runs.get(day) and newest and not _too_few(runs[day], newest[1], pd.Timestamp(day), sessions):
             newest = day, runs[day][-1]["rows"]
         elif day in stood and both_exchanges(stood[day]):
             newest = day, stood[day]
@@ -270,7 +282,7 @@ def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], sessi
     ``readings``: of every table, by day, its entries of ``add_reading`` in the order of time. ``newest_entry``: the newest time at
     which the vendor entered a row of ``holders``, notices dated later than ``day`` included. ``stood``: rows by exchange of the sessions
     of margin that are stored or were judged before; without one of them no session of margin can be judged."""
-    table, here = TABLES[name], sessions.get_loc(session)
+    table = TABLES[name]
     runs = readings.get(name, {}).get(f"{session.date()}", [])
     if not runs:
         return dict.fromkeys(PLACES, "not read")
@@ -284,16 +296,18 @@ def lacks(name: str, readings: dict[str, dict[str, list[dict[str, Any]]]], sessi
     if table.by_session:
         if last["rows"] == (stood or {}).get(f"{session.date()}") and both_exchanges(last["rows"]):
             return {}
-        before = _measure(readings[name], stood or {}, f"{session.date()}")
+        before = _measure(readings[name], stood or {}, f"{session.date()}", sessions)
         if before is None:
             return dict.fromkeys(PLACES, UNMEASURED)
-        return {place: f"{place} has {last['rows'][place]} rows, {before[0]} {before[1][place]}" for place in _too_few(last, before[1])}
-    same = list(itertools.takewhile(lambda run: run["rows"] == last["rows"], reversed(runs)))
+        known = settled_from(session, sessions) if both_exchanges(last["rows"]) else None
+        return {place: f"{place} has {last['rows'][place]} rows, {before[0]} {before[1][place]}" + (f" (believed when a reading from {known.date()} on still has the same)" if known else "")
+                for place in _too_few(runs, before[1], session, sessions)}
+    same = _same(runs)
     its_evening = session == day or pd.Timestamp(runs[0]["first began"]) < over
     if its_evening and not any(map(apart, same)):          # of an earlier day that nobody read on its evening the number of rows is enough
         return dict.fromkeys(PLACES, f"no two readings {APART.seconds // 60} minutes apart have the same rows")
-    fifth = here + SETTLED_AFTER                 # a small number counts when a reading from that session on still says it
-    old = fifth < len(sessions) and pd.Timestamp(last["last began"]) >= china(sessions[fifth]) and (len(same) == len(runs) or sum(run["readings"] for run in same) > 1)
+    known = settled_from(session, sessions)      # a small number counts when a reading from then on still says it
+    old = known is not None and pd.Timestamp(last["last began"]) >= known and (len(same) == len(runs) or sum(run["readings"] for run in same) > 1)
     out = {place: f"{place} has {last['rows'][place]} rows, no day of the study has fewer than {least}"
            for place, least in table.least.items() if last["rows"][place] < least and not old}
     if not last["rows"]["SH"] and not table.least["SH"]:      # on some days nothing happens there
@@ -420,5 +434,5 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
 
 
 __all__ = ["APART", "EVENING_FROM", "GONE_TOGETHER", "JUDGED", "LOOK_BACK", "MAY_BE_GONE", "NEXT_MORNING", "PLACES", "SHANGHAI_FILE", "TABLES", "TWICE", "UNMEASURED", "WHOLE",
-           "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fetch", "fill_gap", "final_from", "key_of", "lacks", "matched", "named",
+           "Table", "add_reading", "apart", "both_exchanges", "china", "days_outside", "difference", "evening_over", "fall_is_real", "fetch", "fill_gap", "final_from", "key_of", "lacks", "matched", "named",
            "normalise", "not_recorded", "recorded_gone", "rows_by_day", "shanghai_rows", "still_gone", "windows"]

@@ -517,6 +517,11 @@ def _before(day, n=1):
     return f"{DAYS[DAYS.get_loc(pd.Timestamp(day)) - n].date()}"
 
 
+def _believed(day):
+    """What the reason adds for a small session of which both exchanges have rows: from the fifth session after it on."""
+    return f" (believed when a reading from {DAYS[DAYS.get_loc(pd.Timestamp(day)) + 5].date()} on still has the same)"
+
+
 def _evening_rows(name, day, codes=TWENTY, **more):
     table = TABLES[name]
     return [{**dict.fromkeys(table.columns), **dict(zip(table.key, ["1"] * len(table.key))), next(iter(table.columns)): code, table.date: f"{day} 00:00:00",
@@ -724,7 +729,7 @@ def test_a_session_that_was_refused_measures_nothing_on_the_evening_after(second
         for at in ("22:00:00", "22:31:00"):
             one = second(half, at, day)[1]["tables"]["margin"]
         assert not one["complete"] and {d for d, x in one["sessions"].items() if not x["published"]} == lacking
-    assert {x["why"] for x in one["sessions"].values() if x["why"]} == {f"SH has 80 rows, {_before(LAST)} 160"}
+    assert {x["why"] for x in one["sessions"].values() if x["why"]} == {f"SH has 80 rows, {_before(LAST)} 160{_believed(d)}" for d in (LAST, NEXT)}
 
 
 def test_what_was_settled_in_time_stays_so_and_the_next_evening_reads_the_day_again(second, tonight):
@@ -1091,48 +1096,83 @@ def _fallen():
     return lambda rows: rows.update(margin=[row for row in rows["margin"] if row["DATE"][:10] < LAST or row["SCODE"] not in MANY[:5]])
 
 
-def test_a_refused_session_says_what_settles_it(second, script, tmp_path):
-    for at in ("22:00:00", "22:31:00"):
-        one = second(_fallen(), at)[1]["tables"]["margin"]
-    assert f"{LAST}: SH has 155 rows, 2024-10-10 160" in one["why not"] and "look first whether its number still grows" in one["why not"]
-    for at in ("22:00:00", "22:31:00"):
-        one = second(_fallen(), at, "2024-10-15")[1]["tables"]["margin"]
-    command = f"fetch --allow-network --table margin --start {LAST} --end {LAST} --raw {tmp_path / 'raw'}"
-    assert one["why not"].count("fetch") == 1 and one["why not"].endswith(command)          # the first of the two: it measures the other
-    script.fetch_shanghai = lambda *what: 0
-    rows = [row for row in _evening_rows("margin", LAST, MANY) if row["SCODE"] not in MANY[:5]]
-    assert script.run(*command.split(" --raw ")[0].split(), "--raw", str(tmp_path / "raw"), vendor=Vendor(rows)) == 0
-    assert second(_fallen(), "23:02:00", "2024-10-15")[1]["tables"]["margin"]["settled"]
+def test_a_real_fall_counts_from_the_fifth_session_after_it_on_and_then_measures_the_next(second):
+    """Friday the 11th has 155 rows of Shanghai after 160, and so has every session since; nobody stores anything by hand."""
+    for day in ("2024-10-14", "2024-10-15", "2024-10-16", "2024-10-17"):
+        one = _evenings(second, (day, _fallen()))["margin"]
+        assert not one["complete"] and f"{LAST}: SH has 155 rows, 2024-10-10 160{_believed(LAST)}" in one["why not"] and "fetch" not in one["why not"]
+        assert not one["sessions"][LAST]["published"]
+    one = second(_fallen(), day="2024-10-18")[1]["tables"]["margin"]
+    assert all(x["published"] for x in one["sessions"].values()) and not one["complete"] and "a second reading" in one["why not"]
+    one = second(_fallen(), "22:31:00", "2024-10-18")[1]["tables"]["margin"]
+    assert one["settled"] and [path.split("_margin_")[1][:10] for path in one["files"]] == ["2024-10-10", LAST, "2024-10-14", "2024-10-15", "2024-10-16", "2024-10-17"]
+    assert _evenings(second, ("2024-10-21", _fallen()))["margin"]["settled"]
 
 
-@pytest.mark.parametrize(("codes", "stored"), [(MANY[160:], False), (MANY[:80], True)])
-def test_a_command_is_named_only_where_it_helps(second, script, tmp_path, codes, stored):
-    """Not when an exchange has no row, nor when more rows of the session are stored already."""
-    if stored:
-        script.store(script.answer_path(tmp_path / "raw", "margin", (LAST, LAST)), _evening_rows("margin", LAST, MANY), "margin")
-    one = second(_drop("margin", codes, day=LAST))[1]["tables"]["margin"]
-    assert not one["complete"] and "fetch" not in one["why not"]
+@pytest.mark.parametrize(("first", "then", "at", "believed"), [
+    (97, 97, "2024-10-18 22:00:00", True), (97, 97, "2024-10-17 22:00:00", False), (97, 96, "2024-10-18 22:00:00", False), (96, 97, "2024-10-18 22:00:00", False),
+    ((97, 100), (97, 99), "2024-10-18 22:00:00", False), (0, 0, "2024-10-18 22:00:00", False), ((100, 0), (100, 0), "2024-10-18 22:00:00", False)])
+def test_a_small_session_of_margin_is_believed_when_the_same_number_is_read_on_the_fifth_session(first, then, at, believed):
+    counts = [dict(zip(("SH", "SZ"), rows if isinstance(rows, tuple) else (rows, 100))) for rows in (first, then)]
+    runs, stood = [], {_before(LAST): {"SH": 100, "SZ": 100}}
+    for rows, hour in zip(counts, (f"{NEXT} 22:00:00", at)):
+        began = pd.Timestamp(hour, tz="Asia/Shanghai")
+        flow_tables.add_reading(runs, rows, began, began, flow_tables.evening_over(pd.Timestamp(LAST), DAYS))
+    said = flow_tables.lacks("margin", {"margin": {LAST: runs}}, pd.Timestamp(LAST), pd.Timestamp(at[:10]), DAYS, stood=stood)
+    assert (not said) is believed and ("believed" in str(said)) is (not believed and 0 not in counts[1].values())
 
 
-def test_a_check_names_the_command_too(check, tmp_path, monkeypatch, script):
+def test_a_small_session_that_was_read_only_once_is_not_believed():
+    runs, stood = {LAST: _runs((97, 100), until="2024-10-18")}, {_before(LAST): {"SH": 100, "SZ": 100}}
+    assert set(flow_tables.lacks("margin", {"margin": runs}, pd.Timestamp(LAST), pd.Timestamp("2024-10-18"), DAYS, stood=stood)) == {"SH"}
+
+
+def test_until_a_small_session_is_believed_the_next_are_measured_by_the_one_before_it():
+    """97 after 100, then 96: refused by the hundred; once the 97 count, the 96 are measured by them."""
+    def said(until):
+        runs = {day: _runs(*[(rows, 100)] * 2, until=until) for day, rows in ((LAST, 97), (NEXT, 96))}
+        return flow_tables.lacks("margin", {"margin": runs}, pd.Timestamp(NEXT), pd.Timestamp(until), DAYS, stood={_before(LAST): {"SH": 100, "SZ": 100}})
+    assert said("2024-10-17") == {"SH": f"SH has 96 rows, {_before(LAST)} 100{_believed(NEXT)}"} and said("2024-10-18") == {}
+
+
+def test_a_check_goes_by_the_fifth_session_too(check, tmp_path):
+    """A session that nobody has stored, with a real fall, six sessions before the check; the one after it is as small."""
+    days = [_before(NEXT, n) for n in (6, 5)]
+    _forget(tmp_path, *days)
+    less = _less(MANY[:5], *days)
+    assert check(less, at=f"{NEXT} 10:00:00")[0] == 4
+    code, said, *_ = check(less, at=f"{NEXT} 10:31:00")
+    assert code == 0 and said["complete"] and said["sessions"][days[0]]["rows"] == {"SH": 155, "SZ": 160}
+
+
+def test_a_check_does_not_believe_a_recent_fall_and_names_no_command(check, tmp_path):
     _forget(tmp_path, LAST)
-    monkeypatch.setattr(script, "check_window", lambda start, end: SimpleNamespace(start=start, end=end, reason="a", evidence="b") if start == LAST == end else None)
     for at in ("10:00:00", "10:31:00"):
         code, said, *_ = check(_less(MANY[:5], LAST), at=f"{NEXT} {at}")
-    assert code == 4 and said["why not"].endswith(f'--start {LAST} --end {LAST} --raw {tmp_path / "raw"} --allow-quarantined "<reason>"')
+    assert code == 4 and said["why not"] == f"{LAST}: SH has 155 rows, {_before(LAST)} 160{_believed(LAST)}"
 
 
 def test_whether_a_fall_counts_by_itself_is_decided_in_one_place(second, monkeypatch):
-    seen = []
-    monkeypatch.setattr(flow_tables, "fall_is_real", lambda run: seen.append(run) or run["last began"][:10] > run["first began"][:10])
-    for at in ("22:00:00", "22:31:00"):
-        assert not second(_fallen(), at)[1]["tables"]["margin"]["complete"]
-    for at in ("22:00:00", "22:31:00"):
-        one = second(_fallen(), at, "2024-10-15")[1]["tables"]["margin"]
-    assert one["settled"] and seen and all(x["published"] for x in one["sessions"].values())
-    monkeypatch.setattr(flow_tables, "fall_is_real", lambda run: True)                  # whatever the answer: never without one exchange
-    runs, stood = {LAST: _runs((100, 0), (100, 0))}, {_before(LAST): {"SH": 100, "SZ": 100}}
-    assert set(flow_tables.lacks("margin", {"margin": runs}, pd.Timestamp(LAST), pd.Timestamp(NEXT), DAYS, stood=stood)) == {"SZ"}
+    monkeypatch.setattr(flow_tables, "fall_is_real", lambda runs, session, sessions: True)
+    assert _evenings(second, (NEXT, _fallen()))["margin"]["settled"]
+
+
+def test_fetch_keeps_a_fall_apart_until_the_rule_has_settled_it(script, tonight, tmp_path, monkeypatch, capsys):
+    def fetch(at, less, start=LAST, end=NEXT):
+        monkeypatch.setattr(script, "china_now", lambda: pd.Timestamp(at, tz="Asia/Shanghai"))
+        rows = [row for row in _evening_rows("margin", LAST, MANY) + _evening_rows("margin", NEXT, MANY) if row["DATE"][:10] == NEXT or row["SCODE"] not in less]
+        vendor = Vendor(rows)
+        vendor.page = 500
+        code = script.run("fetch", "--allow-network", "--table", "margin", "--start", start, "--end", end, vendor=vendor)
+        return code, sorted(path.name[:10] for path in (tmp_path / "raw/margin").iterdir())
+    script.fetch_shanghai = lambda *what: 0
+    stored = _before(LAST, 2)
+    assert fetch("2024-10-15 10:00:00", MANY[:5]) == (4, [stored, NEXT])                 # the 14th is measured by the 9th
+    assert f"margin {LAST}: SH has 155 rows, {stored} 160{_believed(LAST)}; not stored as final" in capsys.readouterr().out
+    assert [path.name for path in (tmp_path / "raw/not_final/margin").iterdir()] == [f"{LAST}_2024-10-15T100000.json.gz"]
+    assert fetch("2024-10-17 23:59:00", MANY[:5]) == (4, [stored, NEXT])
+    assert fetch("2024-10-18 10:00:00", MANY[:6]) == (4, [stored, NEXT])                 # another number than before
+    assert fetch("2024-10-18 11:00:00", MANY[:6]) == (0, [stored, LAST, NEXT])
 
 
 def test_what_lies_further_back_than_an_evening_reads_is_named_until_it_is_stored(script, tonight, tmp_path, monkeypatch):
@@ -1326,7 +1366,7 @@ def test_half_an_exchange_does_not_pass_a_check_however_often_it_is_read(check, 
         code, said, *_ = check(half, at=f"{NEXT} {at}")
     stored = _before(NEXT, 4)
     assert code == 4 and [d for d, one in said["sessions"].items() if "why not" in one] == days
-    assert all(said["sessions"][d]["why not"] == f"SH has 80 rows, {stored} 160" for d in days)         # never by a day that was not judged itself
+    assert all(said["sessions"][d]["why not"] == f"SH has 80 rows, {stored} 160{_believed(d)}" for d in days)         # never by a day that was not judged itself
 
 
 def test_without_one_stored_session_nothing_is_judged(check, tonight, tmp_path):
@@ -1391,7 +1431,7 @@ def test_the_rows_that_a_check_counts_by_are_those_that_are_stored(tonight, scri
         script.store(script.answer_path(tmp_path / "raw", "margin", (day, day)), _evening_rows("margin", day, codes), "margin")
     rows = [row for day in days for row in _evening_rows("margin", day, codes) if day != last or row["SCODE"] not in MANY[:3]]
     code, said, _ = tonight({"margin": rows}, f"{LAST} 10:00:00", LAST, "margin")
-    assert code == 4 and len(said["sessions"][last]["gone"]) == 3 and said["why not"] == f"{last}: SH has 97 rows, {_before(LAST, 2)} 100"
+    assert code == 4 and len(said["sessions"][last]["gone"]) == 3 and said["why not"] == f"{last}: SH has 97 rows, {_before(LAST, 2)} 100{_believed(last)}"
 
 
 @pytest.mark.parametrize("at", ["23:30:00", "next"])
