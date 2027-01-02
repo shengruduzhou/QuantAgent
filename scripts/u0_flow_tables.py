@@ -30,7 +30,7 @@ For margin trading Shanghai's own files are fetched too: of the sessions the ven
 Evening and margin ask every 3 seconds, and measure margin by runtime/data/u0/flows/_raw_present. Whatever the command: a page is waited for
 75 seconds, and one without an answer is asked for again by itself after 5, 20 and 60. The fourth failure of one page, a refusal, and the
 sixth failure altogether of an evening, or among the last 100 requests of another command, end the run. An evening asks first for the
-tables of which it holds no whole answer yet, and for no page that could end after the 24th minute.
+tables of which it holds no whole answer yet, last for one that failed in two readings, and for no page that could end after the 24th minute.
 
 Rows of a quarantined window are neither requested nor built, unless --allow-quarantined gives the reason. The reason is
 written to access_log.jsonl in the folder that the command writes to, before the first row is read. It does not go to the
@@ -541,6 +541,30 @@ class Evening:
             return {f"{d.date()}" for d in self.margin_days} <= {one.window[0] for one in found}
         return any(self._paths_ahead(one) for one in found) if name == "holders" else bool(found)
 
+    def failures(self, name: str) -> int:
+        """In how many readings of this evening a question of the table failed, since the last one that answered all of them."""
+        n = 0
+        for path in sorted(self.out.glob(f"*/{self.day.date()}_status_*.json")):
+            said = read_down(path)
+            if pd.Timestamp(said["retrieved_at"]) < china(self.day, EVENING_FROM):
+                continue
+            failed = said["tables"][name].get("failed", [])
+            if any(not one.endswith(NOT_ASKED) for one in failed):
+                n += 1
+            elif not failed and list(path.parent.glob(f"{self.day.date()}_{name}_*_{path.stem[-6:]}.json.gz")):
+                n = 0
+        return n
+
+    def turn(self, name: str) -> tuple[int, bool]:
+        """The smallest is asked first: a table of which the evening holds no whole answer, and last of all one that failed in two readings."""
+        n = self.failures(name)
+        return n if n >= 2 else 0, self.answered(name)
+
+    def margin_in_turn(self) -> list[pd.Timestamp]:
+        """The sessions that were not read tonight before the others; of both the last one first, which is the one that counts."""
+        read = {one.window[0] for one in self.tonight["margin"]}
+        return sorted(self.margin_days, key=lambda d: (f"{d.date()}" in read, d != self.sessions[self.here - 1]))
+
     def lacks(self, name: str, session: pd.Timestamp) -> dict[str, str]:
         return lacks(name, self.readings, session, self.day, self.sessions, self.newest_entry, self.stood)
 
@@ -630,11 +654,11 @@ def evening(names: list[str], sessions: pd.DatetimeIndex, day: pd.Timestamp, out
     now = china_now()
     last, folder, stamp = f"{day.date()}", out / f"{now.date()}", f"{now:%H%M%S}"
     known, failed, begun, stopped = Evening(sessions, day, out, raw), {name: [] for name in TABLES}, time.monotonic(), False
-    for name in sorted(names, key=known.answered):
+    for name in sorted(names, key=known.turn):
         if known.table(name, [], now)["settled"]:
             continue
         since = f"{first_day(sessions, day).date()}"
-        questions = [(name, (f"{d.date()}",) * 2) for d in known.margin_days] if name == "margin" else [(name, (since, last))]
+        questions = [(name, (f"{d.date()}",) * 2) for d in known.margin_in_turn()] if name == "margin" else [(name, (since, last))]
         if name == "holders":
             questions.append(("holders-ahead", tuple(f"{(day + n).date()}" for n in (pd.Timedelta(days=1), AHEAD))))
         for label, window in questions:

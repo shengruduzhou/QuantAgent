@@ -632,17 +632,40 @@ def _in_turn(vendor):
     return [name for name in dict.fromkeys(next(n for n in TABLES if TABLES[n].report == one["reportName"]) for one in vendor.asked)]
 
 
-@pytest.mark.parametrize(("name", "sign", "third"), [
+@pytest.mark.parametrize(("name", "sign", "second"), [
     ("margin", "", ["margin", *ORDER[:4]]), ("margin", "2024-10-10", ["margin", *ORDER[:4]]), ("holders", "", ["holders", "margin", *ORDER[:3]]),
     ("holders", "NOTICE_DATE>='2024-10-12'", ["holders", "margin", *ORDER[:3]]), ("institutions", "", [*ORDER[2:], *ORDER[:2]])])
-def test_what_the_evening_does_not_hold_yet_is_asked_first(tonight, name, sign, third):
-    """A question that gets no answer twice, of a whole table, of one session or of the days ahead; the third reading begins with its table."""
-    for at, turn in (("22:00:00", ORDER[:ORDER.index(name) + 1]), ("22:05:00", None)):
-        said, vendor = tonight(_all_rows(), f"{LAST} {at}", instead=_at(name, sign=sign))[1:]
-        assert said["tables"][name]["failed"] and _in_turn(vendor) == (turn or [name])
-    said, vendor = tonight(_all_rows(), f"{LAST} 22:10:00")[1:]
-    assert _in_turn(vendor) == third and not any("failed" in one for one in said["tables"].values())
-    assert _in_turn(tonight(_all_rows(), f"{LAST} 22:15:00")[2]) == ORDER                    # everything is held: the order as ever
+def test_what_the_evening_does_not_hold_yet_is_asked_first(tonight, name, sign, second):
+    """A question without an answer, of a whole table, of one session or of the days ahead; the next reading begins with its table."""
+    said, vendor = tonight(_all_rows(), f"{LAST} 22:00:00", instead=_at(name, sign=sign))[1:]
+    assert said["tables"][name]["failed"] and _in_turn(vendor) == ORDER[:ORDER.index(name) + 1]
+    said, vendor = tonight(_all_rows(), f"{LAST} 22:05:00")[1:]
+    assert _in_turn(vendor) == second and not any("failed" in one for one in said["tables"].values())
+    assert _in_turn(tonight(_all_rows(), f"{LAST} 22:10:00")[2]) == ORDER                    # everything is held: the order as ever
+
+
+@pytest.mark.parametrize("name", ORDER)
+def test_a_table_that_fails_in_two_readings_no_longer_holds_up_the_others(tonight, name):
+    before, after = ORDER[:ORDER.index(name)], ORDER[ORDER.index(name) + 1:]
+    for at, turn in (("22:00:00", [*before, name]), ("22:31:00", [name]), ("23:02:00", [*after, *before, name]), ("23:33:00", [*after, name])):
+        said, vendor = tonight(_all_rows(), f"{LAST} {at}", instead=_at(name))[1:]
+        assert _in_turn(vendor) == turn, at
+    assert {one: said["tables"][one]["settled"] for one in ORDER} == {one: one != name for one in ORDER}
+    assert _in_turn(tonight(_all_rows(), "2024-10-12 00:04:00")[2]) == [name] and tonight(_all_rows(), "2024-10-12 00:35:00")[0] == 0
+
+
+def test_a_table_that_failed_twice_and_is_answered_is_an_ordinary_one_again(tonight):
+    for at, silent, turn in (("22:00:00", True, ORDER[:2]), ("22:01:00", True, ["unusual"]), ("22:02:00", False, [*ORDER[2:], *ORDER[:2]]),
+                             ("22:03:00", False, ORDER), ("22:04:00", True, ORDER[:2]), ("22:05:00", False, ORDER)):
+        assert _in_turn(tonight(_all_rows(), f"{LAST} {at}", instead=_at("unusual") if silent else lambda question: None)[2]) == turn, at
+
+
+def test_margin_asks_first_for_what_was_not_read_tonight_and_before_the_rest_for_the_session_that_counts(tonight):
+    day, rows = "2024-10-18", _all_rows("2024-10-18")
+    rows["margin"] = [row for d in range(9, 18) if d not in (12, 13) for row in _evening_rows("margin", f"2024-10-{d:02d}", MANY)]
+    for at, sign, turn in (("22:00:00", "2024-10-11", [17, 9, 10, 11]), ("22:01:00", "nothing", [11, 14, 15, 16, 17, 9, 10]), ("22:02:00", "nothing", [17, 9, 10, 11, 14, 15, 16])):
+        vendor = tonight(rows, f"{day} {at}", day, words=("--table", "margin"), instead=_at("margin", sign=sign))[2]
+        assert list(dict.fromkeys(int(one["filter"][-4:-2]) for one in vendor.asked)) == turn
 
 
 def test_the_reason_of_a_table_that_was_not_read_says_why(script, tonight):
