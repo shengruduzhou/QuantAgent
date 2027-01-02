@@ -1126,9 +1126,9 @@ def test_the_first_evening_of_all_asks_since_the_newest_that_is_stored(tonight):
 
 
 def test_the_first_evening_hands_on_what_is_stored_of_the_last_five_sessions(script, tonight, tmp_path):
-    """Nothing of it has been in the files of an evening yet; the sixth session back measures the fifth."""
+    """Nothing of it has been in the files of an evening yet. The fifth has got one row more since: the sixth session back measures it."""
     for n in (1, 3, 4, 5, 6):
-        script.store(script.answer_path(tmp_path / "raw", "margin", (_before(LAST, n),) * 2), _evening_rows("margin", _before(LAST, n), MANY), "margin")
+        script.store(script.answer_path(tmp_path / "raw", "margin", (_before(LAST, n),) * 2), _evening_rows("margin", _before(LAST, n), MANY[1:] if n == 5 else MANY), "margin")
     _, _, vendor = tonight(_all_rows(), f"{LAST} 22:00:00")
     days = [_before(LAST, n) for n in (5, 4, 3, 2, 1)]
     assert _asked(vendor, "margin") == [f"(DATE='{d}')" for d in days]
