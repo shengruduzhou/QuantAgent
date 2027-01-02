@@ -155,7 +155,9 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
 
 
 def about_the_evening(known: Fields, store: Store, wanted: Wanted, device: str) -> dict[str, np.ndarray]:
-    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars."""
+    """What rule 3 asks beside the inputs themselves: which formulas have a value, who is a margin stock, which of the last sessions have minute bars.
+    ``margin_list``, the last list of the sessions before, is the denominator of the coverage in ``seen`` and is read nowhere else: the columns and flags of the model come from ``known``, where an exchange
+    without a list has no value (fourth supplement, point (5))."""
     at, back = len(known.sessions) - 1, rules.LIST_BACK + 1
     return {"formula_values": formula_values(store.engine(at, at, 1, device, leaves(wanted.texts)), wanted.texts)[:, :, 0], "margin_list": rules.last_list(known.values["on_margin_list"][:, -back:])[:, -1],
             "minutes": minutes_there(known)}
@@ -221,6 +223,8 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
     scored = set(day["symbols"][universe])
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
+    about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]
     return rules.Seen(when, int(universe.sum()), coverage, day["minutes"].tolist(), {c["name"]: day["symbols"][who].tolist() for c, who in zip(wanted.columns, day["torn"], strict=True) if who.any()}, **about_the_sources)
 
 

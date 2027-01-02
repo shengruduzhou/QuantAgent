@@ -16,7 +16,7 @@ import pandas as pd
 COVERED = 0.60                                   # a column below both this coverage and the lowest of its own on the study's days
 FEW, MANY = 0.01, 0.10                           # shares of the universe: up to the first as usual; up to the second with a mark; beyond it no score
 MINUTE_SESSIONS, MINUTES_MAY_LACK, MINUTES_OF = 5, 1, 0.98               # a session counts only with minute bars of so many of the stocks that traded, in Shanghai and in Shenzhen
-LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there
+LIST_BACK = 5                                    # sessions back to which the last published list of margin stocks is looked up when that of the day is not there, for the share of them that is covered and for nothing else
 WHOLE_MARK, WHOLE_STOP = pd.Timedelta(days=35), pd.Timedelta(days=70)          # since the last whole reading of share capital and industries: older than the first with a mark, older than the second no score
 EVENT_DAYS, MORNING = 1, pd.Timedelta(days=1, hours=7, minutes=30)                 # table-days that the event tables may lack among them; and if it is the evening's own, only when a reading from the next morning on still lacked it
 REPORTS, COUNTS = "reports", "holder_counts"
@@ -57,6 +57,7 @@ class Seen:
     still_different: Sequence[Mapping] = ()      # stocks of which a number of shares in the monthly table is not that of the closing list: symbol, total and listed, each the table's and the list's, and whether it is scored
     size_disputed: Sequence[Sequence] = ()       # stock, ex-day, the vendor's size of the step, the exchange's
     last_read: Mapping[str, pd.Timestamp] = field(default_factory=dict)
+    no_margin_list: Sequence[str] = ()           # the exchanges of whose list of margin stocks the evening has nothing: that of the session before, which is the newest one that is out
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,9 @@ def may_be_scored(seen: Seen, lowest: Mapping[str, float]) -> Answer:
             if seen.day - last > limit:
                 where.append(Reason(f"{zh}上次整张重读是 {last.date()}，已超过 {limit.days} 天。", f"The {en}: last read whole on {last.date()}, more than {limit.days} days ago."))
                 break
+    if "margin" in seen.behind or seen.no_margin_list:                          # fourth supplement, (5): one exchange is enough
+        zh, en = PLACES[seen.no_margin_list[0]] if len(seen.no_margin_list) == 1 else ("沪深两市", "Shanghai and Shenzhen")
+        against.append(Reason(f"{zh}前一个交易日的两融名单不在或没有公布，两融算作没有取到。", f"The margin list of {en} for the session before is not there or was not published: margin trading counts as not fetched."))
     for name, last in seen.behind.items():
         if name not in (REPORTS, COUNTS):
             zh, en = NAMED[name]

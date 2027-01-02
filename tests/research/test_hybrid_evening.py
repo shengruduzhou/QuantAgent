@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -172,6 +173,28 @@ def test_a_stock_that_lacks_some_columns_of_a_flag_lacks_them_all(made, day):
     assert (torn["places"][[names.index(name) for name in flag["of"]]][:, there] == inputs.MISSING).all() and (torn["values"][names.index(flag["name"]), there] == 1).all()
     seen = evening.seen(torn, store.sessions[at], wanted)
     assert seen.torn == {flag["name"]: torn["symbols"][torn["torn"].any(0)].tolist()} and len(seen.torn[flag["name"]]) == 3 and seen.coverage["bp"] == seen.coverage["ep_ttm"] < evening.seen(given, store.sessions[at], wanted).coverage["bp"]
+
+
+@pytest.mark.parametrize("exchange", ["SH", "SZ"])
+def test_the_last_list_of_margin_stocks_fills_nothing(made, day, exchange):
+    """Point (5) of the fourth supplement: where an exchange has no list of the day, the list of a session before says how many could have a value. Whether a stock is a margin stock and every other column stay missing for it, and the flags say so."""
+    store, columns, sources, folder, *_ = made
+    at, given, path = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    mine, listed = known.symbols.str.endswith(exchange), [*evening.fields.ON_LIST, "on_margin_list"]
+    values = {name: x.copy() if name in listed else x for name, x in known.values.items()}
+    for name in listed:
+        values[name][mine, -1] = np.nan
+    found = evening.day_of(replace(known, values=values), path, world.tables(store, at), world.known(sources, store.sessions[at]), world.ON, wanted)
+    there = mine & found["universe"]
+    assert (found["margin_list"] & there).sum() == (given["margin_list"] & there).sum() > 0                          # the last list still names them
+    names = [c["name"] for c in wanted.columns]
+    of_the_list = [n for n, c in enumerate(wanted.columns) if c["name"] == "on_margin_list" or c["name"] in ("loans", "shorts")]
+    flags = [n for n, c in enumerate(wanted.columns) if c["group"] == inputs.FLAGS and {names[m] for m in of_the_list} & set(c["of"])]
+    assert of_the_list and flags and (found["places"][of_the_list][:, there] == inputs.MISSING).all() and np.isnan(found["values"][of_the_list][:, there]).all() and (found["values"][flags][:, there] == 1).all()
+    assert np.isnan(found["fields"][list(evening.UNITS).index("on_margin_list"), mine]).all() and "margin_list" not in names
+    np.testing.assert_array_equal(evening.features_of(found), evening.features_of(found | {"margin_list": ~found["margin_list"]}))
+    assert evening.seen(found, store.sessions[at], wanted).no_margin_list == [exchange] and evening.seen(given, store.sessions[at], wanted).no_margin_list == []
 
 
 def test_what_rule_3_looks_at_is_in_the_inputs_of_the_evening(made, day):

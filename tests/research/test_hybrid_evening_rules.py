@@ -188,6 +188,14 @@ def test_an_event_table_that_was_not_fetched_is_told_and_its_columns_decide():
     assert not _say(behind={"margin": DAY - pd.Timedelta(days=2)}, coverage={**GOOD.coverage, "loans": 0.0}).score
 
 
+@pytest.mark.parametrize(("lacking", "zh", "en"), [(["SH"], "沪市前", "of Shanghai for"), (["SZ"], "深市前", "of Shenzhen for"), (["SH", "SZ"], "沪深两市前", "of Shanghai and Shenzhen for"), ([], None, None)])
+def test_without_the_margin_list_of_one_exchange_there_is_no_score(lacking, zh, en):
+    """Point (5) of the fourth supplement, whatever the coverage."""
+    found = _say(no_margin_list=lacking)
+    assert found.score == (not lacking) and (found.score or zh in found.against[0].zh and en in found.against[0].en)
+    assert not _say(behind={"margin": DAY - pd.Timedelta(days=2)}).score
+
+
 def test_every_reason_is_told_at_once_and_in_both_languages():
     found = _say(states={"of the day": {"bar": ["s"] * 100}}, minutes=[False] * 5, coverage={**GOOD.coverage, "bp": 0.1}, torn={"missing_bp": ["s"] * 70}, unread={"reports": 600, "holder_counts": 90})
     assert len(found.against) == 5 and len(found.marks) == 1 and not found.score
