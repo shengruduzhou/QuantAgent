@@ -129,6 +129,13 @@ def test_a_stock_without_a_listing_day_in_either_file_is_named():
     assert not len(rows) and unsure["listed on the day of their first bar"] == [] and unsure["bars without a stock"] == ["600001.SH"]                         # the third was traded before the market opened officially, and has left
 
 
+@pytest.mark.parametrize("end, named", [(TO, []), (TO - pd.Timedelta(days=1), ["600001"]), (pd.NaT, [])])
+def test_an_industry_holds_on_its_last_day(end, named):
+    history = pd.DataFrame({"code": ["600001"], "inclusion": D("2020-01-01"), "industry_code": "110000", "updated": D("2020-01-01")})
+    table = pd.DataFrame({"symbol": ["600001.SH"], "start_date": D("2020-01-01"), "end_date": [end]}).astype({"end_date": "datetime64[ns]"})
+    assert sum(later.not_taken(history, table, {"600001"}, r"60\d{4}", TO).values(), []) == named
+
+
 def test_the_market_opens_on_one_day():
     from quantagent.research import hybrid_evening_tables
     assert later.MARKET_OPENS == hybrid_evening_tables.MARKET_OPENS
