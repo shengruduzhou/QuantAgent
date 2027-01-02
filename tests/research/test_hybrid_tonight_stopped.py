@@ -49,6 +49,14 @@ def test_started_again_after_every_single_step(world):
     assert world.run() == 0 and world.steps == QUIET and starts == len(QUIET) and world.status["state"] == "listed"
 
 
+def test_the_folder_of_a_day_is_made_so_often_on_an_evening_and_not_in_a_start(world):
+    """Nine starts, each of which finds no folder: six runs, and the vendors are left alone."""
+    world.plan(day=[{"code": 1, "words": "KeyError"}])
+    for n in range(1, 10):
+        assert world.run() == 4 and world.steps.count("day") == min(n, tonight.DAY_RUNS)
+        assert ("This has been done 6 times tonight and is not tried again." in english(world.status)) is (n > 6)
+
+
 def test_started_again_while_it_waits_for_another_try(world):
     world.plan(no_rows_until="2027-01-08T07:30:00+08:00")
     wait = tonight.Evening.wait
