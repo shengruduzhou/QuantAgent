@@ -151,6 +151,7 @@ def day_of(known: Fields, library: Path, tables: inputs.Tables, sources: inputs.
     return {"symbols": known.symbols.to_numpy(dtype=str), "names": np.array(wanted.names, dtype=str), "universe": universe[:, 0], "industry": known.industry[:, -1], "own": own,
             "library_values": files.grid_on(names, known.symbols, known.sessions[-1]), "places": places, "values": values, "states": states,
             "bars": np.stack([bars[name] for name in nets.BARS]).astype(np.float32), "fields": np.stack([np.broadcast_to(store[name][:, -1], len(universe)) for name in UNITS]).astype(np.float32),
+            "universe_before": known.universe[:, -1 - rules.EARLIER] if known.universe.shape[1] > rules.EARLIER else np.zeros(len(universe), dtype=bool),
             **about_the_evening(known, store, wanted, device), **for_the_list(store, device), "torn": torn}
 
 
@@ -223,6 +224,8 @@ def seen(day: Mapping[str, np.ndarray], when: pd.Timestamp, wanted: Wanted, stil
     coverage = {name: float(rules.coverage(x[:, None], (universe & day["margin_list"] if name in only else universe)[:, None])[0]) for name, x in zip(names, there, strict=True)}
     scored = set(day["symbols"][universe])
     about_the_sources["still_different"] = [{**one, "scored": one["symbol"] in scored} for one in still_different]
+    was = day["universe_before"]
+    about_the_sources |= {"earlier": int(was.sum()), "left": day["symbols"][was & ~universe].tolist(), "new": day["symbols"][universe & ~was].tolist()}
     about_the_sources |= {name: day["symbols"][universe & gone].tolist() for name, gone in (("no_industry", day["industry"] < 0), ("no_market_value", ~np.isfinite(day["market_cap"])))}
     told, exchange = np.isfinite(day["fields"][list(UNITS).index("on_margin_list")]), pd.Index(day["symbols"]).str[-2:]
     about_the_sources["no_margin_list"] = [name for name in rules.PLACES if (of := np.asarray(exchange == name) & universe).any() and not told[of].any()]

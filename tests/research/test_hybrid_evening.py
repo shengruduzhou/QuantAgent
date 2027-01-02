@@ -183,6 +183,18 @@ def test_scored_stocks_without_an_industry_or_a_market_value_are_named(made, day
     assert found.no_industry == [given["symbols"][a]] and found.no_market_value == [given["symbols"][b]]
 
 
+def test_the_universe_before_is_that_of_the_fifth_session_back(made, day):
+    store, _, _, folder, *_ = made
+    at, given, _ = day
+    wanted, known = evening.Kept.load(folder / "kept", "cpu").wanted, world.fields(store, at)
+    np.testing.assert_array_equal(given["universe_before"], known.universe[:, -6])
+    (a, b), c = np.flatnonzero(given["universe"])[:2], np.flatnonzero(~given["universe"])[0]
+    was = given["universe"].copy()
+    was[[a, b]], was[c] = False, True
+    found = evening.seen({**given, "universe_before": was}, store.sessions[at], wanted)
+    assert found.earlier == given["universe"].sum() - 1 and found.left == [given["symbols"][c]] and found.new == given["symbols"][[a, b]].tolist()
+
+
 @pytest.mark.parametrize("exchange", ["SH", "SZ"])
 def test_the_last_list_of_margin_stocks_fills_nothing(made, day, exchange):
     """Point (5) of the fourth supplement: where an exchange has no list of the day, the list of a session before says how many could have a value. Whether a stock is a margin stock and every other column stay missing for it, and the flags say so."""

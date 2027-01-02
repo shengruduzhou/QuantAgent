@@ -214,6 +214,7 @@ def evening_of(study, monkeypatch):
                                 (program.runner, "sources", lambda: whole), (program.evening, "sources_on", lambda raw, of, d: world.known(of, d)),
                                 (program.tables.Raw, "states", lambda raw, d: NOBODY_LACKS), (program.runner, "named", lambda: {"published items": (stored / "manifest.json", "")}), (program.pi, "ITEMS", dict.fromkeys(table.values[program.inputs.PUBLISHED]))):
         monkeypatch.setattr(module, name, value)
+    monkeypatch.setattr(program.rules, "CHANGED", 0.10)                       # in five sessions 3 of these 87 stocks come and 3 go
     s.reference = s.tmp / "reference.json"
     some = [*program.library_names(), *program.read_json(s.study / "sealed/found/2019.json")["accepted by the first round"], *(c["name"] for c in program.read_json(s.study / "inputs/columns.json")["columns"])]
     keep_json(s.reference, {"lowest coverage": dict.fromkeys(some, 0.0)})
@@ -248,7 +249,7 @@ def test_from_the_study_to_the_scores_of_a_day(evening_of, capsys):
     program.main(["score", "--model", str(kept), "--inputs", str(out), "--out", str(scored), "--study", str(s.study), "--first", str(s.first), "--device", "cpu"])
     told = read(scored / "score.json")
     assert set(told["against the study"]) == {"score", *(f"rank_{x}" for x in model.LEARNERS)} and all(one["largest"] < 1e-6 for one in told["against the study"].values())
-    assert told["rule 3"] == {"score": True, "against": [], "marks": [], "told": []} and told["reference figures"] == hash_file(s.reference)
+    assert {k: v for k, v in told["rule 3"].items() if k != "told"} == {"score": True, "against": [], "marks": []} and len(told["rule 3"]["told"]) == 1 and "5 个交易日以前的打分宇宙" in told["rule 3"]["told"][0]["zh"] and told["reference figures"] == hash_file(s.reference)
     assert told["what the numbers are"] == evening.MEANING and told["stocks"] == len(pd.read_parquet(scored / "scores.parquet")) and told["model of the test year"] == 2019
     assert list(pd.read_parquet(scored / "contributions.parquet")) == ["symbol", "learner", "group", "contribution"]
 

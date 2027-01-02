@@ -272,3 +272,23 @@ def test_who_has_no_listing_day_no_industry_or_no_market_value_is_named():
     found = _say(states={"without a listing day": ["001232.SZ"]}, no_industry=["a", "b"], no_market_value=["c"])
     assert found.score and [("没有上市日期的股票 1 只" in one.zh, "没有行业的股票 2 只" in one.zh, "没有市值的股票 1 只" in one.zh) for one in found.told] == [(True, False, False), (False, True, False), (False, False, True)]
     assert found.told[0].en.endswith("not scored: 001232.SZ.") and found.told[1].en.endswith(": a, b.") and found.told[2].en.endswith(": c.")
+
+
+@pytest.mark.parametrize(("x", "what"), [(0.97, None), (0.98, None), (0.82, "marks"), (0.60, "marks"), (0.5999, "against")])
+def test_a_column_below_the_lowest_day_of_the_study_is_named_with_both_figures(x, what):
+    """Point (7) of the fourth supplement: at least 60% is scored as usual, and the list says which columns these are. ``bp`` has 97% on the lowest day."""
+    found = _say(coverage={**GOOD.coverage, "bp": x})
+    assert LOWEST["bp"] == 0.97 and [name for name in ("against", "marks") if getattr(found, name)] == ([what] if what else [])
+    if what:
+        (one,) = getattr(found, what)
+        assert all(f"bp {100 * x:.2f}% / 97.00%" in text for text in (one.zh, one.en)) and ("照常打分" in one.zh) == (what == "marks")
+    assert not _say(coverage={**GOOD.coverage, "sue": LOWEST["sue"]}).marks                                     # below 60%, as on a day of the study
+
+
+@pytest.mark.parametrize(("left", "new", "score"), [(0, 0, True), (150, 150, True), (151, 0, False), (0, 151, False)])
+def test_the_universe_is_held_against_that_of_five_sessions_before(left, new, score):
+    """3% of the 5,000 stocks of then are 150; either way, and not both together."""
+    found = _say(earlier=5000, left=[f"a{n}" for n in range(left)], new=[f"b{n}" for n in range(new)])
+    (one,) = found.told if score else found.against
+    assert found.score is score and f"离开 {left} 只" in one.zh and f"新进 {new} 只" in one.zh and f"{left} have left" in one.en and f"{new} are new" in one.en and ("a0" in one.en) == (left > 150) and not (found.told and found.against)
+    assert not _say(earlier=0, new=["a"]).score
