@@ -946,6 +946,17 @@ def test_the_first_evening_of_all_is_held_against_what_was_collected_before(scri
     assert tables["unusual"]["settled"] and tables["unusual"]["gone"] == []             # of the evening's own day nothing counts yet
 
 
+def test_two_collected_answers_of_the_same_days_count_a_row_once(script, tonight, tmp_path):
+    """December to the 30th, and later to the 31st: what both have is one row, and what either has was stored."""
+    for end, codes, at in (("2024-09-29", [*TWENTY, "600900"], "2024-10-01"), ("2024-09-30", TWENTY, "2024-10-02")):
+        path = script.answer_path(tmp_path / "raw", "unusual", ("2024-09-01", end))
+        script.store(path, _evening_rows("unusual", "2024-09-02", codes), "unusual")
+        path.write_bytes(gzip.compress(json.dumps({**json.loads(gzip.decompress(path.read_bytes())), "retrieved_at": f"{at}T10:00:00+08:00"}).encode()))
+    tonight(_all_rows(), f"{LAST} 22:00:00")
+    one = tonight(_all_rows(), f"{LAST} 22:31:00")[1]["tables"]["unusual"]
+    assert one["settled"] and [x[:20] for x in one["gone"]] == ["600900.SH 2024-09-02"]
+
+
 def test_a_reading_of_which_no_status_was_written_is_not_forgotten(second, tmp_path):
     """The machine stopped between the answers and the status file: what was stored was stored."""
     second(lambda rows: rows["unusual"].extend(_evening_rows("unusual", "2024-09-02", ["600900"])))

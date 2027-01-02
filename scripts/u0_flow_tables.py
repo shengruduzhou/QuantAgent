@@ -370,12 +370,16 @@ class Gone:
         return str(gone["content"][self.table.date])[:10]
 
     def _before(self, part: str) -> list[dict]:
+        """The answer before. Of ``raw`` every row that an answer there has: two may cover the same days, and then a row is one row."""
         if part in self.last:
             return stored(self.out / self.last[part], self.name)["rows"]
         since = f"{(pd.Timestamp(self.until) - LOOK_BACK).date()}"
         paths = [answer_path(self.raw, self.name, (part, part))] if part else [
             path for path in sorted((self.raw / self.name).glob("*.json.gz")) if path.name.removesuffix(".json.gz")[-10:] >= since and path.name[:10] <= self.until]
-        return [row for path in paths if path.exists() for row in stored(path, self.name)["rows"]]
+        rows = []
+        for answer in sorted((stored(path, self.name) for path in paths if path.exists()), key=lambda answer: pd.Timestamp(answer["retrieved_at"])):
+            rows = answer["rows"] + matched(self.table, rows, answer["rows"])[0]
+        return rows
 
     def read(self, path: str, rows: list[dict], began: pd.Timestamp) -> None:
         """Goes on with the next answer, which lies at ``path`` under ``out``."""
