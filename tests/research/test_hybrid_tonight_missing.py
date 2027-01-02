@@ -7,7 +7,9 @@ import os
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import BEFORE, ended, english, LIST_DAY, QUIET, SECRET, tonight, World, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import BEFORE, ended, english, LIST_DAY, QUIET, SECRET, tonight, World, world  # noqa: E402, F401
 
 # -- what is read whole once a month -----------------------------------------------------------------------------------
 

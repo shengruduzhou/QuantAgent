@@ -7,7 +7,9 @@ import os
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import english, LIST_DAY, QUIET, tonight, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import english, LIST_DAY, QUIET, tonight, world  # noqa: E402, F401
 
 COUNTS, REFUSED, TIMES, RUNNING, STEP = f"counts/{LIST_DAY}.json", "refused.json", "times.json", "running/day_1.json", f"{LIST_DAY}/steps/ask_1.json"
 

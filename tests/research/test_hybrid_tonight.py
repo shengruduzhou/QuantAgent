@@ -10,9 +10,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, OF_THE_TRIAL, PLAIN, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: F401
+pytest.importorskip("torch")
 
-from quantagent.research import hybrid_evening_list as lists
+from hybrid_tonight_world import BEFORE, ended, english, gone, HEARTBEAT, LIST_DAY, NOTHING_AGAINST, OF_THE_TRIAL, PLAIN, QUIET, sessions_with, tonight, with_a_list, World, world  # noqa: E402, F401
+
+from quantagent.research import hybrid_evening_list as lists  # noqa: E402
 
 # -- whole evenings ------------------------------------------------------------------------------------------------
 

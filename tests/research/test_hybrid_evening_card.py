@@ -6,8 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from quantagent.research import hybrid_evening_card as cards
-from quantagent.research.hybrid_evening_tables import Incomplete
+pytest.importorskip("torch")
+
+from quantagent.research import hybrid_evening_card as cards  # noqa: E402
+from quantagent.research.hybrid_evening_tables import Incomplete  # noqa: E402
 
 GB, V = 10**9, {"versions": {"torch": "2"}}
 

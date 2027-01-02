@@ -8,7 +8,9 @@ import time
 
 import pytest
 
-from hybrid_tonight_world import ended, english, FAST, HEARTBEAT, LIST_DAY, QUIET, tonight, world  # noqa: F401
+pytest.importorskip("torch")
+
+from hybrid_tonight_world import ended, english, FAST, HEARTBEAT, LIST_DAY, QUIET, tonight, world  # noqa: E402, F401
 
 # -- void, and computed twice ----------------------------------------------------------------------------------------
 

@@ -6,15 +6,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
-from quantagent.factors.formula import parse
-from quantagent.factors.formula_engine import Engine
-from quantagent.factors.judge import centred_ranks
-from quantagent.research import hybrid_evening_formulas as formulas
-from quantagent.research import hybrid_evening_rules as rules
-from quantagent.research import hybrid_model as model
-from quantagent.research.hybrid_evening_tables import Refused
+torch = pytest.importorskip("torch")
+
+from quantagent.factors.formula import parse  # noqa: E402
+from quantagent.factors.formula_engine import Engine  # noqa: E402
+from quantagent.factors.judge import centred_ranks  # noqa: E402
+from quantagent.research import hybrid_evening_formulas as formulas  # noqa: E402
+from quantagent.research import hybrid_evening_rules as rules  # noqa: E402
+from quantagent.research import hybrid_model as model  # noqa: E402
+from quantagent.research.hybrid_evening_tables import Refused  # noqa: E402
 
 STOCKS, SESSIONS, DAYS = 220, 300, 20
 OTHER = "sign(sub(add(abs(zscore(turnover)), unusual_day), since(since(largest_fall, 10), 5)))"
