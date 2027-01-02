@@ -1239,12 +1239,18 @@ def test_without_the_registration_of_the_lists_there_are_inputs_and_no_score(aft
     assert asked == [(program.DECISION, program.MODEL, program.REFERENCE, program.DOC)]
 
 
-def test_inputs_of_another_version_of_the_program_are_refused_by_name(list_of):
+@pytest.mark.parametrize("what", ["states that are not known", "universe_before", "may_stay"])
+def test_inputs_of_another_version_of_the_program_are_refused_by_name(list_of, what):
     s = list_of
     said = program.read_json(s.out / "manifest.json")
-    del said["states that are not known"]
-    keep_json(s.out / "manifest.json", said)
-    with pytest.raises(SystemExit, match="made by another version of this program, their manifest lacks states that are not known") as ended:
+    if what in said:
+        del said[what]
+        keep_json(s.out / "manifest.json", said)
+    else:
+        with np.load(s.out / "inputs.npz") as stored:
+            np.savez(s.out / "inputs.npz", **{name: x for name, x in dict(stored).items() if name != what})
+        _say(s, files={**said["files"], "inputs.npz": hash_file(s.out / "inputs.npz")})
+    with pytest.raises(SystemExit, match=f"made by another version of this program, they lack {what}: make them again") as ended:
         s.list()
     assert ended.value.code == 8 and _tries(s) == [("list", "REFUSED")]
 

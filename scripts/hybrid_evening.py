@@ -512,12 +512,13 @@ def wanted_in(said: Mapping) -> evening.Wanted:
 
 #: what rule 3 asks of the manifest of an evening
 ASKED = ("sources that were behind", "tables last read whole", "states that are not known", "ex-days", "share numbers that still differ", "sizes of ex-days that are disputed", "missing sessions", "read completely up to, China time")
+OF_THE_DAY = ("universe_before", "may_stay")     # and of its arrays, those that not every version has written
 
 
 def answer(args: argparse.Namespace, said: Mapping, day: Mapping[str, np.ndarray]) -> rules.Answer:
     """Rule 3 for these inputs. What is read is the day's file, what its manifest says of the sources, and the figures of the study's own days."""
-    if absent := [name for name in ASKED if name not in said]:
-        raise evening.Refused(f"these inputs were made by another version of this program, their manifest lacks {', '.join(absent)}: make them again")
+    if absent := [name for name in ASKED if name not in said] + [name for name in OF_THE_DAY if name not in day]:
+        raise evening.Refused(f"these inputs were made by another version of this program, they lack {', '.join(absent)}: make them again")
     wanted, when, figures = wanted_in(said), pd.Timestamp(said["day"]), read_json(args.reference)
     if list(day["names"]) != wanted.names:
         raise evening.Refused("the inputs do not hold the columns that their manifest names")
