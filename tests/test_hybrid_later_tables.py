@@ -1477,6 +1477,17 @@ def test_margin_sessions_between_a_base_and_the_first_evening_come_from_the_stor
     assert said["tables"]["margin"].get("from the stored answers") == (["2025-06-05"] if whole else None)
 
 
+def test_a_stored_answer_does_not_speak_against_the_status_of_the_evening(world, answers):
+    """The status is the newer word on a session: what it calls unpublished is not taken from elsewhere."""
+    _, first, _ = evening(world, FIRST, start(world), **answers.how | {"without": ["intraday", *program.FLOWS]})
+    last = pd.read_parquet(world.data / "u0/flows/v1/margin.parquet").query("trade_date == @END")
+    put(world.data / "u0/flows/v1/margin.parquet", pd.concat([last, last.assign(symbol=QUIET)], ignore_index=True))
+    stored_answer(world, answers, FIRST, [(OPEN, FIRST, 1), (QUIET, FIRST, 1)], "2025-06-06T09:30:00+08:00")
+    answers.put(SECOND, {"margin": [(OPEN, END, 1)]}, margin={"sessions": {"2025-06-04": {"published": True}, "2025-06-05": {"published": False, "why": "SZ has no row"}}})
+    _, second, said = evening(world, SECOND, first, name="second", **answers.how)
+    assert "margin" in said["behind"] and "from the stored answers" not in said["tables"]["margin"] and "2025-06-05" not in {r[1] for r in handed_on(second, "margin", "loan_balance")}
+
+
 def test_a_margin_row_of_the_morning_after_waits_for_its_evening(world, answers):
     """The numbers of a session come on the next morning: an evening does not hand on those of its own day, also when an answer already has them."""
     answers.put(FIRST, {"margin": [(OPEN, END, 1), (OPEN, FIRST, 2)]}, margin={"sessions": {str(d.date()): {"published": True} for d in (END, FIRST)}})
