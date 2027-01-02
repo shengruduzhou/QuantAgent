@@ -657,6 +657,7 @@ def test_whoever_meets_an_open_evening_ends_it(list_of, monkeypatch, what):
     pd.DataFrame({"symbol": ["a", "b"]}).to_parquet(book.new(pd.Timestamp(s.before[1])) / "list.parquet")
     book.add(pd.Timestamp(s.before[1]), "LIST", "test", "git", "config", s.first_evening())
     monkeypatch.setattr(program.rules, "may_be_scored", lambda *a: program.rules.Answer((program.rules.Reason("缺", "missing"),), (), ()))
+    monkeypatch.setattr(program, "raw_tables", lambda *a: (_ for _ in ()).throw(program.evening.Refused("the tables cannot be used")))
     keep_json(s.tmp / "more.json", {"margin": {"files": [{"path": "x", "sha256": "0"}]}})
     command = ["ask", "--inputs", str(s.out)] if what == "ask" else ["inputs", "--day", s.day, "--model", str(s.tmp / "kept"), "--more", str(s.tmp / "more.json"), "--out", str(s.tmp / "other")]
     with program.alone(s.book / "book") if what.endswith("command") else nullcontext():
@@ -812,6 +813,7 @@ def test_the_registration_holds_the_rules_that_the_program_names():
     text = program.rules_text()
     assert [text.count(title) for title in program.RULES] == [1] * 7 and text.count("\n- ") == 6 and program.tables.DIVIDENDS in text
     assert "更正上一条" not in text and "## " not in text
+    assert program.hashlib.sha256(program.rules_by_title()["**四条规则的补充（五）**"].encode()).hexdigest() == "994cc7589721f1a67b31ce88ad38bffd9c11ad64637f1d2e1de53fbb019b38e8"
 
 
 def test_tables_that_do_not_reach_the_evening_are_a_try_too(list_of, monkeypatch):
@@ -1516,12 +1518,12 @@ def test_a_builder_that_refuses_gives_its_code_on(after, monkeypatch, code, ends
     assert ended.value.code == ends and _tries(s) == [("inputs", "REFUSED")]
 
 
-@pytest.mark.parametrize("what", ["nobody has named it", "another one", "none at all", "another year"])
+@pytest.mark.parametrize("what", ["nobody has named it", "another one", "none at all", "another year", "its year is not stored"])
 def test_an_evening_after_the_study_takes_only_the_model_that_is_named(after, what):
     s, said = after, program.read_json(program.MODEL)
     s.prepare(s.day, s.more)
-    keep_json(program.MODEL, {**said, **{"nobody has named it": {"sha256 of its manifest.json": None}, "another one": {"sha256 of its manifest.json": "0" * 64}, "none at all": {}, "another year": {"test year": 2020}}[what]})
-    with pytest.raises(SystemExit, match={"nobody has named it": "nobody has named the model", "another year": "the test year 2019, not of 2020"}.get(what, "must be the kept model whose manifest")) as ended:
+    keep_json(program.MODEL, {**said, **{"nobody has named it": {"sha256 of its manifest.json": None}, "another one": {"sha256 of its manifest.json": "0" * 64}, "none at all": {}, "its year is not stored": {program.BY_RULE: None}, "another year": {"test year": 2020}}[what]})
+    with pytest.raises(SystemExit, match={"nobody has named it": "nobody has named the model", "another year": "the test year 2019, not of 2020", "its year is not stored": "before the first evening the scores of 2019 by the rule are stored"}.get(what, "must be the kept model whose manifest")) as ended:
         program.main(["inputs", "--day", s.day, "--study", str(s.study), "--first", str(s.first), "--year", "2019", "--more", str(s.tmp / "more.json"), "--book", str(s.book), "--out", str(s.evening)]) if what == "none at all" else s.inputs()
     assert ended.value.code == 8 and _tries(s) == [("inputs", "REFUSED")]
     if what != "none at all":
@@ -1534,9 +1536,9 @@ def test_an_evening_after_the_study_takes_only_the_model_that_is_named(after, wh
 
 def test_the_file_of_the_model_has_its_form():
     said = json.loads((program.REPO / "configs/hybrid_evening_model.json").read_text(encoding="utf-8"))
-    assert list(said) == ["what", "used for", "test year", "sha256 of its manifest.json"] and said["test year"] == 2025 and said["used for"] == "lists shown before ALPHA_F37 is registered"
-    digest = said["sha256 of its manifest.json"]
-    assert digest is None or len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+    assert list(said) == ["what", "used for", "test year", "sha256 of its manifest.json", program.BY_RULE] and said["test year"] == 2025 and said["used for"] == "lists shown before ALPHA_F37 is registered"
+    for digest in (said["sha256 of its manifest.json"], said[program.BY_RULE]):
+        assert digest is None or len(digest) == 64 and set(digest) <= set("0123456789abcdef")
 
 
 def _a_card(patch, name, opened=lambda: None):
