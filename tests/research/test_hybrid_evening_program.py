@@ -231,6 +231,12 @@ def evening_of(study, monkeypatch):
     monkeypatch.setattr(program, "PARTS", {name: (None, lambda raw, name=name: {"raw": name}, ()) for name in program.PARTS})
     raw, stored = s.tmp / "a raw file", s.tmp / "stored 乙"
     raw.write_text("x")
+    monkeypatch.setattr(program.first, "DATA", s.tmp / "data")               # nothing of this computer's own tables is read: the names of the industries and the sessions come from here
+    table_of = program.evening.Raw(program.first.DATA, None, None, NOBODY).path("industry")
+    table_of.parent.mkdir(parents=True)
+    pd.DataFrame({"symbol": store.symbols[:5], "industry": [f"SW2021:{code}" for code in range(5)], "start_date": store.sessions[0], "end_date": pd.NaT, "available_at": store.sessions[0]}).to_parquet(table_of, index=False)
+    monkeypatch.setattr(program.first, "CALENDAR", s.tmp / "calendar.parquet")
+    pd.DataFrame({"trade_date": store.sessions, "is_open": True}).to_parquet(program.first.CALENDAR, index=False)
     stored.mkdir()
     for name, x in table.values[program.inputs.PUBLISHED].items():             # the table of 乙 as its builder stores it: every session of the study
         np.save(stored / f"{name}.npy", x)
@@ -404,7 +410,11 @@ def test_a_later_day_is_refused_by_every_way_in(study, capsys):
     assert not (study.tmp / "day").exists() and not list(study.tmp.glob(".*")) and not list(study.tmp.glob("*unfinished*"))
 
 
-def test_a_day_after_the_last_of_the_decision_is_refused_by_every_way_in(study, nobody_has_decided):
+def test_a_day_after_the_last_of_the_decision_is_refused_by_every_way_in(study, nobody_has_decided, monkeypatch):
+    days = pd.DataFrame({"trade_date": pd.bdate_range("2025-08-01", "2026-06-30"), "is_open": True})
+    for where, name in ((program.first, "CALENDAR"), (program, "DAILY")):
+        days.to_parquet(study.tmp / f"{name}.parquet", index=False)
+        monkeypatch.setattr(where, name, study.tmp / f"{name}.parquet")
     keep_json(nobody_has_decided, {"decision": "yes", "decided_by": "the owner", "decided_on": "2026-01-01", "up_to": "2026-05-29"})
     for command in (["inputs", "--day", "2026-06-01", "--study", str(study.study), "--year", "2019", "--out", str(study.tmp / "day")], ["part", "--name", "library", "--day", "2026-06-01", "--out", str(study.tmp / "parts")]):
         with pytest.raises(SystemExit, match="REFUSED.*2026-06-01 lies after 2026-05-29, the last day of the owner's decision"):
