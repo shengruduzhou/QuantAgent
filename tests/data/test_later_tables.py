@@ -99,9 +99,39 @@ def test_new_stocks_come_from_the_list_and_delistings_from_the_register():
     assert rows.loc["600002.SH", "delisting_date"] == D("2025-06-06") and rows.loc["600002.SH", "status"] == "delisted"
     assert rows.loc["301609.SZ", "available_at"] == rows.loc["301609.SZ", "listing_date"] == D("2025-06-05") and pd.isna(rows.loc["301609.SZ", "total_shares"])
     assert rows.loc["920001.BJ", "listing_date"] == D("2025-06-06")
-    assert unsure == {"listed on the day of their first bar": ["920001.BJ"], "listed before the end and not in the registered file": [], "bars without a stock": ["300999.SZ"]}
+    assert unsure == {"listed on the day of their first bar": ["920001.BJ"], "listed before the end and not in the registered file": [], "bars without a stock": ["300999.SZ"],
+                      "the first bar on another session than the listing day of the list": []}
     old = later.master_after(register(), listing(("000009.SZ", "old", D("1995-01-04"))), delisted, END, TO, pd.Series({"000009.SZ": TO}))
     assert old[1]["listed before the end and not in the registered file"] == ["000009.SZ"] and "000009.SZ" not in set(old[0]["symbol"])
+
+
+PLACEHOLDER = D("1970-01-01")
+
+
+@pytest.mark.parametrize("registered", [PLACEHOLDER, pd.NaT, D("1990-12-18")])
+@pytest.mark.parametrize("in_the_list, day, guessed", [(D("2025-06-05"), D("2025-06-05"), False), (pd.NaT, D("2025-06-06"), True), (None, D("2025-06-06"), True)])
+def test_a_registered_stock_without_a_listing_day_is_as_good_as_a_new_one(registered, in_the_list, day, guessed):
+    """It gets the day of the list, or that of its first bar where the list has none or does not have the stock; once in the rows, also when it has left since, and only when it has a bar."""
+    table = pd.concat([register(), register().iloc[:2].assign(symbol=["301609.SZ", "301610.SZ"], name=["N", "no bar"], listing_date=registered)], ignore_index=True)
+    listed = listing(("301610.SZ", "no bar", D("2025-06-05")), *([("301609.SZ", "N of the list", in_the_list)] if in_the_list is not None else []))
+    for delisted in (pd.Series(dtype="datetime64[ns]"), pd.Series({"301609.SZ": D("2025-06-06")})):
+        rows, unsure = later.master_after(table, listed, delisted, END, TO, pd.Series({"301609.SZ": D("2025-06-06")}))
+        row, = rows.itertuples()
+        assert row.symbol == "301609.SZ" and row.listing_date == row.available_at == day and row.name == ("N" if in_the_list is None else "N of the list") and pd.isna(row.total_shares) and row.status == ("delisted" if len(delisted) else "listed")
+        assert unsure == {"listed on the day of their first bar": ["301609.SZ"] * guessed, "listed before the end and not in the registered file": [], "bars without a stock": [],
+                          "the first bar on another session than the listing day of the list": [] if guessed else [{"symbol": "301609.SZ", "listed": "2025-06-05", "first bar": "2025-06-06"}]}
+
+
+def test_a_stock_without_a_listing_day_in_either_file_is_named():
+    """Its symbol stands in the register, its day does not: the list says a day from before the study's end, which the rows that go on cannot hold."""
+    table = register().assign(listing_date=[PLACEHOLDER, D("2010-01-04"), D("1990-12-01")], delisting_date=[pd.NaT, pd.NaT, END])
+    _, unsure = later.master_after(table, listing(("600001.SH", "A", D("2011-01-04"))), pd.Series(dtype="datetime64[ns]"), END, TO, pd.Series({"600001.SH": TO, "600002.SH": TO, "600003.SH": TO}))
+    assert unsure["bars without a stock"] == ["600001.SH"]                         # the third was traded before the market opened officially, and has left
+
+
+def test_the_market_opens_on_one_day():
+    from quantagent.research import hybrid_evening_tables
+    assert later.MARKET_OPENS == hybrid_evening_tables.MARKET_OPENS
 
 
 def test_a_stock_that_left_later_is_listed_on_the_evening():

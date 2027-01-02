@@ -1082,6 +1082,130 @@ def test_shares_that_cannot_be_asked_for_are_named_and_the_evening_goes_on(world
     assert list(said["tables"]["shares"]["still different"]) == [OPEN] and not (first / "shares.parquet").exists()
 
 
+# -- listing days, and the dividends that belong to them --------------------------------------------------------
+
+APART = "the first bar on another session than the listing day of the list"
+
+
+def placeholder(world, *stocks: str, day=D("1970-01-01")) -> None:
+    """The registered file was made before these were listed."""
+    path = world.data / "u0/security_master.parquet"
+    known = pd.read_parquet(path)
+    put(path, pd.concat([known[~known["symbol"].isin(stocks)], *(known.iloc[:1].assign(symbol=s, code=s[:6], exchange="SZSE", name="before", listing_date=day) for s in stocks)], ignore_index=True))
+
+
+@pytest.mark.parametrize("day_in_the_list, listed, apart", [("2025-06-06", SECOND, []), (None, SECOND, []), ("2025-06-05", FIRST, [{"symbol": NEW, "listed": "2025-06-05", "first bar": "2025-06-06"}])])
+def test_a_stock_with_a_placeholder_in_the_register_gets_its_listing_day_and_its_dividend_is_known(world, day_in_the_list, listed, apart):
+    placeholder(world, NEW)
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW), day_in_the_list)))
+    put(world.later / "vendor/corporate_actions.parquet", pd.concat([VENDOR_DIVIDENDS, dividend_rows((NEW, "2025-06-09", 0.5))], ignore_index=True))
+    put(world.later / "vendor/adjust_factors.parquet", pd.concat([VENDOR_FACTORS, factor_rows((NEW, "2025-06-09", 9.0 / 8.5))], ignore_index=True))
+    _, first, _ = evening(world, FIRST, start(world))
+    assert NEW not in set(rows(first, "master").index) if (first / "master.parquet").exists() else True                       # no bar yet
+    _, second, said = evening(world, SECOND, first)
+    row = rows(second, "master").loc[NEW]
+    assert row["listing_date"] == row["available_at"] == listed and pd.isna(row["total_shares"]) and said["tables"]["master"][APART] == apart
+    if apart:                                                                                      # on the evening after, this world of six stocks lacks too many rows on that day
+        return
+    _, third, said = evening(world, THIRD, second, states=EVENINGS[THIRD] | {NEW: (8.5, 8.6, False)})
+    assert rows(third, "master").loc[NEW, "listing_date"] == listed and rows(third, "panel").loc[NEW, ["ca_cash_per_share", "ca_basis"]].tolist() == [0.5, "corporate_action"] and said["the evening's program refuses"] is None
+
+
+def test_behind_an_older_folder_the_first_bar_counts_and_not_tonight(world):
+    """A folder that an earlier version made has bars of the stock and no listing day."""
+    placeholder(world, NEW)
+    lists = pd.read_parquet(world.later / "lists.parquet")
+    put(world.later / "lists.parquet", lists.assign(listing_date=lists["listing_date"].mask(lists["symbol"].eq(NEW))))
+    path = put(world.out / "bars.parquet", panel_rows([FIRST, SECOND]).query("symbol == @OPEN").assign(symbol=NEW))
+    raw = program.raw_tables(args_of(world, "base", to=str(THIRD.date()), pretended_end=str(END.date())))
+    raw = replace(raw, more={"bars": program.tables.Later({path: hash_file(path)}, SECOND + pd.Timedelta("18:00:00"))})
+    src = SimpleNamespace(lists=world.later / "lists.parquet", delistings=world.later / "delistings.parquet")
+    for captured in ([NEW], [OPEN]):                                                                     # also when it is halted tonight and the capture does not name it
+        _, made, unsure = program.evening_master(raw, src, pd.DataFrame({"symbol": captured, "security_name": "N"}), THIRD, SECOND)
+        assert made.set_index("symbol")["listing_date"].to_dict() == {NEW: FIRST} and unsure["listed on the day of their first bar"] == [NEW]
+
+
+@pytest.mark.parametrize("registered, in_the_list, refused", [(False, False, True), (False, True, False), (True, False, False), (True, True, False)])
+def test_a_base_refuses_a_stock_with_a_bar_that_nobody_can_date(world, registered, in_the_list, refused):
+    if registered:
+        placeholder(world, NEW)
+    if not in_the_list:
+        lists = pd.read_parquet(world.later / "lists.parquet")
+        put(world.later / "lists.parquet", lists[lists["symbol"].ne(NEW)])
+    folder, src = folder_of(world)
+    with pytest.raises(Refused, match=f"with a bar and without a listing day .*: {NEW}") if refused else nullcontext():
+        program.base_master(add_bars(folder), src, SECOND)
+        assert rows(folder.at, "master")["listing_date"].to_dict() == {NEW: SECOND} and folder.said["master"]["bars without a stock"] == []
+
+
+def test_a_base_refuses_a_stock_of_the_study_whose_day_is_gone(world):
+    placeholder(world, OPEN)
+    folder, src = folder_of(world)
+    with pytest.raises(Refused, match=f"without a listing day .*: {OPEN}"):
+        program.base_master(add_bars(folder), src, SECOND)
+
+
+def entering(world, panel: list[tuple], records: list[tuple]) -> program.Raw:
+    """Later tables with these rows of (stock, session, dividend entered) and these records."""
+    world.out.mkdir(exist_ok=True)
+    frame = panel_rows([FIRST]).iloc[:1]
+    made = pd.concat([frame.assign(symbol=s, trade_date=D(day), ca_cash_per_share=cash or 0.0, ca_basis="corporate_action" if cash is not None else "") for s, day, cash in panel], ignore_index=True)
+    files = {"panel": put(world.out / "p.parquet", made)} | ({"dividends": put(world.out / "d.parquet", dividend_rows(*records))} if records else {})
+    raw = program.raw_tables(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date())))
+    return replace(raw, more={name: program.tables.Later({p: hash_file(p)}, THIRD + pd.Timedelta("22:00:00")) for name, p in files.items()})
+
+
+F, G, H = "2025-06-05", "2025-06-06", "2025-06-09"                                                     # a Thursday, a Friday and a Monday
+
+
+@pytest.mark.parametrize("panel, records, other", [
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5)], None), ([(CHAIN, F, 0.5)], [], f"{CHAIN} {F}: 0.5 in the panel, 0 in the table"), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.4)], f"{CHAIN} {F}: 0.5 in the panel, 0.4 in the table"),
+    ([(CHAIN, F, 0.5)], [(QUIET, F, 0.5)], f"{CHAIN} {F}: 0.5 in the panel, 0 in the table"),
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.3), (CHAIN, F, 0.2)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5 + 9e-10)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5 + 2e-9)], f"{CHAIN} {F}"),
+    ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, G, 0.5)], None), ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, "2025-06-08", 0.3), (CHAIN, G, 0.2)], None),                       # records of days without a row
+    ([(CHAIN, F, None), (CHAIN, H, 0.5)], [(CHAIN, H, 0.5), (CHAIN, F, 0.1)], None), ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5), (CHAIN, G, 0.1)], None),                                   # each to its own row, or to one that is still to come
+    ([(CHAIN, F, 0.5)], [(CHAIN, F, 0.5), (CHAIN, "2025-06-04", 0.1)], None),                                                                                                    # the last row of the study has that one
+    ([(CHAIN, F, None)], [(CHAIN, F, 0.5)], None),                                                                                                                                # not entered: the builder counts that by itself
+    ([("920001.BJ", F, 0.5)], [], None)])
+def test_the_dividends_of_the_panel_are_those_of_the_table(world, panel, records, other):
+    with pytest.raises(Refused, match=f"another dividend .*: {other}") if other else nullcontext():
+        program.same_dividends(entering(world, panel, records), THIRD)
+
+
+@pytest.mark.parametrize("listed, belongs", [("2025-06-06", True), ("2025-06-09", False), (None, False)])
+def test_a_record_from_before_the_listing_belongs_to_no_row(world, listed, belongs):
+    raw = entering(world, [(NEW, H, 0.5)], [(NEW, G, 0.5)])
+    if listed:
+        place = put(world.out / "m.parquet", register_rows().iloc[:1].assign(symbol=NEW, listing_date=D(listed)))
+        raw = replace(raw, more={**raw.more, "master": program.tables.Later({place: hash_file(place)}, THIRD)})
+    with nullcontext() if belongs else pytest.raises(Refused, match=f"{NEW} {H}: 0.5 in the panel, 0 in the table"):
+        program.same_dividends(raw, THIRD)
+
+
+def test_a_written_off_row_is_none(world):
+    raw = entering(world, [(CHAIN, F, 0.5)], [])
+    path, = raw.more["panel"].files
+    put(path, pd.read_parquet(path).assign(delisting_writeoff=True))
+    program.same_dividends(raw, THIRD)
+
+
+def test_an_evening_and_a_base_make_the_comparison_before_anything_is_handed_on(world, monkeypatch):
+    base = start(world)
+    made = program.tonight
+    with monkeypatch.context() as patch:
+        patch.setattr(program, "tonight", lambda *a: (one := made(*a)) | {"dividends": one["dividends"].assign(cash_dividend_per_share=lambda f: f["cash_dividend_per_share"].where(f["symbol"].ne(CHAIN), 0.4))})
+        with pytest.raises(Refused, match=f"another dividend than the table has.*: {CHAIN} 2025-06-05: 0.5 in the panel, 0.4 in the table"):
+            evening(world, FIRST, base)
+    assert not (world.out / str(FIRST.date())).exists()
+    monkeypatch.setattr(program, "base_prices", lambda folder, src, to: folder.add("panel", panel_rows([FIRST, SECOND]).assign(ca_cash_per_share=0.5, ca_basis="corporate_action"), to) or FIRST)
+    for name in ("base_histories", "base_rests", "base_turnovers", "base_master"):
+        monkeypatch.setattr(program, name, lambda folder, *a: None)
+    with pytest.raises(Refused, match="another dividend than the table has"):
+        program.cmd_base(args_of(world, "base", to=str(SECOND.date()), pretended_end=str(END.date()), out=world.out / "late", forward=world.out))
+    assert not (world.out / "late").exists()
+
+
 # -- what a stock lacks though the source has it ----------------------------------------------------------------
 
 RECEIPTS = "689009.SH"

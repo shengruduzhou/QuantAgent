@@ -70,6 +70,8 @@ from quantagent.data.ashare.sources import SinaSource, TickFlowSource  # noqa: E
 from quantagent.backtest.quarantine import load_windows, log_access  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors.company_items import members_known  # noqa: E402
+from quantagent.factors.fields import A_SHARE  # noqa: E402
+from quantagent.factors.published_items import A_STEP, DIVIDEND  # noqa: E402
 from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from quantagent.research import hybrid_evening_tables as tables  # noqa: E402
 from quantagent.research.hybrid_evening_tables import END, TABLES, Raw, Refused, a_time, check, may_read, read_more  # noqa: E402
@@ -665,10 +667,42 @@ def base_master(folder: Folder, src: Sources, to: pd.Timestamp) -> None:
         if src.lists == raw.path("master"):                                                     # a proof on open days: the list of the day is the register itself
             registered = registered[registered["listing_date"] <= end]
         first = pd.concat([pd.read_parquet(f["path"], columns=later.KEYS) for f in folder.more["bars"]["files"]]).groupby("symbol")["trade_date"].min() if folder.more["bars"]["files"] else pd.Series(dtype="datetime64[ns]")
-        first = first[~first.index.isin(pd.read_parquet(raw.path("bars"), columns=["symbol"], filters=[("trade_date", "<=", end)])["symbol"].unique())]
+        older = set(pd.read_parquet(raw.path("bars"), columns=["symbol"], filters=[("trade_date", "<=", end)])["symbol"].unique())
+        first = first[~first.index.isin(older - set(registered.loc[later.without_a_day(registered), "symbol"]))]
         rows, unsure = later.master_after(registered, stock_list(folder.source(src.lists)), delisting_days(folder.source(src.delistings)), end, to, first)
+        bars_without_a_stock(unsure)
         folder.add("master", rows, min(end_of(to), begun(pd.read_parquet(src.delistings, columns=["retrieved_at"])["retrieved_at"])), **unsure,
                    listed_since=int((rows["listing_date"] > end).sum()), delisted_since=int((rows["delisting_date"] > end).sum()))
+
+
+def bars_without_a_stock(unsure: dict) -> None:
+    """Every stock with a bar after the study has a listing day, if only that of its first bar: one without is a fault of this program, and its dividends would stop the evening."""
+    if bad := unsure["bars without a stock"]:
+        raise Refused(f"stocks with a bar and without a listing day in the registered file and in the rows that go on with it: {few(bad)}")
+
+
+def same_dividends(raw: Raw, day: pd.Timestamp) -> None:
+    """The comparison of ``published_items._not_known``, which would stop the evening half an hour later, for the rows after the registered files: the dividend that the panel enters is the sum of the records that
+    belong to the row. A record belongs to the stock's first row on or after its ex-day; one from before the listing to none."""
+    parts = raw.later("panel", day, [*later.KEYS, "adjust_factor", "ca_cash_per_share", "ca_basis", "delisting_writeoff"])
+    if not parts:
+        return
+    rows = pd.concat(parts, ignore_index=True)
+    rows = rows[rows["symbol"].str.fullmatch(A_SHARE) & ~rows["delisting_writeoff"].eq(True) & rows["adjust_factor"].notna()].sort_values(later.KEYS, ignore_index=True)
+    rows["before"] = rows.groupby("symbol")["trade_date"].shift()
+    rows = rows[rows["ca_basis"].eq(DIVIDEND)]
+    if first := sorted(rows.loc[rows["before"].isna(), "symbol"]):                # the row before is one of the study, where the stock has any
+        old = pd.read_parquet(raw.path("panel"), columns=later.KEYS, filters=[("symbol", "in", first), ("trade_date", "<=", raw.end)])
+        rows["before"] = rows["before"].fillna(rows["symbol"].map(old.groupby("symbol")["trade_date"].max()))
+    records = raw.known("dividends", day, ["symbol", "ex_date", "cash_dividend_per_share"])
+    records = records[(records["cash_dividend_per_share"] > 0) & (records["ex_date"] >= records["symbol"].map(raw.listed))]
+    both = rows[["symbol", "trade_date", "before"]].merge(records, on="symbol")
+    paid = both[(both["ex_date"] <= both["trade_date"]) & ~(both["ex_date"] <= both["before"])].groupby(later.KEYS, as_index=False)["cash_dividend_per_share"].sum()
+    rows = rows.merge(paid, how="left", on=later.KEYS).fillna({"cash_dividend_per_share": 0.0})
+    other = rows[(rows["cash_dividend_per_share"] - rows["ca_cash_per_share"]).abs() > A_STEP]
+    if len(other):
+        named = [f"{one.symbol} {one.trade_date.date()}: {one.ca_cash_per_share:g} in the panel, {one.cash_dividend_per_share:g} in the table" for one in other.itertuples()]
+        raise Refused(f"the panel enters another dividend than the table has, and the evening's builder of the published measures would end with it: {few(named)}")
 
 
 def stock_list(path: Path) -> pd.DataFrame:
@@ -818,6 +852,7 @@ def cmd_base(args) -> int:
         base_rests(folder, src, to, args.workers)
         base_turnovers(folder, to)
         base_master(folder, src, to)
+        same_dividends(replace(raw, more=read_more(folder.more)), to)
         for names, make in ((FLOWS, base_flows), (("intraday",), base_minutes)):
             if left & set(names) or src.present is None:
                 for name in names:
@@ -1245,7 +1280,7 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
             limit = raw.sessions[raw.sessions > day][0] + TOO_LATE
             bars, evidence = later.night_bars(bars, evidence, day, limit)
             captured = min(later.moments(f["available_at"]).min() for f in (bars, evidence))
-            master, rows = evening_master(raw, src, evidence, day, previous)
+            master, rows, unsure = evening_master(raw, src, evidence, day, previous)
             ahead = pd.read_parquet(args.vendor / "corporate_actions.parquet") if args.vendor else pd.read_parquet(newest_dividends(raw.data))
             before = replace(before, master=master, dividends=pd.concat([before.dividends, ahead[(ahead["ex_date"] > previous) & (ahead["ex_date"] <= day)]], ignore_index=True))
             bars, sources = with_second_source(bars, evidence, master, vendor, day)
@@ -1267,7 +1302,8 @@ def cmd_day(args, vendor: Vendor | None = None) -> int:
                     folder.instead[name] = asked_at
             add_ex_days(folder, made["ex_days"], asked_at, made["published"])
             folder.source(src.delistings)
-            folder.add("master", rows, captured, [], delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            folder.add("master", rows, captured, [], **unsure, delistings_read=in_china(register), replaces="the file of the evening before: a stock has one row among the files that go on", listed_tonight=sorted(rows.loc[rows["listing_date"].eq(day), "symbol"]))
+            same_dividends(replace(raw, more=read_more(folder.more)), day)
             whole = not made["bars"]["amount"].isna().any()
             folder.add("measured_turnover", None, captured if whole and raw.answers_for("measured_turnover") >= previous else raw.more["measured_turnover"].up_to, files["measured_turnover"], why="every bar of the capture has its amount")
         with folder.timed("shares"):
@@ -1326,22 +1362,27 @@ def newest_dividends(data: Path) -> Path:
     return sorted((data / "u0").glob("pit_????-??-??*/corporate_actions.parquet"))[-1]
 
 
-def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Timestamp, previous: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(every stock known on the evening, the rows that go on with the registered master)."""
+def evening_master(raw: Raw, src: Sources, evidence: pd.DataFrame, day: pd.Timestamp, previous: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """(every stock known on the evening, the rows that go on with the registered master, what could not be dated)."""
     registered = pd.read_parquet(raw.path("master"))
     registered = registered[registered["listing_date"] <= raw.end] if raw.end != END else registered
     prior = [pd.read_parquet(p) for p in raw.rest("master")]
     whole = pd.concat([registered, *prior], ignore_index=True).drop_duplicates("symbol", keep="last")
-    first = pd.Series(day, index=pd.Index(sorted(set(evidence["symbol"]) - set(whole["symbol"]))), dtype="datetime64[ns]")
+    bare = set(whole.loc[later.without_a_day(whole), "symbol"])
+    first = pd.Series(day, index=pd.Index(sorted(set(evidence["symbol"]) - (set(whole["symbol"]) - bare))), dtype="datetime64[ns]")
+    if bare:                                                                  # only behind a folder that an earlier version of this program made, or on the evening of its first session
+        seen = pd.concat([pd.read_parquet(p, columns=later.KEYS, filters=[("symbol", "in", sorted(bare))]) for p in raw.rest("bars")] or [pd.DataFrame(columns=later.KEYS)])
+        first = pd.concat([first, seen.groupby("symbol")["trade_date"].min().astype("datetime64[ns]")]).groupby(level=0).min()
     listed = stock_list(src.lists)
     listed = listed.assign(listing_date=listed["listing_date"].where(listed["listing_date"] <= day))
-    nameless = sorted(set(first.index) - set(listed["symbol"]))
+    nameless = sorted(set(first.index) - set(listed["symbol"]) - bare)
     listed = pd.concat([listed, pd.DataFrame({"symbol": nameless, "name": evidence.set_index("symbol")["security_name"].reindex(nameless).to_numpy(), "listing_date": pd.NaT, "source": later.PROVIDER, "read_at": str(day.date())})], ignore_index=True) if nameless else listed
     rows, unsure = later.master_after(whole, listed, delisting_days(src.delistings), raw.end, day, first)
     if bad := unsure["listed before the end and not in the registered file"]:
         raise Refused(f"stocks of the capture that no table knows, listed long ago: {bad[:5]}")
+    bars_without_a_stock(unsure)
     stocks = later.known_stocks(pd.concat([whole, rows], ignore_index=True), day)
-    return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows
+    return stocks[stocks["security_type"].eq("A_share")].reset_index(drop=True), rows, unsure
 
 
 def without_number(table: pd.DataFrame, stocks: Collection[str], day: pd.Timestamp) -> dict[str, set[str]]:
