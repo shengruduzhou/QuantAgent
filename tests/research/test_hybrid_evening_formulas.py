@@ -180,6 +180,7 @@ def test_the_twenty_are_those_of_the_kept_model():
 def test_the_places_of_scores():
     assert formulas.places(np.array([0.1, 0.3, 0.3 - 9e-7, 0.2, 0.3 - 18e-7])).tolist() == [5, 1, 1, 4, 1]           # a chain of close ones shares one place, the next has its own
     assert formulas.places(np.array([0.3, 0.3 - 2e-6, 0.1])).tolist() == [1, 2, 3]
+    assert formulas.places(np.array([0.0, formulas.SAME_SCORE])).tolist() == [2, 1]                                    # closer than it, not as close
     a = np.linspace(0, 1, 50)
     b = a.copy()
     b[[3, 4]] = b[[4, 3]]
